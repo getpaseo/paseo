@@ -4031,6 +4031,14 @@ export class DaemonClientCore {
     }
   }
 
+  // An older host drops an agent's own Paseo tools policy, which would leave the tools on.
+  private requireAgentPaseoTools(config: { paseoTools?: unknown } | undefined): void {
+    if (config?.paseoTools === undefined) return;
+    if (this.lastServerInfoMessage?.features?.agentPaseoTools !== true) {
+      throw new Error("Update the host to set an agent's Paseo tools.");
+    }
+  }
+
   // Background workspaces are gated once at the transport boundary.
   private requireBackgroundWorkspaces(): void {
     if (this.lastServerInfoMessage?.features?.backgroundWorkspaces !== true) {
@@ -4063,6 +4071,7 @@ export class DaemonClientCore {
     if (options.metadata !== undefined) this.requireEntityMetadata();
     const config = resolveAgentConfig(options);
     this.requireToolPolicyEvaluation(config.toolPolicy);
+    this.requireAgentPaseoTools(config);
     const result = await this.creations.createAgent({
       ...options,
       config: this.carriesLegacyOptions(config)
@@ -5863,7 +5872,7 @@ export class DaemonClientCore {
 
   async checkoutCommit(
     cwd: string,
-    input: { message?: string; addAll?: boolean },
+    input: { message?: string; addAll?: boolean; workspaceId?: string },
     requestId?: string,
   ): Promise<CheckoutCommitPayload> {
     return this.sendCorrelatedSessionRequest({
@@ -5871,6 +5880,7 @@ export class DaemonClientCore {
       message: {
         type: "checkout_commit_request",
         cwd,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         message: input.message,
         addAll: input.addAll,
       },
@@ -6007,7 +6017,7 @@ export class DaemonClientCore {
 
   async checkoutPrCreate(
     cwd: string,
-    input: { title?: string; body?: string; baseRef?: string },
+    input: { title?: string; body?: string; baseRef?: string; workspaceId?: string },
     requestId?: string,
   ): Promise<CheckoutPrCreatePayload> {
     return this.sendCorrelatedSessionRequest({
@@ -6015,6 +6025,7 @@ export class DaemonClientCore {
       message: {
         type: "checkout_pr_create_request",
         cwd,
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
         title: input.title,
         body: input.body,
         baseRef: input.baseRef,
@@ -6308,6 +6319,7 @@ export class DaemonClientCore {
       this.requireEntityMetadata();
     let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
     this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
+    this.requireAgentPaseoTools(agentConfig);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
     }
