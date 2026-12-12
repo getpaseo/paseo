@@ -28,8 +28,11 @@ import { groupProfilesByProviderModel } from "@/components/model-browser-view";
 import {
   buildMobileProfileListItems,
   createMobileModelPageState,
+  getMobileModelNavigableItems,
   projectMobileModelPage,
   reduceMobileModelPage,
+  resolveMobileModelActiveKey,
+  stepMobileModelActiveKey,
   type MobileModelBody,
   type MobileModelPageAction,
   type MobileModelPageInput,
@@ -47,7 +50,7 @@ import {
 import { useInitialFlatListScroll } from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
 import { isNative, isWeb } from "@/constants/platform";
-import { hasSoftwareKeyboard } from "@/keyboard";
+import { hasSoftwareKeyboard, type KeyboardInputEvent } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { settingsStyles } from "@/styles/settings";
@@ -74,9 +77,13 @@ const foregroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregrou
 const KEYBOARD_DISMISS_MODE = isNative ? "on-drag" : "none";
 const NO_PROFILES: AgentProfilePickerRow[] = [];
 
+export { MOBILE_MODEL_PAGE_KEYBOARD_KEYS } from "@/components/mobile-model-page-view";
+
 export interface MobileModelPage {
   projection: MobileModelPageProjection<AgentProfilePickerRow>;
   query: string;
+  /** Currently keyboard-highlighted row key, if any. */
+  activeKey: string | null;
   /** Changes when the search is cleared from outside the field, so the field remounts empty. */
   searchKey: number;
   setQuery: (query: string) => void;
@@ -84,6 +91,44 @@ export interface MobileModelPage {
   dispatch: (action: MobileModelPageAction) => void;
   /** Starts over from the current selection: its provider open, no search. */
   reset: () => void;
+}
+
+/** Handles ArrowUp, ArrowDown, and Enter against the current model page projection. */
+export function handleMobileModelPageKeyDown(
+  page: MobileModelPage,
+  event: KeyboardInputEvent,
+  actions: ModelPickerActions,
+): boolean {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    const nextKey = stepMobileModelActiveKey(
+      page.projection,
+      page.activeKey,
+      event.key === "ArrowDown" ? 1 : -1,
+    );
+    if (nextKey === null) return false;
+    page.dispatch({ kind: "setActive", key: nextKey });
+    return true;
+  }
+  if (event.key !== "Enter") return false;
+  const items = getMobileModelNavigableItems(page.projection);
+  const targetKey =
+    page.activeKey ?? (page.projection.kind === "search" ? (items[0]?.key ?? null) : null);
+  const item = targetKey === null ? undefined : items.find((entry) => entry.key === targetKey);
+  if (!item) return false;
+  switch (item.kind) {
+    case "model":
+      actions.onSelect(item.row.provider, item.row.modelId);
+      return true;
+    case "profile":
+      actions.onApplyProfile?.(item.profile.id);
+      return true;
+    case "fold":
+      page.dispatch({ kind: "toggleFold", providerId: item.providerId, expanded: !item.expanded });
+      return true;
+    case "createProfile":
+      actions.onEditProfiles?.();
+      return true;
+  }
 }
 
 export function useMobileModelPage(input: {
@@ -130,9 +175,22 @@ export function useMobileModelPage(input: {
     setState(createMobileModelPageState(inputRef.current));
     setSearchKey((key) => key + 1);
   }, []);
+  const activeKey = useMemo(
+    () => resolveMobileModelActiveKey(projection, state.activeKey, !hasSoftwareKeyboard),
+    [projection, state.activeKey],
+  );
   return useMemo(
-    () => ({ projection, query: state.query, searchKey, setQuery, clearQuery, dispatch, reset }),
-    [clearQuery, dispatch, projection, reset, searchKey, setQuery, state.query],
+    () => ({
+      projection,
+      query: state.query,
+      activeKey,
+      searchKey,
+      setQuery,
+      clearQuery,
+      dispatch,
+      reset,
+    }),
+    [activeKey, clearQuery, dispatch, projection, reset, searchKey, setQuery, state.query],
   );
 }
 
@@ -210,11 +268,15 @@ export function MobileModelPageView({
       dispatch({ kind: "toggleFold", providerId: item.providerId, expanded: !item.expanded }),
     [dispatch],
   );
+  const handleActivate = useCallback(
+    (key: string) => dispatch({ kind: "setActive", key }),
+    [dispatch],
+  );
   const renderItem = useCallback(
     ({ item }: { item: ModelPickerListItem<AgentProfilePickerRow> }) => (
       <ModelPickerItemRow
         item={item}
-        active={false}
+        active={item.key === page.activeKey}
         selected={
           item.kind === "model" &&
           item.row.provider === selectedProvider &&
@@ -224,13 +286,15 @@ export function MobileModelPageView({
         serverId={serverId}
         profiledLookup={profiledLookup}
         onToggleFold={handleToggleFold}
-        onActivate={noop}
+        onActivate={handleActivate}
         actions={actions}
       />
     ),
     [
       actions,
+      handleActivate,
       handleToggleFold,
+      page.activeKey,
       profiledLookup,
       projection.kind,
       selectedModel,

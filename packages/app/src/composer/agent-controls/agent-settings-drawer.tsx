@@ -14,10 +14,12 @@ import type { ModelPickerActions } from "@/components/model-browser-panes";
 import {
   CollapsibleProfilesCard,
   getSheetSearchFooterStyle,
+  handleMobileModelPageKeyDown,
   MobileModelPageView,
   SheetSearchDock,
   useMobileModelPage,
 } from "@/components/mobile-model-page";
+import { MOBILE_MODEL_PAGE_KEYBOARD_KEYS } from "@/components/mobile-model-page-view";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import type { KeyboardInputEvent } from "@/keyboard";
@@ -35,6 +37,7 @@ import {
 
 const SNAP_POINTS = ["80%", "90%"];
 const ESCAPE_KEYS = ["Escape"] as const;
+const MODEL_PAGE_KEYS = ["Escape", ...MOBILE_MODEL_PAGE_KEYBOARD_KEYS] as const;
 
 export interface AgentSettingsDrawerProps {
   visible: boolean;
@@ -144,23 +147,6 @@ export function AgentSettingsDrawer({
     setPageSearchKey((key) => key + 1);
   }, []);
 
-  const keyboard = useMemo<SheetKeyboard>(
-    () => ({
-      keys: ESCAPE_KEYS,
-      onKeyDown: (event: KeyboardInputEvent) => {
-        if (event.key !== "Escape") return false;
-        const query = page.kind === "model" ? modelPage.query : pageQuery;
-        const step = resolveAgentSheetEscape({ page, query });
-        if (step === "close") return false;
-        if (step === "home") goHome();
-        else if (page.kind === "model") modelPage.clearQuery();
-        else clearPageQuery();
-        return true;
-      },
-    }),
-    [clearPageQuery, goHome, modelPage, page, pageQuery],
-  );
-
   const handlePickModel = useCallback(
     (provider: string, modelId: string) => {
       onSelect(provider, modelId);
@@ -216,6 +202,27 @@ export function AgentSettingsDrawer({
       onEditProfiles,
       onRetryProvider,
     ],
+  );
+
+  const keyboard = useMemo<SheetKeyboard>(
+    () => ({
+      keys: page.kind === "model" ? MODEL_PAGE_KEYS : ESCAPE_KEYS,
+      onKeyDown: (event: KeyboardInputEvent) => {
+        if (event.key !== "Escape") {
+          return page.kind === "model"
+            ? handleMobileModelPageKeyDown(modelPage, event, pickerActions)
+            : false;
+        }
+        const query = page.kind === "model" ? modelPage.query : pageQuery;
+        const step = resolveAgentSheetEscape({ page, query });
+        if (step === "close") return false;
+        if (step === "home") goHome();
+        else if (page.kind === "model") modelPage.clearQuery();
+        else clearPageQuery();
+        return true;
+      },
+    }),
+    [clearPageQuery, goHome, modelPage, page, pageQuery, pickerActions],
   );
 
   const header = useMemo<SheetHeader>(() => {

@@ -2,6 +2,7 @@ import React, { act, useMemo, type ReactNode } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent } from "@testing-library/react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
@@ -252,10 +253,45 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
 
     const modelPage = requireTestId("mobile-model-page");
     expect(modelPage.getBoundingClientRect().height).toBeGreaterThan(100);
-    const searchInput = requireTestId("model-search-all-input");
+    const searchInput = requireTestId("model-search-all-input") as HTMLInputElement;
     expect(document.activeElement).toBe(searchInput);
 
-    // Escape returns to Home, then closes the drawer.
+    // Typing a search query, stepping with ArrowDown, and pressing Enter selects the active match.
+    act(() => {
+      fireEvent.change(searchInput, { target: { value: "4" } });
+    });
+    await nextPaint();
+    const results = requireTestId("mobile-model-search-results");
+    const rows = Array.from(
+      results.querySelectorAll<HTMLElement>('[data-model-browser-row="true"]'),
+    );
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows[0].getAttribute("data-active")).toBe("true");
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    });
+    await nextPaint();
+    expect(rows[1].getAttribute("data-active")).toBe("true");
+
+    const secondRowTestId = rows[1].dataset.testid;
+    expect(secondRowTestId).toBe("model-row-codex-gpt-5.4");
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await nextPaint();
+    expect(onSelectModel).toHaveBeenCalledTimes(1);
+    expect(onSelectModel).toHaveBeenCalledWith("codex", "gpt-5.4");
+    // Picking a model returns to Home.
+    expect(queryTestId("agent-controls-model")).not.toBeNull();
+
+    // Re-enter Model page and verify Escape returns to Home, then closes the drawer.
+    const modelButtonAgain = requireTestId("agent-controls-model").querySelector('[role="button"]');
+    act(() => (modelButtonAgain as HTMLElement).click());
+    await nextPaint();
+    expect(queryTestId("mobile-model-page")).not.toBeNull();
+
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
