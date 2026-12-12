@@ -67,6 +67,7 @@ export class FakeOmp implements OmpRuntime {
   private readonly queuedCommands: OmpRpcSlashCommand[][] = [];
   private readonly queuedSessionSetups: Array<(session: FakeOmpSession) => void> = [];
   private readonly removedModels = new Set<string>();
+  private readonly sessionFileModels = new Map<string, string>();
   private nextStartError: Error | null = null;
   private nextSessionId = 0;
   private readonly sessionIdsByFile = new Map<string, string>();
@@ -90,6 +91,13 @@ export class FakeOmp implements OmpRuntime {
     this.recordedLaunches.push(launch);
     if (launch.model && this.removedModels.has(launch.model)) {
       throw new Error(`Model "${launch.model}" not found`);
+    }
+    // A headless OMP restores the model recorded in the session file and exits when it is gone.
+    const recordedModel = launch.session ? this.sessionFileModels.get(launch.session) : undefined;
+    if (!launch.model && recordedModel && this.removedModels.has(recordedModel)) {
+      throw new Error(
+        `OMP RPC process exited with code 1: Could not restore model ${recordedModel}`,
+      );
     }
     const sessionId =
       (launch.session ? this.sessionIdsByFile.get(launch.session) : undefined) ??
@@ -118,6 +126,11 @@ export class FakeOmp implements OmpRuntime {
   // OMP refuses to launch with, or switch to, a model it no longer knows.
   removeModel(modelId: string): void {
     this.removedModels.add(modelId);
+  }
+
+  // The model OMP recorded in a session file, which a resume restores unless `--model` is given.
+  recordSessionModel(sessionFile: string, modelId: string): void {
+    this.sessionFileModels.set(sessionFile, modelId);
   }
 
   failNextStart(error: Error): void {
