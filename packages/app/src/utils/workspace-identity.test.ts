@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
+  createWorkspaceMapKeyResolver,
   normalizeWorkspacePath,
   resolveWorkspaceMapKeyByIdentity,
   resolveWorkspaceRouteId,
@@ -120,4 +121,19 @@ describe("resolveWorkspaceMapKeyByIdentity", () => {
       }),
     ).toBeNull();
   });
+});
+
+it("batch lookup matches point lookup for canonical keys and legacy aliases", () => {
+  const workspaces = new Map([
+    ["legacy-first", createWorkspace({ id: " alias " })],
+    ["legacy-second", createWorkspace({ id: "alias" })],
+    ["legacy-direct", createWorkspace({ id: "direct" })],
+    ["direct", createWorkspace({ id: "direct" })],
+  ]);
+  const resolve = createWorkspaceMapKeyResolver(workspaces);
+  for (const workspaceId of ["alias", " direct ", "missing", "", "alias"]) {
+    expect(resolve(workspaceId)).toBe(
+      resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId }),
+    );
+  }
 });

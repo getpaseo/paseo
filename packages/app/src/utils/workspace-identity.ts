@@ -94,3 +94,25 @@ export function resolveWorkspaceMapKeyByIdentity(input: {
 
   return null;
 }
+
+/** Resolve many lookups against one immutable workspace map. */
+export function createWorkspaceMapKeyResolver(
+  workspaces: ReadonlyMap<string, Pick<WorkspaceDescriptor, "id">>,
+): (workspaceId: string | null | undefined) => string | null {
+  let keysById: Map<string, string> | undefined;
+  return (workspaceId) => {
+    const id = normalizeWorkspaceOpaqueId(workspaceId);
+    if (!id) return null;
+    if (workspaces.has(id)) return id;
+
+    if (!keysById) {
+      keysById = new Map();
+      for (const [key, workspace] of workspaces) {
+        const normalized = normalizeWorkspaceOpaqueId(workspace.id);
+        if (normalized && normalized !== key && !keysById.has(normalized))
+          keysById.set(normalized, key);
+      }
+    }
+    return keysById.get(id) ?? null;
+  };
+}
