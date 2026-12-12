@@ -4694,6 +4694,33 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
+  /**
+   * Replaces the prompt and tool policy kept for a closed agent, so its next open starts from them.
+   * A reload that fails after closing the old session leaves the agent closed with the config it had
+   * before the reload. A live agent is left alone: its config is the one its session runs with.
+   */
+  async rewriteClosedAgentConfig(options: {
+    agentId: string;
+    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
+  }): Promise<void> {
+    const { agentId, config } = options;
+    await this.runLifecycleMutation(agentId, async () => {
+      if (this.agents.has(agentId)) return;
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) return;
+      const { systemPrompt: _systemPrompt, toolPolicy: _toolPolicy, ...rest } = record.config ?? {};
+      await registry.upsert({
+        ...record,
+        config: {
+          ...rest,
+          ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
+          ...(config.toolPolicy ? { toolPolicy: structuredClone(config.toolPolicy) } : {}),
+        },
+      });
+    });
+  }
+
   async updateAgentMetadata(
     agentId: string,
     updates: {
