@@ -1259,7 +1259,6 @@ export default function contribute(plugin: unknown) {
   test("starts when OpenAI speech provider is configured without credentials", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-openai-config-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     await mkdir(paseoHome, { recursive: true });
 
     const config: PaseoDaemonConfig = {
@@ -1268,7 +1267,6 @@ export default function contribute(plugin: unknown) {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: false,
-      workDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -1298,7 +1296,6 @@ export default function contribute(plugin: unknown) {
       }
     } finally {
       await rm(paseoHomeRoot, { recursive: true, force: true });
-      await rm(workDir, { recursive: true, force: true });
     }
   });
 
