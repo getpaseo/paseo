@@ -9,6 +9,7 @@ import {
   type TodoEntry,
 } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
+import { antigravityStepItem } from "./antigravity-steps";
 import { stampTimelineTurnMetrics } from "@/timeline/turn-metrics";
 import {
   applyStreamEvent,
@@ -1442,7 +1443,7 @@ export function processTimelineResponse(
     event: {
       type: "timeline",
       provider: entry.provider,
-      item: entry.item,
+      item: antigravityStepItem(entry.provider, entry.item),
       ...(entry.turnId ? { turnId: entry.turnId } : {}),
     } as AgentStreamEventPayload,
     timestamp: new Date(entry.timestamp),
@@ -1804,8 +1805,12 @@ function processTimelineRewind(
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
-  const event = input.event;
+  let event = input.event;
   if (event.type === "rewind") return processTimelineRewind({ ...input, event });
+  if (event.type === "timeline") {
+    const item = antigravityStepItem(event.provider, event.item);
+    if (item !== event.item) event = { ...event, item };
+  }
   const {
     seq,
     epoch,

@@ -14,6 +14,7 @@ import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protoco
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import { stampCompletedTurnMetrics } from "@/timeline/turn-metrics";
+import { isAntigravityStepCall } from "../timeline/antigravity-steps";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 
 /**
@@ -1624,6 +1625,8 @@ function reduceTimelineToolCall(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
+  // The terminal update carries the committed steps or a visible tool error.
+  if (item.status === "running" && isAntigravityStepCall(event.provider, item)) return state;
   const normalizedToolName = item.name
     .trim()
     .replace(/[.\s-]+/g, "_")
