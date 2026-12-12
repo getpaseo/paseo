@@ -47,6 +47,7 @@ import {
 export { parseListenString, formatListenTarget, type ListenTarget } from "./listeners.js";
 import {
   createLoopbackAgentEndpoint,
+  createTerminalActivityJsonParser,
   isLoopbackRemoteAddress,
   type LoopbackAgentEndpoint,
 } from "./loopback-agent-endpoint.js";
@@ -883,7 +884,11 @@ async function assemblePaseoDaemon({
   const handleTerminalActivityRequest = createTerminalActivityRouteHandler(terminalManager);
 
   // Local, harmless, and token-gated; deliberately skips daemon auth.
-  app.post("/api/terminal-activity", express.json(), handleTerminalActivityRequest);
+  app.post(
+    "/api/terminal-activity",
+    createTerminalActivityJsonParser(),
+    handleTerminalActivityRequest,
+  );
 
   // Serve the bundled browser web UI when enabled. Mounted after host/CORS
   // handling, but before daemon bearer auth, so static app files load without
