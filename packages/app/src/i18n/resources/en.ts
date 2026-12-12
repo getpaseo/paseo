@@ -1246,6 +1246,10 @@ export const en = {
           commented: "Commented",
           approved: "Approved",
           requestedChanges: "Requested changes",
+          orderOldest: "Oldest first",
+          orderNewest: "Most recent",
+          showOldest: "Show oldest first",
+          showNewest: "Show most recent first",
           reviewed: "Reviewed",
         },
         time: {
@@ -2812,6 +2816,16 @@ export const en = {
       title: "Editor",
       vimKeybindings: "Vim keybindings",
       vimHint: "Applies to source files on web and desktop.",
+    },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Activity order",
+        options: {
+          oldest: "Oldest first",
+          newest: "Most recent",
+        },
+      },
     },
     files: {
       title: "Files",

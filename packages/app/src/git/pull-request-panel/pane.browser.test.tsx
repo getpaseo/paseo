@@ -10,6 +10,8 @@ import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
 import { ToastApiProvider } from "@/contexts/toast-context";
+import { DEFAULT_CLIENT_SETTINGS, type AppSettings } from "@/hooks/use-settings";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import type { ToastApi } from "@/components/toast-host";
 import type { PrPaneActivity, PrPaneCheck, PrPaneData } from "./data";
 import { PullRequestPane } from "./pane";
@@ -29,6 +31,7 @@ const silentToasts: ToastApi = {
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+let settingsClient = new QueryClient();
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -72,15 +75,22 @@ function renderPane(data: PrPaneData, insets = NO_INSETS) {
   act(() =>
     root?.render(
       <SafeAreaInsetsContext.Provider value={insets}>
-        <ToastApiProvider api={silentToasts}>
-          <PullRequestPane serverId="server-1" cwd="/repo" data={data} activityLoading={false} />
-        </ToastApiProvider>
+        <QueryClientProvider client={settingsClient}>
+          <ToastApiProvider api={silentToasts}>
+            <PullRequestPane serverId="server-1" cwd="/repo" data={data} activityLoading={false} />
+          </ToastApiProvider>
+        </QueryClientProvider>
       </SafeAreaInsetsContext.Provider>,
     ),
   );
 }
 
-function mountPane(data: PrPaneData, insets = NO_INSETS) {
+function mountPane(data: PrPaneData, insets = NO_INSETS, appSettings: Partial<AppSettings> = {}) {
+  settingsClient = new QueryClient();
+  settingsClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+    ...DEFAULT_CLIENT_SETTINGS,
+    ...appSettings,
+  });
   container = document.createElement("div");
   container.style.height = `${PANE_HEIGHT}px`;
   container.style.width = "600px";
@@ -232,6 +242,83 @@ describe("pull request pane layout", () => {
     dragSeparator(pane, 120);
 
     await expect.poll(() => Math.round(checksRegionBottom(pane) - before)).toBe(120);
+  });
+});
+
+function comment(id: string, body: string): PrPaneActivity {
+  return {
+    provider: "github",
+    id,
+    kind: "comment",
+    author: "alice",
+    avatarColor: "#4f46e5",
+    body,
+    age: "2m",
+    url: `https://example.test/pull/42#${id}`,
+  };
+}
+
+const ORDERED_ACTIVITY_DATA: PrPaneData = {
+  ...pullRequest([]),
+  activity: [comment("c1", "First comment"), comment("c2", "Second comment")],
+};
+
+function renderedCommentOrder(pane: HTMLElement): string[] {
+  const text = pane.textContent ?? "";
+  return ["First comment", "Second comment"].sort((a, b) => text.indexOf(a) - text.indexOf(b));
+}
+
+function activityOrderButton(pane: HTMLElement): HTMLElement {
+  return within(pane).getByTestId("pr-pane-activity-order");
+}
+
+describe("pull request pane activity order", () => {
+  it("lists activity in the order the setting picks", async () => {
+    const pane = mountPane(ORDERED_ACTIVITY_DATA, NO_INSETS, {
+      pullRequestActivityOrder: "newest",
+    });
+
+    await expect
+      .poll(() => renderedCommentOrder(pane))
+      .toEqual(["Second comment", "First comment"]);
+  });
+
+  it("flips the order for this PR without changing the setting", async () => {
+    const pane = mountPane(ORDERED_ACTIVITY_DATA);
+    await expect
+      .poll(() => renderedCommentOrder(pane))
+      .toEqual(["First comment", "Second comment"]);
+    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(
+      i18n.t("workspace.git.pr.activity.showNewest"),
+    );
+
+    act(() => activityOrderButton(pane).click());
+
+    expect(renderedCommentOrder(pane)).toEqual(["Second comment", "First comment"]);
+    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(
+      i18n.t("workspace.git.pr.activity.showOldest"),
+    );
+    expect(activityHeader(pane).getAttribute("aria-expanded")).toBe("true");
+    expect(
+      settingsClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.pullRequestActivityOrder,
+    ).toBe("oldest");
+  });
+
+  it("keeps a flipped PR opposite the setting when the setting changes", async () => {
+    const pane = mountPane(ORDERED_ACTIVITY_DATA);
+    act(() => activityOrderButton(pane).click());
+    expect(renderedCommentOrder(pane)).toEqual(["Second comment", "First comment"]);
+
+    act(() =>
+      settingsClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+        ...DEFAULT_CLIENT_SETTINGS,
+        pullRequestActivityOrder: "newest",
+      }),
+    );
+
+    await expect
+      .poll(() => renderedCommentOrder(pane))
+      .toEqual(["First comment", "Second comment"]);
   });
 });
 

@@ -1225,6 +1225,10 @@ export const zhCN: TranslationResources = {
           commented: "已评论",
           approved: "已批准",
           requestedChanges: "请求修改",
+          orderOldest: "最早优先",
+          orderNewest: "最新优先",
+          showOldest: "按最早优先显示",
+          showNewest: "按最新优先显示",
           reviewed: "已审查",
         },
         time: {
@@ -2713,6 +2717,16 @@ export const zhCN: TranslationResources = {
       title: "编辑器",
       vimKeybindings: "Vim 键位",
       vimHint: "适用于网页和桌面端的源文件。",
+    },
+    pullRequests: {
+      title: "Pull request",
+      activityOrder: {
+        label: "动态排序",
+        options: {
+          oldest: "最早优先",
+          newest: "最新优先",
+        },
+      },
     },
     files: {
       title: "文件",

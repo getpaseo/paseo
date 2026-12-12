@@ -1242,6 +1242,10 @@ export const ko: TranslationResources = {
           commented: "댓글 작성됨",
           approved: "승인됨",
           requestedChanges: "변경 요청됨",
+          orderOldest: "오래된 순",
+          orderNewest: "최신 순",
+          showOldest: "오래된 순으로 보기",
+          showNewest: "최신 순으로 보기",
           reviewed: "리뷰됨",
         },
         time: {
@@ -2808,6 +2812,16 @@ export const ko: TranslationResources = {
       title: "편집기",
       vimKeybindings: "Vim 키 바인딩",
       vimHint: "웹 및 데스크톱의 소스 파일에 적용됩니다.",
+    },
+    pullRequests: {
+      title: "풀 리퀘스트",
+      activityOrder: {
+        label: "활동 정렬 순서",
+        options: {
+          oldest: "오래된 순",
+          newest: "최신 순",
+        },
+      },
     },
     files: {
       title: "파일",

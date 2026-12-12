@@ -1252,6 +1252,10 @@ export const ru: TranslationResources = {
           commented: "Оставлен комментарий",
           approved: "Одобрено",
           requestedChanges: "Запрошены изменения",
+          orderOldest: "Сначала старые",
+          orderNewest: "Сначала новые",
+          showOldest: "Показать сначала старые",
+          showNewest: "Показать сначала новые",
           reviewed: "Проведено ревью",
         },
         time: {
@@ -2791,6 +2795,16 @@ export const ru: TranslationResources = {
       title: "Редактор",
       vimKeybindings: "Сочетания клавиш Vim",
       vimHint: "Применяется к исходным файлам в веб- и настольной версии.",
+    },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Порядок активности",
+        options: {
+          oldest: "Сначала старые",
+          newest: "Сначала новые",
+        },
+      },
     },
     files: {
       title: "Файлы",

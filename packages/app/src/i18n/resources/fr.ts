@@ -1261,6 +1261,10 @@ export const fr: TranslationResources = {
           commented: "A commenté",
           approved: "A approuvé",
           requestedChanges: "A demandé des modifications",
+          orderOldest: "Plus anciens d'abord",
+          orderNewest: "Plus récents",
+          showOldest: "Afficher les plus anciens d'abord",
+          showNewest: "Afficher les plus récents d'abord",
           reviewed: "A relu",
         },
         time: {
@@ -2800,6 +2804,16 @@ export const fr: TranslationResources = {
       title: "Éditeur",
       vimKeybindings: "Raccourcis Vim",
       vimHint: "S’applique aux fichiers source dans l’app web et l’app de bureau.",
+    },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Ordre de l'activité",
+        options: {
+          oldest: "Plus anciens d'abord",
+          newest: "Plus récents",
+        },
+      },
     },
     files: {
       title: "Fichiers",

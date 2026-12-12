@@ -1268,6 +1268,10 @@ export const es: TranslationResources = {
           commented: "Comentó",
           approved: "Aprobó",
           requestedChanges: "Solicitó cambios",
+          orderOldest: "Más antiguos primero",
+          orderNewest: "Más recientes",
+          showOldest: "Mostrar los más antiguos primero",
+          showNewest: "Mostrar los más recientes primero",
           reviewed: "Revisó",
         },
         time: {
@@ -2801,6 +2805,16 @@ export const es: TranslationResources = {
       title: "Editor",
       vimKeybindings: "Atajos de Vim",
       vimHint: "Se aplica a archivos fuente en web y escritorio.",
+    },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Orden de la actividad",
+        options: {
+          oldest: "Más antiguos primero",
+          newest: "Más recientes",
+        },
+      },
     },
     files: {
       title: "Archivos",
