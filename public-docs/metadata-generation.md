@@ -30,7 +30,8 @@ In Automatic mode, Paseo builds an ordered list of candidates and tries each one
    2. `gpt-5.4-mini` (low reasoning)
    3. `minimax-m3`
    4. `nemotron-3-super`
-2. **The model currently selected** for that agent or draft, as a last resort.
+2. **A lightweight model on the selected provider**, if its catalog lists that exact model as selectable. Codex tries `gpt-6-luna` and Antigravity tries `gemini-4-hydrogen`. Paseo requests low reasoning when available and uses the model's default otherwise.
+3. **The model currently selected** for that agent or draft, as a last resort. If it is the same lightweight model as in step 2, Paseo tries it only once.
 
 Each default is a match on the model id or name, so the first enabled provider that ships a matching model wins. Defaults with no match are skipped. Duplicates are removed, then generation tries the list top to bottom. The default order prefers small, fast, cheap models for these short tasks before falling back to whatever you have selected.
 

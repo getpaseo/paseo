@@ -30,6 +30,12 @@ export const DEFAULT_STRUCTURED_GENERATION_PROVIDERS: readonly StructuredGenerat
     { modelSubstring: "nemotron-3-super" },
   ] as const;
 
+// Keep these out of the host-wide defaults: only try them on the selected provider.
+const LIGHTWEIGHT_MODELS = new Map<AgentProvider, string>([
+  ["codex", "gpt-6-luna"],
+  ["antigravity", "gemini-4-hydrogen"],
+]);
+
 export interface ResolveStructuredGenerationProvidersOptions {
   cwd: string;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "listProviders">;
@@ -43,7 +49,8 @@ export interface ResolveStructuredGenerationProvidersOptions {
 
 /**
  * A non-empty configured list means Manual: only those models are tried, in order.
- * An empty list means Automatic: built-in defaults, then the current selection.
+ * Automatic tries host-wide defaults, then the selected provider's lightweight
+ * model, then the current selection.
  */
 export async function resolveStructuredGenerationProviders(
   options: ResolveStructuredGenerationProvidersOptions,
@@ -85,10 +92,32 @@ export async function resolveStructuredGenerationProviders(
     entriesByProvider,
   );
   if (currentSelection) {
-    providers.push(currentSelection);
+    const lightweight = resolveLightweightModel(entriesByProvider.get(currentSelection.provider));
+    if (lightweight) providers.push(lightweight);
+    if (!lightweight || lightweight.model !== currentSelection.model) {
+      providers.push(currentSelection);
+    }
   }
 
   return dedupeProviders(providers);
+}
+
+function resolveLightweightModel(
+  entry: ProviderSnapshotEntry | undefined,
+): StructuredGenerationProvider | null {
+  if (entry?.status !== "ready") return null;
+  const id = LIGHTWEIGHT_MODELS.get(entry.provider);
+  if (!id) return null;
+  const model = entry.models?.find(
+    (candidate) => candidate.id === id && candidate.isSelectable !== false,
+  );
+  if (!model) return null;
+  const thinkingOptionId = resolveThinkingOptionId(model, "low");
+  return {
+    provider: entry.provider,
+    model: model.id,
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
+  };
 }
 
 function resolveCurrentSelection(

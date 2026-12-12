@@ -116,6 +116,118 @@ describe("resolveStructuredGenerationProviders", () => {
     expect(snapshots.calls).toEqual([{ cwd: "/tmp/repo", wait: true }]);
   });
 
+  test.each([
+    ["codex", "gpt-6-luna", "gpt-6.3-astra"],
+    ["antigravity", "gemini-4-hydrogen", "gemini-4-neon"],
+  ])(
+    "tries the lightweight %s model after built-ins and before the draft",
+    async (provider, light, model) => {
+      const snapshots = new ProviderSnapshots([
+        {
+          provider: "other",
+          status: READY,
+          enabled: true,
+          models: [
+            { provider: "other", id: light, label: light },
+            { provider: "other", id: "haiku", label: "Haiku" },
+          ],
+        },
+        {
+          provider,
+          status: READY,
+          enabled: true,
+          models: [
+            { provider, id: model, label: model, isDefault: true },
+            {
+              provider,
+              id: light,
+              label: light,
+              thinkingOptions: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+              defaultThinkingOptionId: "high",
+            },
+          ],
+        },
+      ]);
+      const currentSelection = { provider, model, thinkingOptionId: "high" };
+
+      const providers = await resolveStructuredGenerationProviders({
+        cwd: "/tmp/repo",
+        providerSnapshotManager: snapshots,
+        currentSelection,
+      });
+
+      expect(providers).toEqual([
+        { provider: "other", model: "haiku" },
+        { provider, model: light, thinkingOptionId: "low" },
+        currentSelection,
+      ]);
+    },
+  );
+
+  test("does not retry the selected lightweight model at a higher effort", async () => {
+    const provider = "codex";
+    const model = "gpt-6-luna";
+    const snapshots = new ProviderSnapshots([
+      {
+        provider,
+        enabled: true,
+        status: READY,
+        models: [
+          { provider, id: model, label: model, thinkingOptions: [{ id: "low", label: "Low" }] },
+        ],
+      },
+    ]);
+    const options = {
+      cwd: "/tmp/repo",
+      providerSnapshotManager: snapshots,
+      currentSelection: { provider, model, thinkingOptionId: "high" },
+    };
+
+    expect(await resolveStructuredGenerationProviders(options)).toEqual([
+      { provider, model, thinkingOptionId: "low" },
+    ]);
+    expect(
+      await resolveStructuredGenerationProviders({
+        ...options,
+        daemonConfig: { metadataGeneration: { providers: [options.currentSelection] } },
+      }),
+    ).toEqual([options.currentSelection]);
+  });
+
+  test("keeps the selected model when the local catalog has no selectable match", async () => {
+    const snapshots = new ProviderSnapshots([
+      {
+        provider: "codex",
+        status: READY,
+        enabled: true,
+        models: [
+          { provider: "codex", id: "gpt-6-luna-pro", label: "gpt-6-luna-pro" },
+          { provider: "codex", id: "gpt-6-luna", label: "Luna", isSelectable: false },
+        ],
+      },
+      {
+        provider: "antigravity",
+        status: READY,
+        enabled: true,
+        models: [{ provider: "antigravity", id: "gemini-4-hydrogen", label: "Hydrogen" }],
+      },
+    ]);
+    const options = { cwd: "/tmp/repo", providerSnapshotManager: snapshots };
+    const currentSelection = {
+      provider: "codex",
+      model: "gpt-6.3-astra",
+      thinkingOptionId: "high",
+    };
+
+    expect(await resolveStructuredGenerationProviders(options)).toEqual([]);
+    expect(await resolveStructuredGenerationProviders({ ...options, currentSelection })).toEqual([
+      currentSelection,
+    ]);
+  });
+
   test("falls back to the current selection when defaults do not match", async () => {
     const snapshots = new ProviderSnapshots([
       {
