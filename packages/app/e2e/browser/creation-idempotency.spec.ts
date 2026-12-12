@@ -2,7 +2,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { createCreationScenario } from "../support/helpers/creation";
+import {
+  expectOneWorkspaceWithOneAgentCreated,
+  type createCreationScenario,
+} from "../support/helpers/creation";
 import { gotoAppShell } from "../support/helpers/app";
 import { fillComposerDraft } from "../support/helpers/composer";
 import {
@@ -125,22 +128,7 @@ test("reopening a pending new-workspace draft creates one workspace and one agen
     await workspaceProvision.release();
     await gate.waitForServerMessage("workspace.create.response", 1);
 
-    await expect
-      .poll(
-        async () => {
-          const workspaces = (await project.client.fetchWorkspaces()).entries.filter(
-            (workspace) =>
-              workspace.projectId === project.projectId && workspace.id !== project.workspaceId,
-          );
-          const ids = new Set(workspaces.map((workspace) => workspace.id));
-          const agents = (await project.client.fetchAgents()).entries.filter(({ agent }) =>
-            ids.has(agent.workspaceId ?? ""),
-          );
-          return { workspaces: workspaces.length, agents: agents.length };
-        },
-        { timeout: 15_000 },
-      )
-      .toEqual({ workspaces: 1, agents: 1 });
+    await expectOneWorkspaceWithOneAgentCreated(project);
     expect(gate.getClientRequestCount("workspace.create.request")).toBe(1);
   } finally {
     await workspaceProvision.release();

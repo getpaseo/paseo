@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildSubmissionSlot, runSlotSubmission } from "./in-flight-submissions";
-import { useInFlightSubmissionsStore } from "./in-flight-submissions";
+import {
+  buildSubmissionSlot,
+  isSlotSubmissionInFlight,
+  runSlotSubmission,
+} from "./in-flight-submissions";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -13,7 +16,7 @@ function deferred<T>() {
 }
 
 const slot = buildSubmissionSlot({ serverId: "host", draftKey: "new-workspace" });
-const isInFlight = () => useInFlightSubmissionsStore.getState().slots.has(slot);
+const isInFlight = () => isSlotSubmissionInFlight(slot);
 
 describe("runSlotSubmission", () => {
   it("joins the submission already running for the slot instead of starting another", async () => {

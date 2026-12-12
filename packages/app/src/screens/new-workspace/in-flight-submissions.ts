@@ -9,7 +9,7 @@ interface InFlightSubmissionsState {
   readonly slots: ReadonlySet<string>;
 }
 
-export const useInFlightSubmissionsStore = create<InFlightSubmissionsState>(() => ({
+const useInFlightSubmissionsStore = create<InFlightSubmissionsState>(() => ({
   slots: new Set(),
 }));
 const submissionsBySlot = new Map<string, Promise<unknown>>();
@@ -38,6 +38,10 @@ export function runSlotSubmission<T>(slot: string, start: () => Promise<T>): Pro
   };
   submission.then(release, release);
   return submission;
+}
+
+export function isSlotSubmissionInFlight(slot: string): boolean {
+  return useInFlightSubmissionsStore.getState().slots.has(slot);
 }
 
 export function useIsSlotSubmissionInFlight(slot: string): boolean {
