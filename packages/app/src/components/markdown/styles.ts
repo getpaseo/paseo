@@ -13,6 +13,7 @@ export function createMarkdownStyles(
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
+  const { syntax } = theme.colors;
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
@@ -85,6 +86,21 @@ export function createMarkdownStyles(
         borderColor: theme.colors.border,
         borderRadius: 8,
         padding: 12,
+        syntaxColors: {
+          keyword: syntax.keyword,
+          operator: syntax.operator,
+          punctuation: syntax.punctuation,
+          string: syntax.string,
+          number: syntax.number,
+          constant: syntax.literal,
+          comment: syntax.comment,
+          function: syntax.function,
+          type: syntax.type,
+          variable: syntax.variable,
+          property: syntax.property,
+          tag: syntax.tag,
+          attribute: syntax.attribute,
+        },
       },
       table: {
         ...paragraph,
