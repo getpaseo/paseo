@@ -1,6 +1,7 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { readWindowsEnv, stripWindowsPathQuotes } from "@getpaseo/plugin/internal/windows-command";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
@@ -12,13 +13,9 @@ function hasPathSeparator(value: string): boolean {
   return value.includes("/") || value.includes("\\");
 }
 
-function stripWindowsPathQuotes(entry: string): string {
-  return process.platform === "win32" &&
-    entry.length >= 2 &&
-    entry.startsWith('"') &&
-    entry.endsWith('"')
-    ? entry.slice(1, -1)
-    : entry;
+function readExecutableEnv(env: ProcessEnvRecord | undefined, name: string): string | undefined {
+  if (!env) return undefined;
+  return process.platform === "win32" ? readWindowsEnv(env, name) : env[name];
 }
 
 function normalizeDirectory(dir: string): string {
@@ -30,10 +27,9 @@ function extractAbsolutePathDirs(rawPath: string | undefined): string[] {
   if (!rawPath) {
     return [];
   }
-  return rawPath
-    .split(delimiter)
-    .map(stripWindowsPathQuotes)
-    .filter((entry) => entry.length > 0 && isAbsolute(entry));
+  const entries = rawPath.split(delimiter);
+  const directories = process.platform === "win32" ? entries.map(stripWindowsPathQuotes) : entries;
+  return directories.filter((entry) => entry.length > 0 && isAbsolute(entry));
 }
 
 async function enumerateCandidates(
@@ -41,7 +37,7 @@ async function enumerateCandidates(
   env?: ProcessEnvRecord,
   probe = true,
 ): Promise<string[]> {
-  const rawPath = env?.PATH !== undefined ? env.PATH : process.env.PATH;
+  const rawPath = readExecutableEnv(env, "PATH") ?? readExecutableEnv(process.env, "PATH");
   const absolutePathDirs = extractAbsolutePathDirs(rawPath);
   if (absolutePathDirs.length === 0) {
     return [];
@@ -82,7 +78,8 @@ async function enumerateCandidatesViaLibrary(
 ): Promise<string[]> {
   let candidates: string[];
   try {
-    candidates = await which(name, { all: true, path: env?.PATH, pathExt: env?.PATHEXT });
+    const pathExt = readExecutableEnv(env, "PATHEXT");
+    candidates = await which(name, { all: true, path: env?.PATH, pathExt });
   } catch (error) {
     // `which` throws ENOENT when the command is absent from PATH.
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -221,7 +218,7 @@ export async function findExecutable(
       enumeratePathCandidates: (command) => enumerateCandidates(command, env, probe),
       probeExecutable: checkCandidate,
       exists: existsSync,
-      localAppData: env?.LOCALAPPDATA,
+      localAppData: readExecutableEnv(env, "LOCALAPPDATA"),
       probeTimeoutMs,
     });
   }

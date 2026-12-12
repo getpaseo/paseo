@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { execCommand, spawnProcess, terminateProcess } from "./index.js";
+import { findWindowsCommand } from "./process-internal/windows-command.js";
 import { resolveSpawnInvocation, terminateProcessWith, withWindowsChildEnv } from "./process.js";
 
 const roots: string[] = [];
@@ -292,6 +293,59 @@ test.runIf(process.platform === "win32")(
       shell: false,
     });
     expect(JSON.parse(recovered.stdout)).toEqual(["recovered"]);
+  },
+);
+
+// Node keeps the lexicographically first spelling of a duplicate Windows env key in the child env.
+test("Windows duplicate PATH keys resolve like the child env and skip the command cache", async () => {
+  const upperDir = await mkdtemp(path.join(os.tmpdir(), "plugin-dup-upper-"));
+  const mixedDir = await mkdtemp(path.join(os.tmpdir(), "plugin-dup-mixed-"));
+  roots.push(upperDir, mixedDir);
+  const upperExe = path.join(upperDir, "dup-tool.EXE");
+  await writeFile(upperExe, "");
+  await writeFile(path.join(mixedDir, "dup-tool.EXE"), "");
+
+  const env = { ComSpec: windowsEnv.ComSpec, Path: mixedDir, PATH: upperDir, PATHEXT: ".EXE" };
+  expect(resolveSpawnInvocation("dup-tool", [], false, "win32", env)).toEqual({
+    command: findWindowsCommand("dup-tool", env),
+    args: [],
+    shell: false,
+  });
+  expect(findWindowsCommand("dup-tool", env)).toBe(upperExe);
+
+  await rm(upperExe);
+  expect(() => resolveSpawnInvocation("dup-tool", [], false, "win32", env)).toThrow(
+    expect.objectContaining({ code: "ENOENT" }),
+  );
+});
+
+test("Windows command cache keys and lookups read the same env keys", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "plugin-inherited-"));
+  roots.push(dir);
+  await writeFile(path.join(dir, "inherited-tool.EXE"), "");
+
+  const inheritedPath: NodeJS.ProcessEnv = Object.create({ PATH: dir });
+  inheritedPath.ComSpec = windowsEnv.ComSpec;
+  for (const env of [inheritedPath, windowsEnv]) {
+    expect(() => resolveSpawnInvocation("inherited-tool", [], false, "win32", env)).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  }
+});
+
+test.runIf(process.platform === "win32")(
+  "a bare Windows program in a quoted PATH directory starts directly with a multiline argument",
+  async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "plugin quoted path "));
+    roots.push(dir);
+    const script = await writeArgumentReader();
+    await copyFile(process.execPath, path.join(dir, "paseo-quoted.exe"));
+
+    const inherited = Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "path");
+    const env = { ...Object.fromEntries(inherited), Path: `"${dir}"` };
+    const argument = "line one\nline two";
+    const { stdout } = await execCommand("paseo-quoted", [script, argument], { env, shell: false });
+    expect(JSON.parse(stdout)).toEqual([argument]);
   },
 );
 

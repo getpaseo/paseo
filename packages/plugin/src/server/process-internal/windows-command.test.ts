@@ -89,4 +89,47 @@ describe("findWindowsCommand", () => {
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();
   });
+
+  test("finds a script in a quoted PATH directory with spaces", async () => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "@echo off\r\necho provider\r\n");
+
+    expect(findWindowsCommand("provider", { Path: `"${tools}"`, PathExt: ".CMD" })).toBe(
+      scriptPath,
+    );
+  });
+
+  // Node's spawn and cmd.exe both find a program in a PATH entry with one unmatched quote.
+  test("finds a script in a PATH directory with an unmatched leading or trailing quote", async () => {
+    const tools = await mkdtemp(path.join(os.tmpdir(), "windows command tools "));
+    roots.push(tools);
+    const scriptPath = path.join(tools, "provider.CMD");
+    await writeFile(scriptPath, "");
+
+    for (const entry of [`"${tools}`, `${tools}"`]) {
+      expect(findWindowsCommand("provider", { Path: entry, PathExt: ".CMD" })).toBe(scriptPath);
+    }
+  });
+
+  test.each([
+    { firstKey: "Path", secondKey: "PATH", firstWins: false },
+    { firstKey: "PATH", secondKey: "Path", firstWins: true },
+    { firstKey: "Path", secondKey: "path", firstWins: true },
+    { firstKey: "path", secondKey: "Path", firstWins: false },
+  ])(
+    "uses Node's PATH precedence for $firstKey and $secondKey",
+    async ({ firstKey, secondKey, firstWins }) => {
+      const first = await mkdtemp(path.join(os.tmpdir(), "windows-command-first-"));
+      const second = await mkdtemp(path.join(os.tmpdir(), "windows-command-second-"));
+      roots.push(first, second);
+      const firstScript = path.join(first, "provider.CMD");
+      const secondScript = path.join(second, "provider.CMD");
+      await Promise.all([writeFile(firstScript, ""), writeFile(secondScript, "")]);
+
+      const env = { [firstKey]: first, [secondKey]: second, PATHEXT: ".CMD" };
+      expect(findWindowsCommand("provider", env)).toBe(firstWins ? firstScript : secondScript);
+    },
+  );
 });
