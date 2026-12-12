@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -1314,6 +1315,8 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  private readonly agentRegistrationOrder = new Map<string, number>();
+  private nextAgentRegistrationOrder = 0;
   private readonly timeline: AgentTimeline;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
@@ -2339,15 +2342,46 @@ export class AgentManager {
 
   /** The children each loaded public agent's current runtime reports running. */
   async listProviderSubagentActivity(): Promise<ProviderSubagentDescriptor[]> {
-    const publicParents = Array.from(this.agents.values()).filter((agent) => !agent.internal);
-    const children = await Promise.all(
-      publicParents.map(async (agent) => {
-        const listed = await this.providerSubagents.list(agent.id);
-        const running = this.runningProviderSubagents.get(agent.id);
-        return listed.filter((child) => running?.has(child.id));
-      }),
+    if (this.runningProviderSubagents.size === 0) return [];
+    const batch: Promise<ProviderSubagentDescriptor[]>[] = [];
+    const result: ProviderSubagentDescriptor[] = [];
+    const flush = async () => {
+      for (const children of await Promise.all(batch)) {
+        for (const child of children) result.push(child);
+      }
+      batch.length = 0;
+    };
+    const batchSize = 128;
+    // Preserve agent registration order without scanning inactive parents.
+    const parents = Array.from(this.runningProviderSubagents.keys()).sort(
+      (left, right) =>
+        (this.agentRegistrationOrder.get(left) ?? Number.MAX_SAFE_INTEGER) -
+        (this.agentRegistrationOrder.get(right) ?? Number.MAX_SAFE_INTEGER),
     );
-    return children.flat();
+    let scanned = 0;
+    for (const parentId of parents) {
+      if (++scanned % 8_192 === 0) {
+        if (batch.length > 0) await flush();
+        await setImmediate();
+      }
+      const running = this.runningProviderSubagents.get(parentId);
+      if (!running?.size) continue;
+      const parent = this.agents.get(parentId);
+      if (!parent || parent.internal) continue;
+      batch.push(
+        this.providerSubagents
+          .list(parentId, running)
+          .then((listed) =>
+            listed.filter((child) => this.runningProviderSubagents.get(parentId)?.has(child.id)),
+          ),
+      );
+      if (batch.length === batchSize) {
+        await flush();
+        await setImmediate();
+      }
+    }
+    if (batch.length > 0) await flush();
+    return result;
   }
 
   async getProviderSubagent(
@@ -3824,8 +3858,9 @@ export class AgentManager {
   private async cancelRunningProviderSubagents(parentAgentId: string): Promise<void> {
     const running = this.runningProviderSubagents.get(parentAgentId);
     this.runningProviderSubagents.delete(parentAgentId);
-    for (const subagent of await this.providerSubagents.list(parentAgentId)) {
-      if (!running?.has(subagent.id)) continue;
+    if (!running?.size) return;
+    for (const subagent of await this.providerSubagents.list(parentAgentId, running)) {
+      if (!running.has(subagent.id)) continue;
       const event = await this.providerSubagents.apply(parentAgentId, subagent.provider, {
         type: "upsert",
         id: subagent.id,
@@ -6950,6 +6985,9 @@ export class AgentManager {
 
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
+      if (!this.agents.has(resolvedAgentId)) {
+        this.agentRegistrationOrder.set(resolvedAgentId, this.nextAgentRegistrationOrder++);
+      }
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
@@ -7272,6 +7310,7 @@ export class AgentManager {
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
     this.agents.delete(agent.id);
+    this.agentRegistrationOrder.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
