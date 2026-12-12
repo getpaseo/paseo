@@ -464,6 +464,43 @@ describe("plugin workspace layout SDK boundary", () => {
   });
 });
 
+describe("plugin panel visibility SDK boundary", () => {
+  it("tells a panel whether it is visible, or nothing on older apps", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginFilePanelProps,
+        PluginWorkspacePanelProps,
+      } from "@getpaseo/plugin/client";
+      function Panel({ visible }: PluginWorkspacePanelProps) {
+        const shown: boolean = visible ?? true;
+        // @ts-expect-error older apps leave it undefined
+        const known: boolean = visible;
+        return null;
+      }
+      function FilePanel(props: PluginFilePanelProps) {
+        const shown: boolean | undefined = props.visible;
+        // @ts-expect-error the host sets it
+        props.visible = false;
+        return null;
+      }
+      export default function contribute(client: PluginClientContext) {
+        client.addWorkspacePanel({ id: "panel", title: "Panel", icon: "File", Component: Panel });
+        client.addFilePanel({
+          id: "file",
+          title: "File",
+          icon: "File",
+          files: { extensions: ["txt"] },
+          Component: FilePanel,
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("plugin workspace layout reach SDK boundary", () => {
   it("reaches the handle from the entry context, workspace and agent commands, and a tab", () => {
     expect(

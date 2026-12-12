@@ -2381,6 +2381,23 @@ client.addWorkspacePanel({
 });
 ```
 
+`visible` is `true` while the user can see the tab: it is its pane's active tab, its pane is shown,
+and its workspace is on screen. It turns `false` when the user switches tabs, hides the Explorer, or
+goes to another workspace or screen. Inactive tabs stay mounted, so use it to pause polling or
+animation. Sheets, dialogs, and menus over the panel do not change it. It is `undefined` on Paseo apps
+0.19.1 and older:
+
+```tsx
+function ReviewPanel({ visible }: PluginWorkspacePanelProps) {
+  const paused = visible === false;
+  // ...
+}
+```
+
+Which pane the tab is in, whether it is that pane's active tab, and whether the Explorer is open come
+from the [workspace layout](#workspace-layout): select them with
+`useWorkspaceLayout(workspaceId, (state) => ...)`, finding your tab by `tab.id` in `state.tabs`.
+
 `tab.setModified(boolean)` marks unsaved work and asks before closing. `tab.setTitle(title)` overrides
 this tab's title while the panel is mounted; pass `null` or `""` to reset to the panel's static
 `title` (use `tab.setTitle?.(title)` when supporting older apps). `tab.state` is opaque
