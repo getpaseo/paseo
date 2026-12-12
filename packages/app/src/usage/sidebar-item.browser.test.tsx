@@ -6,6 +6,7 @@ import { i18n } from "@/i18n/i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PinnedUsageSource, UsageSidebarItemState } from "./pinned";
 import { UsageItemButton } from "./sidebar-item";
+import { useUsageSummaryLines } from "./summary-lines";
 
 beforeEach(() => vi.stubGlobal("React", React));
 
@@ -48,6 +49,7 @@ const STATE_2: UsageSidebarItemState = {
   sources: [makeSource("88%")],
   complete: true,
 };
+const LOADING_STATE: UsageSidebarItemState = { kind: "loading" };
 const ENTRY_STATE: UsageSidebarItemState = { kind: "entry" };
 
 let itemCommits = 0;
@@ -73,6 +75,7 @@ function mount(node: ReactNode): HTMLDivElement {
 
 afterEach(() => {
   itemCommits = 0;
+  useUsageSummaryLines.setState({ lines: 1 });
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
@@ -225,5 +228,56 @@ describe("UsageItemButton measurement and hover stability", () => {
     expect(container.querySelector('[data-testid="sidebar-usage-pinned-value"]')).toBeNull();
     expect(container.querySelectorAll('[aria-hidden="true"]').length).toBe(0);
     expect(trigger.parentElement?.children.length).toBe(1);
+  });
+
+  it("renders a pulsing shape skeleton while loading and replaces it without height shift", async () => {
+    const container = mount(
+      <UsageItemButton label="Usage" state={LOADING_STATE} errorLabel="Error" onPress={NOOP} />,
+    );
+    const trigger = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    const skeleton = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage-skeleton"]',
+    )!;
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
+    expect(skeleton).not.toBeNull();
+    expect(skeleton.children.length).toBe(1);
+    expect(container.textContent).toBe("");
+    const loadingHeight = trigger.getBoundingClientRect().height;
+
+    const root = mounted[0]!.root;
+    act(() => {
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <View style={WIDTH_244}>
+            <UsageItemButton label="Usage" state={STATE_1} errorLabel="Error" onPress={NOOP} />
+          </View>
+        </I18nextProvider>,
+      );
+    });
+    await expect.poll(() => trigger.getAttribute("aria-busy")).toBe("false");
+    expect(container.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+    expect(trigger.getBoundingClientRect().height).toBeCloseTo(loadingHeight, 0.5);
+
+    // Remembered 2-line state renders two skeleton rows inside the 44px two-line container.
+    act(() => {
+      useUsageSummaryLines.setState({ lines: 2 });
+      root.render(
+        <I18nextProvider i18n={i18n}>
+          <View style={WIDTH_244}>
+            <UsageItemButton
+              label="Usage"
+              state={LOADING_STATE}
+              errorLabel="Error"
+              onPress={NOOP}
+            />
+          </View>
+        </I18nextProvider>,
+      );
+    });
+    const twoLineSkeleton = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage-skeleton"]',
+    )!;
+    expect(twoLineSkeleton.children.length).toBe(2);
+    expect(trigger.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
   });
 });

@@ -1,3 +1,4 @@
+import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PortalProvider } from "@gorhom/portal";
@@ -16,7 +17,9 @@ import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
 import { CoreActionsProvider } from "@/core-actions";
 import { ToastProvider } from "@/contexts/toast-context";
+import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
+import { getTopOverlayLayer, hasActiveOverlay } from "@/keyboard";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
@@ -39,8 +42,10 @@ import { useShellLayout } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
+import { useSessionStore } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
 class FakeMediaQueryList {
@@ -140,15 +145,212 @@ afterEach(async () => {
   await defaultSidebarViewSelectionStore.setSelection("default");
   await AsyncStorage.clear();
   pluginRegistry.removeHost(PLUGIN_HOST_ID);
+  pluginRegistry.removeHost(USAGE_HOST_ID);
   const store = getHostRuntimeStore() as unknown as {
     setHostsAndSync: (hosts: HostProfile[]) => void;
   };
   store.setHostsAndSync([]);
   act(() => {
+    useSessionStore.setState({ sessions: {} });
     useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
     useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+    useUsageSummaryLines.setState({ lines: 1 });
   });
 });
+
+const USAGE_HOST_ID = "phone-usage-host";
+
+function installUsageHost(options: {
+  listUsageReports: () => Promise<{ reports: UsageReportEntry[] }>;
+  withHeaderPlugin?: boolean;
+}) {
+  const store = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    markHostRegistryLoaded: () => void;
+    controllers: Map<string, HostRuntimeController>;
+  };
+  store.setHostsAndSync([
+    {
+      serverId: USAGE_HOST_ID,
+      label: USAGE_HOST_ID,
+      appearance: defaultHostAppearance(),
+      lifecycle: {},
+      connections: [],
+      preferredConnectionId: null,
+      createdAt: "2026-09-01T00:00:00.000Z",
+      updatedAt: "2026-09-01T00:00:00.000Z",
+    },
+  ]);
+  store.markHostRegistryLoaded();
+  const client = new DaemonClient({
+    url: "ws://127.0.0.1:1",
+    clientId: "phone-usage-test",
+    reconnect: { enabled: false },
+  });
+  Object.assign(client, {
+    observeEvents: () => ({
+      ready: Promise.resolve({ subscriptionId: "events" }),
+      subscribe: () => () => undefined,
+      release: async () => undefined,
+    }),
+    listUsageReports: options.listUsageReports,
+    getDaemonConfig: async () => ({ config: { usage: { enabled: true } } }),
+  });
+  const controller = store.controllers.get(USAGE_HOST_ID) as unknown as {
+    updateSnapshot: (
+      patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+    ) => void;
+  };
+  controller.updateSnapshot({ client, connectionStatus: "online" });
+  useSessionStore.setState((state) => ({
+    sessions: {
+      ...state.sessions,
+      [USAGE_HOST_ID]: {
+        ...state.sessions[USAGE_HOST_ID],
+        serverInfo: {
+          serverId: USAGE_HOST_ID,
+          hostname: USAGE_HOST_ID,
+          version: "0.21.1",
+          features: { usageSources: true, usageSetting: false },
+        },
+      } as never,
+    },
+  }));
+  if (options.withHeaderPlugin) {
+    pluginExecutionApprovals.setDecision(USAGE_HOST_ID, "usage-test-plugin", "approved");
+    pluginRegistry.installCatalog(
+      USAGE_HOST_ID,
+      [
+        {
+          id: "usage-test-plugin",
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { SidebarRow } = require("@getpaseo/plugin/client/ui");
+            return { default: function(client) {
+              client.addSidebarHeaderItem({
+                id: "status",
+                title: "Status",
+                Component: function StatusItem() {
+                  return React.createElement(SidebarRow, { icon: "Blocks", onPress: function() {} });
+                },
+              });
+              return function() {};
+            }};
+          })`,
+        },
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(USAGE_HOST_ID, "ready");
+  }
+}
+
+function makeUsageReports(count: number): UsageReportEntry[] {
+  const fetchedAt = "2026-12-12T00:00:00.000Z";
+  const all: UsageReportEntry[] = [
+    {
+      id: "claude:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "claude",
+      sourceLabel: "Claude",
+      report: {
+        status: "available",
+        windows: [
+          { id: "five_hour", label: "Session", shortLabel: "5h", summary: true, usedPct: 31 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 54 },
+        ],
+        balances: [
+          {
+            id: "extra",
+            label: "Extra usage",
+            shortLabel: "extra",
+            used: 14,
+            limit: 50,
+            unit: "usd",
+          },
+        ],
+      },
+    },
+    {
+      id: "codex:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "codex",
+      sourceLabel: "Codex",
+      report: {
+        status: "available",
+        windows: [
+          { id: "session", label: "Session", shortLabel: "5h", summary: true, usedPct: 7 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 12 },
+        ],
+        balances: [
+          { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
+        ],
+      },
+    },
+    {
+      id: "cursor:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "cursor",
+      sourceLabel: "Cursor",
+      report: {
+        status: "available",
+        windows: [
+          { id: "plan", label: "Monthly", shortLabel: "mo", summary: true, usedPct: 47 },
+          { id: "fast", label: "Fast", shortLabel: "fast", summary: true, usedPct: 83 },
+        ],
+      },
+    },
+    {
+      id: "gemini:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "gemini",
+      sourceLabel: "Gemini",
+      report: {
+        status: "available",
+        windows: [
+          { id: "daily", label: "Daily", shortLabel: "1d", summary: true, usedPct: 19 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 62 },
+        ],
+      },
+    },
+    {
+      id: "openrouter:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "openrouter",
+      sourceLabel: "OpenRouter",
+      report: {
+        status: "available",
+        windows: [
+          { id: "daily", label: "Daily", shortLabel: "1d", summary: true, usedPct: 45 },
+          { id: "weekly", label: "Weekly", shortLabel: "wk", summary: true, usedPct: 88 },
+        ],
+        balances: [
+          { id: "spend", label: "Spend", shortLabel: "spend", used: 12.5, limit: 100, unit: "usd" },
+        ],
+      },
+    },
+    {
+      id: "copilot:default",
+      account: { label: "dev@example.com" },
+      fetchedAt,
+      sourceId: "copilot",
+      sourceLabel: "Copilot",
+      report: {
+        status: "available",
+        windows: [
+          { id: "monthly", label: "Monthly", shortLabel: "mo", summary: true, usedPct: 73 },
+        ],
+      },
+    },
+  ];
+  return all.slice(0, count);
+}
 
 function installPluginSidebarView() {
   const store = getHostRuntimeStore() as unknown as {
@@ -756,5 +958,187 @@ describe("Phone sidebar plugin view bottom inset", () => {
     expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
     const slot = container.querySelector<HTMLElement>('[data-testid="plugin-sidebar-view"]')!;
     expect(parseFloat(getComputedStyle(slot).paddingBottom)).toBe(0);
+  });
+});
+
+describe("Phone sidebar usage strip", () => {
+  it("mounts right after the logo row, holds Workspaces at 0px shift from loading to loaded, and opens Usage on tap", async () => {
+    pointerControl.setPointerMode("touch");
+    let releaseReports!: (result: { reports: UsageReportEntry[] }) => void;
+    let currentResult = new Promise<{ reports: UsageReportEntry[] }>((resolve) => {
+      releaseReports = resolve;
+    });
+    await act(async () => {
+      installUsageHost({
+        listUsageReports: () => currentResult,
+        withHeaderPlugin: true,
+      });
+    });
+
+    const container = await mountCompactSidebar();
+
+    // Mounted from Frame 1 as loading placeholder, ordered: Logo -> Usage -> Plugins -> Workspaces.
+    const logo = container.querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!;
+    const usage = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    const pluginsHeader = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-plugins-header"]',
+    )!;
+    const workspacesTitle = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspaces-section-header-title"]',
+    )!;
+    expect(usage).not.toBeNull();
+    expect(usage.getAttribute("aria-busy")).toBe("true");
+    const skeleton = usage.querySelector<HTMLElement>('[data-testid="sidebar-usage-skeleton"]')!;
+    expect(skeleton).not.toBeNull();
+    expect(usage.textContent).not.toContain("Loading usage...");
+
+    const loadingLogoRect = logo.getBoundingClientRect();
+    const loadingUsageRect = usage.getBoundingClientRect();
+    const loadingPluginsRect = pluginsHeader.getBoundingClientRect();
+    const loadingWorkspacesTop = workspacesTitle.getBoundingClientRect().top;
+
+    expect(loadingUsageRect.top).toBeGreaterThan(loadingLogoRect.bottom);
+    expect(loadingPluginsRect.top).toBeGreaterThan(loadingUsageRect.bottom);
+    expect(loadingWorkspacesTop).toBeGreaterThan(loadingPluginsRect.bottom);
+    // Skeleton's leading icon circle sits on the 16pt rail aligned with Workspaces title.
+    expect(skeleton.getBoundingClientRect().left).toBeCloseTo(16, 1);
+
+    // Resolve with 2 providers (1-line summary): 0px shift on Plugins and Workspaces.
+    await act(async () => {
+      releaseReports({ reports: makeUsageReports(2) });
+    });
+    await expect.poll(() => usage.getAttribute("aria-busy")).toBe("false");
+    expect(usage.querySelector('[data-testid="sidebar-usage-skeleton"]')).toBeNull();
+    await expect
+      .poll(
+        () => container.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length > 0,
+      )
+      .toBe(true);
+
+    expect(usage.getBoundingClientRect().height).toBeCloseTo(loadingUsageRect.height, 0.5);
+    expect(pluginsHeader.getBoundingClientRect().top).toBeCloseTo(loadingPluginsRect.top, 0.5);
+    expect(workspacesTitle.getBoundingClientRect().top).toBeCloseTo(loadingWorkspacesTop, 0.5);
+    const firstSource = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage-source"]',
+    )!;
+    expect(firstSource.getBoundingClientRect().left).toBeCloseTo(16, 1);
+
+    // Tapping the Usage strip on phone opens the Usage modal sheet (registers the dialog overlay).
+    expect(hasActiveOverlay()).toBe(false);
+    await page.getByTestId("sidebar-usage").click();
+    await expect.poll(() => hasActiveOverlay()).toBe(true);
+    expect(getTopOverlayLayer()).toBeGreaterThanOrEqual(20);
+  });
+
+  it("holds 0px shift across 0-provider entry and multi-line wrapped summaries", async () => {
+    pointerControl.setPointerMode("touch");
+    let reports: UsageReportEntry[] = [];
+    await act(async () => {
+      installUsageHost({
+        listUsageReports: async () => ({ reports }),
+      });
+    });
+
+    const container = await mountCompactSidebar();
+    const usage = container.querySelector<HTMLElement>('[data-testid="sidebar-usage"]')!;
+    const workspacesTitle = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspaces-section-header-title"]',
+    )!;
+    const initialEntryTop = workspacesTitle.getBoundingClientRect().top;
+    await expect.poll(() => usage.getAttribute("aria-busy")).toBe("false");
+    const entryTop = workspacesTitle.getBoundingClientRect().top;
+    const entryHeight = usage.getBoundingClientRect().height;
+    expect(entryTop).toBeCloseTo(initialEntryTop, 0.5);
+    expect(usage.textContent).toContain("Usage");
+    expect(entryHeight).toBeGreaterThanOrEqual(28);
+
+    // Unmount first instance before testing wrapped multi-provider state.
+    for (const entry of mounted.splice(0)) {
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    }
+
+    // Now simulate 6 providers wrapping onto two lines: settles at 44px max, and once remembered,
+    // a cold load with held reports holds the 44px height with 0px shift on Workspaces.
+    reports = makeUsageReports(6);
+    let releaseWrapped!: (result: { reports: UsageReportEntry[] }) => void;
+    const wrappedPromise = new Promise<{ reports: UsageReportEntry[] }>((resolve) => {
+      releaseWrapped = resolve;
+    });
+    pluginRegistry.removeHost(USAGE_HOST_ID);
+    await act(async () => {
+      installUsageHost({
+        listUsageReports: async () => ({ reports }),
+      });
+    });
+    const containerWrapped = await mountCompactSidebar();
+    const wrappedUsage = containerWrapped.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage"]',
+    )!;
+    await expect
+      .poll(
+        () =>
+          containerWrapped.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]').length,
+      )
+      .toBeGreaterThanOrEqual(4);
+    expect(wrappedUsage.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
+    await expect.poll(() => useUsageSummaryLines.getState().lines).toBe(2);
+
+    // Unmount before remounting with held reports.
+    for (const entry of mounted.splice(0)) {
+      act(() => entry.root.unmount());
+      entry.container.remove();
+    }
+
+    // Remount with held reports: loading skeleton reserves 44px and settles with 0px shift.
+    pluginRegistry.removeHost(USAGE_HOST_ID);
+    await act(async () => {
+      installUsageHost({
+        listUsageReports: () => wrappedPromise,
+      });
+    });
+    const containerReloaded = await mountCompactSidebar();
+    const reloadedUsage = containerReloaded.querySelector<HTMLElement>(
+      '[data-testid="sidebar-usage"]',
+    )!;
+    const reloadedWorkspacesTitle = containerReloaded.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspaces-section-header-title"]',
+    )!;
+    const loadingTop = reloadedWorkspacesTitle.getBoundingClientRect().top;
+    expect(reloadedUsage.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
+
+    await act(async () => {
+      releaseWrapped({ reports });
+    });
+    await expect.poll(() => reloadedUsage.getAttribute("aria-busy")).toBe("false");
+    expect(reloadedUsage.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
+    expect(reloadedWorkspacesTitle.getBoundingClientRect().top).toBeCloseTo(loadingTop, 0.5);
+  });
+
+  it("omits the Usage strip cleanly when Usage in sidebar is disabled", async () => {
+    pointerControl.setPointerMode("touch");
+    await AsyncStorage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        sidebarFooterItems: [{ key: "usage", visible: false }],
+      }),
+    );
+    await act(async () => {
+      installUsageHost({ listUsageReports: async () => ({ reports: makeUsageReports(2) }) });
+    });
+
+    const container = await mountCompactSidebar();
+    await expect.poll(() => container.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
+    const leadingLine = container.querySelector<HTMLElement>('[data-testid="sidebar-phone-logo"]')!
+      .parentElement!.parentElement!;
+    const workspacesHeader = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-workspaces-section-header"]',
+    )!;
+    expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
+      leadingLine.getBoundingClientRect().bottom +
+        parseFloat(getComputedStyle(leadingLine).marginBottom),
+      0.5,
+    );
   });
 });
