@@ -270,7 +270,7 @@ function SubagentsTrackRow({
                 hostLabel={hostLabel}
                 compact={isCompact}
               />
-              <PaseoSubagentFacts serverId={rowServerId} agentId={row.id} />
+              <PaseoSubagentFacts serverId={rowServerId} agentId={row.id} isolated={row.isolated} />
             </>
           ) : (
             <SubagentFacts rowId={row.id} text={presentation.subtitle} />
@@ -398,8 +398,16 @@ function selectProjectId(workspace: { projectId: string }): string {
 }
 
 /** The same facts line the agent's sheet shows when it opens without its composer. */
-function PaseoSubagentFacts({ serverId, agentId }: { serverId: string; agentId: string }) {
-  const text = useAgentFactsLine(serverId, agentId);
+function PaseoSubagentFacts({
+  serverId,
+  agentId,
+  isolated,
+}: {
+  serverId: string;
+  agentId: string;
+  isolated?: boolean;
+}) {
+  const text = useAgentFactsLine(serverId, agentId, isolated);
   return <SubagentFacts rowId={agentId} text={text} />;
 }
 

@@ -1345,6 +1345,7 @@ export const ja: TranslationResources = {
       done: "完了",
     },
     display: {
+      backgroundWorktrees: "バックグラウンドの作業ツリー ({{count}})",
       showBackground: "バックグラウンドを表示",
       trigger: "表示設定",
       heading: "表示",

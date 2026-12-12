@@ -1322,6 +1322,7 @@ export const zhCN: TranslationResources = {
       done: "已完成",
     },
     display: {
+      backgroundWorktrees: "后台工作树 ({{count}})",
       showBackground: "显示后台工作区",
       trigger: "显示偏好",
       heading: "显示",

@@ -1358,6 +1358,7 @@ export const ptBR: TranslationResources = {
       done: "Concluído",
     },
     display: {
+      backgroundWorktrees: "Árvores de trabalho em segundo plano ({{count}})",
       showBackground: "Mostrar espaços em segundo plano",
       trigger: "Preferências de exibição",
       heading: "Exibição",

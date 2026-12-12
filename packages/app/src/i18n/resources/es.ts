@@ -1368,6 +1368,7 @@ export const es: TranslationResources = {
       done: "Terminado",
     },
     display: {
+      backgroundWorktrees: "Árboles de trabajo en segundo plano ({{count}})",
       showBackground: "Mostrar espacios en segundo plano",
       trigger: "Preferencias de visualización",
       heading: "Visualización",

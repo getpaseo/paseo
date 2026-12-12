@@ -6,6 +6,7 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -121,6 +122,9 @@ function areStringSetsEqual(left: ReadonlySet<string>, right: ReadonlySet<string
 }
 
 export interface SidebarDisplayModel {
+  backgroundWorktreeCount: number;
+  worktreesExpanded: boolean;
+  toggleWorktrees: () => void;
   /**
    * Every project the sidebar could show, before any filter narrows it.
    *
@@ -219,17 +223,31 @@ export function SidebarModelProvider({
     list.workspacePlacements,
     modelActive || needsWorkspaceEntries,
   );
-  const filteredWorkspaceEntriesByKey = useMemo(() => {
+  const [worktreesExpanded, setWorktreesExpanded] = useState(false);
+  const { filteredWorkspaceEntriesByKey, backgroundWorktreeCount } = useMemo(() => {
     const byProject = filterWorkspacesByProjects({
       workspaces: [...workspaceEntriesByKey.values()],
       projectFilters: resolvedProjectFilters,
     });
-    const filtered = filterWorkspacesByLabels({
-      workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
-      ...labelFilter,
-    });
-    return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
-  }, [showBackground, labelFilter, resolvedProjectFilters, workspaceEntriesByKey]);
+    const filtered = filterWorkspacesByLabels({ workspaces: byProject, ...labelFilter });
+    const entries = new Map<string, SidebarWorkspaceEntry>();
+    let count = 0;
+    for (const row of filtered) {
+      if (row.background && !showBackground) {
+        if (!row.recoverableWorktree) continue;
+        count++;
+        if (!worktreesExpanded) continue;
+      }
+      entries.set(row.workspaceKey, row);
+    }
+    return { filteredWorkspaceEntriesByKey: entries, backgroundWorktreeCount: count };
+  }, [
+    showBackground,
+    worktreesExpanded,
+    labelFilter,
+    resolvedProjectFilters,
+    workspaceEntriesByKey,
+  ]);
   const visibleWorkspaceKeysRef = useRef<Set<string>>(new Set());
   const visibleWorkspaceKeys = useMemo(() => {
     const next = new Set(filteredWorkspaceEntriesByKey.keys());
@@ -335,11 +353,20 @@ export function SidebarModelProvider({
 
   const displayValue = useMemo<SidebarDisplayModel>(
     () => ({
+      backgroundWorktreeCount,
+      worktreesExpanded,
+      toggleWorktrees: () => setWorktreesExpanded((value) => !value),
       allProjects: list.projects,
       resolvedProjectFilters,
       workspaceSortSupported: list.workspaceSortSupported,
     }),
-    [list.projects, list.workspaceSortSupported, resolvedProjectFilters],
+    [
+      backgroundWorktreeCount,
+      worktreesExpanded,
+      list.projects,
+      list.workspaceSortSupported,
+      resolvedProjectFilters,
+    ],
   );
   const listValue = useMemo<SidebarListModel>(
     () => ({

@@ -1361,6 +1361,7 @@ export const fr: TranslationResources = {
       done: "Terminé",
     },
     display: {
+      backgroundWorktrees: "Arbres de travail en arrière-plan ({{count}})",
       showBackground: "Afficher les espaces en arrière-plan",
       trigger: "Préférences d’affichage",
       heading: "Affichage",

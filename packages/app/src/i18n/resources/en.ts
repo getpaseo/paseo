@@ -1343,6 +1343,7 @@ export const en = {
       done: "Done",
     },
     display: {
+      backgroundWorktrees: "Background worktrees ({{count}})",
       showBackground: "Show background",
       trigger: "Display preferences",
       heading: "Display",

@@ -37,7 +37,11 @@ export function buildAgentFactsLine(input: AgentFactsInput): string | null {
 }
 
 /** The facts line for a Paseo agent in the session store, kept current as the agent reports. */
-export function useAgentFactsLine(serverId: string, agentId: string): string | null {
+export function useAgentFactsLine(
+  serverId: string,
+  agentId: string,
+  cachedOnly = false,
+): string | null {
   const agent = useSessionStore(
     useShallow((state) => {
       const current = state.sessions[serverId]?.agents.get(agentId);
@@ -57,7 +61,7 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
         : null;
     }),
   );
-  const { entries } = useProvidersSnapshot(serverId, { cwd: agent?.cwd });
+  const { entries } = useProvidersSnapshot(serverId, { cwd: agent?.cwd, enabled: !cachedOnly });
   const models = entries?.find((entry) => entry.provider === agent?.provider)?.models ?? null;
   return agent ? buildAgentFactsLine({ ...agent, models }) : null;
 }

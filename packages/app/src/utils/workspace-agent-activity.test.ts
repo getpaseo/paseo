@@ -70,6 +70,24 @@ function agent(input: {
 }
 
 describe("workspace agent activity index", () => {
+  it("unfolds recovery for an orphan even if its status and id did not change", () => {
+    const updatedAt = "2026-03-01T00:00:00Z";
+    const parent = agent({ id: "parent", workspaceId: "main", updatedAt });
+    const child = {
+      ...agent({ id: "child", workspaceId: "worker", updatedAt, parentAgentId: parent.id }),
+      metadata: { "paseo.isolatedWorkspaceId": "worker" },
+    };
+    const agents = new Map([
+      [parent.id, parent],
+      [child.id, child],
+    ]);
+    const attached = buildWorkspaceAgentActivityIndex(agents);
+    expect(attached.get("worker")?.inParentTrack).toBe(true);
+    agents.set(child.id, { ...child, parentAgentId: null });
+    expect(
+      buildWorkspaceAgentActivityIndex(agents, attached).get("worker")?.inParentTrack,
+    ).toBeUndefined();
+  });
   it("uses turn liveness for running while preserving protocol lifecycle states", () => {
     const result = buildWorkspaceAgentActivityIndex(
       new Map([

@@ -50,8 +50,9 @@ export function selectSubagentMetaItems(input: {
   if (otherProject) {
     items.push({ kind: "project", name: facts.projectName });
   }
-  if (input.isolated && facts.currentBranch)
+  if (input.isolated && facts.currentBranch && !(compact && (otherProject || facts.prHint))) {
     items.push({ kind: "branch", name: facts.currentBranch });
+  }
   if (!facts.currentBranch && !otherProject) {
     // A folder that is not a git repository has no branch, so its name is all there is to say.
     items.push({ kind: "project", name: facts.workspaceName });

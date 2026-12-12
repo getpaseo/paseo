@@ -35,6 +35,22 @@ function select(
 const kinds = (items: ReturnType<typeof selectSubagentMetaItems>) =>
   items?.map((item) => item.kind);
 
+it("keeps the branch on isolated rows and makes room for a change request on compact", () => {
+  expect(
+    select({ isolated: true, compact: true, facts: { ...FACTS, prHint: null } }),
+  ).toContainEqual({
+    kind: "branch",
+    name: FACTS.currentBranch,
+  });
+  expect(
+    select({
+      isolated: true,
+      compact: true,
+      facts: { ...FACTS, currentBranch: "a".repeat(200) },
+    })?.map((item) => item.kind),
+  ).toEqual(["changeRequest", "checks"]);
+});
+
 describe("isInOtherWorkspace", () => {
   const here = { serverId: "a", workspaceId: "w1" };
 

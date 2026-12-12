@@ -46,6 +46,7 @@ export interface SidebarStatusWorkspacePlacement extends SidebarWorkspacePlaceme
 }
 
 export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
+  recoverableWorktree?: boolean;
   // The times the Created and Last prompt sorts order by. Null from a host that predates them.
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
@@ -157,6 +158,12 @@ export function createSidebarWorkspaceEntry(input: {
     projectKind: input.workspace.projectKind,
     workspaceKind: input.workspace.workspaceKind,
     background: input.workspace.background,
+    ...(input.workspace.background &&
+    input.workspace.parentWorkspaceId &&
+    input.workspace.workspaceKind === "worktree" &&
+    !input.workspaceAgentActivity?.get(input.workspace.id)?.inParentTrack
+      ? { recoverableWorktree: true }
+      : {}),
     name: input.workspace.name,
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,

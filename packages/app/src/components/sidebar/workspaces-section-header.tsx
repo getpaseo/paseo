@@ -1,3 +1,7 @@
+import { useTranslation } from "react-i18next";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import { SidebarGroupLink } from "./sidebar-group-link";
+import { useSidebarDisplayModel } from "./sidebar-model";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -17,20 +21,36 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * `SidebarSectionHeader`.
  */
 export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
+  const { t } = useTranslation();
+  const { backgroundWorktreeCount, worktreesExpanded, toggleWorktrees } = useSidebarDisplayModel();
   const isCompact = useIsCompactFormFactor();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
-    <SidebarSectionHeader
-      title="Workspaces"
-      collapsed={collapsed}
-      onToggle={toggle}
-      ruled={ruled}
-      showRule={false}
-      peek={peek}
-      testID="sidebar-workspaces-section-header"
-      actions={isCompact ? undefined : displayMenuAction}
-    />
+    <>
+      <SidebarSectionHeader
+        title="Workspaces"
+        collapsed={collapsed}
+        onToggle={toggle}
+        ruled={ruled}
+        showRule={false}
+        peek={peek}
+        testID="sidebar-workspaces-section-header"
+        actions={isCompact ? undefined : displayMenuAction}
+      />
+      {!collapsed && backgroundWorktreeCount > 0 ? (
+        <SidebarGroupLink
+          testID="sidebar-background-worktrees"
+          icon={GitBranch}
+          label={
+            worktreesExpanded
+              ? t("sidebar.workspace.actions.showLess")
+              : t("sidebar.display.backgroundWorktrees", { count: backgroundWorktreeCount })
+          }
+          onPress={toggleWorktrees}
+        />
+      ) : null}
+    </>
   );
 }
 

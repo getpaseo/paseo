@@ -1336,6 +1336,7 @@ export const ar: TranslationResources = {
       done: "تم",
     },
     display: {
+      backgroundWorktrees: "أشجار العمل في الخلفية ({{count}})",
       showBackground: "إظهار مساحات العمل في الخلفية",
       trigger: "تفضيلات العرض",
       heading: "العرض",

@@ -72,16 +72,18 @@ test("delegated worktree stays in Subagents until detached", async ({ page }) =>
         { requestInit: getE2EMcpRequestInit() },
       ),
     );
-    const response = await mcp.callTool({
-      name: "create_agent",
-      arguments: {
-        title: "Check parser edge cases",
-        provider: "mock/e2e-fast-stream",
-        settings: { modeId: "load-test" },
-        initialPrompt: "Check parser edge cases",
-        worktree: { branchName: "review-parser" },
-      },
-    });
+    const launch = (branchName: string) =>
+      mcp.callTool({
+        name: "create_agent",
+        arguments: {
+          title: "Check parser edge cases",
+          provider: "mock/e2e-fast-stream",
+          settings: { modeId: "load-test" },
+          initialPrompt: "Check parser edge cases",
+          worktree: { branchName },
+        },
+      });
+    const response = await launch("review-parser");
     expect(response.isError).toBeFalsy();
     const child = z
       .object({ agentId: z.string(), workspaceId: z.string() })
@@ -95,6 +97,7 @@ test("delegated worktree stays in Subagents until detached", async ({ page }) =>
     );
     const sidebar = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${child.workspaceId}`);
     await expect(sidebar).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-background-worktrees")).toHaveCount(0);
     await page.getByTestId(`subagents-track-row-${child.agentId}`).click();
     await expectWorkspaceTabVisible(page, child.agentId);
     await expect(sidebar).toHaveCount(0);
@@ -102,6 +105,22 @@ test("delegated worktree stays in Subagents until detached", async ({ page }) =>
     await waitForSidebarHydration(page);
     await openSubagentsTrack(page);
     await detachSubagentFromTrack(page, child.agentId);
+    await expect(sidebar).toBeVisible();
+    const sibling = z
+      .object({ workspaceId: z.string() })
+      .parse((await launch("review-sibling")).structuredContent);
+    await seeded.client.archiveAgent(parent.id);
+    await page.reload();
+    await waitForSidebarHydration(page);
+    const recovered = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${sibling.workspaceId}`,
+    );
+    await expect(recovered).toHaveCount(0);
+    const toggle = page.getByTestId("sidebar-background-worktrees");
+    await toggle.click();
+    await expect(recovered).toBeVisible();
+    await toggle.click();
+    await expect(recovered).toHaveCount(0);
     await expect(sidebar).toBeVisible();
   } finally {
     await mcp.close();

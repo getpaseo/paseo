@@ -1,9 +1,10 @@
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
-import { isWorkspaceRootAgent } from "@/subagents/policies";
+import { isIsolatedSubagent, isWorkspaceRootAgent } from "@/subagents/policies";
 import { deriveSidebarStateBucket } from "./sidebar-agent-state";
 
 export interface WorkspaceAgentActivity {
   agentId: string;
+  inParentTrack?: boolean;
   status: WorkspaceDescriptor["status"];
   enteredAt: Date | null;
 }
@@ -11,6 +12,10 @@ export interface WorkspaceAgentActivity {
 function workspaceAgentStatus(agent: Agent): Agent["status"] {
   if (agent.turn.phase !== "idle") return "running";
   return agent.status === "running" ? "idle" : agent.status;
+}
+
+function isInParentTrack(agent: Agent, parent?: Agent): true | undefined {
+  return parent && !parent.archivedAt && isIsolatedSubagent(agent) ? true : undefined;
 }
 
 export function buildWorkspaceAgentActivityIndex(
@@ -48,14 +53,28 @@ export function buildWorkspaceAgentActivityIndex(
     });
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,
+      inParentTrack: isInParentTrack(agent, parentAgent),
       status,
       enteredAt,
     });
   }
 
+  return reuseUnchangedActivity(agents, activityByWorkspaceId, previous);
+}
+
+function reuseUnchangedActivity(
+  agents: ReadonlyMap<string, Agent>,
+  activityByWorkspaceId: Map<string, WorkspaceAgentActivity>,
+  previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
+) {
+  if (!previous) return activityByWorkspaceId;
   for (const [workspaceId, activity] of activityByWorkspaceId) {
-    const previousActivity = previous?.get(workspaceId);
-    if (previousActivity?.status !== activity.status) continue;
+    const previousActivity = previous.get(workspaceId);
+    if (
+      previousActivity?.status !== activity.status ||
+      previousActivity.inParentTrack !== activity.inParentTrack
+    )
+      continue;
     if (previousActivity.agentId === activity.agentId) {
       activityByWorkspaceId.set(workspaceId, previousActivity);
       continue;
@@ -71,7 +90,7 @@ export function buildWorkspaceAgentActivityIndex(
     }
   }
 
-  if (previous && areWorkspaceAgentActivityIndexesIdentical(previous, activityByWorkspaceId)) {
+  if (areWorkspaceAgentActivityIndexesIdentical(previous, activityByWorkspaceId)) {
     return previous instanceof Map ? previous : new Map(previous);
   }
   return activityByWorkspaceId;
