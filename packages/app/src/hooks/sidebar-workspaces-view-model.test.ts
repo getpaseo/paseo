@@ -1208,6 +1208,242 @@ it("retains unrelated projects and keyed row placements when one project reorder
   expect(after.projects[0].workspaces[1]).toBe(before.projects[0].workspaces[0]);
 });
 
+describe("sidebar workspace placement selector and host prefix resolution", () => {
+  it("resolves multi-host longest-prefix matching regardless of host order and falls back to hosts[0] for bare keys", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [
+        project({
+          projectKey: "multi-host",
+          hosts: [
+            { serverId: "relay", iconWorkingDir: "/repo", worktreeSupport: "supported" },
+            { serverId: "relay:east:gpu", iconWorkingDir: "/repo", worktreeSupport: "supported" },
+            { serverId: "relay:east", iconWorkingDir: "/repo", worktreeSupport: "supported" },
+          ],
+          workspaceKeys: [
+            "relay:east:gpu:ws-1",
+            "relay:east:ws-2",
+            "relay:ws-3",
+            "relay:",
+            "unknown:ws-4",
+            "bare-ws",
+          ],
+        }),
+      ],
+    });
+
+    expect(
+      model.workspaces.map((entry) => ({
+        workspaceKey: entry.workspaceKey,
+        serverId: entry.serverId,
+        workspaceId: entry.workspaceId,
+        name: entry.name,
+      })),
+    ).toEqual([
+      {
+        workspaceKey: "relay:east:gpu:ws-1",
+        serverId: "relay:east:gpu",
+        workspaceId: "ws-1",
+        name: "ws-1",
+      },
+      {
+        workspaceKey: "relay:east:ws-2",
+        serverId: "relay:east",
+        workspaceId: "ws-2",
+        name: "ws-2",
+      },
+      {
+        workspaceKey: "relay:ws-3",
+        serverId: "relay",
+        workspaceId: "ws-3",
+        name: "ws-3",
+      },
+      {
+        workspaceKey: "relay:",
+        serverId: "relay",
+        workspaceId: "",
+        name: "",
+      },
+      {
+        workspaceKey: "unknown:ws-4",
+        serverId: "unknown",
+        workspaceId: "ws-4",
+        name: "ws-4",
+      },
+      {
+        workspaceKey: "relay:bare-ws",
+        serverId: "relay",
+        workspaceId: "bare-ws",
+        name: "bare-ws",
+      },
+    ]);
+  });
+
+  it("handles single-host fast path and zero-host fallback identically to prefix resolution", () => {
+    const singleHostModel = buildSidebarWorkspacePlacementModel({
+      projects: [
+        project({
+          projectKey: "single-host",
+          hosts: [
+            { serverId: "relay:single", iconWorkingDir: "/repo", worktreeSupport: "supported" },
+          ],
+          workspaceKeys: ["relay:single:ws-1", "relay:single:", "other:ws-2", "bare-ws"],
+        }),
+      ],
+    });
+
+    expect(
+      singleHostModel.workspaces.map((entry) => [
+        entry.workspaceKey,
+        entry.serverId,
+        entry.workspaceId,
+      ]),
+    ).toEqual([
+      ["relay:single:ws-1", "relay:single", "ws-1"],
+      ["relay:single:", "relay", "single:"],
+      ["other:ws-2", "other", "ws-2"],
+      ["relay:single:bare-ws", "relay:single", "bare-ws"],
+    ]);
+
+    const zeroHostModel = buildSidebarWorkspacePlacementModel({
+      projects: [
+        project({
+          projectKey: "zero-host",
+          hosts: [],
+          workspaceKeys: ["other:ws-1", "bare-ws", ":leading"],
+        }),
+      ],
+    });
+
+    expect(
+      zeroHostModel.workspaces.map((entry) => [
+        entry.workspaceKey,
+        entry.serverId,
+        entry.workspaceId,
+      ]),
+    ).toEqual([
+      ["other:ws-1", "other", "ws-1"],
+      ["bare-ws:bare-ws", "bare-ws", "bare-ws"],
+      [":leading::leading", ":leading", ":leading"],
+    ]);
+  });
+
+  it("preserves untouched project/workspace identities across incremental 1-project updates, reorders, and clones", () => {
+    const select = createSidebarWorkspacePlacementSelector();
+    const p0 = project({
+      projectKey: "p0",
+      projectName: "Alpha",
+      hosts: [
+        { serverId: "host-a", iconWorkingDir: "/repo/a", worktreeSupport: "supported" },
+        { serverId: "host-a:gpu", iconWorkingDir: "/repo/a", worktreeSupport: "supported" },
+      ],
+      workspaceKeys: ["host-a:w1", "host-a:gpu:w2"],
+    });
+    const p1 = project({
+      projectKey: "p1",
+      projectName: "Beta",
+      workspaceKeys: ["srv:b1", "srv:b2"],
+    });
+    const p2 = project({
+      projectKey: "p2",
+      projectName: "Gamma",
+      workspaceKeys: ["srv:c1"],
+    });
+
+    const initial = select([p0, p1, p2]);
+
+    // Exact same array reference returns the same model
+    expect(select([p0, p1, p2])).toBe(initial);
+
+    // Shallow clone of unchanged project preserves project & workspace references
+    const cloned = select([{ ...p0 }, p1, p2]);
+    expect(cloned).toBe(initial);
+    expect(cloned.projects[0]).toBe(initial.projects[0]);
+
+    // Incremental 1-project update: add workspace to p0
+    const p0Updated = {
+      ...p0,
+      workspaceKeys: ["host-a:w1", "host-a:gpu:w2", "host-a:w3"],
+    };
+    const afterAdd = select([p0Updated, p1, p2]);
+    expect(afterAdd.projects[0]).not.toBe(initial.projects[0]);
+    expect(afterAdd.projects[0]!.workspaces[0]).toBe(initial.projects[0]!.workspaces[0]);
+    expect(afterAdd.projects[0]!.workspaces[1]).toBe(initial.projects[0]!.workspaces[1]);
+    expect(afterAdd.projects[0]!.workspaces[2]?.workspaceId).toBe("w3");
+    expect(afterAdd.projects[1]).toBe(initial.projects[1]);
+    expect(afterAdd.projects[2]).toBe(initial.projects[2]);
+    expect(afterAdd.projectNamesByViewKey).toBe(initial.projectNamesByViewKey);
+
+    // Reorder projects without modifying them: preserves every project entry identity
+    const afterReorder = select([p2, p0Updated, p1]);
+    expect(afterReorder.projects[0]).toBe(afterAdd.projects[2]);
+    expect(afterReorder.projects[1]).toBe(afterAdd.projects[0]);
+    expect(afterReorder.projects[2]).toBe(afterAdd.projects[1]);
+    expect([...afterReorder.projectNamesByViewKey.keys()]).toEqual(["p2", "p0", "p1"]);
+
+    // Rename a project: updates projectName and workspace projectName
+    const p1Renamed = { ...p1, projectName: "Beta Renamed" };
+    const afterRename = select([p2, p0Updated, p1Renamed]);
+    expect(afterRename.projects[0]).toBe(afterReorder.projects[0]);
+    expect(afterRename.projects[1]).toBe(afterReorder.projects[1]);
+    expect(afterRename.projects[2]).not.toBe(afterReorder.projects[2]);
+    expect(afterRename.projects[2]!.workspaces[0]?.projectName).toBe("Beta Renamed");
+    expect(afterRename.projectNamesByViewKey.get("p1")).toBe("Beta Renamed");
+
+    // Empty project list transition
+    const empty = select([]);
+    expect(empty.projects).toEqual([]);
+    expect(empty.workspaces).toEqual([]);
+    expect(empty.projectNamesByViewKey.size).toBe(0);
+    expect(select([])).toBe(empty);
+  });
+
+  it("matches buildSidebarWorkspacePlacementModel deeply across multi-step updates", () => {
+    const select = createSidebarWorkspacePlacementSelector();
+    const projects = Array.from({ length: 12 }, (_, idx) =>
+      project({
+        projectKey: `proj-${idx}`,
+        projectName: `Project ${idx}`,
+        hosts:
+          idx % 3 === 0
+            ? [{ serverId: "srv-0", iconWorkingDir: `/repo/${idx}`, worktreeSupport: "supported" }]
+            : [
+                { serverId: "srv", iconWorkingDir: `/repo/${idx}`, worktreeSupport: "supported" },
+                {
+                  serverId: "srv:west:1",
+                  iconWorkingDir: `/repo/${idx}`,
+                  worktreeSupport: "supported",
+                },
+                {
+                  serverId: "srv:west",
+                  iconWorkingDir: `/repo/${idx}`,
+                  worktreeSupport: "supported",
+                },
+              ],
+        workspaceKeys:
+          idx % 3 === 0
+            ? [`srv-0:ws-${idx}-a`, `bare-${idx}`]
+            : [`srv:west:1:ws-${idx}-a`, `srv:west:ws-${idx}-b`, `srv:ws-${idx}-c`],
+      }),
+    );
+
+    const step1 = select(projects);
+    expect(step1).toEqual(buildSidebarWorkspacePlacementModel({ projects }));
+
+    const step2Input = projects.slice();
+    step2Input[4] = {
+      ...step2Input[4]!,
+      workspaceKeys: [...step2Input[4]!.workspaceKeys.toReversed(), `srv:west:ws-4-new`],
+    };
+    const step2 = select(step2Input);
+    expect(step2).toEqual(buildSidebarWorkspacePlacementModel({ projects: step2Input }));
+    for (let i = 0; i < step2Input.length; i += 1) {
+      if (i !== 4) {
+        expect(step2.projects[i]).toBe(step1.projects[i]);
+      }
+    }
+  });
+});
+
 it("prepends newly discovered manual workspaces without dropping filtered saved keys", () => {
   const projects = [sidebarProject({ projectKey: "p", workspaceKeys: ["new", "b", "a"] })];
   expect(
