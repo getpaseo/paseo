@@ -6853,3 +6853,102 @@ describe("ACPAgentSession MCP tool identity", () => {
     expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
 });
+
+describe("ACPAgentClient catalog discovery for agents that list levels on model config options", () => {
+  // Wire shape of Mistral Vibe 3.2: no `models` state, one `model` select whose options carry
+  // `_meta.thinking_levels` (string ids), and one `thought_level` select for the active model.
+  test("gives each model its own thinking levels from the model option's _meta.thinking_levels", async () => {
+    const response: NewSessionResponse = {
+      sessionId: "vibe-session",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "subq",
+          options: [
+            { value: "subq", name: "SubQ", _meta: { thinking_levels: ["low", "high", "max"] } },
+            {
+              value: "ember",
+              name: "Ember",
+              _meta: { thinking_levels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
+            },
+            { value: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+          ],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+    };
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        return response;
+      },
+      async setSessionConfigOption() {
+        throw new Error("Catalog discovery must not change the selected model");
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+    const agentConnection = new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    const connection = new ClientSideConnection(
+      () => ({
+        async requestPermission() {
+          return { outcome: { outcome: "cancelled" } };
+        },
+        async sessionUpdate() {},
+      }),
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+    class CatalogClient extends GenericACPAgentClient {
+      protected override async spawnProcess(): Promise<SpawnedACPProcess> {
+        return { child: createProbeChildStub(), connection, initialize };
+      }
+      protected override async closeProbe(): Promise<void> {}
+    }
+    const client = new CatalogClient({
+      logger: createTestLogger(),
+      command: ["test-acp"],
+      providerId: "mistral-vibe",
+    });
+
+    const catalog = await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/vibe" });
+
+    const thinkingByModel = [];
+    for (const model of catalog.models) {
+      thinkingByModel.push({
+        id: model.id,
+        thinking: model.thinkingOptions?.map((option) => option.id),
+      });
+    }
+    expect(thinkingByModel).toEqual([
+      { id: "subq", thinking: ["low", "high", "max"] },
+      { id: "ember", thinking: ["minimal", "low", "medium", "high", "xhigh", "max"] },
+      { id: "flash", thinking: ["off", "high"] },
+    ]);
+    expect(agentConnection.signal.aborted).toBe(false);
+  });
+});
