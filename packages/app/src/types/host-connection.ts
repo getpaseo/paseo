@@ -25,7 +25,12 @@ import {
 import { z } from "zod";
 
 export { DirectTcpHostConnectionSchema };
-export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
+export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password"> & {
+  /** A direct route learned from a paired relay route. */
+  learnedFromConnectionId?: string;
+  /** Pinned daemon identity; learned routes require protected endpoint security. */
+  daemonPublicKeyB64?: string;
+};
 
 export interface DirectSocketHostConnection {
   id: string;
@@ -147,9 +152,8 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
 
   if (left.type === "routed" && right.type === "routed")
     return left.originServerId === right.originServerId;
-  if (left.type === "directTcp" && right.type === "directTcp") {
-    return left.endpoint === right.endpoint && (left.useTls ?? false) === (right.useTls ?? false);
-  }
+  if (left.type === "directTcp" && right.type === "directTcp")
+    return directTcpConnectionEquals(left, right);
   if (left.type === "directSocket" && right.type === "directSocket") {
     return left.path === right.path;
   }
@@ -168,6 +172,18 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
   }
 
   return false;
+}
+
+function directTcpConnectionEquals(
+  left: DirectTcpHostConnection,
+  right: DirectTcpHostConnection,
+): boolean {
+  return (
+    left.endpoint === right.endpoint &&
+    (left.useTls ?? false) === (right.useTls ?? false) &&
+    left.learnedFromConnectionId === right.learnedFromConnectionId &&
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+  );
 }
 
 function remoteSshConnectionEquals(
@@ -365,7 +381,11 @@ export function upsertHostConnectionInProfiles(input: {
     normalizedConnection.type === "relay" &&
     findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
   const keptConnections = identityReplaced
-    ? savedConnections.filter((connection) => connection.type !== "relay")
+    ? savedConnections.filter(
+        (connection) =>
+          connection.type !== "relay" &&
+          (connection.type !== "directTcp" || !connection.learnedFromConnectionId),
+      )
     : savedConnections;
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;
@@ -414,6 +434,50 @@ export function upsertHostConnectionInProfiles(input: {
   const next = existing.filter((_daemon, index) => !matchingIndexSet.has(index));
   next.splice(firstIndex, 0, nextProfile);
   return { profiles: next, identityReplaced };
+}
+
+export function reconcileLearnedDirectConnections(input: {
+  host: HostProfile;
+  sourceConnectionId: string;
+  daemonPublicKeyB64: string;
+  endpoints: readonly string[];
+}): HostProfile {
+  const isSupersededLearnedConnection = (connection: HostConnection): boolean =>
+    connection.type === "directTcp" &&
+    Boolean(connection.learnedFromConnectionId) &&
+    (connection.learnedFromConnectionId === input.sourceConnectionId ||
+      connection.daemonPublicKeyB64 === input.daemonPublicKeyB64);
+  const otherEndpoints = new Set(
+    input.host.connections.flatMap((connection) =>
+      connection.type === "directTcp" && !isSupersededLearnedConnection(connection)
+        ? [connection.endpoint]
+        : [],
+    ),
+  );
+  const learned = [...new Set(input.endpoints)].flatMap((endpoint): DirectTcpHostConnection[] => {
+    try {
+      const normalized = normalizeHostPort(endpoint);
+      if (otherEndpoints.has(normalized)) return [];
+      return [
+        {
+          id: `direct:${normalized}`,
+          type: "directTcp",
+          endpoint: normalized,
+          useTls: false,
+          learnedFromConnectionId: input.sourceConnectionId,
+          daemonPublicKeyB64: input.daemonPublicKeyB64,
+        },
+      ];
+    } catch {
+      return [];
+    }
+  });
+  const connections = [
+    ...input.host.connections.filter((connection) => !isSupersededLearnedConnection(connection)),
+    ...learned,
+  ];
+  if (JSON.stringify(connections) === JSON.stringify(input.host.connections)) return input.host;
+  return { ...input.host, connections, updatedAt: new Date().toISOString() };
 }
 
 export function connectionFromListen(listen: string): HostConnection | null {
@@ -470,6 +534,9 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       return serializeConnectionUri({
         ...parseHostPort(connection.endpoint),
         useTls: connection.useTls ?? false,
+        ...(connection.daemonPublicKeyB64
+          ? { daemonPublicKeyB64: connection.daemonPublicKeyB64 }
+          : {}),
       });
     case "directSocket":
       return `unix://${connection.path}`;
@@ -550,6 +617,8 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     endpoint: z.string(),
     useTls: z.boolean().optional(),
     password: z.string().optional(),
+    learnedFromConnectionId: z.string().optional(),
+    daemonPublicKeyB64: z.string().optional(),
   }),
   z.strictObject({
     id: z.string().optional(),
@@ -593,20 +662,7 @@ type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
 
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
   if (connection.type === "routed") return connection;
-  if (connection.type === "directTcp") {
-    try {
-      const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(connection.endpoint));
-      const parsed = DirectTcpHostConnectionSchema.parse({
-        id: `direct:${endpoint}`,
-        type: "directTcp",
-        endpoint,
-        useTls: connection.useTls,
-      });
-      return { id: parsed.id, type: parsed.type, endpoint: parsed.endpoint, useTls: parsed.useTls };
-    } catch {
-      return null;
-    }
-  }
+  if (connection.type === "directTcp") return normalizeStoredDirectTcpConnection(connection);
   if (connection.type === "directSocket") {
     const path = connection.path.trim();
     return path ? { id: `socket:${path}`, type: "directSocket", path } : null;
@@ -650,6 +706,36 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
   return null;
 }
 
+function normalizeStoredDirectTcpConnection(
+  connection: Extract<StoredHostConnection, { type: "directTcp" }>,
+): DirectTcpHostConnection | null {
+  try {
+    if (Boolean(connection.learnedFromConnectionId) !== Boolean(connection.daemonPublicKeyB64))
+      return null;
+    const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(connection.endpoint));
+    const parsed = DirectTcpHostConnectionSchema.parse({
+      id: `direct:${endpoint}`,
+      type: "directTcp",
+      endpoint,
+      useTls: connection.useTls,
+    });
+    return {
+      id: parsed.id,
+      type: parsed.type,
+      endpoint: parsed.endpoint,
+      useTls: parsed.useTls,
+      ...(connection.learnedFromConnectionId && connection.daemonPublicKeyB64
+        ? {
+            learnedFromConnectionId: connection.learnedFromConnectionId,
+            daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
   return readStoredHost(entry)?.profile ?? null;
 }
@@ -681,9 +767,20 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
   const password =
     record.password ?? (legacyPassword?.type === "directTcp" ? legacyPassword.password : undefined);
 
-  const connections = storedConnections
+  const normalizedConnections = storedConnections
     .map((connection) => normalizeStoredConnection(connection))
     .filter((connection): connection is HostConnection => connection !== null);
+  const connections = normalizedConnections.filter(
+    (connection) =>
+      connection.type !== "directTcp" ||
+      !connection.learnedFromConnectionId ||
+      normalizedConnections.some(
+        (source) =>
+          source.id === connection.learnedFromConnectionId &&
+          source.type === "relay" &&
+          source.daemonPublicKeyB64 === connection.daemonPublicKeyB64,
+      ),
+  );
   if (connections.length === 0) {
     return null;
   }

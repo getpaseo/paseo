@@ -18,6 +18,7 @@ export type HostTarget =
       socketPath?: string;
       password?: string;
       offer?: ConnectionOffer;
+      directDaemonPublicKeyB64?: string;
       description: string;
     };
 
@@ -129,6 +130,7 @@ function tcpTarget(input: string): HostTarget {
     kind: "socket",
     url: buildDaemonWebSocketUrl(endpoint, { useTls: parts.useTls }),
     password: parts.password,
+    ...(parts.daemonPublicKeyB64 ? { directDaemonPublicKeyB64: parts.daemonPublicKeyB64 } : {}),
     description: `tcp://${endpoint}`,
   };
 }
