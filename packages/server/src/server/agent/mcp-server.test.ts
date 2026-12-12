@@ -4434,6 +4434,14 @@ describe("send_agent_prompt MCP tool", () => {
     },
     { agentScoped: false, behavior: undefined, steering: "accepted", outcome: "replaced" },
     { agentScoped: false, behavior: "steer", steering: "accepted", outcome: "steered" },
+    {
+      agentScoped: false,
+      behavior: "queue",
+      steering: "accepted",
+      applied: "queue",
+      outcome: "queued",
+      guidance: "A separate steer or interrupt sends its own prompt and leaves this prompt queued.",
+    },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",
     async (scenario) => {
@@ -4481,7 +4489,7 @@ describe("send_agent_prompt MCP tool", () => {
           },
           outcome !== "queued",
         );
-        if (agentScoped) {
+        if ("applied" in scenario) {
           expect(response.structuredContent).toMatchObject({
             success: true,
             deliveryStatus: "queued",

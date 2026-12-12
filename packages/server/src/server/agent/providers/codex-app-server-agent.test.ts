@@ -31,6 +31,7 @@ import {
   mapCodexPlanUpdateToTodo,
   mapCodexPlanToToolCall,
   normalizeCodexOutputSchema,
+  threadItemToTimeline,
   toAgentUsage,
 } from "./codex-app-server-agent.js";
 import { projectTimelineRows } from "../timeline-projection.js";
@@ -7818,6 +7819,115 @@ describe("Codex app-server provider", () => {
         },
       },
     ]);
+  });
+
+  test("emits a Codex sleep item as a running tool call and settles it on completion", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const item = { type: "sleep", id: "sleep-live", durationMs: 300_000 };
+
+    await asInternals(session).handleNotification("item/started", {
+      threadId: "test-thread",
+      item,
+    });
+    await asInternals(session).handleNotification("item/completed", {
+      threadId: "test-thread",
+      item,
+    });
+
+    const sleepCall = (status: "running" | "completed") => ({
+      type: "timeline",
+      provider: "codex",
+      turnId: "test-turn",
+      item: {
+        type: "tool_call",
+        callId: "sleep-live",
+        name: "sleep",
+        status,
+        error: null,
+        detail: {
+          type: "plain_text",
+          label: "5m",
+          text: status === "running" ? "Sleeping for 5m" : "Slept for 5m",
+        },
+      },
+    });
+    expect(events).toEqual([sleepCall("running"), sleepCall("completed")]);
+  });
+
+  test("replays Codex sleep items from history, leaving an unfinished sleep running", async () => {
+    const session = createSession();
+    session.client = {
+      request: vi.fn(async (method: string) =>
+        method === "thread/read"
+          ? {
+              thread: {
+                turns: [
+                  {
+                    id: "turn-done",
+                    completedAt: 1_780_000_000,
+                    items: [{ type: "sleep", id: "sleep-done", durationMs: 90_000 }],
+                  },
+                  {
+                    id: "turn-active",
+                    completedAt: null,
+                    items: [
+                      { type: "sleep", id: "sleep-woke", durationMs: 60_000 },
+                      { type: "agentMessage", id: "after-sleep", text: "Back." },
+                      { type: "sleep", id: "sleep-active", durationMs: 3_600_000 },
+                    ],
+                  },
+                ],
+              },
+            }
+          : {},
+      ),
+    };
+
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) {
+      history.push(event);
+    }
+
+    expect(
+      history.flatMap((event) =>
+        event.type === "timeline" && event.item.type === "tool_call"
+          ? [[event.item.callId, event.item.status, event.item.detail]]
+          : [],
+      ),
+    ).toEqual([
+      [
+        "sleep-done",
+        "completed",
+        { type: "plain_text", label: "1m 30s", text: "Slept for 1m 30s" },
+      ],
+      ["sleep-woke", "completed", { type: "plain_text", label: "1m", text: "Slept for 1m" }],
+      ["sleep-active", "running", { type: "plain_text", label: "1h", text: "Sleeping for 1h" }],
+    ]);
+  });
+
+  test.each([
+    [{ durationMs: 30_000 }, { label: "30s", text: "Slept for 30s" }],
+    [{ durationMs: 900 }, { label: "<1s", text: "Slept for <1s" }],
+    [{ durationMs: 3_599_000 }, { label: "59m 59s", text: "Slept for 59m 59s" }],
+    [{ durationMs: 9_000_000 }, { label: "2h 30m", text: "Slept for 2h 30m" }],
+    [{ durationMs: 7_200_000 }, { label: "2h", text: "Slept for 2h" }],
+    [{ durationMs: 0 }, { text: "Slept" }],
+    [{}, { text: "Slept" }],
+  ])("describes a Codex sleep item %j as %j", async (fields, expected) => {
+    const timelineItem = await threadItemToTimeline({ type: "sleep", id: "sleep-1", ...fields });
+
+    expect(timelineItem).toMatchObject({
+      type: "tool_call",
+      callId: "sleep-1",
+      name: "sleep",
+      status: "completed",
+    });
+    expect(timelineItem?.type === "tool_call" && timelineItem.detail).toEqual({
+      type: "plain_text",
+      ...expected,
+    });
   });
 
   test("completes a pending Codex compaction when its turn ends", async () => {

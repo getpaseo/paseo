@@ -256,7 +256,10 @@ describe("toAgentPayload", () => {
     expect(payload.availableModes).not.toBe(agent.availableModes);
     expect(payload.availableModes).toEqual(agent.availableModes);
     expect(payload.capabilities).not.toBe(agent.capabilities);
-    expect(payload.capabilities).toEqual(agent.capabilities);
+    expect(payload.capabilities).toEqual({
+      ...agent.capabilities,
+      supportsActiveTurnSteering: false,
+    });
     expect(payload.lastUsage).toEqual(agent.lastUsage);
     expect(payload.lastUsage).not.toBe(agent.lastUsage);
     expect(payload.lastError).toBe("boom");
@@ -268,6 +271,31 @@ describe("toAgentPayload", () => {
     expect(agent.capabilities.supportsStreaming).toBe(true);
     payload.pendingPermissions[0].title = "Mutated title";
     expect(permissionA.title).toBe("Run command");
+  });
+
+  it("projects supportsActiveTurnSteering from the live session's steerActiveTurn", () => {
+    const steeringSession = {
+      steerActiveTurn: async () => ({ status: "accepted" as const }),
+    } as unknown as AgentSession;
+    const steeringAgent = createManagedAgent({ session: steeringSession });
+    expect(toAgentPayload(steeringAgent).capabilities.supportsActiveTurnSteering).toBe(true);
+
+    const nonSteeringAgent = createManagedAgent({ session: {} as AgentSession });
+    expect(toAgentPayload(nonSteeringAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+
+    const closedAgent = createManagedAgent({ lifecycle: "closed" });
+    expect(toAgentPayload(closedAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+
+    let canSteer = false;
+    const dynamicSession = {
+      get steerActiveTurn() {
+        return canSteer ? async () => ({ status: "accepted" as const }) : undefined;
+      },
+    } as unknown as AgentSession;
+    const dynamicAgent = createManagedAgent({ session: dynamicSession });
+    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+    canSteer = true;
+    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(true);
   });
 
   it("changes the usage scope key when the harness session or its model changes", () => {

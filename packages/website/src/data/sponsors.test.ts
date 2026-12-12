@@ -23,8 +23,8 @@ const ACME = {
 
 describe("sponsorHref", () => {
   it("tags a website link with the surface it is shown on", () => {
-    expect(sponsorHref(ACME, "website", "docs-toc")).toBe(
-      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-toc",
+    expect(sponsorHref(ACME, "website", "docs-footer")).toBe(
+      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-footer",
     );
   });
 

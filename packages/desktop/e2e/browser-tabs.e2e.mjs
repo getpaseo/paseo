@@ -17,6 +17,7 @@ import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
+import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
@@ -1871,6 +1872,16 @@ async function main() {
       });
     } finally {
       await routingClient.close();
+    }
+    await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
+    const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
+      width: 520,
+      height: 800,
+    });
+    try {
+      await runCompactComposerRegression(page);
+    } finally {
+      await resizeDesktopWindow(inspectorPort, originalWindowSize);
     }
     // Last: the profile journey relaunches Electron.
     const profiles = await checkProfiles();
