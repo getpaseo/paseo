@@ -3858,6 +3858,7 @@ export const ko: TranslationResources = {
         missingTitle: "이 호스트에는 이 프로젝트가 없습니다",
         missingSingleHost: "선택한 호스트에 이 프로젝트의 기록이 없습니다.",
         transportTitle: "paseo.json을 불러올 수 없습니다",
+        readTimeout: "paseo.json 읽기 시간이 초과되었습니다. 다시 로드해 보세요.",
         transportFallback: "호스트가 응답하지 않았습니다.",
         failedTitle: "paseo.json을 불러올 수 없습니다",
         failedDescription: "다시 로드하여 재시도하세요.",

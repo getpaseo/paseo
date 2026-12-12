@@ -407,7 +407,7 @@ test.describe("Projects settings — error UX", () => {
     await openProjects(page);
     await navigateToProjectSettings(page, editableProject.name);
 
-    await expectProjectSettingsError(page, "invalid");
+    await expectProjectSettingsError(page, "invalid", "Fix the file on disk, then reload.");
     await expectProjectSettingsFormHidden(page);
 
     // Restore a valid config so the reload succeeds.
@@ -453,7 +453,7 @@ test.describe("Projects settings — error UX", () => {
     await openProjects(page);
     await navigateToProjectSettings(page, editableProject.name);
 
-    await expectProjectSettingsError(page, "transport");
+    await expectProjectSettingsError(page, "transport", "Test read transport failure.");
     await expectProjectSettingsFormHidden(page);
 
     // Retry Reload until the refetch wins any in-flight error-state rendering.

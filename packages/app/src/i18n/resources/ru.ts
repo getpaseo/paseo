@@ -3844,6 +3844,8 @@ export const ru: TranslationResources = {
         missingTitle: "У этого хоста нет этого проекта",
         missingSingleHost: "У выбранного хоста нет записей об этом проекте.",
         transportTitle: "Не удалось загрузить paseo.json.",
+        readTimeout:
+          "Время ожидания чтения paseo.json истекло. Перезагрузите, чтобы повторить попытку.",
         transportFallback: "Хост не ответил.",
         failedTitle: "Не удалось загрузить paseo.json.",
         failedDescription: "Загрузите данные заново, чтобы повторить попытку.",

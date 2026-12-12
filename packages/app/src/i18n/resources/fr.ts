@@ -3855,6 +3855,7 @@ export const fr: TranslationResources = {
         missingTitle: "Ce projet n’existe pas sur cet hôte",
         missingSingleHost: "L’hôte sélectionné n’a aucune trace de ce projet.",
         transportTitle: "Impossible de charger paseo.json",
+        readTimeout: "Le délai de lecture de paseo.json a expiré. Rechargez pour réessayer.",
         transportFallback: "L’hôte n’a pas répondu.",
         failedTitle: "Impossible de charger paseo.json",
         failedDescription: "Rechargez pour réessayer.",
