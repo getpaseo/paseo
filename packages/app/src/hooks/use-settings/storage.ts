@@ -200,6 +200,10 @@ export const DEFAULT_APP_SETTINGS: Settings = {
   releaseChannel: "stable",
 };
 
+export function defaultSendBehavior(desktop: boolean): SendBehavior {
+  return desktop ? "queue" : DEFAULT_CLIENT_SETTINGS.sendBehavior;
+}
+
 function clampedNumber(min: number, max: number) {
   return z
     .unknown()
@@ -228,7 +232,8 @@ const SidebarRowItemsSchema = z
   })
   .catch(DEFAULT_SIDEBAR_ROW_ITEMS);
 
-type StoredAppSettingsFallback = AppSettings & {
+type StoredAppSettingsFallback = Omit<AppSettings, "sendBehavior"> & {
+  sendBehavior: SendBehavior | undefined;
   uiFontSize?: number;
   compactToolCalls?: boolean;
   toolCallDetailLevel?: "overview" | "detailed";
@@ -239,6 +244,7 @@ type StoredAppSettingsFallback = AppSettings & {
 
 const DEFAULT_STORED_APP_SETTINGS = {
   ...DEFAULT_CLIENT_SETTINGS,
+  sendBehavior: undefined,
   needsWrite: false,
 } satisfies StoredAppSettingsFallback;
 
@@ -250,7 +256,7 @@ const StoredAppSettingsSchema = z
     language: z
       .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
       .catch("system"),
-    sendBehavior: z.enum(["interrupt", "steer", "queue"]).catch("steer"),
+    sendBehavior: z.enum(["interrupt", "steer", "queue"]).optional().catch(undefined),
     serviceUrlBehavior: z.enum(["ask", "in-app", "external"]).catch("ask"),
     terminalScrollbackLines: clampedNumber(
       MIN_TERMINAL_SCROLLBACK_LINES,
@@ -422,13 +428,15 @@ export async function saveAppSettings(input: {
 
 export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<AppSettings> {
   try {
-    const read = await readAppSettings(deps);
+    const desktop = deps.desktop.isElectron();
+    const read = await readAppSettings(deps.storage, desktop);
     if (read.needsWrite) {
       await writeAppSettings(deps.storage, read.stored, read.settings);
     }
     const { needsWrite: _needsWrite, ...stored } = read.stored;
     return await migrateAppSettings(read.settings, deps.storage, stored, {
       native: usesMobileContentFontMigration,
+      desktop,
     });
   } catch (error) {
     console.error("[AppSettings] Failed to load settings:", error);
@@ -441,24 +449,25 @@ export async function loadAppSettingsFromStorage(deps: SettingsDeps): Promise<Ap
  * that produce settings the stored blob does not already spell out.
  */
 async function readAppSettings(
-  deps: SettingsDeps,
+  storage: KeyValueStorage,
+  desktop: boolean,
 ): Promise<{ settings: AppSettings; needsWrite: boolean; stored: StoredAppSettings }> {
-  const stored = await readSettingsObject(deps.storage, APP_SETTINGS_KEY);
+  const stored = await readSettingsObject(storage, APP_SETTINGS_KEY);
   if (stored) {
     return {
-      settings: normalizeAppSettings(stored),
+      settings: normalizeAppSettings(stored, desktop),
       // COMPAT(uiFontSizeScale): persist the converted base size, remove after 2027-08-17.
       needsWrite: stored.needsWrite,
       stored,
     };
   }
 
-  const legacyStored = await readSettingsObject(deps.storage, LEGACY_SETTINGS_KEY);
+  const legacyStored = await readSettingsObject(storage, LEGACY_SETTINGS_KEY);
   if (legacyStored) {
     return {
       settings: {
         ...DEFAULT_CLIENT_SETTINGS,
-        ...pickAppSettingsFromLegacy(legacyStored),
+        ...pickAppSettingsFromLegacy(legacyStored, desktop),
       } satisfies AppSettings,
       needsWrite: true,
       stored: legacyStored,
@@ -466,7 +475,11 @@ async function readAppSettings(
   }
 
   const defaultStored = StoredAppSettingsSchema.parse({});
-  return { settings: DEFAULT_CLIENT_SETTINGS, needsWrite: true, stored: defaultStored };
+  return {
+    settings: { ...DEFAULT_CLIENT_SETTINGS, sendBehavior: defaultSendBehavior(desktop) },
+    needsWrite: true,
+    stored: defaultStored,
+  };
 }
 
 export async function loadSettingsFromStorage(deps: SettingsDeps): Promise<Settings> {
@@ -495,7 +508,7 @@ export async function loadSettingsFromStorage(deps: SettingsDeps): Promise<Setti
   };
 }
 
-export function normalizeAppSettings(value: unknown): AppSettings {
+export function normalizeAppSettings(value: unknown, desktop = false): AppSettings {
   const {
     needsWrite: _needsWrite,
     manageBuiltInDaemon: _manageBuiltInDaemon,
@@ -503,13 +516,14 @@ export function normalizeAppSettings(value: unknown): AppSettings {
     compactToolCalls: _compactToolCalls,
     toolCallDetailLevel: _toolCallDetailLevel,
     uiFontSize: _uiFontSize,
+    sendBehavior,
     ...settings
   } = StoredAppSettingsSchema.parse(value);
-  return settings;
+  return { ...settings, sendBehavior: sendBehavior ?? defaultSendBehavior(desktop) };
 }
 
-function pickAppSettingsFromLegacy(legacy: StoredAppSettings): AppSettings {
-  const settings = normalizeAppSettings(legacy);
+function pickAppSettingsFromLegacy(legacy: StoredAppSettings, desktop: boolean): AppSettings {
+  const settings = normalizeAppSettings(legacy, desktop);
   return {
     ...settings,
     // The legacy key rendered content on the interface ramp. Freeze that

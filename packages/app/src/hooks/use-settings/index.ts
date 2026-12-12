@@ -29,6 +29,7 @@ import {
   MIN_CONTENT_FONT_SIZE,
   MIN_TERMINAL_SCROLLBACK_LINES,
   MIN_UI_BASE_FONT_SIZE,
+  defaultSendBehavior,
   loadAppSettingsFromStorage as loadAppSettingsFromStoragePure,
   loadSettingsFromStorage as loadSettingsFromStoragePure,
   normalizeAppSettings,
@@ -169,7 +170,10 @@ export function useAppSettings(): UseAppSettingsReturn {
 
   const resetSettings = useCallback(async () => {
     try {
-      const next = { ...DEFAULT_CLIENT_SETTINGS };
+      const next = {
+        ...DEFAULT_CLIENT_SETTINGS,
+        sendBehavior: defaultSendBehavior(isElectronRuntime()),
+      };
       queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
       await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
     } catch (err) {
@@ -177,7 +181,7 @@ export function useAppSettings(): UseAppSettingsReturn {
       throw err;
     }
   }, [queryClient]);
-  const settings = useMemo(() => normalizeAppSettings(data), [data]);
+  const settings = useMemo(() => normalizeAppSettings(data, isElectronRuntime()), [data]);
 
   return {
     settings,

@@ -21,6 +21,7 @@ import {
   type SettingsDeps,
 } from "./storage";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "./fakes";
+import { SETTINGS_MIGRATIONS_KEY } from "./keys";
 import {
   DEFAULT_SIDEBAR_ROW_ITEMS,
   SIDEBAR_ROW_ITEMS,
@@ -99,6 +100,42 @@ describe("loadAppSettingsFromStorage", () => {
       }),
     });
     expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("steer");
+  });
+
+  it("gives a desktop install without a stored send behavior the queue default", async () => {
+    const deps = makeDeps({ desktop: createFakeDesktopBridge({ isElectron: true }) });
+
+    expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("queue");
+  });
+
+  it("uses the desktop fallback even after the migration has run", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ sendBehavior: "future-mode" }),
+        [SETTINGS_MIGRATIONS_KEY]: JSON.stringify({
+          applied: ["steer-default", "queue-default-desktop"],
+        }),
+      }),
+      desktop: createFakeDesktopBridge({ isElectron: true }),
+    });
+
+    expect((await loadAppSettingsFromStorage(deps)).sendBehavior).toBe("queue");
+  });
+
+  it("upgrades a desktop install that stored the old steer default", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ sendBehavior: "steer" }),
+      }),
+      desktop: createFakeDesktopBridge({ isElectron: true }),
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.sendBehavior).toBe("queue");
+    expect(JSON.parse(deps.storage.entries.get(APP_SETTINGS_KEY) ?? "{}").sendBehavior).toBe(
+      "queue",
+    );
   });
 
   it("keeps valid settings when another build wrote unknown fields or enum values", async () => {
@@ -708,6 +745,7 @@ describe("loadSettingsFromStorage", () => {
       chatDisplay: "full",
       manageBuiltInDaemon: false,
       releaseChannel: "nightly",
+      sendBehavior: "queue",
     });
   });
 

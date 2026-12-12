@@ -17,6 +17,15 @@ const STEER_DEFAULT_MIGRATION = "steer-default";
 const MOBILE_CONTENT_16_MIGRATION = "mobile-content-16";
 
 /**
+ * Desktop sends with `queue` by default, so a message to a busy agent waits for the running turn
+ * instead of steering into it. Storage holds the value on every install, and the earlier steer
+ * migration already turned deliberate "interrupt" choices into "steer", so a stored "steer"
+ * cannot be told apart from the old default. This flips it on desktop exactly once; picking
+ * "steer" afterwards sticks. Mobile and web keep the steer default.
+ */
+const DESKTOP_QUEUE_DEFAULT_MIGRATION = "queue-default-desktop";
+
+/**
  * Brings stored settings up to date, returning what the caller should use. Owns both writes so
  * the marker can only ever be written after the settings it describes: a failed marker write
  * leaves the migration to re-run harmlessly, while a failed settings write must leave the marker
@@ -26,7 +35,7 @@ export async function migrateAppSettings(
   settings: AppSettings,
   storage: KeyValueStorage,
   stored?: PersistedAppSettings,
-  options: { native?: boolean } = {},
+  options: { native?: boolean; desktop?: boolean } = {},
 ): Promise<AppSettings> {
   const migrationMarker = await readValidatedJson(
     storage,
@@ -41,6 +50,13 @@ export async function migrateAppSettings(
     migrated =
       migrated.sendBehavior === "interrupt" ? { ...migrated, sendBehavior: "steer" } : migrated;
     applied.add(STEER_DEFAULT_MIGRATION);
+    addedMigration = true;
+  }
+
+  if (options.desktop && !applied.has(DESKTOP_QUEUE_DEFAULT_MIGRATION)) {
+    migrated =
+      migrated.sendBehavior === "steer" ? { ...migrated, sendBehavior: "queue" } : migrated;
+    applied.add(DESKTOP_QUEUE_DEFAULT_MIGRATION);
     addedMigration = true;
   }
 
