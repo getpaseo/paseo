@@ -600,7 +600,10 @@ test("eight Playwright shards share two-worker coverage", () => {
   assert.equal(jobs.size, 24);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
-  assert.match(webBundle, /cd packages\/app && npx expo export --platform web/);
+  assert.match(
+    webBundle,
+    /cd packages\/app && PASEO_WEB_PROFILING=1 npx expo export --platform web/,
+  );
   assert.match(webBundle, /name: e2e-build-outputs/);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");

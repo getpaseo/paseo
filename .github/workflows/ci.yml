@@ -578,10 +578,10 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/metro-cache
-          key: metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          key: metro-cache-web-profiling-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
           restore-keys: |
-            metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
-            metro-cache-web-${{ runner.os }}-
+            metro-cache-web-profiling-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-web-profiling-${{ runner.os }}-
 
       - name: Install dependencies with retry
         run: node scripts/npm-retry.mjs ci
@@ -593,7 +593,7 @@ jobs:
         run: |
           npx concurrently --kill-others-on-fail --names server,web \
             "npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli" \
-            "cd packages/app && npx expo export --platform web"
+            "cd packages/app && PASEO_WEB_PROFILING=1 npx expo export --platform web"
 
       - name: Package E2E build outputs
         run: |
@@ -677,8 +677,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           E2E_WORKERS: "2"
           E2E_WEB_DIST_DIR: packages/app/dist
-          # File groups are weighted and verified directly against `playwright test --list --shard=1..8`.
-          PWTEST_SHARD_WEIGHTS: "112:106:136:146:98:126:145:127"
+          # File groups are weighted from static-export shard timings and verified directly against `playwright test --list --shard=1..8`.
+          PWTEST_SHARD_WEIGHTS: "128:146:158:116:102:118:128:104"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

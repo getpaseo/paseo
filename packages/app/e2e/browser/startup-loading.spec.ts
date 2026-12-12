@@ -1,4 +1,4 @@
-import { devBundleMetroTest, devBundleTest, expect, test } from "../support/fixtures";
+import { devBundleTest, expect, test } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { startupScenario } from "../support/helpers/startup-dsl";
 
@@ -54,14 +54,18 @@ test.describe("Startup loading presentation", () => {
   });
 });
 
-devBundleMetroTest("a new user's Welcome screen loads only what it renders", async ({ page }) => {
-  devBundleMetroTest.setTimeout(180_000);
-  const startup = await startupScenario(page)
-    .asNewUser()
-    .withModuleEvaluationRecording()
-    .openRoot();
+devBundleTest.describe("Startup module budget (new user)", () => {
+  devBundleTest.use({ e2eSeedDefaultHost: false });
 
-  await startup.expectsWelcomeScreen();
-  await startup.expectsFirstScreenEvaluatedAtMost(WELCOME_MODULE_BUDGET);
-  await startup.expectsFirstScreenSkipped([MERMAID_RUNTIME, KATEX]);
+  devBundleTest("a new user's Welcome screen loads only what it renders", async ({ page }) => {
+    devBundleTest.setTimeout(180_000);
+    const startup = await startupScenario(page)
+      .asNewUser()
+      .withModuleEvaluationRecording()
+      .openRoot();
+
+    await startup.expectsWelcomeScreen();
+    await startup.expectsFirstScreenEvaluatedAtMost(WELCOME_MODULE_BUDGET);
+    await startup.expectsFirstScreenSkipped([MERMAID_RUNTIME, KATEX]);
+  });
 });

@@ -38,6 +38,32 @@ function isFree(value: number) {
   });
 }
 
+// Vitest's global `expect.poll` loses track of the active test inside `describe.concurrent`.
+async function pollUntil<T>(
+  read: () => Promise<T> | T,
+  predicate: (value: T) => boolean,
+  timeoutMs: number,
+  description: string,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastValue: T | undefined;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      lastValue = await read();
+      lastError = undefined;
+      if (predicate(lastValue)) return lastValue;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (lastError) throw lastError;
+  throw new Error(
+    `Timed out after ${timeoutMs}ms waiting for ${description} (last value: ${JSON.stringify(lastValue)})`,
+  );
+}
+
 // Port zero lets the daemon bind its own port, with no gap for another
 // process to take a reserved one. Use it when the test needs no fixed port.
 const ownPort = "127.0.0.1:0";
@@ -92,18 +118,13 @@ async function fixture() {
     return result.json();
   }
   async function liveStatus(home: string, overrides?: NodeJS.ProcessEnv) {
-    let status;
-    await expect
-      .poll(
-        async () => {
-          status = await ok(["status", "--home", home], overrides);
-          return status;
-        },
-        { timeout: 30_000 },
-      )
-      // A connected socket can outlive a status RPC timeout without reporting the worker.
-      .toMatchObject({ connectedDaemon: "reachable", workerPid: expect.any(Number) });
-    return status;
+    // A connected socket can outlive a status RPC timeout without reporting the worker.
+    return pollUntil(
+      () => ok(["status", "--home", home], overrides),
+      (status) => status?.connectedDaemon === "reachable" && typeof status?.workerPid === "number",
+      30_000,
+      "reachable daemon worker status",
+    );
   }
   async function configure(home: string, listen: string) {
     for (const [field, value] of [
@@ -380,16 +401,12 @@ describe.concurrent("daemon lifecycle", () => {
         });
         const exited = new Promise((resolve) => child!.once("exit", resolve));
         // The lock file exists before its contents identify the supervisor.
-        let supervisorPid: number | undefined;
-        await expect
-          .poll(
-            async () => {
-              supervisorPid = (await readDaemonInstance(home))?.pid;
-              return supervisorPid;
-            },
-            { timeout: 10_000 },
-          )
-          .toBeTypeOf("number");
+        const supervisorPid = await pollUntil(
+          async () => (await readDaemonInstance(home))?.pid,
+          (pid): pid is number => typeof pid === "number",
+          10_000,
+          "supervisor pid",
+        );
         await f.ok(["status", "--home", home]);
         child.kill("SIGINT");
         await exited;
@@ -549,7 +566,12 @@ describe.concurrent("daemon lifecycle", () => {
       follower.stderr!.on("data", (data) => {
         errors += data;
       });
-      await expect.poll(() => output, { timeout: 15_000 }).toContain("Following logs (no history;");
+      await pollUntil(
+        () => output,
+        (text) => text.includes("Following logs (no history;"),
+        15_000,
+        "log follow banner",
+      );
       expect(errors).not.toContain("No agent found matching");
     } finally {
       if (follower && follower.exitCode === null) {
@@ -594,9 +616,12 @@ describe.concurrent("daemon lifecycle", () => {
         env: { ...f.env, PASEO_LISTEN: deploymentEndpoint, PASEO_RELAY_ENABLED: "false" },
         stdio: "ignore",
       });
-      await expect
-        .poll(async () => (await readDaemonInstance(home))?.listen, { timeout: 30_000 })
-        .toBe(deploymentEndpoint);
+      await pollUntil(
+        async () => (await readDaemonInstance(home))?.listen,
+        (listen) => listen === deploymentEndpoint,
+        30_000,
+        `deployment listener ${deploymentEndpoint}`,
+      );
       const before = await f.liveStatus(home);
       expect(before.configuredListen).toBe(fileEndpoint);
       expect(await f.ok(["daemon", "run", "--home", home])).toMatchObject({
@@ -657,9 +682,12 @@ describe.concurrent("daemon lifecycle", () => {
         errors += data;
       });
       const exited = new Promise((resolve) => starter!.once("exit", resolve));
-      await expect
-        .poll(async () => (await readDaemonInstance(home))?.pid, { timeout: 10_000 })
-        .toBeTruthy();
+      await pollUntil(
+        async () => (await readDaemonInstance(home))?.pid,
+        (pid) => Boolean(pid),
+        10_000,
+        "daemon instance pid",
+      );
       const captured = (await readDaemonInstance(home))!;
       await f.ok(["status", "--home", home]);
       await writeFile(configPath, "{");
