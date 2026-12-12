@@ -204,7 +204,7 @@ function PaneEnvironment({ children }: { children: ReactNode }) {
 
 function mountTrack(
   rows: SubagentRow[],
-  handlers: { onOpenSubagent?: () => void } = {},
+  handlers: { onOpenSubagent?: () => void; sheetTabFor?: typeof noSheet } = {},
 ): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -219,7 +219,7 @@ function mountTrack(
             rows={rows}
             onOpenSubagent={handlers.onOpenSubagent ?? noop}
             onOpenProviderSubagent={noop}
-            sheetTabFor={noSheet}
+            sheetTabFor={handlers.sheetTabFor ?? noSheet}
             onArchiveSubagent={noop}
           />
         </PaneEnvironment>
@@ -503,4 +503,26 @@ describe("the change request link on a subagent row", () => {
     expect(onOpenSubagent).toHaveBeenCalledTimes(1);
     expect(open).not.toHaveBeenCalled();
   });
+});
+
+it("reaches the last of 10,000 workers without building 10,000 sheets or mounting all rows", () => {
+  const rows = Array.from({ length: 10_000 }, (_, i) =>
+    row(String(i), WORKSPACE_ID, "Worker " + i),
+  );
+  seed([workspace(WORKSPACE_ID)], rows);
+  const sheetTabFor = vi.fn(noSheet);
+  const onOpenSubagent = vi.fn();
+  mountTrack(rows, { sheetTabFor, onOpenSubagent });
+  openPanel();
+  expect(sheetTabFor).not.toHaveBeenCalled();
+  expect(byTestId("subagents-track-row-0")).toBeNull();
+  click(byTestId("subagents-range-9900")!);
+  expect(sheetTabFor).toHaveBeenCalledTimes(100);
+  expect(byTestId("subagents-track-row-9899")).toBeNull();
+  expect(byTestId("subagents-track-row-9999")).not.toBeNull();
+  click(byTestId("subagents-ranges-back")!);
+  expect(byTestId("subagents-track-row-9999")).toBeNull();
+  click(byTestId("subagents-range-0")!);
+  click(byTestId("subagents-track-row-0")!);
+  expect(onOpenSubagent).toHaveBeenCalledWith({ serverId: SERVER_ID, agentId: "0" });
 });

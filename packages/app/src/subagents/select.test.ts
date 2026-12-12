@@ -563,6 +563,19 @@ describe("createSubagentsForParentSelector", () => {
     expect(before.map((row) => row.id)).toEqual(["child"]);
   });
 
+  it("reuses 9,999 unchanged rows on a single worker update", () => {
+    const agents = Array.from({ length: 10_000 }, (_, i) =>
+      makeAgent({ id: String(i), parentAgentId: "parent" }),
+    );
+    setAgents(agents);
+    const select = createSubagentsForParentSelector(params, EMPTY_PENDING_ARCHIVE_IDS);
+    const before = select(useSessionStore.getState());
+    setAgents([...agents.slice(0, -1), { ...agents[9999], title: "Updated" }]);
+    const after = select(useSessionStore.getState());
+    expect(after.filter((row, i) => row === before[i])).toHaveLength(9_999);
+    expect(after[9999].title).toBe("Updated");
+  });
+
   it("recomputes when the agents map changes", () => {
     setAgents([makeAgent({ id: "parent" }), makeAgent({ id: "child-a", parentAgentId: "parent" })]);
     const select = createSubagentsForParentSelector(params, EMPTY_PENDING_ARCHIVE_IDS);

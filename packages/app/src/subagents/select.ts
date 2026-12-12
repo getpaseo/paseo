@@ -61,8 +61,14 @@ interface SelectSubagentsParams {
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
-function toSubagentRow(agent: Agent): SubagentRow {
-  return {
+// Session updates replace changed agents. Preserve the other row identities across
+// map replacements so comparing two large selections skips their nested fields.
+const rowsByAgent = new WeakMap<Agent, PaseoSubagentRow>();
+
+function toSubagentRow(agent: Agent): PaseoSubagentRow {
+  const cached = rowsByAgent.get(agent);
+  if (cached) return cached;
+  const row: PaseoSubagentRow = {
     kind: "paseo",
     address: { serverId: agent.serverId, agentId: agent.id },
     id: agent.id,
@@ -79,6 +85,8 @@ function toSubagentRow(agent: Agent): SubagentRow {
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
   };
+  rowsByAgent.set(agent, row);
+  return row;
 }
 
 export function selectSubagentsForParent(
@@ -93,9 +101,9 @@ export function selectSubagentsForParent(
       if (
         agent.archivedAt ||
         agent.background ||
-        pendingArchiveIds.has(`${serverId}:${agent.id}`) ||
         parent?.serverId !== params.serverId ||
-        parent.agentId !== params.parentAgentId
+        parent.agentId !== params.parentAgentId ||
+        (pendingArchiveIds.size > 0 && pendingArchiveIds.has(`${serverId}:${agent.id}`))
       )
         continue;
       rows.push(toSubagentRow(agent));

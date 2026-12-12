@@ -67,24 +67,12 @@ function canArchiveManagedSubagent(
   );
 }
 
-function eligibleSignature(rows: readonly SubagentRow[]): string {
-  return identitySignature(rowIdentities(rows));
-}
-
 function managedRowIdentity(address: AgentAddress): string {
   return `paseo:${address.serverId}:${address.agentId}`;
 }
 
 function rowIdentity(row: SubagentRow): string {
   return row.kind === "paseo" ? managedRowIdentity(row.address) : `provider:${row.id}`;
-}
-
-function rowIdentities(rows: readonly SubagentRow[]): Set<string> {
-  return new Set(rows.map(rowIdentity));
-}
-
-function identitySignature(ids: ReadonlySet<string>): string {
-  return [...ids].sort().join("\0");
 }
 
 function emptyOutcome(): ArchiveFinishedOutcome {
@@ -101,8 +89,7 @@ export function createArchiveFinishedSubagents(
   deps: ArchiveFinishedSubagentsDeps,
 ): ArchiveFinishedSubagents {
   let eligibleRows = initialRows.filter(isFinishedSubagent);
-  let signature = eligibleSignature(eligibleRows);
-  let failedSignature: string | null = null;
+  let failedIds: ReadonlySet<string> | null = null;
   let state: ArchiveFinishedState = {
     eligibleCount: eligibleRows.length,
     status: { kind: "idle" },
@@ -118,18 +105,20 @@ export function createArchiveFinishedSubagents(
   };
 
   const setRows = (rows: readonly SubagentRow[]) => {
-    const nextEligibleRows = rows.filter(isFinishedSubagent);
-    const nextSignature = eligibleSignature(nextEligibleRows);
-    const eligibilityChanged = signature !== nextSignature;
-    eligibleRows = nextEligibleRows;
-    signature = nextSignature;
-
-    if (state.status.kind === "failed" && failedSignature !== signature) {
-      failedSignature = null;
+    eligibleRows = rows.filter(isFinishedSubagent);
+    // Membership only affects the retry prompt. Avoid serializing and sorting
+    // every finished worker's identity on each status or archive update.
+    if (
+      state.status.kind === "failed" &&
+      failedIds &&
+      (failedIds.size !== eligibleRows.length ||
+        eligibleRows.some((row) => !failedIds?.has(rowIdentity(row))))
+    ) {
+      failedIds = null;
       setState({ eligibleCount: eligibleRows.length, status: { kind: "idle" } });
       return;
     }
-    if (state.eligibleCount !== eligibleRows.length || eligibilityChanged) {
+    if (state.eligibleCount !== eligibleRows.length) {
       setState({ ...state, eligibleCount: eligibleRows.length });
     }
   };
@@ -151,8 +140,7 @@ export function createArchiveFinishedSubagents(
         status: { kind: "archiving", completedCount, totalCount },
       });
     }).then(({ outcome, retryableFailureIds }) => {
-      failedSignature =
-        retryableFailureIds.size > 0 ? identitySignature(retryableFailureIds) : null;
+      failedIds = retryableFailureIds.size > 0 ? retryableFailureIds : null;
       setState({
         eligibleCount: eligibleRows.length,
         status:

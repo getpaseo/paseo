@@ -48,19 +48,14 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
   const label = description ?? title;
   const providerSubtitle = row.kind === "provider" ? resolveRowLabel(row.subtitle) : null;
   const subtitle = providerSubtitle ?? (description ? title : null);
-  const status = presentationStatus(row);
+
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSubagentStatusBucket(
-      status,
-      row.kind === "paseo"
-        ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
-        : undefined,
-    ),
+    statusBucket: rowBucket(row),
   };
 }
 
@@ -139,15 +134,30 @@ function totalLabel(t: TFunction, total: number): string {
  * Empty when every child is done: a finished fan-out is not worth a colour above the composer.
  */
 function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCount[] {
-  const buckets = rows.map((row) => buildSubagentRowPresentationData(row).statusBucket);
+  const counts = new Map<SidebarStateBucket, number>();
+  for (const row of rows) {
+    const bucket = rowBucket(row);
+    if (bucket !== "done") counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+  }
   return ACTIVE_STATUS_BUCKET_ORDER.flatMap((bucket) => {
-    const count = buckets.filter((candidate) => candidate === bucket).length;
+    const count = counts.get(bucket) ?? 0;
     return count > 0 ? [{ bucket, count }] : [];
   });
 }
 
 export function countFinishedSubagents(rows: readonly SubagentRow[]): number {
-  return rows.filter(isFinishedSubagent).length;
+  let count = 0;
+  for (const row of rows) if (isFinishedSubagent(row)) count++;
+  return count;
+}
+
+function rowBucket(row: SubagentRow): SidebarStateBucket {
+  return deriveSubagentStatusBucket(
+    presentationStatus(row),
+    row.kind === "paseo"
+      ? { backgroundWork: row.backgroundWork, waitingOn: row.waitingOn }
+      : undefined,
+  );
 }
 
 export function resolveRowLabel(title: string | null | undefined): string | null {

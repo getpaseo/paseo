@@ -7,7 +7,7 @@ import {
   WorkspaceMetaLine,
 } from "@/components/sidebar/workspace-meta-row";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import Archive from "lucide-react-native/icons/archive";
@@ -65,6 +65,10 @@ export interface SubagentsTrackProps {
 
 const IDLE_ARCHIVE_FINISHED_STATUS: ArchiveFinishedStatus = { kind: "idle" };
 
+// Bound both row subscriptions and sheet construction. At 10k children the index
+// has 100 lightweight entries and every child is reachable with one range selection.
+const RANGE_SIZE = 100;
+
 const ROW_ICON_SIZE = 14;
 
 function useRowPresentation(row: SubagentRow, serverId: string): WorkspaceTabPresentation {
@@ -96,16 +100,22 @@ export function SubagentsTrack({
   const hostBadges = useHostBadges({ enabled: true });
   const currentProjectId = useWorkspaceFields(serverId, workspaceId, selectProjectId);
 
+  const [rangeStart, setRangeStart] = useState<number | null>(null);
+  const showRanges = useCallback(() => setRangeStart(null), []);
+  const grouped = rows.length > RANGE_SIZE;
+  const start = grouped && rangeStart !== null && rangeStart < rows.length ? rangeStart : null;
+  const pill = useMemo(() => buildSubagentPillPresentation(t, rows), [t, rows]);
+  const finishedCount = useMemo(() => countFinishedSubagents(rows), [rows]);
   const isArchivingFinished = archiveFinishedStatus.kind === "archiving";
   const isArchiveFinishedFailed = archiveFinishedStatus.kind === "failed";
   if (rows.length === 0 && !isArchivingFinished && !isArchiveFinishedFailed) {
     return null;
   }
 
-  const pill = buildSubagentPillPresentation(t, rows);
-  const finishedCount = countFinishedSubagents(rows);
   const showArchiveFinished = finishedCount > 0 || isArchivingFinished || isArchiveFinishedFailed;
-  const sheets = rows.map(sheetTabFor);
+  let visibleRows = rows;
+  if (grouped) visibleRows = start === null ? [] : rows.slice(start, start + RANGE_SIZE);
+  const sheets = visibleRows.map(sheetTabFor);
   const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
 
   return (
@@ -116,7 +126,7 @@ export function SubagentsTrack({
       accessibilityLabel={pill.accessibilityLabel}
       panelTitle={t("subagents.title")}
     >
-      {showArchiveFinished && onArchiveFinished ? (
+      {start === null && showArchiveFinished && onArchiveFinished ? (
         <ComposerTrackActions divided={rows.length > 0}>
           <ArchiveFinishedRow
             status={archiveFinishedStatus}
@@ -125,7 +135,19 @@ export function SubagentsTrack({
           />
         </ComposerTrackActions>
       ) : null}
-      {rows.map((row, index) => (
+      {grouped && start === null ? <RangeIndex rows={rows} onSelect={setRangeStart} /> : null}
+      {start !== null ? (
+        <ComposerTrackRow
+          testID="subagents-ranges-back"
+          accessibilityLabel={t("common.back")}
+          closeOnSelect={false}
+          onPress={showRanges}
+        >
+          <Text style={styles.rowLabel}>{t("common.back")}</Text>
+          <Text style={styles.rowTrailing}>{`${start + 1}–${start + visibleRows.length}`}</Text>
+        </ComposerTrackRow>
+      ) : null}
+      {visibleRows.map((row, index) => (
         <SubagentsTrackRow
           key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
           row={row}
@@ -141,6 +163,47 @@ export function SubagentsTrack({
         />
       ))}
     </ComposerTrackPill>
+  );
+}
+
+// Keep summaries inside the menu surface so a closed pill only computes global counts.
+function RangeIndex({
+  rows,
+  onSelect,
+}: {
+  rows: SubagentRow[];
+  onSelect: (start: number) => void;
+}) {
+  const { t } = useTranslation();
+  const ranges = useMemo(
+    () =>
+      Array.from({ length: Math.ceil(rows.length / RANGE_SIZE) }, (_, index) => {
+        const offset = index * RANGE_SIZE;
+        const range = rows.slice(offset, offset + RANGE_SIZE);
+        return {
+          offset,
+          label: `${offset + 1}–${offset + range.length}`,
+          summary: buildSubagentPillPresentation(t, range).accessibilityLabel,
+          select: () => onSelect(offset),
+        };
+      }),
+    [rows, t, onSelect],
+  );
+  return (
+    <>
+      {ranges.map(({ offset, label, summary, select }) => (
+        <ComposerTrackRow
+          key={offset}
+          testID={`subagents-range-${offset}`}
+          accessibilityLabel={`${label}, ${summary}`}
+          closeOnSelect={false}
+          onPress={select}
+        >
+          <Text style={styles.rowLabel}>{label}</Text>
+          <Text style={styles.rowTrailing}>{summary}</Text>
+        </ComposerTrackRow>
+      ))}
+    </>
   );
 }
 
