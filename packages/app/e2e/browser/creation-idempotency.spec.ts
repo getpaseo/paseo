@@ -20,6 +20,7 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gotoAppShell } from "../support/helpers/app";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
   attachComposerTestImage,
@@ -28,7 +29,11 @@ import {
   fillComposerDraft,
 } from "../support/helpers/composer";
 import { getServerId } from "../support/helpers/server-id";
-import { useCreationProtocol, type createCreationScenario } from "../support/helpers/creation";
+import {
+  expectOneWorkspaceWithOneAgentCreated,
+  useCreationProtocol,
+  type createCreationScenario,
+} from "../support/helpers/creation";
 import { expect } from "../support/fixtures";
 import { test } from "../support/creation-fixtures";
 import {
@@ -265,6 +270,47 @@ test("repeated new-workspace prompt submissions create one workspace and one age
   await creation.expectPromptVisible();
   await creation.expectOneCreatedWorkspace();
   await creation.expectAgentCount(1);
+});
+
+test("reopening a pending new-workspace draft creates one workspace and one agent", async ({
+  page,
+  workspaceProvision,
+}) => {
+  test.setTimeout(120_000);
+  const project = await seedWorkspace({ repoPrefix: "creation-remount-" });
+  const gate = await installDaemonWebSocketGate(page);
+  const prompt = "Start one agent in one new workspace after reopening the draft.";
+  try {
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, project);
+    await selectWorkspaceIsolation(page, "local");
+    const draftUrl = page.url();
+    await workspaceProvision.hold();
+    await fillComposerDraft(page, prompt);
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await expect
+      .poll(() => gate.getClientRequestCount("workspace.create.request"), { timeout: 30_000 })
+      .toBe(1);
+
+    await page.locator('[data-testid^="sidebar-workspace-row-"]').first().click();
+    await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+    await openNewWorkspaceComposer(page, project);
+    expect(page.url()).toBe(draftUrl);
+    await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(prompt, {
+      timeout: 30_000,
+    });
+    await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+    await workspaceProvision.release();
+    await gate.waitForServerMessage("workspace.create.response", 1);
+
+    await expectOneWorkspaceWithOneAgentCreated(project);
+    expect(gate.getClientRequestCount("workspace.create.request")).toBe(1);
+  } finally {
+    await workspaceProvision.release();
+    gate.restore();
+    await project.cleanup();
+  }
 });
 
 test("separate drafts can intentionally create two agents in the same workspace", async ({
