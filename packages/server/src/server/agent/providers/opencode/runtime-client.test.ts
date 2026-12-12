@@ -139,6 +139,18 @@ async function createCountingVersionBinary(prefix: string) {
   };
 }
 
+test("reports native archive and restore as skipped on OpenCode v2", async () => {
+  const binary = await createCountingVersionBinary("opencode-v2-native-archive-");
+  const handle = { provider: "opencode" as const, sessionId: "saved-session" };
+  try {
+    await binary.report("opencode v2.0.10");
+    await expect(binary.client.archiveNativeSession(handle)).resolves.toBe(false);
+    await expect(binary.client.unarchiveNativeSession(handle)).resolves.toBe(false);
+  } finally {
+    await binary.dispose();
+  }
+});
+
 test("keeps a v2 runtime on a forced refresh without probing the binary again", async () => {
   const binary = await createCountingVersionBinary("opencode-v2-refresh-");
   try {

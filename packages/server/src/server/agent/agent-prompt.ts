@@ -38,6 +38,12 @@ export class AgentTurnChangedError extends Error {}
 /** The provider took a queued prompt and then refused to start a turn with it. */
 export class AgentTurnStartRejectedError extends Error {}
 
+export class ArchivedAgentMessageError extends DOMException {
+  constructor(agentId: string) {
+    super(`Agent ${agentId} is archived`, "AbortError");
+  }
+}
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
@@ -545,34 +551,34 @@ export async function sendPromptToAgent(
 
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
-  params: Omit<SendPromptToAgentParams, "source" | "messageId">,
+  params: Omit<SendPromptToAgentParams, "source" | "messageId"> & {
+    /** Queued sends must settle their receipts as undelivered if the recipient was archived. */
+    rejectIfArchived?: boolean;
+  },
 ): Promise<PromptDispatchResult> {
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
-  let archivedAtToRestore: string | null = null;
-  if (record?.archivedAt) {
-    if (!unarchive) {
-      return { disposition: "turn_started", started: Promise.resolve() };
-    }
-    if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
-      archivedAtToRestore = record.archivedAt;
-    }
+  if (
+    !unarchive &&
+    (record?.archivedAt || params.agentManager.hasPendingSendRestore?.(params.agentId))
+  ) {
+    if (params.rejectIfArchived) throw new ArchivedAgentMessageError(params.agentId);
+    return { disposition: "turn_started", started: Promise.resolve() };
   }
 
-  try {
+  const prepare = async () => {
     await ensureAgentLoaded(params.agentId, {
       agentManager: params.agentManager,
       agentStorage: params.agentStorage,
       logger: params.logger,
     });
-  } catch (error) {
-    // A send that could not load the agent leaves it where it was: still archived.
-    // Concurrent sends share this load, so none of them holds a live session.
-    if (archivedAtToRestore) {
-      await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
-    }
-    throw error;
+    await params.agentManager.prepareInteractiveSession?.(params.agentId);
+  };
+  if (record?.archivedAt) {
+    await params.agentManager.withAgentRestoreForSend(params.agentId, prepare);
+  } else {
+    await prepare();
   }
 
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {

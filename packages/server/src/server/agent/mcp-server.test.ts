@@ -7,10 +7,17 @@ import {
   type FinishSubscriptions,
   type FinishSubscription,
 } from "./finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "./agent-messages/index.js";
+import {
+  agentMessageQueueSchema,
+  createAgentMessageDelivery,
+  createSqliteAgentMessageQueueStore,
+  parseAgentMessage,
+  parseAgentMessages,
+  type AgentMessageDelivery,
+} from "./agent-messages/index.js";
 import { createTestAgentMessages } from "../test-utils/agent-messages.js";
-import { type PromptDispatchDisposition } from "./agent-prompt.js";
-import { parseAgentMessage, parseAgentMessages } from "./agent-messages/index.js";
+import { sendPreparedPromptToAgent, type PromptDispatchDisposition } from "./agent-prompt.js";
+import { openDaemonDatabase } from "../database/index.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -4508,6 +4515,121 @@ describe("send_agent_prompt MCP tool", () => {
     },
   );
 
+  it("rejects a peer prompt paused before admission when a provisional restore begins", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-peer-restore-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const provider = new HeldTurnAgentClient("codex", true);
+    const manager = new AgentManager({ clients: { codex: provider }, registry: storage, logger });
+    const database = openDaemonDatabase({
+      path: join(workdir, "paseo.db"),
+      modules: [agentMessageQueueSchema],
+      logger,
+    });
+    const inbox = createSqliteAgentMessageQueueStore(database);
+    const delivery = createAgentMessageDelivery({
+      store: inbox,
+      recipientStatus: async (id) => {
+        const saved = await storage.get(id);
+        if (!saved) return "deleted";
+        return saved.archivedAt || manager.hasPendingSendRestore(id) ? "archived" : "active";
+      },
+      schedule: () => () => {},
+      dispatch: async () => {
+        throw new Error("An unadmitted peer prompt must not dispatch");
+      },
+      onError(error) {
+        throw error;
+      },
+    });
+    const subscriptions = createJsonFinishSubscriptionStore(workdir);
+    const registering = Promise.withResolvers<void>();
+    const releaseRegistration = Promise.withResolvers<void>();
+    const opening = Promise.withResolvers<void>();
+    const releaseOpen = Promise.withResolvers<void>();
+    let mcpClient: Client | undefined;
+    let peerPrompt: ReturnType<Client["callTool"]> | undefined;
+    let manual: ReturnType<typeof sendPreparedPromptToAgent> | undefined;
+    try {
+      const config = { provider: "codex" as const, cwd: existingCwd };
+      const sender = await manager.createAgent(config, undefined, { workspaceId: "wks_parent" });
+      const recipient = await manager.createAgent(config, undefined, { workspaceId: "wks_parent" });
+      const server = await createAgentMcpServer(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          callerAgentId: sender.id,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          agentMessages: () => delivery,
+          logger,
+        },
+        {
+          ...subscriptions,
+          async put(record) {
+            await subscriptions.put(record);
+            registering.resolve();
+            await releaseRegistration.promise;
+          },
+        },
+      );
+      mcpClient = await connectInMemoryMcpClient(server);
+      peerPrompt = mcpClient.callTool({
+        name: "send_agent_prompt",
+        arguments: { agentId: recipient.id, prompt: "Peer follow-up" },
+      });
+      await Promise.race([
+        registering.promise,
+        peerPrompt.then(() => {
+          throw new Error("Peer prompt finished before registration");
+        }),
+      ]);
+      expect(await subscriptions.list()).toHaveLength(1);
+      const { archivedAt } = await manager.archiveAgent(recipient.id);
+      vi.spyOn(provider, "resumeSession").mockImplementationOnce(async () => {
+        opening.resolve();
+        await releaseOpen.promise;
+        throw new Error("Restore refused");
+      });
+      manual = sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: recipient.id,
+        prompt: "Manual follow-up",
+        logger,
+      });
+      await Promise.race([
+        opening.promise,
+        manual.then(() => {
+          throw new Error("Manual send finished before interactive open");
+        }),
+      ]);
+      expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+      expect(manager.hasPendingSendRestore(recipient.id)).toBe(true);
+
+      releaseRegistration.resolve();
+      await expect(peerPrompt).resolves.toMatchObject({
+        isError: true,
+        content: [
+          { type: "text", text: expect.stringContaining(`Agent ${recipient.id} is archived`) },
+        ],
+      });
+      expect(await inbox.listByRecipient(recipient.id)).toEqual([]);
+      expect(await subscriptions.list()).toEqual([]);
+
+      releaseOpen.resolve();
+      await expect(manual).rejects.toThrow("Restore refused");
+      expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+      expect(await inbox.listByRecipient(recipient.id)).toEqual([]);
+    } finally {
+      releaseRegistration.resolve();
+      releaseOpen.resolve();
+      await Promise.allSettled([peerPrompt, manual]);
+      await mcpClient?.close();
+      await delivery.close();
+      database.close();
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
   it.each([
     { activeTurnBehavior: "interrupt", history: "closed" },
     { activeTurnBehavior: "steer", history: "closed" },
@@ -4515,7 +4637,7 @@ describe("send_agent_prompt MCP tool", () => {
     { activeTurnBehavior: "interrupt", history: "open" },
     { activeTurnBehavior: "interrupt", history: "restoring" },
   ] as const)(
-    "an agent-scoped $activeTurnBehavior send starts a turn on an archived agent (history: $history)",
+    "rejects an agent-scoped $activeTurnBehavior send to an archived agent (history: $history)",
     async ({ activeTurnBehavior, history }) => {
       const workdir = await mkdtemp(join(tmpdir(), "mcp-send-archived-"));
       const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -4535,12 +4657,13 @@ describe("send_agent_prompt MCP tool", () => {
           undefined,
           { workspaceId: "wks_parent" },
         );
-        await manager.archiveAgent(recipient.id);
+        const { archivedAt } = await manager.archiveAgent(recipient.id);
         if (history !== "closed") {
           await ensureAgentLoaded(recipient.id, {
             agentManager: manager,
             agentStorage: storage,
             logger,
+            purpose: "history",
           });
         }
         const openedSessions = client.sessions.length;
@@ -4564,26 +4687,20 @@ describe("send_agent_prompt MCP tool", () => {
           arguments: {
             agentId: recipient.id,
             prompt: "Start work",
-            notifyOnFinish: false,
             activeTurnBehavior,
           },
         });
-        expect(response.structuredContent).toMatchObject({
-          success: true,
-          deliveryStatus: "queued",
-          activeTurnBehavior,
+        expect(response).toMatchObject({
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining(`Agent ${recipient.id} is archived`) },
+          ],
         });
-        const dispatch = serverDeliveries
-          .get(server)!
-          .waitForDispatch(recipient.id, AbortSignal.timeout(5_000));
-        releaseHistoryClose?.();
-        await Promise.all([restore, dispatch]);
-        expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
-        expect(manager.getAgent(recipient.id)?.lifecycle).toBe("running");
-        expect(client.sessions).toHaveLength(openedSessions + 1);
-        expect(client.sessions.at(-1)?.prompts.map(parseAgentMessage)).toEqual([
-          expect.objectContaining({ text: "Start work" }),
-        ]);
+        expect(serverDeliveries.get(server)!.hasPending(recipient.id)).toBe(false);
+        expect(serverSubscriptionRecords.get(server)!.size).toBe(0);
+        expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+        expect(client.sessions).toHaveLength(openedSessions);
+        expect(client.sessions.flatMap((session) => session.prompts)).toEqual([]);
       } finally {
         releaseHistoryClose?.();
         await restore?.catch(() => undefined);
@@ -4592,6 +4709,95 @@ describe("send_agent_prompt MCP tool", () => {
       }
     },
   );
+
+  it("withdraws queued prompts and rejects their finish registrations when the recipient is archived", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-queued-after-archive-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", true);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const timers = new Set<() => void>();
+    try {
+      const sender = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
+        workspaceId: "wks_parent",
+      });
+      const recipient = await manager.createAgent(
+        { provider: "codex", cwd: existingCwd },
+        undefined,
+        {
+          workspaceId: "wks_parent",
+        },
+      );
+      const server = await createAgentMcpServer(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          callerAgentId: sender.id,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          logger,
+        },
+        undefined,
+        (_delay, callback) => {
+          timers.add(callback);
+          return () => {
+            timers.delete(callback);
+          };
+        },
+      );
+      const tool = registeredTool(server, "send_agent_prompt");
+      const delivery = serverDeliveries.get(server)!;
+      const subscriptions = serverSubscriptions.get(server)!;
+      const records = serverSubscriptionRecords.get(server)!;
+      const predecessor = await subscriptions.register(
+        { childAgentId: recipient.id, callerAgentId: sender.id },
+        true,
+      );
+      const previousIds = [...records.keys()];
+      const dispatched: Promise<unknown>[] = [];
+      try {
+        for (const prompt of ["First queued prompt", "Second queued prompt"]) {
+          const response = await invokeToolWithParsedInput(
+            tool,
+            { agentId: recipient.id, prompt, activeTurnBehavior: "queue" },
+            false,
+          );
+          expect(response.structuredContent).toMatchObject({ deliveryStatus: "queued" });
+          const messageId = String(response.structuredContent.messageId);
+          const result = delivery.dispatchOf(recipient.id, messageId);
+          expect(result).toBeDefined();
+          dispatched.push(result!);
+        }
+        expect(records.size).toBe(3);
+
+        expect(delivery.hasPending(recipient.id)).toBe(true);
+        const { archivedAt } = await manager.archiveAgent(recipient.id);
+        const drained = delivery.waitForDispatch(recipient.id, AbortSignal.timeout(5_000));
+        for (const callback of timers) {
+          timers.delete(callback);
+          callback();
+        }
+        await drained;
+        for (const result of dispatched) {
+          await expect(result).rejects.toMatchObject({
+            name: "AbortError",
+            message: `Agent ${recipient.id} is archived`,
+          });
+        }
+        // Accepting either skipped prompt would supersede the prior registration.
+        await vi.waitFor(() => expect([...records.keys()]).toEqual(previousIds));
+
+        expect(delivery.hasPending(recipient.id)).toBe(false);
+        expect((await storage.get(recipient.id))?.archivedAt).toBe(archivedAt);
+        expect(manager.getAgent(recipient.id)).toBeNull();
+        expect(client.sessions).toHaveLength(2);
+        expect(client.sessions.flatMap((session) => session.prompts)).toEqual([]);
+      } finally {
+        await predecessor.reject();
+        await delivery.close();
+      }
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
 
   it("tells an agent caller that an idle recipient starts a turn with its queued message", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-send-idle-"));

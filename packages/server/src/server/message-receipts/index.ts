@@ -25,7 +25,8 @@ interface SendMessageInput {
 interface AcceptMessageInput {
   agentId: string;
   messageId: string;
-  request: unknown;
+  /** Resolves the fingerprint input only when a receipt exists. */
+  resolveRequest: () => unknown | Promise<unknown>;
   /** Saves the message with its new owner. */
   admit: () => Promise<void>;
 }
@@ -52,7 +53,9 @@ export class MessageReceipts {
   accept(input: AcceptMessageInput): Promise<void> {
     const key = receiptKey(input);
     return this.exclusive(key, async () => {
-      if (!(await this.isDelivered(key, digest(input.request)))) await input.admit();
+      if (!(await this.isDelivered(key, async () => digest(await input.resolveRequest())))) {
+        await input.admit();
+      }
     });
   }
 
@@ -82,10 +85,14 @@ export class MessageReceipts {
     return path.join(this.directory, `${key}.json`);
   }
 
-  private async isDelivered(key: string, fingerprint: string): Promise<boolean> {
+  private async isDelivered(
+    key: string,
+    fingerprint: () => string | Promise<string>,
+  ): Promise<boolean> {
     const existing = await readReceipt(this.file(key));
     if (!existing) return false;
-    if (existing.fingerprint !== fingerprint) throw new Error("agent_request_key_conflict");
+    if (existing.fingerprint !== (await fingerprint()))
+      throw new Error("agent_request_key_conflict");
     if (existing.state === "completed") return true;
     // A provider may have accepted the message before its receipt was committed.
     throw new Error("agent_request_outcome_unknown");
@@ -94,7 +101,7 @@ export class MessageReceipts {
   private async sendOnce(key: string, input: SendMessageInput): Promise<void> {
     const file = this.file(key);
     const fingerprint = digest(input.request);
-    if (await this.isDelivered(key, fingerprint)) return;
+    if (await this.isDelivered(key, () => fingerprint)) return;
     const receipt = { fingerprint, agentId: input.agentId };
     let pending: Promise<void> | null = null;
     const outcome = await input.send(() => {

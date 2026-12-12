@@ -938,7 +938,9 @@ export class VoiceAssistantWebSocketServer {
       recipientStatus: async (agentId) => {
         const record = await agentStorage.get(agentId);
         if (!record) return "deleted";
-        return record.archivedAt ? "archived" : "active";
+        return record.archivedAt || agentManager.hasPendingSendRestore(agentId)
+          ? "archived"
+          : "active";
       },
       readHistory: async (agentId) => {
         // Saved history is read without opening the provider, so it also reads when the
@@ -1012,6 +1014,7 @@ export class VoiceAssistantWebSocketServer {
             })
           : await sendPreparedPromptToAgent({
               ...send,
+              rejectIfArchived: true,
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
               runOptions: { clientMessageId: batch.messageIds[0] },
