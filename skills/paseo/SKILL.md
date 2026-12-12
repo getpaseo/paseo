@@ -124,6 +124,12 @@ Omit absent values. Do not remember a selected profile or infer drift later; a p
 
 If no profile fits, or no profiles are configured, use the provider discovery tools below rather than guessing. Tell the user when you fall back because no configured profile fits.
 
+### Recover from provider exhaustion
+
+1. Identify the failed launch's provider and account from its status and failure details. Read the matching profile's usage report in `list_profiles`. Note the usage, reset time and report freshness. If those details are missing, keep the account or reset time unknown.
+2. For the retry, exclude the exhausted account and all profiles that use it. Use the next eligible profile in your configured fallback order and follow its retry limit. If none is eligible, record the exhausted account and its next known reset or the event that makes an eligible route available.
+3. On the destination host, read the returned agent ID with `get_agent_status` or `paseo agent inspect <agent-id>`. Confirm the replacement is in the intended workspace, uses the selected provider and model, and started successfully. If launch returned no ID, check for the existing launch in that workspace before retrying.
+
 **`list_providers`** — compact provider availability and modes.
 
 **`list_models`** — full model list for one provider. Use only when you need model IDs or thinking options; the list can be large.
