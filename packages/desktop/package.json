@@ -42,7 +42,7 @@
     "@electron/asar": "3.4.1",
     "@types/node": "24.6.0",
     "@types/ws": "8.18.1",
-    "electron": "44.2.0",
+    "electron": "44.12.2",
     "typescript": "5.9.3",
     "unzip-crx-3": "0.2.0",
     "vitest": "4.1.6",
