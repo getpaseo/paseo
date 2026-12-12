@@ -1,0 +1,485 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { writeFile as writeFileAsync } from "fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { capturePrCheckoutState, createPullRequest, getCurrentBranch } from "./checkout-git.js";
+import { createGitHubService } from "../services/github-service.js";
+import { flushGitCommandTrace } from "./git-command-trace.js";
+
+vi.mock("fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs/promises")>();
+  return { ...actual, writeFile: vi.fn(actual.writeFile) };
+});
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+}
+
+function initializeRepo(root: string, name: string) {
+  const repo = join(root, name);
+  const remote = join(root, `${name}.git`);
+  git(root, "init", "-b", "main", repo);
+  git(repo, "config", "user.name", "Test");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "commit", "--allow-empty", "-m", "base");
+  git(root, "init", "--bare", remote);
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "push", "-u", "origin", "main");
+  return { repo, remote };
+}
+
+it.each(["branch-tag-collision", "equals-in-url"])(
+  "preserves approved push identity for %s",
+  async (scenario) => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-identity-"));
+    try {
+      const { repo, remote } = initializeRepo(
+        root,
+        scenario === "equals-in-url" ? "parent=destination" : "parent",
+      );
+      git(repo, "tag", "feature");
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      git(repo, "config", "remote.origin.proxy", "");
+      const approved = await capturePrCheckoutState(repo, "main");
+      expect(approved.head).toBe("feature");
+      let createdHead = "";
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async (input) => {
+            createdHead = input.head;
+            return { url: "https://example.com/pull/1", number: 1 };
+          },
+        },
+      );
+      expect(createdHead).toBe("feature");
+      expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+        approved.headSha,
+      );
+      expect(git(repo, "config", "branch.feature.merge")).toBe("refs/heads/feature");
+      expect(() =>
+        git(root, "--git-dir", remote, "rev-parse", "refs/heads/heads/feature"),
+      ).toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["publish", "destinations/publish"])(
+  "pushes to the relative path %s rather than a same-named remote",
+  async (path) => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-relative-push-"));
+    try {
+      const { repo } = initializeRepo(root, "parent");
+      const { remote: other } = initializeRepo(root, "other");
+      const destination = join(repo, path);
+      git(repo, "init", "--bare", destination);
+      git(repo, "config", "remote.origin.pushurl", path);
+      git(repo, "remote", "add", path, other);
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      const approved = await capturePrCheckoutState(repo, "main");
+      expect(approved.pushUrls).toEqual([path]);
+      git(repo, "commit", "--allow-empty", "-m", "Not approved");
+
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+        },
+      );
+      expect(
+        git(
+          root,
+          "--git-dir",
+          destination,
+          "for-each-ref",
+          "--format=%(objectname)",
+          "refs/heads/feature",
+        ),
+      ).toBe(approved.headSha);
+      expect(git(root, "--git-dir", other, "for-each-ref", "refs/heads/feature")).toBe("");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("rejects a push-only rewrite of an explicitly approved push URL without publishing", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-rewrite-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    const { remote: other } = initializeRepo(root, "other");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    git(repo, "config", "remote.origin.pushurl", remote);
+    git(repo, "config", `url.${other}.pushInsteadOf`, remote);
+    const approved = await capturePrCheckoutState(repo, "main");
+    expect(approved.pushUrls).toEqual([remote]);
+    const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+
+    await expect(
+      createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        { ...createGitHubService(), createPullRequest: create },
+      ),
+    ).rejects.toThrow("Approved push URL cannot be preserved");
+    expect(create).not.toHaveBeenCalled();
+    for (const destination of [remote, other]) {
+      expect(git(root, "--git-dir", destination, "for-each-ref", "refs/heads/feature")).toBe("");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("lets an origin-scoped pre-push hook reject the approved SHA", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-pre-push-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    const approved = await capturePrCheckoutState(repo, "main");
+    git(repo, "commit", "--allow-empty", "-m", "Not approved");
+    git(repo, "config", "core.hooksPath", "custom hooks");
+    mkdirSync(join(repo, "custom hooks"));
+    const hookInput = join(repo, "hook-stdin");
+    writeFileSync(
+      join(repo, "custom hooks", "pre-push"),
+      [
+        "#!/bin/sh",
+        'test "$1" = origin || exit 0',
+        'printf "%s\\n" "$2" > hook-stdin',
+        "cat >> hook-stdin",
+        'echo "origin policy rejected push" >&2',
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+    await expect(
+      createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        { ...createGitHubService(), createPullRequest: create },
+      ),
+    ).rejects.toThrow("origin policy rejected push");
+    expect(create).not.toHaveBeenCalled();
+    const [hookDestination, hookUpdate] = readFileSync(hookInput, "utf8").split("\n");
+    expect(hookDestination).toBe(remote);
+    expect(hookUpdate?.split(" ").slice(0, 3)).toEqual([
+      approved.headSha,
+      approved.headSha,
+      "refs/heads/feature",
+    ]);
+    expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
+    expect(git(repo, "config", "core.hooksPath")).toBe("custom hooks");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "refuses to publish when Git cannot execute the forwarding hook",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-hook-execution-"));
+    try {
+      const { repo, remote } = initializeRepo(root, "parent");
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      writeFileSync(join(repo, ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      const approved = await capturePrCheckoutState(repo, "main");
+      // Simulate an executable-bit restriction without requiring a noexec mount.
+      const actual = await vi.importActual<typeof import("fs/promises")>("fs/promises");
+      vi.mocked(writeFileAsync).mockImplementationOnce((path, data) =>
+        actual.writeFile(path, data, { mode: 0o644 }),
+      );
+      const create = vi.fn(async () => ({ url: "https://example.com/pull/1", number: 1 }));
+      await expect(
+        createPullRequest(
+          repo,
+          {
+            title: "Approved",
+            head: approved.head,
+            base: approved.base,
+            approvedHeadSha: approved.headSha,
+            approvedPushUrls: approved.pushUrls,
+            approvedOriginConfig: approved.originConfig,
+          },
+          { ...createGitHubService(), createPullRequest: create },
+        ),
+      ).rejects.toThrow("Unable to execute the approved pre-push forwarding hook");
+      expect(create).not.toHaveBeenCalled();
+      expect(git(root, "--git-dir", remote, "for-each-ref", "refs/heads/feature")).toBe("");
+    } finally {
+      vi.mocked(writeFileAsync).mockReset();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("keeps HTTP push credentials out of failures and the Git trace", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-redaction-"));
+  const server = createServer((_request, response) => response.writeHead(500).end());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing local test server");
+    const { repo } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    const host = `127.0.0.1:${address.port}`;
+    git(repo, "config", "remote.origin.pushurl", `http://test-user:sentinel-password@${host}/repo`);
+    const approved = await capturePrCheckoutState(repo, "main");
+    const tracePath = join(root, "git-trace.jsonl");
+    vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+    const error = await createPullRequest(repo, {
+      title: "Approved",
+      head: approved.head,
+      base: approved.base,
+      approvedHeadSha: approved.headSha,
+      approvedPushUrls: approved.pushUrls,
+      approvedOriginConfig: approved.originConfig,
+    }).then(
+      () => {
+        throw new Error("Expected push to fail");
+      },
+      (failure: unknown) => String(failure),
+    );
+    expect(error).toContain(`http://${host}/repo`);
+    expect(error).not.toContain("test-user");
+    expect(error).not.toContain("sentinel-password");
+    await flushGitCommandTrace();
+    const trace = readFileSync(tracePath, "utf8");
+    expect(trace).toContain(`http://${host}/repo`);
+    expect(trace).not.toContain("test-user");
+    expect(trace).not.toContain("sentinel-password");
+  } finally {
+    await flushGitCommandTrace();
+    vi.unstubAllEnvs();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each(["local", "symbolic"])(
+  "does not rewind a local branch through a %s upstream mapping",
+  async (mapping) => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-upstream-"));
+    try {
+      const { repo, remote } = initializeRepo(root, "parent");
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      if (mapping === "local") {
+        git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/heads/*");
+      } else {
+        git(repo, "symbolic-ref", "refs/remotes/origin/feature", "refs/heads/feature");
+      }
+      const approved = await capturePrCheckoutState(repo, "main");
+      git(repo, "commit", "--allow-empty", "-m", "Newer local commit");
+      const localTip = git(repo, "rev-parse", "HEAD");
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+        },
+      );
+      expect(git(repo, "rev-parse", "HEAD")).toBe(localTip);
+      expect(git(repo, "rev-parse", "refs/heads/feature")).toBe(localTip);
+      expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+        approved.headSha,
+      );
+      if (mapping === "symbolic")
+        expect(git(repo, "symbolic-ref", "refs/remotes/origin/feature")).toBe("refs/heads/feature");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["tracked", "untracked", "detached", "other-branch", "renamed-remote"])(
+  "pushes unpublished %s submodule branches on demand while pinning the parent",
+  async (tracking) => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-submodules-[literal] "));
+    try {
+      const { repo, remote } = initializeRepo(root, "parent");
+      const sub = initializeRepo(root, "dependency");
+      git(sub.repo, "symbolic-ref", "HEAD", "refs/heads/main");
+      git(root, "--git-dir", sub.remote, "symbolic-ref", "HEAD", "refs/heads/main");
+      git(repo, "-c", "protocol.file.allow=always", "submodule", "add", sub.remote, "dependency");
+      git(repo, "add", ".");
+      git(repo, "commit", "-m", "Add dependency");
+      git(repo, "switch", "-c", "feature");
+      const checkout = join(repo, "dependency");
+      git(checkout, "config", "user.name", "Test");
+      git(checkout, "config", "user.email", "test@example.com");
+      git(checkout, "config", "protocol.file.allow", "always");
+      git(checkout, "config", "push.default", "simple");
+      git(checkout, "switch", "-c", "feature");
+      if (tracking === "tracked") {
+        git(checkout, "config", "branch.feature.remote", "origin");
+        git(checkout, "config", "branch.feature.merge", "refs/heads/feature");
+      }
+      const childUpstream = git(
+        checkout,
+        "for-each-ref",
+        "--format=%(upstream)",
+        "refs/heads/feature",
+      );
+      expect(childUpstream).toBe(tracking === "tracked" ? "refs/remotes/origin/feature" : "");
+      writeFileSync(join(checkout, "change.txt"), "dependency change\n");
+      git(checkout, "add", ".");
+      git(checkout, "commit", "-m", "Unpublished dependency change");
+      const dependencySha = git(checkout, "rev-parse", "HEAD");
+      if (tracking === "detached") {
+        git(checkout, "switch", "--detach", dependencySha);
+      }
+      git(repo, "add", "dependency");
+      git(repo, "commit", "-m", "Use dependency change");
+      if (tracking === "other-branch") {
+        git(checkout, "switch", "-c", "private-wip");
+        git(checkout, "commit", "--allow-empty", "-m", "Unrelated child work");
+        // The default push must not pick up these unrelated configured refs.
+        git(checkout, "config", "remote.origin.push", "refs/heads/private-wip");
+      }
+      const childHead = git(checkout, "rev-parse", "--abbrev-ref", "HEAD");
+      const childHeadSha = git(checkout, "rev-parse", "HEAD");
+      const selectedRemote = tracking === "renamed-remote" ? "publish" : "origin";
+      if (selectedRemote !== "origin") git(checkout, "remote", "rename", "origin", selectedRemote);
+      git(checkout, "config", "core.hooksPath", "child hooks");
+      mkdirSync(join(checkout, "child hooks"));
+      const childHookOutput = join(checkout, "pre-push-input");
+      writeFileSync(
+        join(checkout, "child hooks", "pre-push"),
+        '#!/bin/sh\nprintf "%s\\n" "$1" "$2" > pre-push-input\ncat >> pre-push-input\n',
+        { mode: 0o755 },
+      );
+      const childRemotes = git(checkout, "config", "--get-regexp", "^remote\\.");
+      git(repo, "config", "push.recurseSubmodules", "on-demand");
+      const approved = await capturePrCheckoutState(repo, "main");
+      git(repo, "commit", "--allow-empty", "-m", "Not approved");
+      let creations = 0;
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved dependency change",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async () => {
+            creations++;
+            return { url: "https://example.com/pull/1", number: 1 };
+          },
+        },
+      );
+      expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+        approved.headSha,
+      );
+      expect(git(root, "--git-dir", sub.remote, "rev-parse", "refs/heads/feature")).toBe(
+        dependencySha,
+      );
+      expect(git(repo, "rev-parse", "HEAD")).not.toBe(approved.headSha);
+      expect(creations).toBe(1);
+      expect(git(checkout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(childHead);
+      expect(git(checkout, "rev-parse", "HEAD")).toBe(childHeadSha);
+      const [hookRemote, hookDestination, hookUpdate] = readFileSync(childHookOutput, "utf8").split(
+        "\n",
+      );
+      expect([hookRemote, hookDestination]).toEqual([selectedRemote, sub.remote]);
+      expect(hookUpdate?.split(" ").slice(0, 3)).toEqual([
+        "refs/heads/feature",
+        dependencySha,
+        "refs/heads/feature",
+      ]);
+      expect(
+        git(root, "--git-dir", sub.remote, "for-each-ref", "--format=%(refname)", "refs/heads"),
+      ).toBe("refs/heads/feature\nrefs/heads/main");
+      expect(git(checkout, "config", "--get-regexp", "^remote\\.")).toBe(childRemotes);
+      expect(git(checkout, "for-each-ref", "--format=%(upstream)", "refs/heads/feature")).toBe(
+        childUpstream,
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("rejects PR preparation while an interactive rebase is paused at an edit", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-rebase-"));
+  try {
+    const { repo } = initializeRepo(root, "parent");
+    git(repo, "switch", "-c", "feature");
+    writeFileSync(join(repo, "one.txt"), "one\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "First change");
+    writeFileSync(join(repo, "two.txt"), "two\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "Second change");
+    git(repo, "-c", "sequence.editor=sed -i '1s/^pick /edit /'", "rebase", "-i", "main");
+    expect(await getCurrentBranch(repo)).toBe("feature");
+    expect(git(repo, "rev-parse", "HEAD")).not.toBe(git(repo, "rev-parse", "feature"));
+    await expect(capturePrCheckoutState(repo, "main")).rejects.toThrow(
+      "Finish the rebase or attach a branch before preparing a PR",
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

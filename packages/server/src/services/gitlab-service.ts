@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import { findExecutable } from "../executable-resolution/executable-resolution.js";
+import { redactHttpUrlUserinfo } from "../utils/http-url-userinfo.js";
 import {
   createCachedCliPathResolver,
   createForgeCliRunner,
@@ -83,14 +84,22 @@ export class GlabCliMissingError extends ForgeCliMissingError {
 
 export class GlabAuthenticationError extends ForgeAuthenticationError {
   constructor(params: { stderr: string }) {
-    super("GitLab CLI authentication failed", params);
+    super("GitLab CLI authentication failed", { stderr: redactHttpUrlUserinfo(params.stderr) });
     this.name = "GlabAuthenticationError";
   }
 }
 
 export class GlabCommandError extends ForgeCommandError {
   constructor(params: ForgeCommandFailureParams) {
-    super({ brand: "GitLab", binary: "glab" }, params);
+    super(
+      { brand: "GitLab", binary: "glab" },
+      {
+        ...params,
+        args: params.args.map(redactHttpUrlUserinfo),
+        stderr: redactHttpUrlUserinfo(params.stderr),
+        ...(params.stdout === undefined ? {} : { stdout: redactHttpUrlUserinfo(params.stdout) }),
+      },
+    );
     this.name = "GlabCommandError";
   }
 }
@@ -1370,6 +1379,10 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
         input.base,
         "--yes",
       ];
+      if (input.draft) {
+        args.push("--draft");
+      }
+      if (input.repositoryUrl) args.push("--repo", redactHttpUrlUserinfo(input.repositoryUrl));
       const stdout = await run(args, { cwd: input.cwd });
       const url = extractMergeRequestUrl(stdout);
       if (!url) {
