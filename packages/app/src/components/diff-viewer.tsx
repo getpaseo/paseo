@@ -58,7 +58,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
       <View style={lineContainerStyle}>
         <Text style={styles.lineText}>
           <Text style={prefixStyle}>{diffLinePrefix(line)}</Text>
-          <DiffTokens tokens={line.tokens} />
+          <DiffTokens tokens={line.tokens} lineType={line.type} />
         </Text>
       </View>
     );
@@ -86,7 +86,13 @@ function DiffLineRow({ line }: { line: DiffLine }) {
   );
 }
 
-function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
+function DiffTokens({
+  tokens,
+  lineType,
+}: {
+  tokens: NonNullable<DiffLine["tokens"]>;
+  lineType: DiffLine["type"];
+}) {
   const keyed = React.useMemo(
     () => tokens.map((token, index) => ({ key: `${index}-${token.text}`, token })),
     [tokens],
@@ -94,12 +100,23 @@ function DiffTokens({ tokens }: { tokens: NonNullable<DiffLine["tokens"]> }) {
   return (
     <>
       {keyed.map(({ key, token }) => (
-        <Text key={key} style={token.style ? syntaxTokenStyleFor(token.style) : undefined}>
+        <Text
+          key={key}
+          style={[
+            token.style ? syntaxTokenStyleFor(token.style) : undefined,
+            token.changed && wordHighlightStyle(lineType),
+          ]}
+        >
           {token.text}
         </Text>
       ))}
     </>
   );
+}
+
+function wordHighlightStyle(lineType: DiffLine["type"]) {
+  if (lineType === "add") return styles.addHighlight;
+  if (lineType === "remove") return styles.removeHighlight;
 }
 
 function DiffSegment({
@@ -112,7 +129,7 @@ function DiffSegment({
   const segmentStyle = React.useMemo(
     () => [
       lineType === "add" ? styles.addText : styles.removeText,
-      segment.changed && (lineType === "add" ? styles.addHighlight : styles.removeHighlight),
+      segment.changed && wordHighlightStyle(lineType),
     ],
     [lineType, segment.changed],
   );

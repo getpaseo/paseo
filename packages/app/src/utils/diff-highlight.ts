@@ -1,6 +1,6 @@
 import { isLanguageSupported, type HighlightToken } from "@getpaseo/highlight";
 import { tokenizeToLines } from "@/utils/highlight-cache";
-import type { DiffLine } from "@/utils/tool-call-parsers";
+import type { DiffLine, DiffSegment } from "@/utils/tool-call-parsers";
 
 // The leading diff marker glyph for a line. The code on the line is the content
 // with this prefix removed; we render the glyph separately so token colors
@@ -29,6 +29,43 @@ function diffLineCode(line: DiffLine): string {
   return content;
 }
 
+// Split syntax tokens wherever the diff's change segments begin or end.
+function mergeDiffTokensAndSegments(
+  tokens: HighlightToken[],
+  segments: DiffSegment[] | undefined,
+): NonNullable<DiffLine["tokens"]> {
+  if (!segments?.length) return tokens;
+
+  const merged: NonNullable<DiffLine["tokens"]> = [];
+  let segmentIndex = 0;
+  let segmentOffset = 0;
+  for (const token of tokens) {
+    let tokenOffset = 0;
+    while (tokenOffset < token.text.length) {
+      const segment = segments[segmentIndex];
+      if (!segment) {
+        merged.push({ ...token, text: token.text.slice(tokenOffset) });
+        break;
+      }
+      const length = Math.min(token.text.length - tokenOffset, segment.text.length - segmentOffset);
+      if (length > 0) {
+        merged.push({
+          ...token,
+          text: token.text.slice(tokenOffset, tokenOffset + length),
+          changed: segment.changed,
+        });
+      }
+      tokenOffset += length;
+      segmentOffset += length;
+      if (segmentOffset === segment.text.length) {
+        segmentIndex += 1;
+        segmentOffset = 0;
+      }
+    }
+  }
+  return merged;
+}
+
 // Attach syntax-highlight tokens to each diff line. Language comes from the file
 // path. We reconstruct the old and new document text from the
 // diff lines by position — counting context/remove into "old" and context/add
@@ -41,9 +78,6 @@ export function highlightDiffLines(
   diffLines: DiffLine[],
   filePath: string | null | undefined,
 ): DiffLine[] {
-  // Gate on real grammar support: an unsupported language would tokenize to a
-  // single style-less token per line, which would shadow the word-level change
-  // segments the diff already computes. Better to keep those.
   if (!filePath || diffLines.length === 0 || !isLanguageSupported(filePath)) {
     return diffLines;
   }
@@ -85,6 +119,6 @@ export function highlightDiffLines(
     } else if (line.type === "remove" && oldTokens) {
       tokens = oldTokens[oldIndex];
     }
-    return tokens ? { ...line, tokens } : line;
+    return tokens ? { ...line, tokens: mergeDiffTokensAndSegments(tokens, line.segments) } : line;
   });
 }
