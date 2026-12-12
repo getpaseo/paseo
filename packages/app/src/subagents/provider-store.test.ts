@@ -1,3 +1,4 @@
+import { getProviderSubagentDescriptor } from "./provider-index";
 import { createHistoryStartPagination } from "@/agent-stream/history-start-pagination";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -113,7 +114,7 @@ describe("provider subagent client store", () => {
 
     const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
     const state = useProviderSubagentStore.getState();
-    expect(state.descriptors.get(key)?.status).toBe("completed");
+    expect(getProviderSubagentDescriptor(state.descriptors, key)?.status).toBe("completed");
     expect(state.timelines.get(key)?.head).toEqual([]);
     expect(
       state.timelines
@@ -176,7 +177,7 @@ describe("provider subagent client store", () => {
 
     const state = useProviderSubagentStore.getState();
     const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
-    expect(state.descriptors.get(key)?.title).toBe("Finished child");
+    expect(getProviderSubagentDescriptor(state.descriptors, key)?.title).toBe("Finished child");
     expect(state.hiddenFromTrack.has(key)).toBe(true);
     expect(state.timelines.get(key)?.tail).toEqual([
       expect.objectContaining({ kind: "assistant_message", text: "Finished output." }),
@@ -233,7 +234,7 @@ describe("provider subagent client store", () => {
 
     const state = useProviderSubagentStore.getState();
     const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
-    expect(state.descriptors.has(key)).toBe(false);
+    expect(getProviderSubagentDescriptor(state.descriptors, key)).toBeUndefined();
     expect(state.hiddenFromTrack.has(key)).toBe(true);
   });
 
@@ -862,9 +863,10 @@ describe("resyncing after the update feed resubscribes", () => {
   }
 
   const status = (parentAgentId: string, subagentId: string) =>
-    useProviderSubagentStore
-      .getState()
-      .descriptors.get(providerSubagentKey(SERVER_ID, parentAgentId, subagentId))?.status;
+    getProviderSubagentDescriptor(
+      useProviderSubagentStore.getState().descriptors,
+      providerSubagentKey(SERVER_ID, parentAgentId, subagentId),
+    )?.status;
 
   test("catches up on children that finished or started while updates were not delivered", async () => {
     const daemon = fakeDaemon({ [PARENT_ID]: [child("child-1", PARENT_ID, "running")] });
