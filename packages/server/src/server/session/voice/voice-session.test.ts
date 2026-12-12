@@ -78,6 +78,7 @@ function createFakeHost(): FakeVoiceHost {
     loadAgent: async (agentId) =>
       ({ id: agentId, config: { systemPrompt: undefined } }) as unknown as ManagedAgent,
     reloadAgentSession: async (agentId) => ({ id: agentId }) as unknown as ManagedAgent,
+    rewriteClosedAgentConfig: async () => {},
     sendSpokenInput: async (agentId, text) => {
       spokenInput.push({ agentId, text });
     },

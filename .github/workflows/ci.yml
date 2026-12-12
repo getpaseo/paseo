@@ -320,8 +320,6 @@ jobs:
         if: ${{ needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' }}
         run: npm run test --workspace=@getpaseo/server
         env: &server_test_env
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 
       - &server_plugin_tests
@@ -348,15 +346,16 @@ jobs:
       - *server_agent_clis
       - *server_build
 
-      - name: Run server unit tests
+      - name: Run server unit tests (shard 2/2)
         if: ${{ needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' }}
-        run: npm run test:unit --workspace=@getpaseo/server
+        run: npm run test:unit --workspace=@getpaseo/server -- --shard=2/2
         env: *server_test_env
 
       - *server_plugin_tests
       - *server_hub_contract
 
-  # Keep the serial integration chain off the Windows unit critical path.
+  # Balance Windows unit tests (shard 1/2) alongside the integration suite so both required
+  # Windows server checks finish together without adding another runner slot.
   server-integration-windows:
     name: server-integration (windows-latest)
     needs: changes
@@ -370,6 +369,10 @@ jobs:
       - *server_install
       - *server_agent_clis
       - *server_build
+
+      - name: Run server unit tests (shard 1/2)
+        run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2
+        env: *server_test_env
 
       - name: Run server integration tests
         run: npm run test:integration --workspace=@getpaseo/server
@@ -450,6 +453,16 @@ jobs:
         if: ${{ runner.os == 'Linux' }}
         run: npx playwright install chromium
 
+      - name: Restore Metro transform cache
+        if: ${{ runner.os == 'Linux' }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/metro-cache
+          key: metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-desktop-${{ runner.os }}-
+
       - name: Verify Windows daemon process control
         if: ${{ runner.os == 'Windows' }}
         run: npx vitest run packages/cli/src/commands/daemon/lifecycle.e2e.test.ts --bail=1 --maxWorkers=1 -t "Windows unbound|managed two-home"
@@ -528,6 +541,15 @@ jobs:
       - name: Run app unit tests
         run: npm run test --workspace=@getpaseo/app
 
+      - name: Restore Metro transform cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/metro-cache
+          key: metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-web-${{ runner.os }}-
+
       # Cloudflare Pages rejects files over 25 MiB; fail here, not at release-tag deploy.
       - name: Export web app and check file sizes
         working-directory: packages/app
@@ -535,15 +557,79 @@ jobs:
           npx expo export --platform web
           npm run check:web-size
 
+  # Build the static web export and workspace dist outputs once so all eight Playwright shards
+  # skip redundant server compilation and cold Metro bundling.
+  web-bundle:
+    name: web-bundle
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Restore Metro transform cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/metro-cache
+          key: metro-cache-web-profiling-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            metro-cache-web-profiling-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-web-profiling-${{ runner.os }}-
+
+      - name: Install dependencies with retry
+        run: node scripts/npm-retry.mjs ci
+
+      - name: Build app dependencies
+        run: npm run build:app-deps
+
+      - name: Build server and static web export
+        run: |
+          npx concurrently --kill-others-on-fail --names server,web \
+            "npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli" \
+            "cd packages/app && PASEO_WEB_PROFILING=1 npx expo export --platform web"
+
+      - name: Package E2E build outputs
+        run: |
+          tar -cf - \
+            packages/app/dist \
+            packages/cli/dist \
+            packages/client/dist \
+            packages/expo-two-way-audio/build \
+            packages/highlight/dist \
+            packages/plugin/dist \
+            packages/protocol/dist \
+            packages/relay/dist \
+            packages/server/dist \
+            | gzip -1 > "${RUNNER_TEMP}/e2e-build-outputs.tar.gz"
+
+      - name: Upload E2E build outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-build-outputs
+          path: ${{ runner.temp }}/e2e-build-outputs.tar.gz
+          retention-days: 1
+
   playwright-1:
     name: playwright (shard 1/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "1/8"
       PLAYWRIGHT_ARTIFACT: "1"
+    # Required checks must fail rather than skip when web-bundle breaks, or GitHub treats skipped required checks as passing.
     steps: &playwright_test_steps
+      - name: Verify E2E build outputs
+        if: ${{ needs.web-bundle.result != 'success' }}
+        run: |
+          echo "web-bundle did not succeed (${{ needs.web-bundle.result }})" >&2
+          exit 1
+
       - name: Log runner capacity
         run: |
           node -e "const os = require('node:os'); console.log(JSON.stringify({cpus: os.cpus().length, model: os.cpus()[0].model, ramGiB: os.totalmem() / 2 ** 30}))"
@@ -558,15 +644,27 @@ jobs:
       - name: Install dependencies with retry
         run: node scripts/npm-retry.mjs ci
 
+      - name: Download E2E build outputs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: e2e-build-outputs
+          path: ${{ runner.temp }}/e2e-build-outputs
+
+      - name: Extract E2E build outputs
+        run: tar -xzf "${RUNNER_TEMP}/e2e-build-outputs/e2e-build-outputs.tar.gz"
+
+      - name: Restore Metro transform cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: /tmp/metro-cache
+          key: metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-web-${{ runner.os }}-
+
       - name: Install Playwright browsers
         timeout-minutes: 10
         run: npx playwright install chromium
-
-      - name: Build server stack
-        run: npm run build:server
-
-      - name: Build native app dependency
-        run: npm run build --workspace=@getpaseo/expo-two-way-audio
 
       - name: Install agent CLIs for provider tests
         run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai
@@ -574,11 +672,10 @@ jobs:
       - name: Run Playwright E2E tests
         run: npm run test:e2e --workspace=@getpaseo/app -- --shard=${{ env.PLAYWRIGHT_SHARD }}
         env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           E2E_WORKERS: "2"
-          # File groups are weighted and verified directly against `playwright test --list --shard=1..8`
-          # using measured post-cut CI durations from run 48556900041 (~0.8m verified 2-worker spread).
-          PWTEST_SHARD_WEIGHTS: "112:106:136:146:98:126:145:127"
+          E2E_WEB_DIST_DIR: packages/app/dist
+          # File groups are weighted from static-export shard timings and verified directly against `playwright test --list --shard=1..8`.
+          PWTEST_SHARD_WEIGHTS: "126:126:142:128:124:126:124:104"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -592,7 +689,7 @@ jobs:
 
   playwright-2:
     name: playwright (shard 2/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -602,7 +699,7 @@ jobs:
 
   playwright-3:
     name: playwright (shard 3/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -612,7 +709,7 @@ jobs:
 
   playwright-4:
     name: playwright (shard 4/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -622,7 +719,7 @@ jobs:
 
   playwright-5:
     name: playwright (shard 5/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -632,7 +729,7 @@ jobs:
 
   playwright-6:
     name: playwright (shard 6/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -642,7 +739,7 @@ jobs:
 
   playwright-7:
     name: playwright (shard 7/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -652,7 +749,7 @@ jobs:
 
   playwright-8:
     name: playwright (shard 8/8)
-    needs: changes
+    needs: [changes, web-bundle]
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
@@ -689,10 +786,10 @@ jobs:
       - name: Run CLI E2E tests
         run: npm run test:local --workspace=@getpaseo/cli
 
-      # Source tests do not read PASEO_CLI_TEST_SHARD. Run them once, on the
-      # shortest E2E shard, after its runner has built the server stack.
+      # Source tests do not read PASEO_CLI_TEST_SHARD. Run them once, on shard 1/3
+      # (shorter than shard 2/3's E2E load), after its runner has built the server stack.
       - name: Run CLI source tests
-        if: ${{ env.PASEO_CLI_TEST_SHARD == '2' }}
+        if: ${{ env.PASEO_CLI_TEST_SHARD == '1' }}
         run: npm run test:unit --workspace=@getpaseo/cli
 
       # The dependency watchers write build outputs, so run them after the parallel CLI tests.

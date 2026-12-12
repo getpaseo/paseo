@@ -6,6 +6,7 @@ import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   normalizeWorkspaceDescriptor,
   selectAgentLoadingWait,
+  selectAgentOptimisticSteerContext,
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   selectAgentTimelineState,
@@ -971,5 +972,47 @@ describe("updateSessionServerInfo", () => {
     const updated = useSessionStore.getState().sessions["test-server"]?.serverInfo;
     expect(updated?.passwordConfigured).toBe(true);
     expect(updated?.localCredentialAuth).toBe(true);
+  });
+
+  it("selects activeTurnId and supportsActiveTurnSteering for steer sends from agents and agentDetails", () => {
+    const store = useSessionStore.getState();
+    initializeTestSession();
+    const runningTurn = {
+      phase: "open" as const,
+      turnId: "turn-1",
+      startedAt: new Date("2026-04-20T00:00:00.000Z"),
+      cancellationRequestId: null,
+    };
+    const acpAgent: Agent = {
+      ...createTestAgent("acp-agent"),
+      status: "running",
+      turn: runningTurn,
+      capabilities: {
+        ...createTestAgent("acp-agent").capabilities,
+        supportsActiveTurnSteering: false,
+      },
+    };
+    const detailAgent: Agent = {
+      ...createTestAgent("detail-agent"),
+      status: "running",
+      turn: { ...runningTurn, turnId: "turn-detail" },
+      capabilities: {
+        ...createTestAgent("detail-agent").capabilities,
+        supportsActiveTurnSteering: true,
+      },
+    };
+    store.setAgents("test-server", new Map([[acpAgent.id, acpAgent]]));
+    store.setAgentDetails("test-server", new Map([[detailAgent.id, detailAgent]]));
+
+    const session = useSessionStore.getState().sessions["test-server"];
+    expect(selectAgentOptimisticSteerContext(session, acpAgent.id, "steer")).toEqual({
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: false,
+    });
+    expect(selectAgentOptimisticSteerContext(session, detailAgent.id, "steer")).toEqual({
+      activeTurnId: "turn-detail",
+      supportsActiveTurnSteering: true,
+    });
+    expect(selectAgentOptimisticSteerContext(session, acpAgent.id, "interrupt")).toEqual({});
   });
 });

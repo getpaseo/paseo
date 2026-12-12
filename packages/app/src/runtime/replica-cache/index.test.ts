@@ -1698,3 +1698,21 @@ it.each(["metadata", "latestTurnChanges"])(
     );
   },
 );
+
+it("preserves supportsActiveTurnSteering across replica cache reload", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const steerable = agent("agent-steer");
+  steerable.capabilities = { ...steerable.capabilities, supportsActiveTurnSteering: true };
+  const nonSteerable = agent("agent-no-steer");
+  nonSteerable.capabilities = { ...nonSteerable.capabilities, supportsActiveTurnSteering: false };
+  baseline.agents.set(steerable.id, steerable);
+  baseline.agents.set(nonSteerable.id, nonSteerable);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
+  expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
+});

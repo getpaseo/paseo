@@ -14,6 +14,7 @@ import type {
   AgentPermissionRequest,
   AgentPersistenceHandle,
   AgentProvider,
+  AgentSession,
   AgentSessionConfig,
   AgentRuntimeInfo,
   AgentUsage,
@@ -121,6 +122,14 @@ export function toStoredAgentRecord(
   } satisfies StoredAgentRecord;
 }
 
+/**
+ * The agent's session can take a prompt into a running turn. A session declares it by offering
+ * steerActiveTurn. A provider can still refuse one steer; the prompt then replaces the turn.
+ */
+export function sessionCanSteer(session: AgentSession | null | undefined): boolean {
+  return Boolean(session?.steerActiveTurn);
+}
+
 /** Account discovery depends on the harness session and its model, so the key follows both. */
 function projectUsageScopeKey(agent: ManagedAgent): string | undefined {
   const usageSession = agent.session?.usageSession?.();
@@ -171,7 +180,7 @@ export function toAgentPayload(
     ...(agent.latestTurnChanges !== undefined
       ? { latestTurnChanges: agent.latestTurnChanges }
       : {}),
-    capabilities: cloneCapabilities(agent.capabilities),
+    capabilities: projectCapabilities(agent),
     currentModeId: agent.currentModeId,
     availableModes: cloneAvailableModes(agent.availableModes),
     // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01.
@@ -312,6 +321,7 @@ export function buildStoredAgentPayload(
     supportsRewindConversation: false,
     supportsRewindFiles: false,
     supportsRewindBoth: false,
+    supportsActiveTurnSteering: false,
   } as const;
 
   const createdAt = new Date(record.createdAt);
@@ -563,8 +573,11 @@ function projectPersistenceHandleForWire(
   return projected;
 }
 
-function cloneCapabilities(capabilities: AgentCapabilityFlags): AgentCapabilityFlags {
-  return { ...capabilities };
+function projectCapabilities(agent: ManagedAgent): AgentCapabilityFlags {
+  return {
+    ...(agent.session?.capabilities ?? agent.capabilities),
+    supportsActiveTurnSteering: sessionCanSteer(agent.session),
+  };
 }
 
 function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {

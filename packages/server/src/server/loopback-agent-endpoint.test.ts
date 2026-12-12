@@ -1,5 +1,6 @@
 import http from "node:http";
 import net from "node:net";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   createAgentMcpBaseUrl,
@@ -56,6 +57,34 @@ describe("resolvePrimaryLoopbackTarget", () => {
     expect(resolvePrimaryLoopbackTarget(null)).toBeNull();
   });
 });
+
+async function postCompressedTerminalActivity(
+  port: number,
+  payload: Record<string, unknown>,
+): Promise<number> {
+  const compressed = gzipSync(Buffer.from(JSON.stringify(payload), "utf8"));
+  return await new Promise<number>((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: "/api/terminal-activity",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-encoding": "gzip",
+          "content-length": compressed.byteLength,
+        },
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode ?? 0));
+      },
+    );
+    req.once("error", reject);
+    req.end(compressed);
+  });
+}
 
 describe("createLoopbackAgentEndpoint", () => {
   test("reuses a loopback TCP primary listener without binding a dedicated server", async () => {
@@ -128,6 +157,13 @@ describe("createLoopbackAgentEndpoint", () => {
       });
       expect(activityResponse.status).toBe(204);
       expect(activityBodies).toEqual([{ terminalId: "t1", token: "tok", state: "running" }]);
+
+      const compressedActivityStatus = await postCompressedTerminalActivity(started.target.port, {
+        terminalId: "t1",
+        token: "tok",
+        state: "running",
+      });
+      expect(compressedActivityStatus).toBe(415);
 
       // Unmounted daemon routes are never served on the internal loopback server.
       const statusResponse = await fetch(`http://127.0.0.1:${started.target.port}/api/status`);
