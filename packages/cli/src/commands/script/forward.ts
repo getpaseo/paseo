@@ -87,12 +87,17 @@ export async function runForwardCommand(
     if (snapshot.error) throw new Error(snapshot.error);
     if (!matchesService(snapshot.scripts) || controller.signal.aborted) return;
     const { ticket } = await client.createNetworkTunnelTicket();
-    const mux = new TunnelMuxClient(
-      await openTunnelOnTransport(createHostTransportFactory(url)({ url }), {
-        ticket,
-        timeoutMs: 15000,
-      }),
-    );
+    if (controller.signal.aborted) return;
+    const wire = await openTunnelOnTransport(createHostTransportFactory(url)({ url }), {
+      ticket,
+      timeoutMs: 15000,
+      signal: controller.signal,
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted && error === controller.signal.reason) return null;
+      throw error;
+    });
+    if (!wire) return;
+    const mux = new TunnelMuxClient(wire);
     mux.onClose(stop);
     try {
       if (controller.signal.aborted || mux.isClosed()) return;
@@ -103,6 +108,7 @@ export async function runForwardCommand(
         mux,
       });
       try {
+        if (controller.signal.aborted) return;
         const host = service.hostname.endsWith(".localhost")
           ? service.hostname
           : `${service.hostname}.localhost`;

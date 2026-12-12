@@ -55,12 +55,13 @@ function toText(data: unknown): string {
 /**
  * Runs the `tunnel_hello` → `tunnel_ready` handshake on an unopened transport and
  * switches it to binary tunnel frames. Owns the transport from here on: it closes
- * it on handshake failure, timeout, or `close()`.
+ * it on handshake failure, timeout, cancellation before ready, or `close()`.
  */
 export function openTunnelOnTransport(
   transport: DaemonTransport,
-  input: { ticket: string; timeoutMs: number },
+  input: { ticket: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<TunnelWireConnection> {
+  const { signal } = input;
   const binaryListeners = new Set<(bytes: Uint8Array) => void>();
   const closeListeners = new Set<(error?: Error) => void>();
   let closed = false;
@@ -79,6 +80,7 @@ export function openTunnelOnTransport(
       if (closed) return;
       closed = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       for (const unsubscribe of subscriptions) unsubscribe();
       try {
         transport.close();
@@ -97,6 +99,15 @@ export function openTunnelOnTransport(
       if (pending) reject(error);
     };
 
+    const onAbort = () => {
+      const reason: unknown = signal?.reason;
+      fail(
+        reason instanceof Error
+          ? reason
+          : new DOMException("Tunnel handshake aborted", "AbortError"),
+      );
+    };
+
     const onHandshake = (response: WSTunnelHandshakeResponse) => {
       if (response.type === "tunnel_error") {
         fail(new TunnelHandshakeError(response.code, response.message));
@@ -104,6 +115,7 @@ export function openTunnelOnTransport(
       }
       handshake = "done";
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve(wire(response));
     };
 
@@ -138,15 +150,21 @@ export function openTunnelOnTransport(
       close: () => finish(),
     });
 
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     subscriptions.push(
       transport.onOpen(() => {
         if (closed || handshake !== "opening") return;
         handshake = "awaiting_ready";
         armTimeout("Timed out waiting for tunnel_ready handshake");
         Promise.resolve()
-          .then(() =>
-            transport.send(JSON.stringify({ type: "tunnel_hello", ticket: input.ticket })),
-          )
+          .then(() => {
+            if (closed) return undefined;
+            return transport.send(JSON.stringify({ type: "tunnel_hello", ticket: input.ticket }));
+          })
           .catch((error: unknown) => fail(toError(error, "Failed to send tunnel_hello")));
       }),
       transport.onMessage((data, isBinary) => {
