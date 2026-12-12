@@ -48,7 +48,7 @@ test.describe("Destructive confirmations for running work", () => {
       );
 
       await expect(workspaceRow(page, workspace.workspaceId)).toBeVisible();
-      const fetchedAfterCancel = await workspace.client.fetchAgent(workspace.agentId);
+      const fetchedAfterCancel = await workspace.client.fetchAgent({ agentId: workspace.agentId });
       expect(fetchedAfterCancel?.agent.status).toBe("running");
 
       const readConfirmMessage = captureNextDialog(page, "accept");
@@ -98,7 +98,7 @@ test.describe("Destructive confirmations for running work", () => {
 
       await expect(projectRow).toBeVisible();
       await expect(workspaceRow(page, workspace.workspaceId)).toBeVisible();
-      const fetchedAfterCancel = await workspace.client.fetchAgent(workspace.agentId);
+      const fetchedAfterCancel = await workspace.client.fetchAgent({ agentId: workspace.agentId });
       expect(fetchedAfterCancel?.agent.status).toBe("running");
 
       const readConfirmMessage = captureNextDialog(page, "accept");

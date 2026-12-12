@@ -65,7 +65,7 @@ describe("summarizeWorkspaceArchiveImpact", () => {
     });
   });
 
-  it("counts active and running agents in the target workspace while skipping archived and background helpers", () => {
+  it("counts active and running agents in the target workspace including background agents, while skipping archived and foreign ones", () => {
     const sessions: ArchiveImpactSessions = {
       "host-a": {
         workspaces: new Map([
@@ -115,7 +115,7 @@ describe("summarizeWorkspaceArchiveImpact", () => {
               archivedAt: new Date("2026-12-01T00:00:00.000Z"),
             }),
           ],
-          // Background helper in a visible workspace is ignored
+          // Background agent in the workspace is also stopped on archive, so it is counted
           [
             "a-bg-helper",
             agent({ id: "a-bg-helper", workspaceId: "ws-1", status: "running", background: true }),
@@ -129,8 +129,8 @@ describe("summarizeWorkspaceArchiveImpact", () => {
     expect(
       summarizeWorkspaceArchiveImpact(sessions, { serverId: "host-a", workspaceId: "ws-1" }),
     ).toEqual({
-      activeAgentCount: 4,
-      runningAgentCount: 2,
+      activeAgentCount: 5,
+      runningAgentCount: 3,
     });
   });
 

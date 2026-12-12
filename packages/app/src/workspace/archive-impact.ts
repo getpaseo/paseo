@@ -1,15 +1,9 @@
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 
-type WorkspaceImpactEntry = Pick<
-  WorkspaceDescriptor,
-  "id" | "projectId" | "background" | "archivingAt"
->;
+type WorkspaceImpactEntry = Pick<WorkspaceDescriptor, "id" | "projectId" | "archivingAt">;
 
-type AgentImpactEntry = Pick<
-  Agent,
-  "id" | "workspaceId" | "status" | "turn" | "archivedAt" | "background"
->;
+type AgentImpactEntry = Pick<Agent, "id" | "workspaceId" | "status" | "turn" | "archivedAt">;
 
 export interface ArchiveImpactSession {
   workspaces: ReadonlyMap<string, WorkspaceImpactEntry>;
@@ -41,22 +35,8 @@ function isAgentTurnActive(agent: Pick<AgentImpactEntry, "status" | "turn">): bo
   return agent.status === "running";
 }
 
-function findWorkspace(
-  workspaces: ReadonlyMap<string, WorkspaceImpactEntry>,
-  workspaceId: string,
-): WorkspaceImpactEntry | undefined {
-  const direct = workspaces.get(workspaceId);
-  if (direct) return direct;
-  for (const workspace of workspaces.values()) {
-    if (normalizeWorkspaceOpaqueId(workspace.id) === workspaceId) {
-      return workspace;
-    }
-  }
-  return undefined;
-}
-
 /**
- * Counts live non-archived agents and mid-turn running agents in a single workspace from
+ * Counts all live non-archived agents and mid-turn running agents in a single workspace from
  * client-synced session state.
  */
 export function summarizeWorkspaceArchiveImpact(
@@ -69,14 +49,11 @@ export function summarizeWorkspaceArchiveImpact(
     return { activeAgentCount: 0, runningAgentCount: 0 };
   }
 
-  const workspace = findWorkspace(session.workspaces, targetWorkspaceId);
-  const includeBackgroundAgents = workspace?.background === true;
   let activeAgentCount = 0;
   let runningAgentCount = 0;
 
   for (const agent of session.agents.values()) {
     if (agent.archivedAt != null) continue;
-    if (!includeBackgroundAgents && agent.background) continue;
     if (normalizeWorkspaceOpaqueId(agent.workspaceId) !== targetWorkspaceId) continue;
     activeAgentCount += 1;
     if (isAgentTurnActive(agent)) {
@@ -120,24 +97,22 @@ export function summarizeProjectRemoveImpact(
     const session = sessions[serverId];
     if (!session) continue;
 
-    const matchedWorkspaces = new Map<string, boolean>();
+    const matchedWorkspaceIds = new Set<string>();
     for (const workspace of session.workspaces.values()) {
       if (workspace.archivingAt != null || !projectIds.has(workspace.projectId)) continue;
       const workspaceId = normalizeWorkspaceOpaqueId(workspace.id);
-      if (!workspaceId || matchedWorkspaces.has(workspaceId)) continue;
-      matchedWorkspaces.set(workspaceId, workspace.background === true);
+      if (workspaceId) {
+        matchedWorkspaceIds.add(workspaceId);
+      }
     }
 
-    if (matchedWorkspaces.size === 0) continue;
-    workspaceCount += matchedWorkspaces.size;
+    if (matchedWorkspaceIds.size === 0) continue;
+    workspaceCount += matchedWorkspaceIds.size;
 
     for (const agent of session.agents.values()) {
       if (agent.archivedAt != null) continue;
       const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
-      if (!workspaceId) continue;
-      const isBackgroundWorkspace = matchedWorkspaces.get(workspaceId);
-      if (isBackgroundWorkspace === undefined) continue;
-      if (!isBackgroundWorkspace && agent.background) continue;
+      if (!workspaceId || !matchedWorkspaceIds.has(workspaceId)) continue;
       activeAgentCount += 1;
       if (isAgentTurnActive(agent)) {
         runningAgentCount += 1;
