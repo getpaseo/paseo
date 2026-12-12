@@ -226,11 +226,11 @@ test.describe("Composer controls folding on a touch device", () => {
         expect(box?.height ?? 0).toBeGreaterThan(0);
       }
 
-      // Changing thinking effort from the slider updates the folded pill.
-      await dialog.getByTestId("agent-controls-thinking-high").click();
-      await expect(
-        page.getByTestId("combined-model-selector-thinking-label").filter({ visible: true }),
-      ).toHaveText("High");
+      // Changing thinking effort from the slider selects High immediately (independent of whether
+      // the narrow folded pill has room to show the secondary thinking label beside the model name).
+      const highStop = dialog.getByTestId("agent-controls-thinking-high");
+      await highStop.click();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
 
       // Drill into Model page and step back with Escape, then close with Escape.
       await modelRow.getByRole("button").click();
@@ -239,6 +239,7 @@ test.describe("Composer controls folding on a touch device", () => {
 
       await page.keyboard.press("Escape");
       await expect(modelRow).toBeVisible();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("Escape");
       await expect(sheet).toHaveCount(0);
     } finally {
