@@ -8796,6 +8796,12 @@ export class AgentManager {
       return;
     }
 
+    // A handoff and the final reply can share one unread timestamp. Save the
+    // notification for the reply, without changing unread state or worker delivery.
+    if (reason === "finished" && (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0) {
+      return;
+    }
+
     this.onAgentAttention?.({
       agentId: agent.id,
       provider: agent.provider,
