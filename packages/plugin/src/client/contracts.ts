@@ -553,6 +553,8 @@ export type PluginTimelineTransformerContribution<
       transform(input: {
         item: Extract<AgentTimelineItem, { type: ItemType }>;
         phase: "streaming" | "complete";
+        /** Zero-based activity within a todo update. Available only for todo items. */
+        todoActivityIndex?: number;
       }): PluginTimelineTransformResult | undefined;
     }
   : never;

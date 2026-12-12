@@ -53,6 +53,46 @@ describe("plugin timeline projection", () => {
     },
   );
 
+  it("lets todo transformers drop additional activities before layout", () => {
+    const first: StreamItem = {
+      kind: "todo_list",
+      id: "todo-1",
+      provider: "omp",
+      timestamp: new Date(0),
+      items: [
+        { text: "First", completed: true },
+        { text: "Second", completed: true },
+      ],
+      activity: { type: "completed", task: "First" },
+      activityIndex: 0,
+    };
+    const second: StreamItem = {
+      ...first,
+      id: "todo-2",
+      activity: { type: "completed", task: "Second" },
+      activityIndex: 1,
+    };
+    const items = [first, second];
+    const rows = projectPluginTimelineItems(items, ({ sourceId, todoActivityIndex }) =>
+      todoActivityIndex === 1
+        ? []
+        : [
+            {
+              type: "plugin",
+              id: sourceId,
+              pluginId: "todo-plugin",
+              kind: "todo-update",
+              version: 1,
+              data: null,
+            },
+          ],
+    );
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: "plugin", source: first });
+    expect(projectPluginTimelineItems(items, () => undefined)).toBe(items);
+  });
+
   it("passes tool-call metadata to timeline transformers", () => {
     const source: StreamItem = {
       kind: "tool_call",
