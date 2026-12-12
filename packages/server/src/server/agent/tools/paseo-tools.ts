@@ -2,7 +2,7 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { describeFinishNotification, type AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   createHostResolver,
@@ -2103,7 +2103,10 @@ function createToolCatalog(
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
       const guidance =
         callerAgentId && notifyOnFinish && initialPromptStarted
-          ? "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives."
+          ? describeFinishNotification({
+              agent: "created",
+              callerCanSteer: agentManager.canSteer(callerAgentId),
+            })
           : "Creation acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
       const response = {
         content: [],
@@ -2387,9 +2390,6 @@ function createToolCatalog(
     );
   }
 
-  const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
-    "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
-
   registerTool(
     "send_agent_prompt",
     {
@@ -2436,6 +2436,12 @@ function createToolCatalog(
                 .register({ childAgentId: agentId, callerAgentId, messageId }, true);
             })()
           : undefined;
+      function promptedAgentNotificationGuidance(): string {
+        return describeFinishNotification({
+          agent: "prompted",
+          callerCanSteer: Boolean(callerAgentId && agentManager.canSteer(callerAgentId)),
+        });
+      }
       function confirmDispatch(_disposition: PromptDispatchDisposition): void {
         notification?.accept();
       }
@@ -2462,7 +2468,7 @@ function createToolCatalog(
             activeTurnBehavior: receipt.activeTurnBehavior,
             status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
             guidance: notifying
-              ? `${receipt.guidance} ${PROMPTED_AGENT_NOTIFICATION_GUIDANCE}`
+              ? `${receipt.guidance} ${promptedAgentNotificationGuidance()}`
               : receipt.guidance,
           },
         };
@@ -2529,7 +2535,7 @@ function createToolCatalog(
         disposition,
         status: currentSnapshot?.lifecycle ?? "idle",
         guidance: notifying
-          ? PROMPTED_AGENT_NOTIFICATION_GUIDANCE
+          ? promptedAgentNotificationGuidance()
           : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
       };
       const validJson = ensureValidJson(responseData);

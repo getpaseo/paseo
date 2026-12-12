@@ -3500,6 +3500,7 @@ describe("create_agent MCP tool", () => {
       availableModes: [],
       config: { title: "Child" },
     } as ManagedAgent;
+    spies.agentManager.canSteer.mockImplementation((agentId: string) => agentId === "parent-agent");
     spies.agentManager.getAgent.mockImplementation((agentId: string) => {
       if (agentId === "parent-agent") return parentAgent;
       if (agentId === "child-agent") return childAgent;
@@ -3526,6 +3527,49 @@ describe("create_agent MCP tool", () => {
     expect(response.structuredContent.guidance).toBe(
       "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.",
     );
+  });
+
+  it("tells a caller that cannot be steered its notification arrives when its turn ends", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-create-nosteer-guidance-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const parentClient = new HeldTurnAgentClient("claude", true, { noSteering: true });
+    const childClient = new HeldTurnAgentClient("codex", true);
+    const agentManager = new AgentManager({
+      clients: { claude: parentClient, codex: childClient },
+      registry: storage,
+      logger,
+    });
+
+    try {
+      const parent = await agentManager.createAgent(
+        { provider: "claude", cwd: existingCwd, modeId: "bypassPermissions" },
+        undefined,
+        { workspaceId: "wks_parent" },
+      );
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+
+      const response = await invokeToolWithParsedInput(registeredTool(server, "create_agent"), {
+        ...subagentCurrentWorkspace(),
+        title: "Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      });
+
+      const guidance = z
+        .object({ guidance: z.string() })
+        .parse(response.structuredContent).guidance;
+      expect(guidance).not.toContain("Do not poll");
+      expect(guidance).toContain("when your current turn ends");
+      expect(guidance).toContain("get_agent_status");
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
   });
 
   it("notifies the caller when a created child finishes its initial turn before the turn start returns", async () => {
@@ -4829,6 +4873,7 @@ describe("send_agent_prompt MCP tool", () => {
       availableModes: [],
       config: { title: "Child" },
     } as ManagedAgent;
+    spies.agentManager.canSteer.mockImplementation((agentId: string) => agentId === "parent-agent");
     spies.agentManager.getAgent.mockImplementation((agentId: string) => {
       if (agentId === "parent-agent") return parentAgent;
       if (agentId === "child-agent") return childAgent;
@@ -4866,6 +4911,53 @@ describe("send_agent_prompt MCP tool", () => {
     expect(serverSubscriptionRecords.get(server)!.size).toBe(1);
     expect(response.structuredContent.guidance).toContain("You will get notified");
   });
+
+  it.each([
+    { callerSteers: true, expected: "Do not poll for status" },
+    { callerSteers: false, expected: "when your current turn ends" },
+  ])(
+    "describes the finish report for a caller that steers: $callerSteers",
+    async ({ callerSteers, expected }) => {
+      const workdir = await mkdtemp(join(tmpdir(), "mcp-send-finish-guidance-"));
+      const storage = new AgentStorage(join(workdir, "agents"), logger);
+      const parentClient = new HeldTurnAgentClient("claude", true, { noSteering: !callerSteers });
+      const childClient = new HeldTurnAgentClient("codex", false);
+      const agentManager = new AgentManager({
+        clients: { claude: parentClient, codex: childClient },
+        registry: storage,
+        logger,
+      });
+      try {
+        const parent = await agentManager.createAgent(
+          { provider: "claude", cwd: existingCwd },
+          undefined,
+          { workspaceId: "wks_parent" },
+        );
+        const child = await agentManager.createAgent(
+          { provider: "codex", cwd: existingCwd },
+          undefined,
+          { workspaceId: "wks_parent" },
+        );
+        const server = await createAgentMcpServer({
+          agentManager,
+          agentStorage: storage,
+          callerAgentId: parent.id,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          logger,
+        });
+        const response = await invokeToolWithParsedInput(
+          registeredTool(server, "send_agent_prompt"),
+          { agentId: child.id, prompt: "Follow up" },
+        );
+        expect(response.structuredContent.guidance).toContain(expected);
+        if (!callerSteers) {
+          expect(response.structuredContent.guidance).not.toContain("Do not poll");
+        }
+      } finally {
+        await removeAgentStateDir(agentManager, storage, workdir);
+      }
+    },
+  );
 
   it("acknowledges top-level prompts without a completion wait", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
