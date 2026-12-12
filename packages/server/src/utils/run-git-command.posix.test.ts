@@ -12,10 +12,11 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand } from "./run-git-command.js";
+import * as spawnUtils from "./spawn.js";
 
 const tempDirs: string[] = [];
 
@@ -35,6 +36,7 @@ async function configureFsmonitor(repo: string): Promise<string> {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
@@ -250,3 +252,17 @@ it.skipIf(process.platform === "win32")(
   },
   15000,
 );
+
+it("starts Git outside the workspace and enters it with -C", async () => {
+  const repo = realpathSync(makeTempRepo());
+  execFileSync("git", ["init", "-q", repo]);
+  const spawn = vi.spyOn(spawnUtils, "spawnProcess");
+
+  const result = await runGitCommand(["rev-parse", "--show-toplevel"], { cwd: repo });
+
+  expect(result.stdout.trim()).toBe(repo);
+  const [command, args, options] = spawn.mock.calls[0] ?? [];
+  expect(command).toBe("git");
+  expect(args?.slice(0, 2)).toEqual(["-C", repo]);
+  expect(options?.cwd).toBe("/");
+});

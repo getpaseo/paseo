@@ -109,7 +109,7 @@ export class FileObserverService implements FileObserver {
   }
 }
 
-function createObserverMetrics(): ObserverMetrics {
+export function createObserverMetrics(): ObserverMetrics {
   return {
     reconciliationCount: 0,
     scopedReconciliationCount: 0,
