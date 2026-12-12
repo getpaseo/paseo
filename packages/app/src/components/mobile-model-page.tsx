@@ -47,6 +47,7 @@ import {
 import { useInitialFlatListScroll } from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
 import { isNative, isWeb } from "@/constants/platform";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { settingsStyles } from "@/styles/settings";
@@ -136,20 +137,23 @@ export function useMobileModelPage(input: {
 }
 
 /**
- * The search that sits at the bottom of a compact sheet page, in reach of the thumb. It never takes
- * focus by itself, so the keyboard stays down until the user taps it.
+ * The search that sits at the bottom of a sheet page, in reach of the thumb on touch devices.
+ * Auto-focuses only when there is no software keyboard, keeping touch keyboards dismissed until
+ * tapped while letting pointer/hardware-keyboard panes start typing right away.
  */
 export function SheetSearchDock({
   query,
   searchKey,
   onChangeText,
   placeholder,
+  autoFocus = !hasSoftwareKeyboard,
   testID,
 }: {
   query: string;
   searchKey: number;
   onChangeText: (query: string) => void;
   placeholder: string;
+  autoFocus?: boolean;
   testID?: string;
 }) {
   const { t } = useTranslation();
@@ -163,6 +167,7 @@ export function SheetSearchDock({
         clearAccessibilityLabel={t("providerCatalog.clearSearch")}
         fullWidth
         variant="card"
+        autoFocus={autoFocus}
         testID={testID}
         clearTestID={testID ? `${testID}-clear` : undefined}
       />

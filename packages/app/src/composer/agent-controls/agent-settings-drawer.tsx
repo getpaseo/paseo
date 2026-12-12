@@ -63,9 +63,9 @@ export interface AgentSettingsDrawerProps {
 }
 
 /**
- * The compact agent settings: one drawer whose page changes in place. Home lays out every control;
- * Model (which also holds Profiles) and a long select each take the drawer over with a way back
- * to Home.
+ * Folded agent settings: one drawer whose page changes in place, rendered as a bottom sheet on
+ * compact viewports and a centered card on wide ones. Home lays out every control; Model (which
+ * also holds Profiles) and a long select each take the drawer over with a way back to Home.
  */
 export function AgentSettingsDrawer({
   visible,
@@ -359,6 +359,7 @@ export function AgentSettingsDrawer({
       visible={visible}
       onClose={close}
       snapPoints={SNAP_POINTS}
+      desktopHeight="80%"
       scrollable={false}
       footer={footer}
       footerContainerStyle={getSheetSearchFooterStyle()}

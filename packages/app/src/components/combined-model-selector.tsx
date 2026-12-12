@@ -317,6 +317,7 @@ function CompactCombinedModelSelector({
         visible={isOpen}
         onClose={handleClose}
         snapPoints={SHEET_SNAP_POINTS}
+        desktopHeight="80%"
         scrollable={false}
         footer={footer}
         footerContainerStyle={getSheetSearchFooterStyle()}
