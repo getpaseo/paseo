@@ -176,16 +176,20 @@ export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ): Promise<CreateAgentCommandResult> {
+  const startedAt = performance.now();
+  const elapsedMs = () => Math.round(performance.now() - startedAt);
   const resolved =
     input.kind === "session"
       ? await resolveSessionCreateAgent(dependencies, input)
       : await resolveMcpCreateAgent(dependencies, input);
+  const resolvedMs = elapsedMs();
 
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
     input.kind === "session" ? input.agentId : undefined,
     resolved.createOptions,
   );
+  const createdMs = elapsedMs();
 
   if (input.kind === "session") await input.onAgentReady?.(snapshot);
 
@@ -222,6 +226,22 @@ export async function createAgentCommand(
     liveSnapshot = sendResult.liveSnapshot;
     initialPromptError = sendResult.error ?? null;
   }
+  // Cumulative ms. The caller's response goes out after this, so the last phase is the ack.
+  dependencies.logger.info(
+    {
+      agentId: snapshot.id,
+      provider: snapshot.provider,
+      source: input.kind,
+      phasesMs: {
+        resolved: resolvedMs,
+        created: createdMs,
+        ...(resolved.prompt !== undefined
+          ? { [initialPromptStarted ? "initialPromptStarted" : "initialPromptFailed"]: elapsedMs() }
+          : {}),
+      },
+    },
+    "agent.create.command_timing",
+  );
 
   return {
     snapshot,

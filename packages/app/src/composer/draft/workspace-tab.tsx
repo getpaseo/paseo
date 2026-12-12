@@ -47,6 +47,7 @@ import {
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+import { trackAgentCreation } from "@/composer/draft/create-agent-request";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -201,10 +202,14 @@ async function submitDraftCreateRequest(input: {
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
-  const result = await client.createAgent({
-    ...request,
-    idempotencyKey: draftCreationKey(input.draftId, request),
-  });
+  const creation = trackAgentCreation((onEvent) =>
+    client.createAgent({
+      ...request,
+      idempotencyKey: draftCreationKey(input.draftId, request),
+      onEvent,
+    }),
+  );
+  const result = await creation.ready;
 
   return {
     agentId: result.id,
@@ -463,7 +468,7 @@ export function WorkspaceDraftComposer({
         }),
       createRequest: async ({ attempt, text, images, attachments, cwd }) => {
         if (pendingAutoSubmit?.agentCreation) {
-          const result = await pendingAutoSubmit.agentCreation.result;
+          const result = await pendingAutoSubmit.agentCreation.ready;
           return { agentId: result.id, result };
         }
         return submitDraftCreateRequest({

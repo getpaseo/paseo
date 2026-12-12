@@ -25,6 +25,7 @@ import { MenuHeader } from "@/components/headers/menu-header";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+import { type AgentCreation, trackAgentCreation } from "@/composer/draft/create-agent-request";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { getForgePresentation } from "@/git/forge";
@@ -293,9 +294,7 @@ type SubmitOutcome = "navigated" | "background";
 
 interface SubmitDraftInput {
   clearConsumedDraft: () => void;
-  agentCreation?: {
-    result: Promise<AgentSnapshotPayload>;
-  };
+  agentCreation?: AgentCreation;
   serverId: string;
   draftKey: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
@@ -547,7 +546,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
-  const execute = async (): Promise<AgentSnapshotPayload> => {
+  const execute = async (
+    onAgentEvent: (snapshot: CreationSnapshot) => void,
+  ): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
       cwd,
       prompt: text,
@@ -555,6 +556,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       withInitialAgent: true,
       agent: initialAgent,
       onEvent: (snapshot) => {
+        onAgentEvent(snapshot);
         if (!snapshot.workspace || navigated) return;
         navigated = true;
         if (!input.isStillOnCreateScreen()) return;
@@ -593,7 +595,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     return agent;
   };
   // A retry after a failed agent start belongs to the ready workspace's draft, not to this creation.
-  const agentCreation = { result: Promise.resolve().then(() => execute()) };
+  const agentCreation = trackAgentCreation((onAgentEvent) =>
+    Promise.resolve().then(() => execute(onAgentEvent)),
+  );
   try {
     await agentCreation.result;
   } catch (error) {

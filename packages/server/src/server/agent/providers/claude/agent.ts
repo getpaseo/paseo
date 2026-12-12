@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
+import { ClaudeTurnTiming } from "./launch-timing.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
@@ -2710,6 +2711,7 @@ class ClaudeAgentSession implements AgentSession {
   private lastOptionsModel: string | null = null;
   private lastRuntimeModel: string | null = null;
   private readonly resultMeter = new ClaudeResultMeter();
+  private readonly turnTiming = new ClaudeTurnTiming(() => performance.now());
   private compacting = false;
   private compactionMarkerOpen = false;
   private queryRestartNeeded = false;
@@ -2895,6 +2897,7 @@ class ClaudeAgentSession implements AgentSession {
     this.rememberRewindUserAnchor(sdkUserMessageId);
     const turnId = this.createTurnId("foreground");
     this.activeForegroundTurnId = turnId;
+    this.turnTiming.turnStarted(turnId);
     this.notificationTurnId = null;
     this.foregroundHasVisibleActivity = false;
     this.activeTurnHasAssistantText = false;
@@ -4112,9 +4115,11 @@ class ClaudeAgentSession implements AgentSession {
     // options, and only a change after it makes ensureQuery retire and relaunch.
     this.queryRestartNeeded = false;
     this.queryStarting = true;
+    this.turnTiming.launchStarted();
     let query: Query;
     try {
       const options = await this.buildOptions(launchMode);
+      this.turnTiming.markLaunch("optionsBuilt");
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
@@ -4133,6 +4138,7 @@ class ClaudeAgentSession implements AgentSession {
           queryFactory: this.queryFactory,
           onChildProcess: (child) => {
             this.childProcess = child;
+            this.turnTiming.markLaunch("spawned");
             child.once("exit", (code, signal) => this.handleRuntimeExit(child, code, signal));
           },
         },
@@ -4159,6 +4165,8 @@ class ClaudeAgentSession implements AgentSession {
         ...(fastMode === null ? {} : { fastMode }),
         ...(ultracode === undefined ? {} : { ultracode }),
       });
+      // A control request: it settles only once the Claude process answers.
+      this.turnTiming.markLaunch("flagsApplied");
     }
     // Do not kick off background control-plane queries here. Methods like
     // supportedCommands()/setPermissionMode() may execute immediately after
@@ -4806,6 +4814,15 @@ class ClaudeAgentSession implements AgentSession {
     ]);
   }
 
+  private logTurnTiming(message: SDKMessage): void {
+    const report = this.turnTiming.observe(message, this.activeForegroundTurnId);
+    if (!report) return;
+    this.logger.info(
+      { agentId: this.agentId, provider: "claude", model: this.lastOptionsModel, ...report },
+      "provider.claude.turn_timing",
+    );
+  }
+
   private async runQueryPump(activeQuery: Query): Promise<void> {
     let consecutiveInterruptAbortRecoveries = 0;
     const logRawMessage = (message: SDKMessage): void => {
@@ -4831,6 +4848,7 @@ class ClaudeAgentSession implements AgentSession {
         if (message.type === "system" && message.subtype === "task_notification")
           this.backgroundStops.get(message.task_id)?.(message.status);
         logRawMessage(message);
+        this.logTurnTiming(message);
         consecutiveInterruptAbortRecoveries = 0;
         if (await this.handleMissingResumedConversation(message, activeQuery)) return true;
         if (!this.ownsQuery(activeQuery)) return true;

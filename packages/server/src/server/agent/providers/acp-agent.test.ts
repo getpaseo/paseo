@@ -55,7 +55,7 @@ import {
 } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
 import { parseKiroExtensionCommands } from "./kiro-acp-agent.js";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import { AgentTurnStartCanceledError, type AgentStreamEvent } from "../agent-sdk-types.js";
 import type {
   AgentCapabilityFlags,
   AgentPersistenceHandle,
@@ -6851,5 +6851,251 @@ describe("ACPAgentSession MCP tool identity", () => {
     );
 
     expect(identities(events)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("ACP deferred startup", () => {
+  const fakeAgentPath = fileURLToPath(new URL("./test-utils/fake-acp-agent.mjs", import.meta.url));
+  const logger = createTestLogger();
+  const sessions: AgentSession[] = [];
+  const managers: AgentManager[] = [];
+  let root: string;
+  let gate: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "paseo-acp-deferred-"));
+    gate = path.join(root, "answer-session-new");
+  });
+
+  afterEach(async () => {
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+    for (const manager of managers.splice(0)) {
+      await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  function fakeAgent(scenario: Record<string, unknown>): [string, ...string[]] {
+    return [process.execPath, fakeAgentPath, JSON.stringify(scenario)];
+  }
+
+  async function openDeferred(
+    scenario: Record<string, unknown>,
+    config: Partial<AgentSessionConfig> = {},
+    clientOptions: { startupTimeoutMs?: number } = {},
+  ): Promise<AgentSession> {
+    const client = new GenericACPAgentClient({
+      logger,
+      command: fakeAgent(scenario),
+      ...clientOptions,
+    });
+    const session = await client.createSession(
+      { provider: "acp", cwd: root, ...config },
+      undefined,
+      {
+        deferStartup: true,
+      },
+    );
+    sessions.push(session);
+    return session;
+  }
+
+  // A set model keeps creation from probing the catalog, which would wait on session/new too.
+  function createAgent(manager: AgentManager) {
+    return manager.createAgent({ provider: "acp", cwd: root, model: "fake-model" }, undefined, {
+      workspaceId: undefined,
+    });
+  }
+
+  function managerFor(scenario: Record<string, unknown>): AgentManager {
+    const client = new GenericACPAgentClient({ logger, command: fakeAgent(scenario) });
+    const manager = new AgentManager({ clients: { acp: client }, logger });
+    managers.push(manager);
+    return manager;
+  }
+
+  test("createSession returns before session/new answers, and the first turn runs once it does", async () => {
+    const session = await openDeferred({ newSession: { holdUntil: gate }, echo: true });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    expect(session.describePersistence()).toBeNull();
+
+    const turn = session.run("hello");
+    await writeFile(gate, "");
+
+    await expect(turn).resolves.toMatchObject({ finalText: "ok:hello" });
+    expect(session.describePersistence()?.sessionId).toBe("session-1");
+    expect(events[0]).toEqual({ type: "thread_started", provider: "acp", sessionId: "session-1" });
+  });
+
+  test("startup applies a requested thinking level that differs from the session's", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], echo: true },
+      { thinkingOptionId: "high" },
+    );
+
+    await expect(session.run("hello")).resolves.toMatchObject({ finalText: "ok:hello" });
+    expect((await session.getRuntimeInfo()).thinkingOptionId).toBe("high");
+  });
+
+  test("a startup that does not finish in time fails, and calls waiting on it fail too", async () => {
+    const session = await openDeferred(
+      { newSession: { holdUntil: gate } },
+      {},
+      { startupTimeoutMs: 200 },
+    );
+
+    await expect(session.setMode("plan")).rejects.toThrow("did not finish starting within 200ms");
+    await expect(session.startTurn("hello")).rejects.toThrow("did not finish starting");
+  });
+
+  test("a provider that exits while startup applies the requested options fails the startup", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], onWrite: "exit" },
+      { thinkingOptionId: "high" },
+    );
+
+    await expect(session.startTurn("hello")).rejects.toThrow("ACP agent process exited");
+  });
+
+  test("a second close waits for the teardown the first one started", async () => {
+    const session = await openDeferred({ echo: true, closeDelayMs: 300 });
+    await expect(session.run("hello")).resolves.toMatchObject({ finalText: "ok:hello" });
+
+    let firstClosed = false;
+    const first = session.close().then(() => {
+      firstClosed = true;
+      return firstClosed;
+    });
+    await session.close();
+
+    expect(firstClosed).toBe(true);
+    await first;
+  });
+
+  test("an option write that answers after the startup deadline reports nothing", async () => {
+    const thought = {
+      id: "thought",
+      name: "Thinking",
+      category: "thought_level",
+      type: "select",
+      currentValue: "low",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    };
+    const session = await openDeferred(
+      { options: [thought], writeDelayMs: 300, closeDelayMs: 1_000 },
+      { thinkingOptionId: "high" },
+      { startupTimeoutMs: 100 },
+    );
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await expect(session.startTurn("hello")).rejects.toThrow("did not finish starting");
+    await session.close();
+
+    expect(events.map((event) => event.type)).not.toContain("thinking_option_changed");
+  });
+
+  test("an interrupt cancels a turn that is waiting for startup", async () => {
+    const session = await openDeferred({ newSession: { holdUntil: gate }, echo: true });
+
+    const waiting = session.startTurn("hello");
+    await session.interrupt();
+    await expect(waiting).rejects.toBeInstanceOf(AgentTurnStartCanceledError);
+
+    await writeFile(gate, "");
+    await expect(session.run("again")).resolves.toMatchObject({ finalText: "ok:again" });
+  });
+
+  test("a startup failure reaches the first subscriber, and later calls report its reason", async () => {
+    const session = await openDeferred({ newSession: { error: "login required" } });
+
+    await expect(session.setMode("plan")).rejects.toThrow("login required");
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: "turn_failed",
+        error: expect.stringContaining("login required"),
+      }),
+    ]);
+    await expect(session.startTurn("hello")).rejects.toThrow("login required");
+  });
+
+  test("closing while starting releases a waiting turn without reporting a failure", async () => {
+    const session = await openDeferred({ newSession: { holdUntil: gate } });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const waiting = session.startTurn("hello");
+    await session.close();
+
+    await expect(waiting).rejects.toThrow("closed");
+    expect(events).toEqual([]);
+  });
+
+  test("AgentManager registers the agent before session/new answers and runs its first prompt after", async () => {
+    const manager = managerFor({ newSession: { holdUntil: gate }, echo: true });
+
+    const agent = await createAgent(manager);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBeUndefined();
+
+    const run = manager.runAgent(agent.id, "hello");
+    await writeFile(gate, "");
+
+    await expect(run).resolves.toMatchObject({ finalText: "ok:hello" });
+    expect(manager.getAgent(agent.id)?.persistence?.sessionId).toBe("session-1");
+  });
+
+  test("AgentManager puts the agent in error with the reason when startup fails after registration", async () => {
+    const manager = managerFor({ newSession: { holdUntil: gate, error: "login required" } });
+    const agent = await createAgent(manager);
+
+    await writeFile(gate, "");
+
+    await vi.waitFor(() =>
+      expect(manager.getAgent(agent.id)).toMatchObject({
+        lifecycle: "error",
+        lastError: expect.stringContaining("login required"),
+      }),
+    );
+  });
+
+  test("AgentManager fails a prompt sent during startup with the startup failure", async () => {
+    const manager = managerFor({ newSession: { holdUntil: gate, error: "login required" } });
+    const agent = await createAgent(manager);
+
+    const run = manager.runAgent(agent.id, "hello");
+    await writeFile(gate, "");
+
+    await expect(run).rejects.toThrow("login required");
+    expect(manager.getAgent(agent.id)?.lastError).toContain("login required");
   });
 });

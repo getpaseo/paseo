@@ -4639,7 +4639,7 @@ test("createAgent passes persistSession to provider create options", async () =>
     { persistSession: false, workspaceId: undefined },
   );
 
-  expect(client.lastCreateOptions).toEqual({ persistSession: false });
+  expect(client.lastCreateOptions).toEqual({ persistSession: false, deferStartup: true });
 
   rmSync(workdir, { recursive: true, force: true });
 });
