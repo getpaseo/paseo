@@ -776,7 +776,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     modelSelectorProviders: [],
     modeOptions: [],
     availableThinkingOptions: [],
-    archiveOnFinish: config?.archiveOnFinish ?? true,
+    archiveOnFinish: config?.archiveOnFinish ?? !initialWorkspaceId,
     workspaceId: initialWorkspaceId,
     workspaceOptions: [],
     workspaceDisplay: { label: "New workspace each run" },
@@ -962,8 +962,18 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
   }
   let providerEntries: ProviderSnapshotEntry[] = [];
   let userModified = { ...INITIAL_USER_MODIFIED, isolation: false };
+  let archiveOnFinishTouched = false;
   const timezone = snapshot.defaults.timezone ?? DEFAULT_TIMEZONE;
   let state = buildInitialState(snapshot);
+  // Runs in a chosen workspace keep their tabs by default, while a workspace per run is
+  // archived by default. Moving between the two flips the switch unless the user set it.
+  const workspaceFields = (workspaceId: string | null) => ({
+    workspaceId,
+    archiveOnFinish:
+      archiveOnFinishTouched || (state.workspaceId === null) === (workspaceId === null)
+        ? state.archiveOnFinish
+        : workspaceId === null,
+  });
 
   function publish(nextState: ScheduleFormState): void {
     if (closed) {
@@ -1121,7 +1131,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
           workingDir: "",
           projectDisplay: null,
           selectedProjectOptionId: "",
-          workspaceId: null,
+          ...workspaceFields(null),
           providerResolutionByServerId: {},
         }),
       );
@@ -1145,7 +1155,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
         workingDir: target.cwd,
         projectDisplay: display,
         selectedProjectOptionId: target.optionId,
-        workspaceId: null,
+        ...workspaceFields(null),
       };
       publish(providerScopeChanged ? clearProviderSelection(nextState) : nextState);
       if (!providerScopeChanged) {
@@ -1226,13 +1236,14 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
       publish({ ...state, isolation: value });
     },
     setArchiveOnFinish(value) {
+      archiveOnFinishTouched = true;
       publish({ ...state, archiveOnFinish: value });
     },
     setWorkspace(workspaceId) {
       if (closed) {
         return;
       }
-      publish({ ...state, workspaceId });
+      publish({ ...state, ...workspaceFields(workspaceId) });
     },
     setSubmitError(value) {
       publish({ ...state, submitError: value });

@@ -84,7 +84,7 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): ScheduleIns
       ? [
           {
             key: "ArchiveOnFinish",
-            value: `${schedule.target.config.archiveOnFinish ?? true}`,
+            value: `${schedule.target.config.archiveOnFinish ?? !schedule.target.config.workspaceId}`,
           },
         ]
       : []),

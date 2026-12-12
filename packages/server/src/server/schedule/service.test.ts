@@ -1303,7 +1303,10 @@ describe("ScheduleService", () => {
       ]);
     });
 
-    test("archiveOnFinish archives only the run agent", async () => {
+    test.each([
+      { archiveOnFinish: undefined, agentArchived: false },
+      { archiveOnFinish: true, agentArchived: true },
+    ])("archiveOnFinish=$archiveOnFinish archives the run agent: $agentArchived", async (row) => {
       const { service, workspaceRegistry, target } = await setup();
       const created = await service.create({
         prompt: "archive agent only",
@@ -1315,6 +1318,7 @@ describe("ScheduleService", () => {
             model: "test-model",
             cwd: tempDir,
             workspaceId: target.workspaceId,
+            ...(row.archiveOnFinish === undefined ? {} : { archiveOnFinish: row.archiveOnFinish }),
           },
         },
         maxRuns: 1,
@@ -1325,7 +1329,7 @@ describe("ScheduleService", () => {
       const inspected = await service.inspect(created.id);
       const agent = await agentStorage.get(inspected.runs[0]!.agentId!);
       expect(agent?.workspaceId).toBe(target.workspaceId);
-      expect(agent?.archivedAt).toEqual(expect.any(String));
+      expect(agent?.archivedAt ?? null).toEqual(row.agentArchived ? expect.any(String) : null);
       expect((await workspaceRegistry.get(target.workspaceId))?.archivedAt).toBeNull();
     });
 

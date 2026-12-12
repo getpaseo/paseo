@@ -883,6 +883,23 @@ describe("schedule form workspace target", () => {
     expect(form.getState().effectiveIsolation).toBe("worktree");
   });
 
+  it("keeps run tabs by default in a chosen workspace unless the user set the switch", () => {
+    const form = openCreate();
+    expect(form.getState().archiveOnFinish).toBe(true);
+
+    form.setWorkspace("wks-main");
+    expect(form.getState().archiveOnFinish).toBe(false);
+    form.setWorkspace("wks-feature");
+    expect(form.getState().archiveOnFinish).toBe(false);
+    form.setHost(null);
+    expect(form.getState().archiveOnFinish).toBe(true);
+
+    const touched = openCreate();
+    touched.setArchiveOnFinish(true);
+    touched.setWorkspace("wks-main");
+    expect(touched.getState().archiveOnFinish).toBe(true);
+  });
+
   it("is hidden and never submitted when the daemon lacks the capability", () => {
     const form = openCreate([{ serverId: "host-a", label: "Host A" }]);
     form.setWorkspace("wks-main");

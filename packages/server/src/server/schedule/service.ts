@@ -171,12 +171,13 @@ function shouldArchiveScheduleRunWorkspace(input: {
   return input.agentId === null || (input.archiveOnFinish ?? true);
 }
 
-// A run in an existing workspace owns only its agent. The workspace outlives every run.
+// A run in an existing workspace owns only its agent. The workspace outlives every run, and
+// its run tabs stay open unless archiveOnFinish is set: keeping them is why it was chosen.
 function shouldArchiveScheduleRunAgent(input: {
   agentId: string | null;
   archiveOnFinish?: boolean;
 }): boolean {
-  return input.agentId !== null && (input.archiveOnFinish ?? true);
+  return input.agentId !== null && (input.archiveOnFinish ?? false);
 }
 
 function shouldCompleteSchedule(schedule: StoredSchedule, now: Date): boolean {

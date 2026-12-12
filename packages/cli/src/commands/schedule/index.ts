@@ -41,9 +41,12 @@ export function createScheduleCommand(): Command {
       .option("--run-now", "Fire one immediate run on creation")
       .option(
         "--archive-on-finish",
-        "Archive each run's workspace when the run ends (default); with --workspace, only the agent",
+        "Archive each run's workspace when the run ends (default); with --workspace, only the run's agent",
       )
-      .option("--no-archive-on-finish", "Keep each run's workspace and agent active")
+      .option(
+        "--no-archive-on-finish",
+        "Keep each run's workspace and agent active (default with --workspace)",
+      )
       .option("--max-runs <n>", "Maximum number of runs")
       .option("--expires-in <duration>", "Time to live for the schedule"),
   ).action(withOutput(runCreateCommand));

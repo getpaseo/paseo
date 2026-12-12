@@ -134,7 +134,7 @@ Only set feature IDs returned by `inspect_provider`. For Codex fast mode, look f
 
 ## Schedules and heartbeats
 
-**`create_schedule`** — starts a new agent on a cron cadence. Required: `prompt`, `cron`, `provider`. Optional: `timezone`, `name`, `cwd`, `workspaceId`, `archiveOnFinish`, `maxRuns`, `expiresIn`. Use when the recurring work should live in fresh agents. Runs archive their workspace when they end; pass `archiveOnFinish: false` when someone reads or answers the run afterward. Pass `workspaceId` of an active workspace to add each run's agent as a new tab there instead of creating a workspace; the schedule never archives that workspace (only the run's agent, unless `archiveOnFinish: false`), and a run fails if the workspace is archived or gone.
+**`create_schedule`** — starts a new agent on a cron cadence. Required: `prompt`, `cron`, `provider`. Optional: `timezone`, `name`, `cwd`, `workspaceId`, `archiveOnFinish`, `maxRuns`, `expiresIn`. Use when the recurring work should live in fresh agents. Runs archive their workspace when they end; pass `archiveOnFinish: false` when someone reads or answers the run afterward. Pass `workspaceId` of an active workspace to add each run's agent as a new tab there instead of creating a workspace; the schedule never archives that workspace, runs stay as tabs unless you pass `archiveOnFinish: true` (which archives only the run's agent), and a run fails if the workspace is archived or gone.
 
 **`create_heartbeat`** — sends you a prompt on a cron cadence. Required: `prompt`, `cron`. Optional: `timezone`, `name`, `maxRuns`, `expiresIn`. Use for reminders, PR/build babysitting, and status checks that should return to this conversation.
 

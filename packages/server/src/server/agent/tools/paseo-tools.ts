@@ -3255,7 +3255,7 @@ function createToolCatalog(
             .boolean()
             .optional()
             .describe(
-              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active. With workspaceId, only the agent is archived.",
+              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active. With workspaceId, only the agent is archived, and the default is false so each run stays as a tab.",
             ),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
