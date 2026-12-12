@@ -97,6 +97,7 @@ function listed(
     archivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
     archivedAgents?: readonly CommandCenterArchivedAgentResult[];
     archivedAgentsMatchedByHost?: boolean;
+    archivedListsPending?: boolean;
     archivedFootnote?: string;
     farSearchSources?: Parameters<typeof buildCommandCenterSections>[0]["farSearchSources"];
   } = {},
@@ -111,6 +112,7 @@ function listed(
     archivedWorkspaces: options.archivedWorkspaces ?? (query ? archived : []),
     archivedAgents: options.archivedAgents,
     archivedAgentsMatchedByHost: options.archivedAgentsMatchedByHost,
+    archivedListsPending: options.archivedListsPending ?? false,
     archivedFootnote: options.archivedFootnote,
     archivedMatchedByHost: options.archivedMatchedByHost ?? true,
     showBackground: options.showBackground ?? false,
@@ -577,6 +579,35 @@ describe("command center archived tab", () => {
     expect(
       listed("archived", "", { archivedWorkspaces: [], archivedAgents: [agentResult] }),
     ).toEqual(["# Archived agents", "archived-agent:server:a1"]);
+  });
+
+  it("lists nothing without a query until both archived lists have answered, so neither lands above the other", () => {
+    const agentResult = archivedAgentResult("a1", "Audit invoices");
+
+    expect(
+      listed("archived", "", {
+        archivedWorkspaces,
+        archivedAgents: [],
+        archivedListsPending: true,
+      }),
+    ).toEqual([]);
+    expect(
+      listed("archived", "", {
+        archivedWorkspaces: [],
+        archivedAgents: [agentResult],
+        archivedListsPending: true,
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps filtering the rows it has while a list answers a query", () => {
+    expect(
+      listed("archived", "export", {
+        archivedWorkspaces,
+        archivedMatchedByHost: false,
+        archivedListsPending: true,
+      }),
+    ).toEqual(["workspace:server:export"]);
   });
 
   it("filters retained archived agents synchronously while a query is in flight", () => {

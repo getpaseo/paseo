@@ -19,8 +19,14 @@ export function archivedWorkspacesQueryKey(serverId: string) {
   return ["archivedWorkspaces", serverId] as const;
 }
 
+/**
+ * The host's archive changed. A list on screen asks again and updates in place; one nobody shows
+ * is dropped, so the next list to open loads it whole instead of painting the old list first.
+ */
 export function refreshArchivedWorkspaces(serverId: string): void {
-  void queryClient.invalidateQueries({ queryKey: archivedWorkspacesQueryKey(serverId) });
+  const queryKey = archivedWorkspacesQueryKey(serverId);
+  queryClient.removeQueries({ queryKey, type: "inactive" });
+  void queryClient.invalidateQueries({ queryKey });
 }
 
 function isCachedAsArchived(serverId: string, workspaceId: string): boolean {

@@ -4,11 +4,8 @@
  * Center Archived tab (`useArchivedAgentsCommandCenterList`).
  */
 export type { ArchivedAgent } from "./internal/fetch";
-export {
-  archivedAgentsQueryKey,
-  useCanListArchivedAgents,
-  type WorkspaceRef,
-} from "./internal/use-archived-agents";
+export { archivedAgentsQueryKey } from "./internal/archive-changes";
+export { useCanListArchivedAgents, type WorkspaceRef } from "./internal/use-archived-agents";
 export {
   ARCHIVED_AGENTS_MENU_LIMIT,
   showAllArchivedAgents,
