@@ -109,11 +109,13 @@ export const fr: TranslationResources = {
       recentWorkspaces: "Espaces de travail récents",
       archivedWorkspaces: "Espaces de travail archivés",
       archivedPlaceholder: "Rechercher dans les archives...",
+      noArchivedWorkspaces: "Aucun espace de travail archivé",
       archivedCut: "{{count}} plus récents affichés. Tapez pour chercher.",
       archivedMatchesCut: "{{count}} résultats récents affichés. Précisez.",
       tabs: {
         all: "Tout",
         workspaces: "Espaces de travail",
+        archived: "Archivés",
         actions: "Actions",
       },
       newAgent: "Nouvel agent",
@@ -347,7 +349,6 @@ export const fr: TranslationResources = {
   },
   archivedAgents: {
     title: "Agents archivés",
-    placeholder: "Rechercher des agents archivés...",
     empty: "Aucun agent archivé",
     showAll: "Tout afficher",
     loading: "Chargement...",

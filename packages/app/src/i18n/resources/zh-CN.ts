@@ -107,12 +107,14 @@ export const zhCN: TranslationResources = {
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
       archivedWorkspaces: "已归档的工作区",
-      archivedPlaceholder: "搜索已归档的工作区...",
+      archivedPlaceholder: "搜索归档...",
+      noArchivedWorkspaces: "没有已归档的工作区",
       archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",
       archivedMatchesCut: "显示最近 {{count}} 个匹配项。继续输入以缩小范围。",
       tabs: {
         all: "全部",
         workspaces: "工作区",
+        archived: "已归档",
         actions: "操作",
       },
       newAgent: "新建 Agent",
@@ -342,7 +344,6 @@ export const zhCN: TranslationResources = {
   },
   archivedAgents: {
     title: "已归档的智能体",
-    placeholder: "搜索已归档的智能体...",
     empty: "没有已归档的智能体",
     showAll: "全部显示",
     loading: "加载中...",

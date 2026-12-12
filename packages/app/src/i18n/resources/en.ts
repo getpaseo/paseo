@@ -105,12 +105,14 @@ export const en = {
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
       archivedWorkspaces: "Archived workspaces",
-      archivedPlaceholder: "Search archived workspaces...",
+      archivedPlaceholder: "Search archived...",
+      noArchivedWorkspaces: "No archived workspaces",
       archivedCut: "Latest {{count}} shown. Type to search all.",
       archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
       tabs: {
         all: "All",
         workspaces: "Workspaces",
+        archived: "Archived",
         actions: "Actions",
       },
       newAgent: "New agent",
@@ -341,7 +343,6 @@ export const en = {
   },
   archivedAgents: {
     title: "Archived agents",
-    placeholder: "Search archived agents...",
     empty: "No archived agents",
     showAll: "Show all",
     loading: "Loading...",

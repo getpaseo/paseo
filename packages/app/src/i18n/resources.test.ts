@@ -382,6 +382,8 @@ describe("translation resources", () => {
     expect(en.shell.commandCenter.workspaces).toBe("Workspaces");
     expect(en.shell.commandCenter.recentWorkspaces).toBe("Recent workspaces");
     expect(en.shell.commandCenter.tabs.all).toBe("All");
+    expect(en.shell.commandCenter.tabs.archived).toBe("Archived");
+    expect(en.shell.commandCenter.noArchivedWorkspaces).toBe("No archived workspaces");
     expect(en.shell.commandCenter.newAgent).toBe("New agent");
     expect(en.shell.commandCenter.addProject).toBe("Add project");
     expect(en.shell.commandCenter.home).toBe("Home");

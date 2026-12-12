@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { openChangesPanel } from "./branch-switcher";
-import { archivedHeader, archivedRow, toggleArchivedGroup } from "./sidebar-archived";
+import { archivedResult, openArchivedTabFromSidebarFooter } from "./sidebar-archived";
 
 /** The heading of the screen an archived workspace opens on: its name. */
 export function archivedWorkspaceName(page: Page): Locator {
@@ -23,13 +23,11 @@ export async function openArchivedWorkspaceFromSidebar(
   workspaceId: string,
   serverId?: string,
 ): Promise<void> {
-  await expect(archivedHeader(page)).toBeVisible({ timeout: 30_000 });
-  if ((await archivedHeader(page).getAttribute("aria-expanded")) !== "true") {
-    await toggleArchivedGroup(page);
-  }
-  const row = archivedRow(page, workspaceId, serverId);
+  const panel = await openArchivedTabFromSidebarFooter(page);
+  const row = archivedResult(page, workspaceId, serverId);
   await expect(row).toBeVisible({ timeout: 30_000 });
   await row.click();
+  await expect(panel).not.toBeVisible();
 }
 
 export async function unarchiveWorkspaceFromSidebar(

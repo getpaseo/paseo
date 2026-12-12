@@ -101,6 +101,8 @@ export interface CommandCenterWorkspaceResult {
   run(): void;
   /** Opens the workspace on this agent's tab. */
   openAgent(agentId: string): void;
+  /** Restores an archived workspace without opening it. Present for archived rows. */
+  unarchive?(): Promise<void>;
 }
 
 export interface CommandCenterFileResult {
@@ -109,6 +111,18 @@ export interface CommandCenterFileResult {
   filePath: string;
   title: string;
   subtitle: string;
+  run(): void;
+}
+
+export interface CommandCenterArchivedAgentResult {
+  kind: "archived-agent";
+  id: string;
+  serverId: string;
+  workspaceId: string;
+  agentId: string;
+  provider: string;
+  title: string;
+  activityAt: Date;
   run(): void;
 }
 
@@ -123,6 +137,7 @@ export interface CommandCenterContributionResult {
 export type CommandCenterResult =
   | CommandCenterWorkspaceResult
   | CommandCenterFileResult
+  | CommandCenterArchivedAgentResult
   | CommandCenterContributionResult;
 
 export interface CommandCenterResultSection {
@@ -284,6 +299,7 @@ function contributionSearchFields(
 /** How many lines of text the row draws, which decides its height. */
 function resultLineCount(result: CommandCenterResult): 1 | 2 | 3 {
   if (result.kind === "workspace") return result.matchedAgent ? 3 : 2;
+  if (result.kind === "archived-agent") return 2;
   if (result.kind === "file") return 1;
   const presentation = result.contribution.presentation;
   return presentation.kind === "action" && presentation.subtitle ? 2 : 1;
