@@ -1,5 +1,6 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { hideDeveloperToasts } from "./developer-ui.mjs";
+import { startMetroServer } from "./global-setup";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
@@ -265,4 +266,90 @@ const test = daemonTest.extend<{
   },
 });
 
-export { daemonTest, test, metroTest, expect, type Page };
+export interface DevMetroLease {
+  port: string;
+  origin: string;
+  release(): Promise<void>;
+}
+
+/**
+ * Returns a Metro dev-server port for specs that require a live Metro development bundle
+ * (such as module evaluation recording or ad-hoc fixture entrypoints). Reuses the harness
+ * Metro server when active, or starts an isolated Metro server on demand when the harness
+ * serves a pre-built static web export.
+ */
+async function acquireDevMetroPort(options?: {
+  warm?: boolean;
+  includeLazyChunks?: boolean;
+}): Promise<DevMetroLease> {
+  if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
+    const port = process.env.E2E_METRO_PORT;
+    if (!port) {
+      throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
+    }
+    return {
+      port,
+      origin: `http://localhost:${port}`,
+      release: async () => undefined,
+    };
+  }
+  const metro = await startMetroServer(options);
+  const port = String(metro.port);
+  return {
+    port,
+    origin: `http://localhost:${port}`,
+    release: () => metro.close(),
+  };
+}
+
+async function provideDevMetroOrigin(provide: (origin: string) => Promise<void>): Promise<void> {
+  const lease = await acquireDevMetroPort({ warm: true, includeLazyChunks: false });
+  try {
+    await provide(lease.origin);
+  } finally {
+    await lease.release();
+  }
+}
+
+const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
+    async ({}, provide) => {
+      await provideDevMetroOrigin(provide);
+    },
+    { scope: "worker" },
+  ],
+  e2eDaemonEnvironment: [
+    async ({ devMetroOrigin }, provide) => {
+      await provide(
+        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroOrigin } : {},
+      );
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
+  },
+});
+
+const devBundleMetroTest = metroTest.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
+    async ({}, provide) => {
+      await provideDevMetroOrigin(provide);
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
+  },
+});
+
+export {
+  acquireDevMetroPort,
+  daemonTest,
+  devBundleMetroTest,
+  devBundleTest,
+  test,
+  metroTest,
+  expect,
+  type Page,
+};

@@ -600,12 +600,16 @@ test("eight Playwright shards share two-worker coverage", () => {
   assert.equal(jobs.size, 24);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
-  assert.match(webBundle, /expo export --platform web/);
+  assert.match(webBundle, /cd packages\/app && npx expo export --platform web/);
   assert.match(webBundle, /name: e2e-build-outputs/);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
     assert.match(job, /^    needs: \[changes, web-bundle\]$/m);
-    assert.match(job, /needs\.web-bundle\.result == 'success'/);
+    assert.doesNotMatch(
+      job,
+      /needs\.web-bundle\.result == 'success'/,
+      "required Playwright checks must fail rather than skip when web-bundle fails",
+    );
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));
     assert.match(job, new RegExp(`PLAYWRIGHT_ARTIFACT: "${shard}"`));
     assert.match(
@@ -614,6 +618,7 @@ test("eight Playwright shards share two-worker coverage", () => {
     );
   }
   const shared = jobs.get("playwright-1").join("\n");
+  assert.match(shared, /if: \$\{\{ needs\.web-bundle\.result != 'success' \}\}/);
   assert.match(shared, /E2E_WORKERS: "2"/);
   assert.match(shared, /E2E_WEB_DIST_DIR: packages\/app\/dist/);
   const weights = /PWTEST_SHARD_WEIGHTS: "([\d:]+)"/.exec(shared)[1].split(":").map(Number);

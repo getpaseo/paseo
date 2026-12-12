@@ -593,7 +593,7 @@ jobs:
         run: |
           npx concurrently --kill-others-on-fail --names server,web \
             "npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli" \
-            "npm --prefix packages/app exec -- expo export --platform web"
+            "cd packages/app && npx expo export --platform web"
 
       - name: Package E2E build outputs
         run: |
@@ -619,12 +619,19 @@ jobs:
   playwright-1:
     name: playwright (shard 1/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "1/8"
       PLAYWRIGHT_ARTIFACT: "1"
+    # Required checks must fail rather than skip when web-bundle breaks, or GitHub treats skipped required checks as passing.
     steps: &playwright_test_steps
+      - name: Verify E2E build outputs
+        if: ${{ needs.web-bundle.result != 'success' }}
+        run: |
+          echo "web-bundle did not succeed (${{ needs.web-bundle.result }})" >&2
+          exit 1
+
       - name: Log runner capacity
         run: |
           node -e "const os = require('node:os'); console.log(JSON.stringify({cpus: os.cpus().length, model: os.cpus()[0].model, ramGiB: os.totalmem() / 2 ** 30}))"
@@ -686,7 +693,7 @@ jobs:
   playwright-2:
     name: playwright (shard 2/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "2/8"
@@ -696,7 +703,7 @@ jobs:
   playwright-3:
     name: playwright (shard 3/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "3/8"
@@ -706,7 +713,7 @@ jobs:
   playwright-4:
     name: playwright (shard 4/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "4/8"
@@ -716,7 +723,7 @@ jobs:
   playwright-5:
     name: playwright (shard 5/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "5/8"
@@ -726,7 +733,7 @@ jobs:
   playwright-6:
     name: playwright (shard 6/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "6/8"
@@ -736,7 +743,7 @@ jobs:
   playwright-7:
     name: playwright (shard 7/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "7/8"
@@ -746,7 +753,7 @@ jobs:
   playwright-8:
     name: playwright (shard 8/8)
     needs: [changes, web-bundle]
-    if: ${{ !cancelled() && needs.web-bundle.result == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.browser != 'false') }}
     runs-on: ubuntu-24.04
     env:
       PLAYWRIGHT_SHARD: "8/8"

@@ -1,62 +1,6 @@
-import { expect, metroTest, test } from "../support/fixtures";
-import { startMetroServer } from "../support/global-setup";
+import { devBundleMetroTest, devBundleTest, expect, test } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { startupScenario } from "../support/helpers/startup-dsl";
-
-// Module evaluation recording traps Metro's dev-mode `__d(factory, id, deps, path)`.
-// When the suite serves a pre-built static web export (`E2E_WEB_DIST_DIR`), start Metro
-// on demand for the two module-budget checks only.
-const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
-  devMetroOrigin: [
-    // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture dependency discovery.
-    async ({}, provide) => {
-      if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
-        await provide(`http://localhost:${process.env.E2E_METRO_PORT}`);
-        return;
-      }
-      const metro = await startMetroServer({ warm: true, includeLazyChunks: false });
-      try {
-        await provide(`http://localhost:${metro.port}`);
-      } finally {
-        await metro.close();
-      }
-    },
-    { scope: "worker" },
-  ],
-  e2eDaemonEnvironment: [
-    async ({ devMetroOrigin }, provide) => {
-      await provide(
-        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroOrigin } : {},
-      );
-    },
-    { scope: "worker" },
-  ],
-  baseURL: async ({ devMetroOrigin }, provide) => {
-    await provide(devMetroOrigin);
-  },
-});
-
-const devBundleMetroTest = metroTest.extend<object, { devMetroOrigin: string }>({
-  devMetroOrigin: [
-    // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture dependency discovery.
-    async ({}, provide) => {
-      if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
-        await provide(`http://localhost:${process.env.E2E_METRO_PORT}`);
-        return;
-      }
-      const metro = await startMetroServer({ warm: true, includeLazyChunks: false });
-      try {
-        await provide(`http://localhost:${metro.port}`);
-      } finally {
-        await metro.close();
-      }
-    },
-    { scope: "worker" },
-  ],
-  baseURL: async ({ devMetroOrigin }, provide) => {
-    await provide(devMetroOrigin);
-  },
-});
 
 // Modules the Metro dev bundle has evaluated when the first screen is visible, set 10% above
 // the measured count (Welcome 3,985; restored chat 4,725). Before inline requires both screens
