@@ -52,7 +52,7 @@ test.each([
     try {
       daemon = await createTestPaseoDaemon({
         paseoHomeRoot: path.join(cwd, "home"),
-        staticDir: path.join(cwd, "static"),
+        workDir: path.join(cwd, "static"),
         pluginsEnabled: false,
         agentClients: { codex: provider },
       });

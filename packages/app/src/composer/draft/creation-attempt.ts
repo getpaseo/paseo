@@ -204,16 +204,16 @@ export class DraftCreationOutcomeUnknownError extends Error {
 export function createDraftCreations(deps: Dependencies) {
   const withLock = deps.withLock ?? withLocalCreationAdmissionLock;
   const scopes = new Map<string, Promise<Scope>>();
-  const pendingImageUploads = new Map<string, Promise<UploadedFileAttachment>>();
+  const pendingImageUploads = new Map<string, Promise<UploadedFileAttachment | undefined>>();
   const inFlight = new Map<string, { result: Promise<unknown>; progress: SubmissionProgress }>();
 
   /** Upload handles are request identity: persist them before admitting a creation. */
   async function imageUpload(
     input: Identity & {
       image: object;
-      upload: () => Promise<UploadedFileAttachment>;
+      upload: () => Promise<UploadedFileAttachment | undefined>;
     },
-  ): Promise<UploadedFileAttachment> {
+  ): Promise<UploadedFileAttachment | undefined> {
     const key = `draft-creation-image:${JSON.stringify([input.serverId, input.draftId, draftCreationKey("image", input.image)])}`;
     const existing = pendingImageUploads.get(key);
     if (existing) return existing;
@@ -221,7 +221,7 @@ export function createDraftCreations(deps: Dependencies) {
       const stored = await deps.storage.getItem(key);
       if (stored !== null) return UploadedFileAttachmentSchema.parse(JSON.parse(stored));
       const uploaded = await input.upload();
-      await deps.storage.setItem(key, JSON.stringify(uploaded));
+      if (uploaded) await deps.storage.setItem(key, JSON.stringify(uploaded));
       return uploaded;
     });
     pendingImageUploads.set(key, pending);

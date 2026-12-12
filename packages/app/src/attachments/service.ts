@@ -217,28 +217,36 @@ export async function uploadImageAttachments(input: {
   images: readonly AttachmentMetadata[] | undefined;
   reuseUpload?: (
     image: AttachmentMetadata,
-    upload: () => Promise<UploadedFileAttachment>,
-  ) => Promise<UploadedFileAttachment>;
+    upload: () => Promise<UploadedFileAttachment | undefined>,
+  ) => Promise<UploadedFileAttachment | undefined>;
 }): Promise<UploadedFileAttachment[] | undefined> {
   if (!input.images || input.images.length === 0) return undefined;
   return withRetainedAttachments(input.images, async () => {
     const uploaded: UploadedFileAttachment[] = [];
     for (const attachment of input.images ?? []) {
       const upload = () => uploadImageAttachment(input.client, attachment);
-      uploaded.push(
-        input.reuseUpload ? await input.reuseUpload(attachment, upload) : await upload(),
-      );
+      const file = input.reuseUpload ? await input.reuseUpload(attachment, upload) : await upload();
+      if (file) uploaded.push(file);
     }
-    return uploaded;
+    return uploaded.length > 0 ? uploaded : undefined;
   });
 }
 
 async function uploadImageAttachment(
   client: ImageUploadClient,
   attachment: AttachmentMetadata,
-): Promise<UploadedFileAttachment> {
+): Promise<UploadedFileAttachment | undefined> {
   const fileName = resolveUploadedImageFileName(attachment);
-  const bytes = await readAttachmentBytes(attachment);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readAttachmentBytes(attachment);
+  } catch (error) {
+    console.error("[attachments] Failed to read attachment for upload", {
+      id: attachment.id,
+      error,
+    });
+    return undefined;
+  }
   if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
     throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
   }

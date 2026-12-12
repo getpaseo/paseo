@@ -408,7 +408,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await daemon.close();
     daemon = await createTestPaseoDaemon({
       ...options,
-      staticDir: daemon.staticDir,
+      workDir: daemon.workDir,
       providerOverrides: loadConfig(daemon.paseoHome, { env: {} }).providerOverrides,
     });
     client = await connect();
@@ -430,7 +430,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await daemon.close();
     daemon = await createTestPaseoDaemon({
       ...options,
-      staticDir: daemon.staticDir,
+      workDir: daemon.workDir,
       providerOverrides: loadConfig(daemon.paseoHome, { env: {} }).providerOverrides,
     });
     client = await connect();
@@ -449,7 +449,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true });
-    await rm(daemon.staticDir, { recursive: true, force: true });
+    await rm(daemon.workDir, { recursive: true, force: true });
   }
 }, 60000);
 
@@ -703,7 +703,7 @@ async function withRestartedThinkingChat(
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-acp-thinking-resume-"));
   const options = {
     paseoHomeRoot: root,
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     mcpEnabled: false,
     pluginsEnabled: false,

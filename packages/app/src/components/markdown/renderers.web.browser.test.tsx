@@ -1,8 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { I18nextProvider } from "react-i18next";
+import { preloadMarkdownParser } from "react-native-enriched-markdown";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { ToastApiProvider } from "@/contexts/toast-api-context";
+import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { i18n } from "@/i18n/i18next";
+import { MarkdownRenderer } from "./renderer";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
@@ -131,4 +138,238 @@ it("renders blocked and unroutable paseo:// links as inert spans without an anch
     expect(container.querySelector("a"), `expected no anchor for ${blockedLink.url}`).toBeNull();
     expect(container.textContent).toContain("Blocked label");
   }
+});
+
+const NOOP_TOAST = { show: () => () => {}, copied: () => {}, error: () => {} };
+const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/paseo" };
+
+function renderMarkdownWithProviders(
+  text: string,
+  options: { workspaceRoot?: string; forgeShorthand?: boolean } = {},
+) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  let content: ReactNode = <MarkdownRenderer text={text} />;
+  if (options.workspaceRoot) {
+    content = (
+      <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
+        {content}
+      </AssistantFileLinkResolverProvider>
+    );
+  }
+  if (options.forgeShorthand) {
+    content = (
+      <ForgeShorthandProvider
+        forge="github"
+        remoteUrl="https://github.com/paseo-app/paseo.git"
+        forgeWeb={TEST_FORGE_WEB}
+      >
+        {content}
+      </ForgeShorthandProvider>
+    );
+  }
+  act(() =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <ToastApiProvider api={NOOP_TOAST}>
+            <button type="button">Before</button>
+            {content}
+            <button type="button">After</button>
+          </ToastApiProvider>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+describe("web Markdown link tooltips", () => {
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+
+  it("shows destination URL tooltip on hover and keyboard focus for external aliased links", async () => {
+    renderMarkdownWithProviders("Read [Paseo Docs](https://paseo.sh/docs).");
+
+    const link = page.getByRole("link", { name: "Paseo Docs", exact: true });
+    const tooltip = page.getByRole("tooltip");
+
+    await link.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("https://paseo.sh/docs");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Before" }).click();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(link).toHaveFocus();
+    await expect.element(tooltip).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("https://paseo.sh/docs");
+
+    await userEvent.keyboard("{Tab}");
+    await expect.element(page.getByRole("button", { name: "After" })).toHaveFocus();
+    await expect.element(tooltip).not.toBeInTheDocument();
+  });
+
+  it("shows destination tooltips for paseo:// and custom-scheme links", async () => {
+    renderMarkdownWithProviders(
+      "Open [worker](paseo://h/srv-1/agent/agent-2) or [editor](vscode://file/tmp/a.ts).",
+    );
+
+    const tooltip = page.getByRole("tooltip");
+
+    await page.getByRole("link", { name: "worker", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("paseo://h/srv-1/agent/agent-2");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("link", { name: "editor", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("vscode://file/tmp/a.ts");
+  });
+
+  it("keeps blocked schemes as inert spans without tooltips", async () => {
+    renderMarkdownWithProviders("Ignore [bad](javascript:alert(1)).");
+
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("bad");
+
+    await page.getByText("bad", { exact: true }).hover();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("skips redundant tooltip for bare autolinks whose visible text matches the URL", async () => {
+    renderMarkdownWithProviders("Visit https://example.com or https://example.com/docs today.");
+
+    const originLink = page.getByRole("link", { name: "https://example.com", exact: true });
+    await originLink.hover();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+
+    const pathLink = page.getByRole("link", { name: "https://example.com/docs", exact: true });
+    await pathLink.hover();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Before" }).click();
+    await userEvent.keyboard("{Tab}");
+    await expect.element(originLink).toHaveFocus();
+    await expect.element(page.getByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("preserves workspace file link tooltipPath and forge shorthand tooltips", async () => {
+    renderMarkdownWithProviders(
+      'Check [file](/repo/src/index.ts:12), [titled file](/repo/guide.md "Read guide"), and #123.',
+      {
+        workspaceRoot: "/repo",
+        forgeShorthand: true,
+      },
+    );
+
+    const tooltip = page.getByRole("tooltip");
+
+    const fileLink = page.getByRole("link", { name: "file", exact: true });
+    expect(fileLink.element().hasAttribute("title")).toBe(false);
+    await fileLink.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    expect(tooltip.element().textContent).toBe("src/index.ts:12");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    const titledFileLink = page.getByRole("link", { name: "titled file", exact: true });
+    expect(titledFileLink.element().hasAttribute("title")).toBe(false);
+    await titledFileLink.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("Read guide");
+    await expect.element(tooltip).toHaveTextContent("guide.md");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("link", { name: "#123", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect
+      .element(tooltip)
+      .toHaveTextContent("https://github.com/paseo-app/paseo/issues/123");
+  });
+
+  it("shows destination tooltips for www autolinks and mailto links", async () => {
+    renderMarkdownWithProviders("Visit www.example.com or email user@example.com.");
+
+    const tooltip = page.getByRole("tooltip");
+
+    await page.getByRole("link", { name: "www.example.com", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("http://www.example.com/");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("link", { name: "user@example.com", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("mailto:user@example.com");
+  });
+
+  it("renders Markdown link titles in TooltipContent and strips native anchor title", async () => {
+    renderMarkdownWithProviders(
+      'See [Docs](https://paseo.sh/docs "Official documentation"), [Same](https://paseo.sh/same "https://paseo.sh/same"), and [https://example.com](https://example.com "Titled bare URL").',
+    );
+
+    const tooltip = page.getByRole("tooltip");
+    const docsLink = page.getByRole("link", { name: "Docs", exact: true });
+    expect(docsLink.element().hasAttribute("title")).toBe(false);
+
+    await docsLink.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("Official documentation");
+    await expect.element(tooltip).toHaveTextContent("https://paseo.sh/docs");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    const sameLink = page.getByRole("link", { name: "Same", exact: true });
+    expect(sameLink.element().hasAttribute("title")).toBe(false);
+
+    await sameLink.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    expect(tooltip.element().textContent).toBe("https://paseo.sh/same");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    const bareTitledLink = page.getByRole("link", { name: "https://example.com", exact: true });
+    expect(bareTitledLink.element().hasAttribute("title")).toBe(false);
+    await bareTitledLink.hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("Titled bare URL");
+  });
+
+  it("does not misclassify unresolved file:line or Windows drive links as external protocols", async () => {
+    renderMarkdownWithProviders(
+      "Check [readme](README.md:10), [docker](Dockerfile:3), [app](C:\\Users\\Me\\App.ts), and [phone](tel:5550100).",
+    );
+
+    const tooltip = page.getByRole("tooltip");
+
+    for (const label of ["readme", "docker"]) {
+      await page.getByRole("link", { name: label, exact: true }).hover();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await expect.element(tooltip).not.toBeInTheDocument();
+    }
+
+    await page.getByRole("link", { name: "app", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    expect(tooltip.element().textContent).toBe("C:/Users/Me/App.ts");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("link", { name: "phone", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("tel:5550100");
+  });
 });

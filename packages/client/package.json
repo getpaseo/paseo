@@ -65,12 +65,12 @@
   "dependencies": {
     "@getpaseo/protocol": "0.21.1",
     "@getpaseo/relay": "0.21.1",
-    "ws": "8.20.0",
-    "zod": "4.4.3"
+    "ws": "8.23.2",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "20.19.37",
     "typescript": "5.9.3",
-    "vitest": "4.1.7"
+    "vitest": "4.1.12"
   }
 }

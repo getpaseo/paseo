@@ -108,11 +108,13 @@ export const ar: TranslationResources = {
       recentWorkspaces: "مساحات العمل الأخيرة",
       archivedWorkspaces: "مساحات العمل المؤرشفة",
       archivedPlaceholder: "ابحث في المؤرشفة...",
+      noArchivedWorkspaces: "لا توجد مساحات عمل مؤرشفة",
       archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
       archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
+        archived: "المؤرشفة",
         actions: "الإجراءات",
       },
       newAgent: "وكيل جديد",
@@ -345,7 +347,6 @@ export const ar: TranslationResources = {
   },
   archivedAgents: {
     title: "الوكلاء المؤرشفون",
-    placeholder: "ابحث في الوكلاء المؤرشفين...",
     empty: "لا يوجد وكلاء مؤرشفون",
     showAll: "عرض الكل",
     loading: "جارٍ التحميل...",
@@ -1074,6 +1075,10 @@ export const ar: TranslationResources = {
           deletedLines: "الخطوط المحذوفة{{count}}",
           unpushedCommit: "التزام{{count}}غير المدفوعة",
           unpushedCommits: "التزامات{{count}}غير المدفوعة",
+          runningAgent:
+            "سيتم إيقاف وكيل واحد قيد التشغيل ({{count}}) (لا يمكن للتراجع استئناف جولة متوقفة)",
+          runningAgents:
+            "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
         },
       },
       diff: {
@@ -1454,7 +1459,31 @@ export const ar: TranslationResources = {
       confirmations: {
         removeTitle: "هل تريد إزالة المشروع؟",
         removeMessage:
-          'هل تريد إزالة "{{projectName}}" من الشريط الجانبي؟\n\n لن يتم تغيير الملفات الموجودة على القرص.',
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى إزالة المشروع من Paseo. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithWorkspaces:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}}، وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithRunningAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإيقاف {{runningAgents}} (مع أرشفة {{agents}} وإغلاق الطرفيات). لن يتم تغيير الملفات الموجودة على القرص.',
+        workspaceCount_zero: "{{count}} مساحة عمل",
+        workspaceCount_one: "{{count}} مساحة عمل",
+        workspaceCount_two: "مساحتا عمل ({{count}})",
+        workspaceCount_few: "{{count}} مساحات عمل",
+        workspaceCount_many: "{{count}} مساحة عمل",
+        workspaceCount_other: "{{count}} مساحة عمل",
+        agentCount_zero: "{{count}} وكيل",
+        agentCount_one: "{{count}} وكيل",
+        agentCount_two: "وكيلان ({{count}})",
+        agentCount_few: "{{count}} وكلاء",
+        agentCount_many: "{{count}} وكيلاً",
+        agentCount_other: "{{count}} وكيل",
+        runningAgentCount_zero: "{{count}} وكيل قيد التشغيل",
+        runningAgentCount_one: "{{count}} وكيل قيد التشغيل",
+        runningAgentCount_two: "وكيلان قيد التشغيل ({{count}})",
+        runningAgentCount_few: "{{count}} وكلاء قيد التشغيل",
+        runningAgentCount_many: "{{count}} وكيلاً قيد التشغيل",
+        runningAgentCount_other: "{{count}} وكيل قيد التشغيل",
         removeConfirm: "يزيل",
         cancel: "يلغي",
       },

@@ -1,5 +1,5 @@
 import { CreationClient, CreationNotSentError } from "../../../../client/src/creation/index";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { draftCreationKey } from "./creation-key";
 import { createDraftCreations, DraftCreationOutcomeUnknownError } from "./creation-attempt";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
@@ -1650,6 +1650,12 @@ it("reuses uploaded image descriptors after reload within their host and creatio
       size: 4,
     };
   };
+  // A missing local image has no upload handle. A later retry can read it again.
+  const write = vi.spyOn(disk, "setItem");
+  expect(
+    await creationsFor(disk).imageUpload({ ...scope, image, upload: async () => undefined }),
+  ).toBeUndefined();
+  expect(write).not.toHaveBeenCalled();
   const first = await creationsFor(disk).imageUpload({ ...scope, image, upload });
   expect(await creationsFor(disk).imageUpload({ ...scope, image, upload })).toEqual(first);
   expect(uploads).toBe(1);
