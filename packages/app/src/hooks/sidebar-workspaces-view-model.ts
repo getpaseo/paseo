@@ -462,13 +462,14 @@ export function buildSidebarProjectsFromHostProjects(input: {
 export function shouldShowSidebarHostLabels(
   projects: readonly { hosts: readonly { serverId: string }[] }[],
 ): boolean {
-  const serverIds = new Set<string>();
+  let firstServerId: string | undefined;
   for (const project of projects) {
     for (const host of project.hosts) {
-      serverIds.add(host.serverId);
+      firstServerId ??= host.serverId;
+      if (host.serverId !== firstServerId) return true;
     }
   }
-  return serverIds.size >= 2;
+  return false;
 }
 
 export function applyStoredOrdering<T>(input: {
