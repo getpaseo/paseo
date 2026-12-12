@@ -501,4 +501,35 @@ describe("SQLite timeline reads", () => {
     await timeline.close();
     database.close();
   });
+
+  it("keeps a whole-turn tail on the newest turn when a plugin item is replaced in place", async () => {
+    const database = openTestTimelineDatabase(nextTestDatabasePath());
+    const timeline = new AgentTimeline(new SqliteTimelineBackend(database));
+    await timeline.create(scope, { epoch: "e" });
+    const status = (state: string): AgentTimelineItem => ({
+      type: "plugin",
+      id: "status",
+      pluginId: "status",
+      kind: "status",
+      version: 1,
+      data: { state },
+    });
+    for (let turn = 1; turn <= 5; turn++) {
+      const turnId = `turn-${turn}`;
+      const entries = [entry({ type: "user_message", text: `prompt ${turn}` }, { turnId })];
+      if (turn > 1) entries.push(entry(status("running"), { turnId }));
+      for (let step = 0; step < 6; step++) {
+        entries.push(entry(tool(`tool-${turn}-${step}`, "completed"), { turnId }));
+      }
+      entries.push(entry(status("done"), { turnId }));
+      await timeline.append(scope, entries);
+    }
+
+    const page = await timeline.fetch(scope, { direction: "tail", limit: 5, wholeTurns: true });
+
+    expect(page.rows.every((row) => row.turnId === "turn-5")).toBe(true);
+    expect(page.hasOlder).toBe(true);
+    await timeline.close();
+    database.close();
+  });
 });

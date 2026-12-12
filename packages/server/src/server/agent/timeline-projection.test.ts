@@ -989,4 +989,48 @@ describe("selectProjectedTimelinePage", () => {
     expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
     expect(page.endSeq).toBe(501);
   });
+  test("whole-turn tail page stays on the newest turn when a plugin item is replaced in place", () => {
+    const rows: AgentTimelineRow[] = [];
+    const push = (turnId: string, item: AgentTimelineRow["item"]) =>
+      rows.push({
+        seq: rows.length + 1,
+        turnId,
+        timestamp: new Date(1000 + rows.length).toISOString(),
+        item,
+      });
+    const status = (state: string): AgentTimelineRow["item"] => ({
+      type: "plugin",
+      id: "status",
+      pluginId: "status",
+      kind: "status",
+      version: 1,
+      data: { state },
+    });
+    for (let turn = 1; turn <= 5; turn++) {
+      const turnId = `turn-${turn}`;
+      push(turnId, { type: "user_message", text: `prompt ${turn}` });
+      if (turn > 1) push(turnId, status("running"));
+      for (let step = 0; step < 6; step++) {
+        push(turnId, {
+          type: "tool_call",
+          callId: `tool-${turn}-${step}`,
+          name: "shell",
+          status: "completed",
+          error: null,
+          detail: { type: "unknown", input: null, output: null },
+        });
+      }
+      push(turnId, status("done"));
+    }
+
+    const page = selectProjectedTimelinePage({
+      rows,
+      direction: "tail",
+      limit: 5,
+      wholeTurns: true,
+    });
+
+    expect(page.entries.every((entry) => entry.turnId === "turn-5")).toBe(true);
+    expect(page.hasOlder).toBe(true);
+  });
 });
