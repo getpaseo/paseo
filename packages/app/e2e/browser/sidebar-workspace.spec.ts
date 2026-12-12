@@ -26,7 +26,7 @@ import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { escapeRegex } from "../support/helpers/regex";
 import { openFilesPanel } from "../support/helpers/workspace-tabs";
-import { seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   readSharedStylesheetChanges,
   rememberSharedStylesheet,
@@ -337,6 +337,37 @@ async function cacheSecondaryHostWorkspace(page: Page, serverId: string, workspa
 }
 
 test.describe("Sidebar workspace list", () => {
+  test("History clears only the selected workspace row and Back restores it", async ({ page }) => {
+    const selected = await seedMockAgentWorkspace({
+      repoPrefix: "sidebar-selected-history-",
+      title: "Selected History workspace",
+    });
+    try {
+      const other = await seedWorkspace({ repoPrefix: "sidebar-unselected-history-" });
+      try {
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        await openAgentRoute(page, selected);
+        const row = (workspaceId: string) =>
+          page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+        await expect(row(selected.workspaceId)).toHaveAttribute("aria-selected", "true");
+        await expect(row(other.workspaceId)).toHaveAttribute("aria-selected", "false");
+
+        await page.getByTestId("sidebar-sessions").click();
+        await expect(page.getByTestId("sessions-search-input")).toBeVisible();
+        await expect(row(selected.workspaceId)).toHaveAttribute("aria-selected", "false");
+        await expect(row(other.workspaceId)).toHaveAttribute("aria-selected", "false");
+
+        await page.goBack({ waitUntil: "commit" });
+        await expect(row(selected.workspaceId)).toHaveAttribute("aria-selected", "true");
+        await expect(row(other.workspaceId)).toHaveAttribute("aria-selected", "false");
+      } finally {
+        await other.cleanup();
+      }
+    } finally {
+      await selected.cleanup();
+    }
+  });
+
   test("keeps time sorting when a host's cached workspaces load offline", async ({ page }) => {
     test.setTimeout(120_000);
     const laptop = await startIsolatedHostDaemon("sidebar-sort-laptop");
