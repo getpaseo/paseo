@@ -5851,7 +5851,10 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("returns only the latest assistant item without its visual boundary", async () => {
+  test.each([
+    { boundary: "the first content delta", chunks: ["  ", "  ", "npm test"] },
+    { boundary: "item completion", chunks: ["  ", "  "] },
+  ])("preserves split indentation through $boundary", async ({ chunks }) => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -5873,16 +5876,19 @@ describe("Codex app-server provider", () => {
       appServer.says({
         threadId: "thread-1",
         itemId: "second-parent-message",
-        text: "Second report.",
-        chunks: ["", "Second report."],
+        text: "    npm test",
+        chunks,
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const result = await resultPromise;
-      expect(result.finalText).toBe("Second report.");
-      expect(result.finalText).not.toContain("---");
+      expect(result.finalText).toBe("    npm test");
+      expect(result.timeline.filter((item) => item.type === "assistant_message")).toEqual([
+        { type: "assistant_message", messageId: "first-parent-message", text: "First report." },
+        { type: "assistant_message", messageId: "second-parent-message", text: "    npm test" },
+      ]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -9237,7 +9243,7 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
-  test("emits a markdown divider when a new Codex assistant item starts after the previous one completed", async () => {
+  test("does not prepend a markdown divider when a new Codex assistant item starts", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -9278,7 +9284,7 @@ describe("Codex app-server provider", () => {
         item: {
           type: "assistant_message",
           messageId: "assistant-item-4",
-          text: "\n\n---\n\nCI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
+          text: "CI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
         },
       },
     ]);
