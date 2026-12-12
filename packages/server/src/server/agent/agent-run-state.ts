@@ -19,6 +19,8 @@ export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
   notificationOnly: boolean;
+  /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
+  holdsRewind: boolean;
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
@@ -54,9 +56,12 @@ export class AgentRunState {
 
   createPendingRun(
     agentId: string,
-    options?: { notificationOnly?: boolean },
+    options?: { notificationOnly?: boolean; holdsRewind?: boolean },
   ): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun(options?.notificationOnly ?? false);
+    const pendingRun = createPendingForegroundRun(
+      options?.notificationOnly ?? false,
+      options?.holdsRewind ?? false,
+    );
     this.runs.set(agentId, pendingRun);
     return pendingRun;
   }
@@ -363,7 +368,10 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(notificationOnly: boolean): PendingForegroundRun {
+function createPendingForegroundRun(
+  notificationOnly: boolean,
+  holdsRewind: boolean,
+): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -372,6 +380,7 @@ function createPendingForegroundRun(notificationOnly: boolean): PendingForegroun
     ...createTrackedRunState(),
     kind: "foreground",
     notificationOnly,
+    holdsRewind,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,
