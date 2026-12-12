@@ -13,7 +13,12 @@ import type {
   PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
-import { areEquivalentPaths, createPathContainmentMatcher } from "../utils/path.js";
+import {
+  areEquivalentPaths,
+  createPathContainmentMatcher,
+  normalizePathForComparison,
+  looksLikeDefiniteWindowsPath,
+} from "../utils/path.js";
 import {
   deriveProjectKind,
   reconcileWorkspacePlacement,
@@ -123,9 +128,8 @@ interface ProjectReconciliationInput {
   changes: ReconciliationChange[];
 }
 
-interface CachedCheckoutRead {
-  cwd: string;
-  checkout: Promise<ProjectCheckoutLitePayload>;
+function checkoutKey(cwd: string): string {
+  return normalizePathForComparison(cwd, looksLikeDefiniteWindowsPath(cwd));
 }
 
 interface ResolvedPath {
@@ -393,26 +397,26 @@ export class WorkspaceReconciliationService {
     changes: ReconciliationChange[],
     isAffectedDirectory: (cwd: string) => boolean = () => true,
   ): Promise<void> {
-    const checkoutReads: CachedCheckoutRead[] = [];
+    const checkoutReads = new Map<string, Promise<ProjectCheckoutLitePayload>>();
     const checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
     const readSession = new CheckoutReadSession();
     const readCheckout = (cwd: string): Promise<ProjectCheckoutLitePayload> => {
-      const existing = checkoutReads.find((read) => areEquivalentPaths(read.cwd, cwd));
-      if (existing) return existing.checkout;
+      const key = checkoutKey(cwd);
+      const existing = checkoutReads.get(key);
+      if (existing) return existing;
       const checkout = checkoutReadLimit(() => this.readCheckout(cwd, readSession));
-      checkoutReads.push({ cwd, checkout });
+      checkoutReads.set(key, checkout);
       return checkout;
     };
-    const roots: Array<{ rootPath: string; projects: PersistedProjectRecord[] }> = [];
+    const roots = new Map<string, { rootPath: string; projects: PersistedProjectRecord[] }>();
     for (const project of projectsToReconcile) {
-      const root = roots.find((candidate) =>
-        areEquivalentPaths(candidate.rootPath, project.rootPath),
-      );
+      const key = checkoutKey(project.rootPath);
+      const root = roots.get(key);
       if (root) root.projects.push(project);
-      else roots.push({ rootPath: project.rootPath, projects: [project] });
+      else roots.set(key, { rootPath: project.rootPath, projects: [project] });
     }
     await Promise.all(
-      roots.map(async ({ rootPath, projects }) => {
+      Array.from(roots.values(), async ({ rootPath, projects }) => {
         try {
           const rootGit = isAffectedDirectory(rootPath) ? await readCheckout(rootPath) : null;
           await Promise.all(

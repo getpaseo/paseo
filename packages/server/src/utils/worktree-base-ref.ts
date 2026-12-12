@@ -351,7 +351,20 @@ export async function resolveRemoteBranchBaseRef(
   return result.exitCode === 0 ? ref : null;
 }
 
-async function fetchRemoteRef(
+// Only overlapping fetches share work. A later caller must observe a new remote tip.
+const pendingFetches = new Map<string, Promise<void>>();
+function fetchRemoteRef(cwd: string, target: RemoteBranch, destination: string): Promise<void> {
+  const key = JSON.stringify([cwd, target.remote, target.branch, destination]);
+  const existing = pendingFetches.get(key);
+  if (existing) return existing;
+  const pending = fetchRemoteRefOnce(cwd, target, destination).finally(() =>
+    pendingFetches.delete(key),
+  );
+  pendingFetches.set(key, pending);
+  return pending;
+}
+
+async function fetchRemoteRefOnce(
   cwd: string,
   { remote, branch }: RemoteBranch,
   destination: string,

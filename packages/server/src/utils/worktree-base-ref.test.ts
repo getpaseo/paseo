@@ -1,3 +1,4 @@
+import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -7,6 +8,7 @@ import { createServer, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   refreshRemoteBaseRef,
+  resolveRemoteBranchBaseRef,
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
 } from "./worktree-base-ref.js";
@@ -125,6 +127,29 @@ describe("worktree base refs", () => {
     git(repo, "branch", "-D", "main");
     expect(await resolveBaseRefInput(repo, "feature")).toBe("refs/heads/feature");
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/origin/main");
+  });
+
+  it("shares overlapping fetches per ref and releases them after settlement", async () => {
+    const remote = join(dir, "remote.git");
+    git(repo, "branch", "other");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "remote", "add", "origin", remote);
+    const fetchBranch = (branch: string) =>
+      resolveRemoteBranchBaseRef(repo, { remote: "origin", branch });
+    startGitCommandMetrics();
+    try {
+      const refs = await Promise.all([
+        ...Array.from({ length: 20 }, () => fetchBranch("main")),
+        fetchBranch("other"),
+      ]);
+      expect(new Set(refs)).toEqual(
+        new Set(["refs/remotes/origin/main", "refs/remotes/origin/other"]),
+      );
+      await fetchBranch("main");
+    } finally {
+      const { commands } = stopGitCommandMetrics();
+      expect(commands.filter(({ args }) => args[0] === "fetch")).toHaveLength(3);
+    }
   });
 
   it("fetches the longest matching remote and leaves local and offline refs alone", async () => {
