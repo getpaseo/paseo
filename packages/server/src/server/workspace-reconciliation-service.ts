@@ -128,8 +128,21 @@ interface ProjectReconciliationInput {
   changes: ReconciliationChange[];
 }
 
-function checkoutKey(cwd: string): string {
-  return normalizePathForComparison(cwd, looksLikeDefiniteWindowsPath(cwd));
+// A forward-slash UNC path can also be a case-sensitive POSIX path. Match
+// it as Windows only when the other spelling is definitely Windows, just as
+// areEquivalentPaths does. Ordinary POSIX paths need only one lookup.
+export function createCheckoutKeyIndex(): (cwd: string) => string {
+  const aliases = new Map<string, string>();
+  return (cwd) => {
+    const windows = looksLikeDefiniteWindowsPath(cwd);
+    const key = normalizePathForComparison(cwd, windows);
+    if (!windows && !cwd.startsWith("//")) return key;
+    const unc = windows ? key : normalizePathForComparison(cwd, true);
+    const existing = aliases.get(unc);
+    if (existing === undefined) aliases.set(unc, key);
+    if (windows || existing === unc) return existing ?? key;
+    return key;
+  };
 }
 
 interface ResolvedPath {
@@ -397,6 +410,7 @@ export class WorkspaceReconciliationService {
     changes: ReconciliationChange[],
     isAffectedDirectory: (cwd: string) => boolean = () => true,
   ): Promise<void> {
+    const checkoutKey = createCheckoutKeyIndex();
     const checkoutReads = new Map<string, Promise<ProjectCheckoutLitePayload>>();
     const checkoutReadLimit = pLimit(CHECKOUT_READ_CONCURRENCY);
     const readSession = new CheckoutReadSession();
@@ -408,9 +422,10 @@ export class WorkspaceReconciliationService {
       checkoutReads.set(key, checkout);
       return checkout;
     };
+    const rootKey = createCheckoutKeyIndex();
     const roots = new Map<string, { rootPath: string; projects: PersistedProjectRecord[] }>();
     for (const project of projectsToReconcile) {
-      const key = checkoutKey(project.rootPath);
+      const key = rootKey(project.rootPath);
       const root = roots.get(key);
       if (root) root.projects.push(project);
       else roots.set(key, { rootPath: project.rootPath, projects: [project] });

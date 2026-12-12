@@ -19,6 +19,7 @@ import {
 } from "./workspace-registry.js";
 import {
   type ReconciliationChange,
+  createCheckoutKeyIndex,
   WorkspaceReconciliationService,
 } from "./workspace-reconciliation-service.js";
 import { deriveProjectKey } from "./project-key.js";
@@ -2108,4 +2109,18 @@ describe("WorkspaceReconciliationService", () => {
       mainRepoRoot: "/tmp/main-repo",
     });
   });
+});
+
+test("checkout keys preserve mixed UNC matches and POSIX case", () => {
+  const unc = String.raw`\\host\share\repo`;
+  const slash = "//HOST/share/repo";
+  for (const [first, second] of [
+    [unc, slash],
+    [slash, unc],
+  ]) {
+    const key = createCheckoutKeyIndex();
+    expect(key(first)).toBe(key(second));
+    expect(key("/repo/A")).not.toBe(key("/repo/a"));
+    expect(key("/repo/A/")).toBe(key("/repo/A"));
+  }
 });

@@ -10,6 +10,7 @@ import type {
 } from "@getpaseo/plugin/server";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import type { PluginWorktreeManagerRuntime } from "./plugins/runtime.js";
+import { randomBytes } from "node:crypto";
 import { createNameId } from "mnemonic-id";
 
 import type { ForgeService } from "../services/forge-service.js";
@@ -259,7 +260,13 @@ function toIntentInput(
     checkoutSource: input.checkoutSource,
     githubPrNumber: input.githubPrNumber,
     branchName: requestedBranchName,
-    worktreeSlug: requestedWorktreeSlug ?? normalizeWorktreeSlug(createNameId()),
+    worktreeSlug:
+      requestedWorktreeSlug ??
+      normalizeWorktreeSlug(
+        input.isolatedWorker && !requestedBranchName
+          ? `${createNameId()}-${randomBytes(8).toString("hex")}`
+          : createNameId(),
+      ),
   };
 }
 

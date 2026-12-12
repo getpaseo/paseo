@@ -412,6 +412,24 @@ describe.skipIf(isPlatform("win32"))("worktree-core POSIX-only", () => {
       }
     });
 
+    test("generated worker branches include a random suffix and start at the same commit", async () => {
+      const { tempDir, repoDir, paseoHome } = createGitRepo();
+      cleanupPaths.push(tempDir);
+      const launch = () =>
+        createCoreWorktree(
+          { cwd: repoDir, paseoHome, action: "branch-off", isolatedWorker: true },
+          createCoreDeps(),
+        );
+      const workers = await Promise.all([launch(), launch()]);
+      const head = (cwd: string) =>
+        execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" });
+      expect(workers[0].worktree.branchName).not.toBe(workers[1].worktree.branchName);
+      for (const { worktree } of workers) {
+        expect(worktree.branchName).toMatch(/-[a-f0-9]{16}$/);
+        expect(head(worktree.worktreePath)).toBe(head(repoDir));
+      }
+    });
+
     test("creates the legacy RPC branch-off worktree from the repo default branch", async () => {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
