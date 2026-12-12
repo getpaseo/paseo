@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAntigravityProvider } from "./provider.js";
+import { ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS, createAntigravityProvider } from "./provider.js";
 
 const directories: string[] = [];
 
@@ -32,7 +32,43 @@ it("uses clean agy acp command without --disable-telemetry and on_demand catalog
   const provider = createAntigravityProvider();
   expect(provider.command).toEqual(["agy", "acp"]);
   expect(provider.catalogRefresh).toBe("on_demand");
+  expect(ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS).toBe(20_000);
+  expect(ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS).toBeLessThan(30_000);
 });
+
+it("allows slow agy acp cold starts past the 10s ACP default", async () => {
+  const { launch } = await launchAgent(`
+      const readline = require("node:readline");
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          setTimeout(() => {
+            process.stdout.write(JSON.stringify({
+              jsonrpc: "2.0",
+              id: msg.id,
+              result: {
+                protocolVersion: 1,
+                agentCapabilities: { loadSession: true },
+              },
+            }) + "\\n");
+          }, 10_500);
+        }
+      });
+    `);
+  const provider = createAntigravityProvider();
+  const connection = await provider.connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  try {
+    expect(connection.capabilities).toContain("session.persistence");
+  } finally {
+    await connection.close();
+  }
+}, 25_000);
 
 it("does not reuse a catalog cached before its modes carried permissionTier and icons", async () => {
   const { launch } = await launchAgent("");
