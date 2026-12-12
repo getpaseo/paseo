@@ -6,6 +6,7 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { usePanelStore } from "@/stores/panel-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { createPluginHosts } from "../hosts";
+import { createPluginHostAppearanceContext } from "../hosts/appearance-context";
 import type { InstalledPlugin } from "../types";
 import { createPluginClientStateSource } from "./source";
 
@@ -20,7 +21,11 @@ export function getPluginClientApi(plugin: InstalledPlugin): InstallationApi {
   const cached = apis.get(plugin.lifetime.signal);
   if (cached) return cached;
   const state = createPluginClientStateSource();
-  const hosts = createPluginHosts(getHostRuntimeStore(), plugin.lifetime.signal);
+  const hosts = createPluginHosts(
+    getHostRuntimeStore(),
+    plugin.lifetime.signal,
+    createPluginHostAppearanceContext(),
+  );
   const paseo = createPluginReferenceApi({
     paseo: plugin.paseo,
     resolveHost: hosts.getPaseoClient,

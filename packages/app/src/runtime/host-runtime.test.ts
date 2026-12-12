@@ -27,6 +27,7 @@ import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
+import { createPluginHosts } from "@/plugins/hosts";
 import {
   buildRoutedProbeClientConfig,
   HostRuntimeController,
@@ -3577,6 +3578,43 @@ describe("HostRuntimeStore", () => {
       badgeDisplay: null,
     });
 
+    store.syncHosts([]);
+  });
+
+  it("re-notifies plugin host subscribers when a host's appearance is edited", async () => {
+    const host = makeHost({ serverId: "srv_appearance" });
+    const storage = createMemoryHostRuntimeStorage();
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([host]));
+    await storage.setItem("@paseo:e2e", "1");
+    const store = createAppearanceStore(storage);
+
+    const registryLoaded = onceHostListMatches(store, () => store.isHostRegistryLoaded());
+    store.boot();
+    await registryLoaded;
+
+    const lifetime = new AbortController();
+    const pluginHosts = createPluginHosts(store, lifetime.signal);
+    let updates = 0;
+    pluginHosts.subscribe(() => updates++);
+    expect(pluginHosts.getSnapshot()[0]?.appearance).toEqual({
+      color: "none",
+      icon: "server",
+      badgeDisplay: "name",
+    });
+
+    await store.setHostColor("srv_appearance", "teal");
+    expect(updates).toBe(1);
+    await store.setHostIcon("srv_appearance", "mini");
+    expect(updates).toBe(2);
+    await store.setHostBadgeDisplay("srv_appearance", "icon");
+    expect(updates).toBe(3);
+    expect(pluginHosts.getSnapshot()[0]?.appearance).toEqual({
+      color: "teal",
+      icon: "mini",
+      badgeDisplay: "icon",
+    });
+
+    lifetime.abort();
     store.syncHosts([]);
   });
 

@@ -170,6 +170,37 @@ export interface PluginHostSummary {
   readonly serverId: string;
   readonly label: string;
   readonly status: "idle" | "connecting" | "online" | "offline" | "error";
+  /**
+   * How Paseo draws the host's badge, resolved: the host's colour, its icon (Auto resolved to the
+   * detected machine kind), and what its sidebar badge shows. Absent on app versions that predate it.
+   */
+  readonly appearance?: PluginHostAppearance;
+}
+/** A host's resolved badge appearance, as Paseo's sidebar draws it. */
+export interface PluginHostAppearance {
+  readonly color:
+    | "none"
+    | "violet"
+    | "sky"
+    | "emerald"
+    | "orange"
+    | "pink"
+    | "indigo"
+    | "teal"
+    | "red"
+    | "amber"
+    | "blue";
+  readonly icon:
+    | "server"
+    | "laptop"
+    | "desktop"
+    | "mini"
+    | "workstation"
+    | "cloud"
+    | "container"
+    | "board"
+    | "terminal";
+  readonly badgeDisplay: "name" | "icon" | "hidden";
 }
 /** Live configured hosts. Supplied by the app's client bundle loader. */
 export declare function useHosts(): readonly PluginHostSummary[];
