@@ -18,6 +18,7 @@ import {
   createTerminalWorkerPool,
   NoTerminalWorkerAvailableError,
 } from "../terminal/terminal-worker-pool.js";
+import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
 import {
   WorkspaceLaunchManager,
   type WorkspaceLaunchManagerDependencies,
@@ -29,6 +30,8 @@ import {
   releaseWorkspaceServicePortPlan,
 } from "./workspace-service-port-registry.js";
 import { WorkspaceRuntimeEnvironmentService } from "./workspace-runtime-environment.js";
+import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
+import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 
 describe("WorkspaceLaunchManager", () => {
   const tempDirs: string[] = [];
@@ -542,6 +545,92 @@ describe("WorkspaceLaunchManager", () => {
       }
     },
   );
+
+  it("restores a surviving service as the running owner until its terminal stops", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "paseo-service-owner-recovery-"));
+    tempDirs.push(directory);
+    const workspaceId = "recovered-service-owner";
+    const scriptName = "api";
+    const key = { workspaceId, scriptName };
+    writeFileSync(
+      join(directory, "paseo.json"),
+      JSON.stringify({ scripts: { api: { type: "service", command: "echo service" } } }),
+    );
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: "project",
+      cwd: directory,
+      kind: "directory",
+      displayName: "Project",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const terminals = createTerminalManager();
+    const terminal = await terminals.manager.createTerminal({
+      workspaceId,
+      cwd: directory,
+      name: "Renamed terminal",
+      workspaceScriptName: scriptName,
+      workspaceServicePort: 43000,
+    });
+    const logger = pino({ level: "silent" });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const closeScriptTunnel = vi.fn(async () => {});
+    const emitScriptStatus = vi.fn(async () => {});
+    const manager = new WorkspaceLaunchManager({
+      terminalManager: terminals.manager,
+      workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
+      scriptRuntimeStore: runtimeStore,
+      closeScriptTunnel,
+      emitScriptStatus,
+      assertAutomationAllowed: async () => {},
+      logger,
+    });
+    const scripts = createWorkspaceScriptsService({
+      terminalManager: terminals.manager,
+      scriptRuntimeStore: runtimeStore,
+      workspaceRegistry: { get: async () => workspace },
+      projectRegistry: { get: async () => null },
+      workspaceRuntimeStore: { get: () => null },
+      getDaemonTcpHost: null,
+      resolveScriptHealth: null,
+      getGlobalServicePorts: async () => undefined,
+      assertAutomationAllowed: async () => {},
+      spawnWorkspaceScript,
+      logger,
+      emit() {},
+      publishStatusUpdate() {},
+    });
+    try {
+      await manager.initialize([
+        { workspaceId, workspaceDirectory: directory, projectSlug: "project", branchName: null },
+      ]);
+      await expect(scripts.launch(key)).rejects.toThrow("Script 'api' is already running");
+      expect(terminals.created.map(({ id }) => id)).toEqual([terminal.id]);
+      await expect(scripts.list(workspaceId)).resolves.toEqual([
+        expect.objectContaining({
+          scriptName,
+          type: "service",
+          lifecycle: "running",
+          terminalId: terminal.id,
+          port: 43000,
+        }),
+      ]);
+      await expect(scripts.stop(key)).resolves.toMatchObject({
+        lifecycle: "stopped",
+        terminalId: terminal.id,
+        exitCode: 0,
+        port: null,
+      });
+      expect(terminals.killed).toEqual([terminal.id]);
+      expect(runtimeStore.listRunningServices()).toEqual([]);
+      expect(closeScriptTunnel).toHaveBeenCalledExactlyOnceWith(workspaceId, scriptName);
+      expect(emitScriptStatus).toHaveBeenCalledExactlyOnceWith(workspaceId);
+    } finally {
+      await manager.disposeWorkspace(workspaceId);
+      manager.detach();
+    }
+  });
 
   it("does not restore a captured script block after workspace disposal", async () => {
     const directory = mkdtempSync(join(tmpdir(), "paseo-recovery-disposal-"));
@@ -2791,6 +2880,7 @@ function createTerminalManager(
           };
         },
         getExitInfo: () => exitInfo,
+        hasOutput: () => true,
         send: vi.fn(),
       } as unknown as TerminalSession;
       sessions.set(id, terminal);

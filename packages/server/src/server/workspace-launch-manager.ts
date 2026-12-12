@@ -99,6 +99,7 @@ export interface WorkspaceLaunchEndpointProbe {
 export interface WorkspaceLaunchManagerDependencies {
   terminalManager: TerminalManager | null;
   closeScriptTunnel?: (workspaceId: string, scriptName: string) => Promise<void>;
+  emitScriptStatus?: (workspaceId: string) => Promise<void>;
   workspaceRuntimeEnvironment: Pick<
     WorkspaceRuntimeEnvironmentService,
     "get" | "ensure" | "adopt" | "release"
@@ -127,6 +128,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   private readonly activeLaunches = new Map<string, string>();
   private readonly operationChains = new Map<string, Promise<unknown>>();
   private readonly pendingLaunchCreations = new Map<string, string>();
+  private readonly recoveredServiceExitSubscriptions = new Set<() => void>();
   private readonly endpointProbe: WorkspaceLaunchEndpointProbe;
   private readonly endpointProbeLimit = pLimit(LAUNCH_ENDPOINT_PROBE_CONCURRENCY);
   private readonly now: () => number;
@@ -139,6 +141,8 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   /** Leave worker-owned terminals running for adoption but release this daemon's observers. */
   detach(): void {
     this.detached = true;
+    for (const unsubscribe of this.recoveredServiceExitSubscriptions) unsubscribe();
+    this.recoveredServiceExitSubscriptions.clear();
     for (const group of this.runtimes.values())
       for (const runtime of group.values()) {
         if (runtime.monitor) clearInterval(runtime.monitor);
@@ -215,7 +219,12 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
         const terminal = terminalManager.getTerminal(captured.id);
         if (!terminal || terminal.workspaceId !== captured.workspaceId) return;
         const context = contextsById.get(terminal.workspaceId);
-        if (context && terminal.workspaceLaunch) this.recoverTerminal(context, terminal);
+        if (!context) return;
+        if (terminal.workspaceLaunch) {
+          this.recoverTerminal(context, terminal);
+        } else {
+          this.recoverServiceTerminal(terminal);
+        }
       });
     }
   }
@@ -594,6 +603,47 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     this.activeLaunches.delete(workspaceId);
     this.deps.workspaceRuntimeEnvironment.release(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
+  }
+
+  private recoverServiceTerminal(terminal: TerminalSession): void {
+    const { scriptRuntimeStore, closeScriptTunnel, emitScriptStatus, logger } = this.deps;
+    const { workspaceId, workspaceScriptName: scriptName, workspaceServicePort: port } = terminal;
+    if (
+      this.detached ||
+      !scriptRuntimeStore ||
+      scriptName === undefined ||
+      port === undefined ||
+      terminal.getExitInfo()
+    ) {
+      return;
+    }
+    const key = { workspaceId, scriptName };
+    if (scriptRuntimeStore.isRunning(key)) return;
+
+    scriptRuntimeStore.set({
+      ...key,
+      type: "service",
+      lifecycle: "running",
+      terminalId: terminal.id,
+      exitCode: null,
+      port,
+    });
+    const unsubscribe = terminal.onExit(({ exitCode }) => {
+      this.recoveredServiceExitSubscriptions.delete(unsubscribe);
+      unsubscribe();
+      const current = scriptRuntimeStore.get(key);
+      if (this.detached || current?.terminalId !== terminal.id || current.lifecycle !== "running") {
+        return;
+      }
+      scriptRuntimeStore.set({ ...current, lifecycle: "stopped", exitCode, port: null });
+      void closeScriptTunnel?.(workspaceId, scriptName).catch((error) => {
+        logger.warn({ err: error, ...key }, "Failed to close recovered service tunnel");
+      });
+      void emitScriptStatus?.(workspaceId).catch((error) => {
+        logger.warn({ err: error, ...key }, "Failed to emit recovered service status");
+      });
+    });
+    this.recoveredServiceExitSubscriptions.add(unsubscribe);
   }
 
   private recoverTerminal(context: WorkspaceLaunchContext, terminal: TerminalSession): void {

@@ -1296,6 +1296,7 @@ async function assemblePaseoDaemon({
     closeScriptTunnel: async (workspaceId, scriptName) => {
       await closeServiceTunnel(tunnelManager, workspaceId, scriptName);
     },
+    emitScriptStatus,
     workspaceRuntimeEnvironment,
     assertAutomationAllowed: async (workspaceId) => {
       const workspace = await workspaceRegistry.get(workspaceId);
