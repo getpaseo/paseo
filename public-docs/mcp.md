@@ -82,10 +82,11 @@ that can access the host through a shell.
 
 Workspaces decide where work happens; agent parentage decides who owns the work.
 
-- An agent that calls `create_agent` without a `workspaceId` gets a subagent in its own workspace.
+- An agent that calls `create_agent` without `workspaceId` or `worktree` gets a subagent in its own workspace.
 - Passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
 - A top-level MCP caller without a workspace gets a new local workspace.
-- Create a workspace first when you need worktree isolation, a specific branch, or a pull request checkout.
+- For independent edits on the same host, an agent can pass `worktree: {}` to `create_agent`. Optionally set `branchName` and `baseBranch` inside `worktree`. This requires workspace creation access and cannot be combined with `workspaceId`. The new checkout belongs to the same project. Its branch appears in Subagents and its workspace stays out of the default sidebar until you detach the worker.
+- Use `create_workspace` first for an independent workspace, an existing branch or a pull request checkout.
 
 MCP does not expose an agent-detach tool. Detaching is a manual user action in the app or CLI.
 

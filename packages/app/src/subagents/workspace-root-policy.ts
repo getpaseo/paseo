@@ -15,3 +15,13 @@ export function isWorkspaceRootAgent(
   const parentWorkspaceId = normalizeWorkspaceOpaqueId(parentAgent?.workspaceId);
   return Boolean(workspaceId && parentWorkspaceId && workspaceId !== parentWorkspaceId);
 }
+
+export function isIsolatedSubagent(
+  agent: Pick<Agent, "parentAgentId" | "workspaceId" | "metadata">,
+): boolean {
+  return Boolean(
+    agent.parentAgentId &&
+    agent.workspaceId &&
+    agent.metadata?.["paseo.isolatedWorkspaceId"] === agent.workspaceId,
+  );
+}

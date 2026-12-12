@@ -1,9 +1,12 @@
+import { getServerId } from "../support/helpers/server-id";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "../support/helpers/daemon-port";
 import { execFileSync } from "node:child_process";
 import { test, expect } from "../support/fixtures";
 import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import {
+  detachSubagentFromTrack,
   expectSubagentRowVisible,
   openSubagentsTrack,
   seedParentWithCrossWorkspaceSubagent,
@@ -43,6 +46,65 @@ test("a subagent in another workspace of the same project adds no meta line and 
     await page.getByTestId(`subagents-track-row-${agents.child.id}`).click();
     await expectWorkspaceTabVisible(page, agents.child.id);
   } finally {
+    await seeded.cleanup();
+  }
+});
+
+test("delegated worktree stays in Subagents until detached", async ({ page }) => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StreamableHTTPClientTransport } =
+    await import("@modelcontextprotocol/sdk/client/streamableHttp.js");
+  const { z } = await import("zod");
+  const seeded = await seedWorkspace({ repoPrefix: "parser-" });
+  const mcp = new Client({ name: "isolated-worker", version: "1" });
+  try {
+    const parent = await seeded.client.createAgent({
+      provider: "mock",
+      model: "e2e-fast-stream",
+      modeId: "load-test",
+      cwd: seeded.repoPath,
+      workspaceId: seeded.workspaceId,
+      title: "Parser migration",
+    });
+    await mcp.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${parent.id}`),
+        { requestInit: getE2EMcpRequestInit() },
+      ),
+    );
+    const response = await mcp.callTool({
+      name: "create_agent",
+      arguments: {
+        title: "Check parser edge cases",
+        provider: "mock/e2e-fast-stream",
+        settings: { modeId: "load-test" },
+        initialPrompt: "Check parser edge cases",
+        worktree: { branchName: "review-parser" },
+      },
+    });
+    expect(response.isError).toBeFalsy();
+    const child = z
+      .object({ agentId: z.string(), workspaceId: z.string() })
+      .parse(response.structuredContent);
+    await gotoWorkspace(page, seeded.workspaceId);
+    await waitForSidebarHydration(page);
+    await openSubagentsTrack(page);
+    await expectSubagentRowVisible(page, child.agentId);
+    await expect(page.getByTestId(`subagents-track-row-meta-${child.agentId}`)).toContainText(
+      "review-parser",
+    );
+    const sidebar = page.getByTestId(`sidebar-workspace-row-${getServerId()}:${child.workspaceId}`);
+    await expect(sidebar).toHaveCount(0);
+    await page.getByTestId(`subagents-track-row-${child.agentId}`).click();
+    await expectWorkspaceTabVisible(page, child.agentId);
+    await expect(sidebar).toHaveCount(0);
+    await gotoWorkspace(page, seeded.workspaceId);
+    await waitForSidebarHydration(page);
+    await openSubagentsTrack(page);
+    await detachSubagentFromTrack(page, child.agentId);
+    await expect(sidebar).toBeVisible();
+  } finally {
+    await mcp.close();
     await seeded.cleanup();
   }
 });

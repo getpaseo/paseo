@@ -1,6 +1,6 @@
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTabSnapshot } from "@/stores/workspace-layout-actions";
-import { isWorkspaceRootAgent } from "@/subagents/policies";
+import { isIsolatedSubagent, isWorkspaceRootAgent } from "@/subagents/policies";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 
 export interface WorkspaceAgentVisibility {
@@ -27,7 +27,8 @@ export function deriveWorkspaceAgentVisibility(input: {
   const activeAgentIds = new Set<string>();
   const autoOpenAgentIds = new Set<string>();
   const foreignAgentIds = new Set<string>();
-  for (const agent of agentsByCreation(sessionAgents)) {
+  const candidates: Agent[] = [];
+  for (const agent of sessionAgents?.values() ?? []) {
     const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
     if (ownerId !== workspaceId) {
       if (ownerId) {
@@ -39,10 +40,12 @@ export function deriveWorkspaceAgentVisibility(input: {
       // A background agent stays active so a tab opened by id isn't pruned, but never auto-opens.
       activeAgentIds.add(agent.id);
       if (shouldAutoOpenAgent({ agent, sessionAgents, agentDetails })) {
-        autoOpenAgentIds.add(agent.id);
+        candidates.push(agent);
       }
     }
   }
+  // Only auto-open order matters. Other workspaces can contain hundreds of workers.
+  for (const agent of candidates.sort(byCreation)) autoOpenAgentIds.add(agent.id);
   for (const agent of agentDetails?.values() ?? []) {
     if (sessionAgents?.has(agent.id)) {
       continue;
@@ -56,10 +59,8 @@ export function deriveWorkspaceAgentVisibility(input: {
 }
 
 // Tabs open in the order their agents were created, so a workspace's first agent stays first.
-function agentsByCreation(agents: Map<string, Agent> | undefined): Agent[] {
-  return [...(agents?.values() ?? [])].sort(
-    (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id),
-  );
+function byCreation(a: Agent, b: Agent): number {
+  return a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id);
 }
 
 function shouldAutoOpenAgent(input: {
@@ -68,7 +69,7 @@ function shouldAutoOpenAgent(input: {
   agentDetails: Map<string, Agent> | undefined;
 }): boolean {
   const { agent, sessionAgents, agentDetails } = input;
-  if (agent.background) {
+  if (agent.background || isIsolatedSubagent(agent)) {
     return false;
   }
   const parentAgent = agent.parentAgentId

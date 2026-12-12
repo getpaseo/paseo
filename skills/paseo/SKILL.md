@@ -78,13 +78,17 @@ paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
 
 ## Agents
 
-**`create_agent`** — required: `title`, `provider` (`claude/opus`, `codex/gpt-5.4`, …), `initialPrompt`. Optional: `workspaceId`, `notifyOnFinish`, `settings`, `labels`. Returns `{ agentId, workspaceId, … }`.
+**`create_agent`** — required: `title`, `provider` (`claude/opus`, `codex/gpt-5.4`, …), `initialPrompt`. Optional: `workspaceId`, `worktree`, `notifyOnFinish`, `settings`, `labels`. Returns `{ agentId, workspaceId, … }`.
 
 Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, and provider-specific `features`. Agent profiles are the preferred source for these values. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }` when creating the agent.
 
-Agent-scoped creation always creates your subagent. On your own host, omit `workspaceId` to use your current workspace. On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
+Agent-scoped creation always creates your subagent. Switching providers needs no new workspace. On your own host, omit both placement options to share your current files, including uncommitted edits.
 
-Detach is an explicit user action in the subagents track, not an agent tool. A cross-workspace child remains your subagent even though it also appears as a normal tab in its workspace.
+For independent edits, call `create_agent` with `worktree: {}` for each worker. Optionally pass `worktree: { branchName: "parser-fix", baseBranch: "main" }`. The worker gets a managed checkout in your project and appears in Subagents. Skip `git worktree add` and `create_workspace` for this flow. Use `workspaceId` alone to target an existing workspace.
+
+On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
+
+Detach is an explicit user action in the subagents track, not an agent tool. Detaching an isolated worker reveals its workspace in the sidebar and keeps its changes. Children placed in existing visible workspaces still appear as tabs there.
 
 Agent-scoped `create_agent` defaults `notifyOnFinish` to true. Set it to `false` when you want explicit reporting or no completion callback.
 

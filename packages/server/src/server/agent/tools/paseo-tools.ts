@@ -65,7 +65,7 @@ import {
   requireActiveWorkspaceForArchive,
   type ArchiveDependencies,
 } from "../../workspace-archive-service.js";
-import { createAgentCommand } from "../create-agent/create.js";
+import { createAgentCommand, type CreateAgentFromMcpInput } from "../create-agent/create.js";
 import { inheritWorkspaceBackground } from "../create-agent/intent.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { FirstAgentContext } from "../../messages.js";
@@ -714,6 +714,31 @@ export function createPaseoAgentToolManifest(
 ): Pick<PaseoToolCatalog, "tools"> {
   // Plugins register before a caller exists, but every execution uses an agent-bound catalog.
   return { tools: createToolCatalog(options, "agent").tools };
+}
+
+// Setup hooks may have modified the checkout. Preserve it and give the caller a recovery
+// target even if provider configuration or the first prompt fails after provisioning.
+function trackWorktreeCreation() {
+  let workspaceId: string | undefined;
+  let agentId: string | undefined;
+  const hooks: Pick<CreateAgentFromMcpInput, "onWorktreeCreated" | "onCreated"> = {
+    onWorktreeCreated(created) {
+      workspaceId = created.workspace.workspaceId;
+    },
+    onCreated(created) {
+      agentId = created.agentId;
+    },
+  };
+  function fail(error: unknown): never {
+    if (!workspaceId) throw error;
+    const recovery = agentId
+      ? `Inspect existing agent ${agentId} in workspace ${workspaceId} before retrying.`
+      : `Reuse workspaceId ${workspaceId} without worktree when retrying.`;
+    throw new Error(`${error instanceof Error ? error.message : String(error)} ${recovery}`, {
+      cause: error,
+    });
+  }
+  return { hooks, fail };
 }
 
 function createToolCatalog(
@@ -1450,6 +1475,16 @@ function createToolCatalog(
   };
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
+    worktree: z
+      .object({
+        branchName: z.string().trim().min(1).optional(),
+        baseBranch: z.string().trim().min(1).optional(),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "For independent edits on this host, pass {} or a branchName and baseBranch. Creates a private worktree under your project and keeps the child in your Subagents track. Mutually exclusive with workspaceId.",
+      ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -1623,7 +1658,7 @@ function createToolCatalog(
     {
       title: "Create workspace",
       description:
-        "Create a workspace using an existing local checkout or a new Paseo-managed worktree.",
+        "Create a standalone workspace using an existing local checkout or a new Paseo-managed worktree. For isolated subagents on this host, use create_agent with worktree instead.",
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
         path: z
@@ -2034,7 +2069,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation shares your workspace across providers by default. For parallel edits on this host pass worktree: {} to isolate the child in your Subagents track without creating a sidebar entry. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2058,7 +2093,12 @@ function createToolCatalog(
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
       const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
       callerPolicy.assertMutableLabels(parsedArgs.labels);
-      const { snapshot, initialPromptStarted } = await createAgentCommand(
+      const worktree =
+        "worktree" in parsedArgs && parsedArgs.worktree
+          ? await resolveSubagentWorktree(parsedArgs, resolvedArgs.workspaceId)
+          : undefined;
+      const recovery = worktree ? trackWorktreeCreation() : undefined;
+      const creation = createAgentCommand(
         {
           agentManager,
           agentStorage,
@@ -2081,6 +2121,8 @@ function createToolCatalog(
           config: createConfig,
           cwd: resolvedArgs.cwd,
           workspaceId: resolvedArgs.workspaceId,
+          worktree,
+          ...recovery?.hooks,
           thinking: settings.thinkingOptionId,
           providerOptions: settings.features,
           labels: {
@@ -2098,6 +2140,9 @@ function createToolCatalog(
           callerContext,
         },
       );
+      const { snapshot, initialPromptStarted } = await (recovery
+        ? creation.catch(recovery.fail)
+        : creation);
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
@@ -2121,6 +2166,31 @@ function createToolCatalog(
       return response;
     },
   );
+
+  async function resolveSubagentWorktree(args: AgentToAgentCreateAgentArgs, workspaceId?: string) {
+    if (args.workspaceId) {
+      throw new PaseoToolInputError("Choose either worktree or workspaceId");
+    }
+    if (
+      !localHostOperations.has("create_workspace") ||
+      callerContext?.lockedCwd ||
+      callerContext?.allowCustomCwd === false
+    ) {
+      throw new PaseoToolInputError("Worktree creation is unavailable to this caller");
+    }
+    const parent = workspaceId && (await options.workspaceRegistry?.get(workspaceId));
+    if (!parent || parent.archivedAt) {
+      throw new PaseoToolInputError(
+        "An active parent workspace is required for worktree isolation",
+      );
+    }
+    return {
+      action: "branch-off" as const,
+      branchName: args.worktree?.branchName,
+      refName: args.worktree?.baseBranch,
+      isolatedProjectId: parent.projectId,
+    };
+  }
 
   type ResolvedCreateAgentToolArgs =
     | {
@@ -2159,7 +2229,7 @@ function createToolCatalog(
         ].some((value) => value !== undefined))
     ) {
       throw new PaseoToolInputError(
-        "Agent worktree placement was removed. Use create_workspace first, then create_agent with workspaceId.",
+        "Legacy worktree arguments are unsupported. For isolated subagents use worktree: {}. For standalone workspaces use create_workspace first, then create_agent with workspaceId.",
       );
     }
     if (callerAgentId) {

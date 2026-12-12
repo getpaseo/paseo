@@ -4225,6 +4225,14 @@ export class Session {
 
     try {
       const result = await detachAgentCommand({ agentManager: this.agentManager }, agentId);
+      const workspaceId = result.record.workspaceId;
+      if (workspaceId && result.record.metadata?.["paseo.isolatedWorkspaceId"] === workspaceId) {
+        await this.workspaceRegistry.update(workspaceId, (workspace) =>
+          workspace.background && workspace.isPaseoOwnedWorktree && workspace.parentWorkspaceId
+            ? { ...workspace, background: false, updatedAt: new Date().toISOString() }
+            : workspace,
+        );
+      }
       const affectedWorkspaceIds = new Set<string>();
 
       if (!result.live) {

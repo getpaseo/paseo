@@ -14,7 +14,7 @@ category: Orchestration
 
 Keep planning in your main chat and delegate implementation:
 
-> Use Paseo to check my agent profiles and their notes. Choose one for implementation, create a workspace with worktree isolation, and launch a subagent there to implement the parser change. Have it run the focused tests and report back.
+> Use Paseo to check my agent profiles and their notes. Choose one for implementation and call `create_agent` with `worktree: {}` to implement the parser change. Have it run the focused tests and report back.
 
 The worker makes the change in its own worktree. If no profile fits, the agent can discover your configured providers and models and tell you what it chose.
 
@@ -30,7 +30,7 @@ The workers share your files and appear in the Subagents track. Your main agent 
 
 Give each independent change its own worktree:
 
-> Split these two issues between two Paseo subagents. Create a separate workspace with worktree isolation from main for each issue. Check my profiles for suitable implementation settings, and have each agent run the focused checks for its change. Summarize both diffs when done.
+> Split these two issues between two Paseo subagents. Call `create_agent` with `worktree: { baseBranch: "main" }` for each issue. Check my profiles for suitable implementation settings, and have each agent run the focused checks for its change. Summarize both diffs when done.
 
 Each worker edits a separate checkout. You get two changes to inspect, with their check results.
 
@@ -38,7 +38,7 @@ Each worker edits a separate checkout. You get two changes to inspect, with thei
 
 Choose different agents for making and judging a change:
 
-> Check my Paseo profiles and their notes for implementation and review. Create a workspace with worktree isolation and launch an implementation worker there. When it finishes, launch an independent reviewer in that workspace to check correctness, missing tests, and unnecessary complexity. Bring the review back here.
+> Check my Paseo profiles and their notes for implementation and review. Launch the implementation worker with `create_agent` and `worktree: {}`. When it finishes, launch an independent reviewer in that workspace to check correctness, missing tests, and unnecessary complexity. Bring the review back here.
 
 The reviewer sees the worker's files in a fresh conversation. Use profiles from different providers when you want another model's judgment.
 

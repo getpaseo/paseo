@@ -111,6 +111,7 @@ export interface CreateAgentFromMcpInput {
   } | null;
 
   worktree?: {
+    isolatedProjectId?: string;
     worktreeName?: string;
     branchName?: string;
     baseBranch?: string;
@@ -363,6 +364,9 @@ async function resolveMcpCreateAgent(
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
+      ...(input.worktree?.isolatedProjectId && createdWorkspaceId
+        ? { metadata: { "paseo.isolatedWorkspaceId": createdWorkspaceId } }
+        : {}),
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),
       env: input.env,
@@ -576,6 +580,9 @@ async function resolveMcpCwd(params: {
     input: {
       cwd: params.cwd,
       ...params.workspaceIntent,
+      ...(worktree.isolatedProjectId
+        ? { projectId: worktree.isolatedProjectId, background: true }
+        : {}),
       worktreeSlug: worktree.worktreeName,
       branchName: worktree.branchName,
       refName: worktree.refName,

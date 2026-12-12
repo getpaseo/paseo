@@ -1,5 +1,6 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { isIsolatedSubagent } from "./workspace-root-policy";
 import { useEffect, useMemo } from "react";
 import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
@@ -18,6 +19,7 @@ export interface PaseoSubagentRow {
   description: null;
   subtitle: null;
   status: Agent["status"];
+  isolated?: boolean;
   /** Absent from older daemons. Lets a row find the workspace the agent runs in. */
   workspaceId?: Agent["workspaceId"];
   backgroundWork?: Agent["backgroundWork"];
@@ -70,6 +72,7 @@ function toSubagentRow(agent: Agent): SubagentRow {
     subtitle: null,
     status: agent.status,
     workspaceId: agent.workspaceId,
+    ...(isIsolatedSubagent(agent) ? { isolated: true } : {}),
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
     turn: agent.turn,

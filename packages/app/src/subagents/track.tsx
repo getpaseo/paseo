@@ -357,12 +357,13 @@ function SubagentLocation({
   const items = useMemo(
     () =>
       selectSubagentMetaItems({
+        isolated: row.isolated,
         facts,
         currentProjectId,
         crossHost,
         compact,
       }),
-    [facts, currentProjectId, crossHost, compact],
+    [facts, currentProjectId, crossHost, compact, row.isolated],
   );
   // The sidebar's badge rules hide the local daemon, and a host the user chose to hide. A row on
   // another host always says which one, so it falls back to a plain labelled badge.

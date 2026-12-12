@@ -19,8 +19,8 @@ export function isInOtherWorkspace(input: {
 
 /**
  * What a subagent row says about the workspace it runs in, when that is not this one: where it
- * lives, then its change request, CI and diff. The branch is left out; the row's title already
- * says what the work is.
+ * lives, then its change request, CI and diff. Only isolated workers show the branch here, since
+ * their workspace is hidden from the sidebar.
  *
  * A fixed set rather than the sidebar's display preferences. An empty list means there is
  * nothing to add, and the row stays two lines.
@@ -32,6 +32,7 @@ export function isInOtherWorkspace(input: {
  * change request is there to say what the work is.
  */
 export function selectSubagentMetaItems(input: {
+  isolated?: boolean;
   facts: WorkspaceMetaFacts | null;
   currentProjectId: string | null;
   crossHost: boolean;
@@ -49,6 +50,8 @@ export function selectSubagentMetaItems(input: {
   if (otherProject) {
     items.push({ kind: "project", name: facts.projectName });
   }
+  if (input.isolated && facts.currentBranch)
+    items.push({ kind: "branch", name: facts.currentBranch });
   if (!facts.currentBranch && !otherProject) {
     // A folder that is not a git repository has no branch, so its name is all there is to say.
     items.push({ kind: "project", name: facts.workspaceName });

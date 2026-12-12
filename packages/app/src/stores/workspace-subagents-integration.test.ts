@@ -229,6 +229,35 @@ describe("workspace subagents integration", () => {
     ).toEqual([]);
   });
 
+  it("keeps 100 isolated workers in the parent track without auto-opening their tabs", () => {
+    const parent = makeAgent({ id: "parent", workspaceId: "ws-parent" });
+    const children = Array.from({ length: 100 }, (_, index) => {
+      const workspaceId = `isolated-${index}`;
+      return makeAgent({
+        id: `child-${index}`,
+        workspaceId,
+        labels: parentAddressLabels({ serverId: SERVER_ID, agentId: parent.id }),
+        metadata: { "paseo.isolatedWorkspaceId": workspaceId },
+      });
+    });
+    initializeAgents([parent, ...children]);
+    const state = useSessionStore.getState();
+    const rows = selectSubagentsForParent(
+      state,
+      { serverId: SERVER_ID, parentAgentId: parent.id },
+      new Set(),
+    );
+    expect(rows).toHaveLength(children.length);
+    for (const child of children) {
+      const visibility = deriveWorkspaceAgentVisibility({
+        sessionAgents: state.sessions[SERVER_ID]?.agents,
+        workspaceId: child.workspaceId,
+      });
+      expect(visibility.activeAgentIds.has(child.id)).toBe(true);
+      expect(visibility.autoOpenAgentIds.size).toBe(0);
+    }
+  });
+
   it("auto-opens a cross-workspace child while retaining it in the parent section", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,

@@ -1258,6 +1258,101 @@ describe("Suite E: Workspace Tools", () => {
     }
   }, 30_000);
 
+  test("isolated subagents share the parent project and detach individually", async () => {
+    const workspace = await callToolStructured(topLevelClient, "create_workspace", {
+      isolation: "local",
+      path: worktreeRepoCwd,
+    });
+    const workspaceId = str(workspace.workspaceId);
+    const ownedWorkspaces = [workspaceId];
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemonHandle.port}/ws` });
+    let scoped: McpClient | null = null;
+    try {
+      await client.connect();
+      const parent = await callToolStructured(topLevelClient, "create_agent", {
+        workspaceId,
+        title: "Parent",
+        provider: "claude/claude-test-model",
+        initialPrompt: "Say done.",
+      });
+      scoped = await createMcpClient(
+        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
+        readLocalCredential(daemonHandle.paseoHome)!,
+      );
+      const task = {
+        title: "Isolated worker",
+        initialPrompt: "Say done.",
+        provider: "codex/gpt-5.4",
+        settings: { modeId: "full-access" },
+        worktree: {},
+      };
+      await expectToolError(
+        scoped,
+        "create_agent",
+        { ...task, workspaceId },
+        /either worktree or workspaceId/,
+      );
+      const failed = await scoped.callTool({
+        name: "create_agent",
+        args: { ...task, settings: { modeId: "not-a-real-mode" } },
+      });
+      expect(failed.isError).toBe(true);
+      const message = z.object({ text: z.string() }).parse(failed.content?.[0]).text;
+      const recoveryId = /Reuse workspaceId (\S+) without worktree/.exec(message)?.[1];
+      expect(recoveryId, message).toBeTruthy();
+      ownedWorkspaces.push(str(recoveryId));
+      const before = await client.listProjects();
+      const launch = async (input: StructuredContent) => {
+        const child = await callToolStructured(scoped!, "create_agent", input);
+        const id = str(child.workspaceId);
+        ownedWorkspaces.push(id);
+        const agent = daemonHandle.daemon.agentManager.getAgent(str(child.agentId));
+        expect(agent?.labels[PARENT_AGENT_ID_LABEL]).toBe(parent.agentId);
+        expect(agent?.background).toBe(false);
+        expect(agent?.metadata?.["paseo.isolatedWorkspaceId"]).toBe(id);
+        const record = await callToolStructured(topLevelClient, "inspect_workspace", {
+          workspaceId: id,
+        });
+        expect(record).toMatchObject({
+          projectId: workspace.projectId,
+          background: true,
+          parentWorkspaceId: workspaceId,
+        });
+        return { id, agentId: str(child.agentId), cwd: str(child.cwd) };
+      };
+      const [first, second] = await Promise.all([
+        launch(task),
+        launch({
+          ...task,
+          provider: "claude/claude-test-model",
+          settings: { modeId: "bypassPermissions" },
+          worktree: { branchName: "isolated-review", baseBranch: "main" },
+        }),
+      ]);
+      expect(first.cwd).not.toBe(second.cwd);
+      expect(first.cwd).not.toBe(worktreeRepoCwd);
+      expect(second.cwd).not.toBe(worktreeRepoCwd);
+      expect((await client.listProjects()).projects).toHaveLength(before.projects.length);
+      const visible = async () => (await client.fetchWorkspaces()).entries.map((row) => row.id);
+      expect(await visible()).not.toContain(first.id);
+      expect(await visible()).not.toContain(second.id);
+      await writeFile(path.join(first.cwd, "README.md"), "worker change");
+      expect(await readFile(path.join(second.cwd, "README.md"), "utf8")).toBe("# repo\n");
+      await client.detachAgent(first.agentId);
+      const promoted = await visible();
+      expect(promoted).toContain(first.id);
+      expect(promoted).not.toContain(second.id);
+      expect(await readFile(path.join(first.cwd, "README.md"), "utf8")).toBe("worker change");
+      await writeFile(path.join(first.cwd, "README.md"), "# repo\n");
+    } finally {
+      await scoped?.close();
+      await client.close();
+      for (const id of ownedWorkspaces.toReversed()) {
+        await topLevelClient.callTool({ name: "archive_workspace", args: { workspaceId: id } });
+      }
+    }
+  }, 30_000);
+
   test("agent-scoped workspace creation inherits visibility and permits an explicit false override", async () => {
     const parentWorkspace = await callToolStructured(topLevelClient, "create_workspace", {
       isolation: "local",
