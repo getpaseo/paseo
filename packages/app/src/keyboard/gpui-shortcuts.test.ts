@@ -6,6 +6,7 @@ import { createKeyboardPipeline } from "./internal/pipeline";
 import { overlays } from "./internal/overlays";
 import { createHardwareKeyboardSource } from "./internal/sources/native";
 import * as gpuiHardware from "./internal/sources/hardware.gpui";
+import { focusSurfaces } from "./internal/focus-surfaces";
 
 // The `nativeEvent` GPUI gives a root view's `onKeyDown`: web key names, the
 // physical `code`, and `metaKey` for Command on macOS.
@@ -73,6 +74,32 @@ function workspaceCandidate(id: string): SwitcherWorkspaceCandidate {
 }
 
 describe("GPUI keyboard shortcuts", () => {
+  it("delivers Cmd+Option arrows while a composer owns focus", () => {
+    const shortcuts = attachGpuiShortcuts(true);
+    const releaseFocus = focusSurfaces.declare("message-input");
+    try {
+      for (const direction of ["Left", "Right", "Up", "Down"]) {
+        const key = `Arrow${direction}`;
+        gpuiHardware.forwardGpuiKeyEvent(
+          {
+            ...gpuiKey(key, key, { metaKey: true }),
+            altKey: true,
+          },
+          "down",
+        );
+      }
+      expect(shortcuts.ranIds()).toEqual([
+        "paseo/workspace.pane.focus.left",
+        "paseo/workspace.pane.focus.right",
+        "paseo/workspace.pane.focus.up",
+        "paseo/workspace.pane.focus.down",
+      ]);
+    } finally {
+      releaseFocus();
+      shortcuts.dispose();
+    }
+  });
+
   it("runs Cmd shortcuts from the root view's key events on macOS", () => {
     const shortcuts = attachGpuiShortcuts(true);
 
