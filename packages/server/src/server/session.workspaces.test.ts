@@ -8885,6 +8885,71 @@ test("project.rename.request updates a project with no workspaces", async () => 
   });
 });
 
+test("project descriptors keep a project of archived background workspaces marked background", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({ onMessage: (message) => emitted.push(message) }),
+  );
+  session.updateClientCapabilities({ [CLIENT_CAPS.projectUpdates]: true });
+
+  let project = createPersistedProjectRecord({
+    projectId: "prj_background",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: "2026-07-20T12:00:00.000Z",
+    updatedAt: "2026-07-20T12:00:00.000Z",
+  });
+  session.projectRegistry.list = async () => [project];
+  session.projectRegistry.get = async () => project;
+  session.projectRegistry.upsert = async (next) => {
+    project = next;
+  };
+  session.projectRegistry.update = async (_id, updater) => {
+    project = updater(project);
+    return project;
+  };
+  const archivedBackground = createPersistedWorkspaceRecord({
+    workspaceId: "ws_background",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "directory",
+    displayName: "experiment",
+    createdAt: "2026-07-20T12:00:00.000Z",
+    updatedAt: "2026-07-20T12:01:00.000Z",
+    archivedAt: "2026-07-20T12:01:00.000Z",
+    background: true,
+  });
+  session.workspaceRegistry.listActive = async () => [];
+  session.workspaceRegistry.listAll = async () => [archivedBackground];
+
+  await session.handleMessage({ type: "project.list.request", requestId: "req-list" });
+  expect(findByType(emitted, "project.list.response")?.payload.projects).toMatchObject([
+    { projectId: project.projectId, projectBackground: true },
+  ]);
+
+  await session.handleMessage({
+    type: "project.rename.request",
+    projectId: project.projectId,
+    customName: "Renamed",
+    requestId: "req-rename",
+  });
+  await session.handleMessage({
+    type: "project.icon.set.request",
+    projectId: project.projectId,
+    source: { type: "upload", data: ICON_PNG_1X1.toString("base64") },
+    requestId: "req-icon",
+  });
+  const updates = filterByType(emitted, "project.update").map((message) => message.payload);
+  expect(updates).toHaveLength(2);
+  for (const update of updates) {
+    expect(update).toMatchObject({
+      kind: "upsert",
+      project: { projectId: project.projectId, projectBackground: true },
+    });
+  }
+});
+
 test("project.rename.request with whitespace-only customName clears the override", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(

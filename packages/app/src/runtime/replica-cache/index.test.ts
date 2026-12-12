@@ -210,12 +210,16 @@ function directory(
 ) {
   const cachedAgent = agent();
   const workspace = normalizeWorkspaceDescriptor(workspacePayload());
-  const project = normalizeProjectDescriptor({
-    projectId: "project-1",
-    projectDisplayName: "Paseo",
-    projectRootPath: "/repo/paseo",
-    projectKind: "git",
-  });
+  const project = {
+    ...normalizeProjectDescriptor({
+      projectId: "project-1",
+      projectDisplayName: "Paseo",
+      projectRootPath: "/repo/paseo",
+      projectKind: "git",
+    }),
+    // Round-trips through the cache so a restored background project stays hidden.
+    projectBackground: true,
+  };
   return {
     agents: new Map([[cachedAgent.id, cachedAgent]]),
     workspaces: new Map([[workspace.id, workspace]]),
