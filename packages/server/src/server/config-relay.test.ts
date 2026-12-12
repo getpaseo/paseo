@@ -122,6 +122,62 @@ describe("daemon relay config", () => {
     expect(loadConfig(hostedHome, { env: {} }).relayUseTls).toBe(true);
   });
 
+  test.each([
+    ["true", true],
+    ["TRUE", true],
+    [" 1 ", true],
+    ["Yes", true],
+    ["false", false],
+    ["FALSE", false],
+    ["0", false],
+    [" no ", false],
+  ])("accepts %j for PASEO_RELAY_USE_TLS", async (value, expected) => {
+    const home = await createPaseoHome({ version: 1, daemon: { relay: { useTls: !expected } } });
+    expect(loadConfig(home, { env: { PASEO_RELAY_USE_TLS: value } }).relayUseTls).toBe(expected);
+  });
+
+  test.each([
+    ["true", true],
+    ["NO", false],
+  ])("accepts %j for PASEO_RELAY_PUBLIC_USE_TLS", async (value, expected) => {
+    const home = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { publicUseTls: !expected } },
+    });
+    expect(loadConfig(home, { env: { PASEO_RELAY_PUBLIC_USE_TLS: value } }).relayPublicUseTls).toBe(
+      expected,
+    );
+  });
+
+  test.each(["", "   "])("treats %j as unset and inherits persisted config", async (value) => {
+    const home = await createPaseoHome({
+      version: 1,
+      daemon: { relay: { useTls: true, publicUseTls: true } },
+    });
+    const config = loadConfig(home, {
+      env: { PASEO_RELAY_USE_TLS: value, PASEO_RELAY_PUBLIC_USE_TLS: value },
+    });
+    expect(config.relayUseTls).toBe(true);
+    expect(config.relayPublicUseTls).toBe(true);
+  });
+
+  test("rejects an unrecognized PASEO_RELAY_USE_TLS instead of disabling TLS", async () => {
+    const home = await createPaseoHome({ version: 1, daemon: { relay: { useTls: true } } });
+    expect(() => loadConfig(home, { env: { PASEO_RELAY_USE_TLS: "ture" } })).toThrow(
+      expect.objectContaining({ variable: "PASEO_RELAY_USE_TLS", reason: "invalid_boolean" }),
+    );
+  });
+
+  test("rejects an unrecognized PASEO_RELAY_PUBLIC_USE_TLS instead of disabling TLS", async () => {
+    const home = await createPaseoHome({ version: 1, daemon: { relay: { useTls: true } } });
+    expect(() => loadConfig(home, { env: { PASEO_RELAY_PUBLIC_USE_TLS: "ture" } })).toThrow(
+      expect.objectContaining({
+        variable: "PASEO_RELAY_PUBLIC_USE_TLS",
+        reason: "invalid_boolean",
+      }),
+    );
+  });
+
   test("relayPublicUseTls falls back to relayUseTls when unset", async () => {
     const home = await createPaseoHome({ version: 1, daemon: { relay: {} } });
     // Default: both true (hosted relay)
