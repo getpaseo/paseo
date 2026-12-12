@@ -3262,7 +3262,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             if (target.knownRemoteRefs?.has(effect.ref)) {
               this.routeRemoteBranchRef(target, effect.ref, refreshes, { narrow: true });
             } else if (
-              event.type === "create" &&
               target.knownRemoteRefs &&
               [...target.knownRemoteRefs].some((ref) => ref.startsWith(`${effect.ref}/`))
             ) {
