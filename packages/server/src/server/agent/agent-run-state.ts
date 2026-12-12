@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { getAgentStreamEventTurnId, type AgentStreamEvent } from "./agent-sdk-types.js";
+import {
+  getAgentStreamEventTurnId,
+  type AgentSession,
+  type AgentStreamEvent,
+} from "./agent-sdk-types.js";
 
 export interface ForegroundTurnWaiter {
   turnId: string;
@@ -20,6 +24,7 @@ export interface PendingForegroundRun {
   kind: "foreground";
   notificationOnly: boolean;
   stagedEvents: AgentStreamEvent[];
+  checkingPromptAdmission?: boolean;
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -413,6 +418,8 @@ function settleTrackedRun(run: TrackedAgentRun): void {
  */
 export class ForegroundPromptStart {
   readonly started: Promise<void>;
+  /** The session a plugin admitted this prompt on; a stale-session retry is checked again. */
+  admittedSession: AgentSession | null = null;
   private resolveStarted!: () => void;
   private rejectStarted!: (error: Error) => void;
   private run: PendingForegroundRun | null = null;

@@ -129,6 +129,9 @@ const beforeSchemas = {
     // A plugin built before the field may omit it from its result; it can't change it.
     .extend({ workspaceId: z.string().nullable().optional() })
     .strip(),
+  "agent.prompt.before": z
+    .object({ agentId: z.string(), provider: z.string(), model: z.string().nullable() })
+    .strict(),
   "agent.open.before": z
     .object({
       agentId: z.string(),
@@ -189,6 +192,7 @@ const WORKTREE_RESULT_KEYS_BY_KIND = Object.fromEntries(
 );
 const BEFORE_RESULT_KEYS = {
   "agent.create.before": new Set(Object.keys(beforeSchemas["agent.create.before"].shape)),
+  "agent.prompt.before": new Set(Object.keys(beforeSchemas["agent.prompt.before"].shape)),
   "agent.open.before": new Set(Object.keys(beforeSchemas["agent.open.before"].shape)),
   "workspace.create.before": new Set(Object.keys(beforeSchemas["workspace.create.before"].shape)),
   "terminal.create.before": new Set(Object.keys(beforeSchemas["terminal.create.before"].shape)),
@@ -244,6 +248,10 @@ function warnUnknownBeforeResultKeys(name: keyof PluginWireBeforeRequests, value
 
 // Request fields a hook reads but can't change, with the error a changed one gets.
 const readOnlyRequestFields = {
+  "agent.prompt.before": {
+    fields: Object.keys(beforeSchemas["agent.prompt.before"].shape),
+    message: "agent.prompt.before hooks cannot change the request",
+  },
   "terminal.create.before": {
     fields: ["workspaceId", "cwd", "source", "name", "command", "args", "input"],
     message: "terminal.create.before hooks can only change env and wrap",
@@ -456,6 +464,7 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
 ): Promise<PluginWireBeforeRequests[Name]> {
   const result = validateBeforeRequest(name, output);
   warnUnknownBeforeResultKeys(name, output);
+  assertReadOnlyFields(name, input, result);
   if (name === "agent.open.before") {
     const previous = beforeSchemas["agent.open.before"].parse(input);
     const next = beforeSchemas["agent.open.before"].parse(result);
@@ -497,7 +506,6 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     return { ...result, metadata: next.metadata ?? previous.metadata };
   }
   if (name === "terminal.create.before" || name === "command.run.before") {
-    assertReadOnlyFields(name, input, result);
     const schema = beforeSchemas[name as "terminal.create.before" | "command.run.before"];
     const previous = schema.parse(input);
     const next = schema.parse(result);
@@ -561,6 +569,9 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
             { request: structuredClone(request) },
             { paseo, signal: controller.signal },
           );
+          if (hookName === "agent.prompt.before" && result !== undefined) {
+            throw new Error("agent.prompt.before hooks must return undefined");
+          }
           if (result !== undefined) request = await validateBeforeResult(hookName, request, result);
         }
         return request;
