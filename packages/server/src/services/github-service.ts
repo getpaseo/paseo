@@ -3391,6 +3391,11 @@ async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
   if (!ghPath) {
     throw new GitHubCliMissingError();
   }
+  // Without a login for the host, gh api sends the request anonymously, and a server that
+  // answers 200 to every path would pass as GitHub Enterprise.
+  if (!(await hasGitHubHostLogin(ghPath, host))) {
+    return false;
+  }
 
   const args = githubHostAuthArgs(host);
   try {
@@ -3410,6 +3415,31 @@ async function probeGitHubHostAuthentication(host: string): Promise<boolean> {
       return false;
     }
     throw new GitHubEnterpriseHostProbeError({ host, cause: normalized });
+  }
+}
+
+async function hasGitHubHostLogin(ghPath: string, host: string): Promise<boolean> {
+  const args = ["auth", "token", "--hostname", host];
+  try {
+    await execCommand(ghPath, args, {
+      envOverlay: { ...GITHUB_ENV, GH_PROMPT_DISABLED: "1" },
+      timeout: CLI_AUTH_PROBE_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+    });
+    return true;
+  } catch (error) {
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    if (/no oauth token/i.test(stderr)) return false;
+    // gh before 2.17 has no `auth token`, so only the API probe below can decide.
+    if (/unknown (command|flag)/i.test(stderr)) return true;
+    throw new GitHubEnterpriseHostProbeError({
+      host,
+      cause: githubCliRunner.normalizeError(error, {
+        args,
+        cwd: process.cwd(),
+        timeoutMs: CLI_AUTH_PROBE_TIMEOUT_MS,
+      }),
+    });
   }
 }
 
