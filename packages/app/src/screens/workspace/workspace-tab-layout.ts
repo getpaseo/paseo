@@ -62,6 +62,35 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
+function availableWorkspaceTabsWidth(
+  viewportWidth: number,
+  tabCount: number,
+  metrics: WorkspaceTabLayoutMetrics,
+): number {
+  const availableWidth = Math.max(
+    0,
+    viewportWidth - metrics.rowHorizontalInset * 2 - metrics.actionsReservedWidth,
+  );
+  const rowOverhead = metrics.rowPaddingHorizontal * 2 + Math.max(tabCount - 1, 0) * metrics.tabGap;
+  return Math.max(0, availableWidth - rowOverhead);
+}
+
+export function resolveWorkspaceTabLayoutViewportWidth(
+  viewportWidth: number,
+  tabCount: number,
+  metrics: WorkspaceTabLayoutMetrics,
+  compact: boolean,
+): number {
+  if (
+    !compact &&
+    availableWorkspaceTabsWidth(viewportWidth, tabCount, metrics) < metrics.minTabWidth * tabCount
+  ) {
+    // Below the fit breakpoint, pointer tabs always use their natural widths.
+    return 0;
+  }
+  return viewportWidth;
+}
+
 export function computeWorkspaceTabLayout(
   input: WorkspaceTabLayoutInput,
 ): WorkspaceTabLayoutResult {
@@ -75,13 +104,11 @@ export function computeWorkspaceTabLayout(
     };
   }
 
-  const availableWidth = Math.max(
-    0,
-    input.viewportWidth - input.metrics.rowHorizontalInset * 2 - input.metrics.actionsReservedWidth,
+  const availableTabsWidth = availableWorkspaceTabsWidth(
+    input.viewportWidth,
+    tabCount,
+    input.metrics,
   );
-  const rowOverhead =
-    input.metrics.rowPaddingHorizontal * 2 + Math.max(tabCount - 1, 0) * input.metrics.tabGap;
-  const availableTabsWidth = Math.max(0, availableWidth - rowOverhead);
   const tabChromeWidth =
     input.metrics.tabIconWidth +
     input.metrics.tabContentGap +
