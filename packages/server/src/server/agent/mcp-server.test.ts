@@ -4069,6 +4069,8 @@ interface HeldTurnOptions {
   noSteering?: boolean;
   /** Run the whole turn before the turn-start request returns. */
   finishTurnsDuringStart?: boolean;
+  /** The mode ids the session lists. Empty by default. */
+  modes?: string[];
 }
 
 /**
@@ -4269,7 +4271,7 @@ class HeldTurnAgentSession implements AgentSession {
   }
 
   async getAvailableModes() {
-    return [];
+    return (this.options.modes ?? []).map((id) => ({ id, label: id }));
   }
 
   async getCurrentMode() {
@@ -4365,6 +4367,46 @@ class HeldTurnAgentClient implements AgentClient {
 }
 
 describe("send_agent_prompt MCP tool", () => {
+  it("rejects a session mode the recipient does not list instead of queueing it", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-send-unlisted-mode-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", true, { modes: ["auto", "full-access"] });
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    try {
+      const parent = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
+        workspaceId: "wks_parent",
+      });
+      const child = await manager.createAgent({ provider: "codex", cwd: existingCwd }, undefined, {
+        workspaceId: "wks_parent",
+      });
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        callerAgentId: parent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      const tool = registeredTool(server, "send_agent_prompt");
+      await invokeToolWithParsedInput(tool, {
+        agentId: child.id,
+        prompt: "Original work",
+        notifyOnFinish: false,
+      });
+
+      await expect(
+        invokeToolWithParsedInput(tool, {
+          agentId: child.id,
+          prompt: "Go",
+          sessionMode: "code",
+          activeTurnBehavior: "queue",
+          notifyOnFinish: false,
+        }),
+      ).rejects.toThrow('Invalid mode "code" for codex. Valid modes are: auto, full-access');
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
   it.each([
     {
       agentScoped: true,

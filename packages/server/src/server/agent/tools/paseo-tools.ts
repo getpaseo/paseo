@@ -103,6 +103,7 @@ import {
   toScheduleSummary,
 } from "../mcp-shared.js";
 import {
+  AgentModeUnavailableError,
   type PromptDispatchDisposition,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -2427,6 +2428,7 @@ function createToolCatalog(
       if (useQueue) await assertQueueRecipientExists(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
+        assertModeListedForTool(agentManager, agentId, sessionMode);
       }
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       // Named before it is queued, so the subscription can follow this message across restarts.
@@ -4091,4 +4093,18 @@ function projectStoredAgentSnapshot(
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
     deps.agentManager.getAgentWaitingOn(record.id),
   );
+}
+
+/** A mode the recipient's session does not list could never be delivered, so the sender hears now. */
+function assertModeListedForTool(
+  agentManager: AgentManager,
+  agentId: string,
+  modeId: string,
+): void {
+  try {
+    agentManager.assertModeAvailable(agentId, modeId);
+  } catch (error) {
+    if (error instanceof AgentModeUnavailableError) throw new PaseoToolInputError(error.message);
+    throw error;
+  }
 }

@@ -1,4 +1,5 @@
 import {
+  AgentModeUnavailableError,
   AgentTurnBusyError,
   AgentTurnChangedError,
   type PromptDispatchDisposition,
@@ -774,6 +775,18 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     if (messages.some(isWithdrawn) || error instanceof AgentTurnChangedError) {
       await handBack(recipientId, messages);
       return "retry";
+    }
+    // Only the messages that asked for the mode can never be delivered. The rest go on.
+    if (error instanceof AgentModeUnavailableError) {
+      const unavailable = messages.filter((message) => message.sessionMode !== undefined);
+      if (unavailable.length) {
+        await discard(recipientId, unavailable, error);
+        await handBack(
+          recipientId,
+          messages.filter((message) => message.sessionMode === undefined),
+        );
+        return "retry";
+      }
     }
     if (error instanceof AgentTurnBusyError) {
       await handBack(recipientId, messages);
