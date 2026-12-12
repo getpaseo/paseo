@@ -8,8 +8,10 @@ import {
   type StreamItem,
 } from "@/types/stream";
 import {
+  collectStreamItemIds,
   createAgentStreamReducerQueue,
   deriveAgentStreamTurnLiveness,
+  mergeTimelineItemsBySeq,
   processTimelineResponse,
   processAgentStreamEvent,
   processAgentStreamEvents,
@@ -5283,5 +5285,199 @@ describe("turn metrics", () => {
       { kind: "user_message", turnMetrics: undefined },
       { kind: "assistant_message", turnMetrics: metrics },
     ]);
+  });
+});
+
+describe("mergeTimelineItemsBySeq and collectStreamItemIds", () => {
+  function baselineMerge(tail: readonly StreamItem[], page: readonly StreamItem[]): StreamItem[] {
+    return [...tail, ...page]
+      .map((item, order) => ({ item, order }))
+      .sort((left, right) => {
+        const leftSeq = left.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
+        const rightSeq = right.item.timelineCursor?.seq ?? Number.POSITIVE_INFINITY;
+        return leftSeq - rightSeq || left.order - right.order;
+      })
+      .map(({ item }) => item);
+  }
+
+  function makeSeqItem(id: string, seq?: number): StreamItem {
+    return {
+      kind: "user_message",
+      id,
+      text: id,
+      timestamp: new Date(1000),
+      ...(seq !== undefined ? { timelineCursor: { epoch: "epoch-1", seq, anchorSeq: seq } } : {}),
+    };
+  }
+
+  it("collects unique item ids across one or two lanes without mutating inputs", () => {
+    const tail = [makeSeqItem("a", 1), makeSeqItem("b", 2)];
+    const head = [makeSeqItem("b", 3), makeSeqItem("c", 4)];
+
+    expect(collectStreamItemIds([])).toEqual(new Set());
+    expect(collectStreamItemIds(tail)).toEqual(new Set(["a", "b"]));
+    expect(collectStreamItemIds(tail, head)).toEqual(new Set(["a", "b", "c"]));
+    expect(collectStreamItemIds([], head)).toEqual(new Set(["b", "c"]));
+  });
+
+  it("fast-paths non-overlapping prepend including trailing items without cursors", () => {
+    const tail = [makeSeqItem("t1", 100), makeSeqItem("t2", 110), makeSeqItem("t-pending")];
+    const page = [makeSeqItem("p1", 10), makeSeqItem("p2", 20)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["p1", "p2", "t1", "t2", "t-pending"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("fast-paths non-overlapping append including equal boundary seq where tail precedes page", () => {
+    const tail = [makeSeqItem("t1", 10), makeSeqItem("t2", 20)];
+    const page = [makeSeqItem("p1", 20), makeSeqItem("p2", 30)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["t1", "t2", "p1", "p2"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("preserves tail-before-page tie-breaking when pageLast equals tailFirst", () => {
+    const tail = [makeSeqItem("t1", 20), makeSeqItem("t2", 30)];
+    const page = [makeSeqItem("p1", 10), makeSeqItem("p2", 20)];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual(["p1", "t1", "p2", "t2"]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("merges overlapping interleaved monotonic pages with exact tie-breaking", () => {
+    const tail = [
+      makeSeqItem("t1", 10),
+      makeSeqItem("t2", 20),
+      makeSeqItem("t3", 20),
+      makeSeqItem("t4", 40),
+      makeSeqItem("t-no-cursor-1"),
+      makeSeqItem("t-no-cursor-2"),
+    ];
+    const page = [
+      makeSeqItem("p0", 5),
+      makeSeqItem("p1", 10),
+      makeSeqItem("p2", 20),
+      makeSeqItem("p3", 30),
+      makeSeqItem("p4", 50),
+      makeSeqItem("p-no-cursor"),
+    ];
+
+    const result = mergeTimelineItemsBySeq(tail, page);
+    expect(result.map((item) => item.id)).toEqual([
+      "p0",
+      "t1",
+      "p1",
+      "t2",
+      "t3",
+      "p2",
+      "p3",
+      "t4",
+      "p4",
+      "t-no-cursor-1",
+      "t-no-cursor-2",
+      "p-no-cursor",
+    ]);
+    expect(result).toEqual(baselineMerge(tail, page));
+  });
+
+  it("handles empty tail or page including non-monotonic single-sided inputs", () => {
+    const nonMonotonic = [makeSeqItem("a", 30), makeSeqItem("b", 10), makeSeqItem("c", 20)];
+
+    expect(mergeTimelineItemsBySeq([], [])).toEqual([]);
+    expect(mergeTimelineItemsBySeq(nonMonotonic, []).map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+    expect(mergeTimelineItemsBySeq([], nonMonotonic).map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+  });
+
+  it("falls back to stable sort when either side is non-monotonic or has mid-stream missing/NaN cursors", () => {
+    const nonMonotonicTail = [
+      makeSeqItem("t1", 30),
+      makeSeqItem("t-missing"),
+      makeSeqItem("t2", 10),
+      makeSeqItem("t3", 10),
+    ];
+    const monotonicPage = [makeSeqItem("p1", 10), makeSeqItem("p2", 20), makeSeqItem("p-missing")];
+    expect(mergeTimelineItemsBySeq(nonMonotonicTail, monotonicPage)).toEqual(
+      baselineMerge(nonMonotonicTail, monotonicPage),
+    );
+
+    const monotonicTail = [makeSeqItem("t1", 10), makeSeqItem("t2", 30)];
+    const nonMonotonicPage = [makeSeqItem("p1", 25), makeSeqItem("p2", 15)];
+    expect(mergeTimelineItemsBySeq(monotonicTail, nonMonotonicPage)).toEqual(
+      baselineMerge(monotonicTail, nonMonotonicPage),
+    );
+
+    const nanTail = [makeSeqItem("t-nan", Number.NaN), makeSeqItem("t1", 10)];
+    const normalPage = [makeSeqItem("p1", 5), makeSeqItem("p2", 20)];
+    expect(mergeTimelineItemsBySeq(nanTail, normalPage)).toEqual(
+      baselineMerge(nanTail, normalPage),
+    );
+  });
+
+  it("matches baseline exactly across deterministic pseudo-random workloads", () => {
+    let seed = 0x5eed1234;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+
+    for (let trial = 0; trial < 100; trial += 1) {
+      const tailLen = Math.floor(nextRand() * 25);
+      const pageLen = Math.floor(nextRand() * 25);
+      const mode = trial % 5;
+
+      const buildSeqs = (len: number, base: number, stepMax: number, allowNonMono: boolean) => {
+        const items: StreamItem[] = [];
+        let seq = base;
+        for (let i = 0; i < len; i += 1) {
+          if (allowNonMono && nextRand() < 0.25) {
+            seq = Math.floor(nextRand() * 30);
+          } else {
+            seq += Math.floor(nextRand() * stepMax);
+          }
+          const missing = nextRand() < 0.1;
+          items.push(makeSeqItem(`${trial}-${base}-${i}`, missing ? undefined : seq));
+        }
+        return items;
+      };
+
+      let tail: StreamItem[];
+      let page: StreamItem[];
+      if (mode === 0) {
+        // Non-overlapping prepend
+        tail = buildSeqs(tailLen, 1000, 3, false);
+        page = buildSeqs(pageLen, 1, 3, false);
+      } else if (mode === 1) {
+        // Non-overlapping append
+        tail = buildSeqs(tailLen, 1, 3, false);
+        page = buildSeqs(pageLen, 1000, 3, false);
+      } else if (mode === 2) {
+        // Overlapping monotonic with frequent ties
+        tail = buildSeqs(tailLen, 1, 2, false);
+        page = buildSeqs(pageLen, 1, 2, false);
+      } else if (mode === 3) {
+        // Non-monotonic tail
+        tail = buildSeqs(tailLen, 1, 3, true);
+        page = buildSeqs(pageLen, 1, 3, false);
+      } else {
+        // Both non-monotonic
+        tail = buildSeqs(tailLen, 1, 3, true);
+        page = buildSeqs(pageLen, 1, 3, true);
+      }
+
+      const actual = mergeTimelineItemsBySeq(tail, page);
+      const expected = baselineMerge(tail, page);
+      expect(actual).toEqual(expected);
+    }
   });
 });
