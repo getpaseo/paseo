@@ -149,6 +149,14 @@ describe("scoreMatch typo tolerance", () => {
     });
   });
 
+  it("prefers the first fuzzy word even when a later word needs fewer edits", () => {
+    expect(scoreMatch("abcdefghxx", "azcdefghxy abcdefghxz", typoTolerant)).toEqual({
+      tier: 6,
+      offset: 0,
+      spread: 2,
+    });
+  });
+
   it("ranks every exact tier ahead of a fuzzy hit", () => {
     const fuzzy = scoreMatch("bilingg", "billing", typoTolerant);
     const worstExact = scoreMatch("iln", "billing");

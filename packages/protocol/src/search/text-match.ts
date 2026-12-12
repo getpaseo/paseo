@@ -93,39 +93,52 @@ function scoreSubsequenceMatch(query: string, text: string): MatchScore | null {
  * against every word of every candidate.
  */
 function boundedEditDistance(query: string, word: string, budget: number): number | null {
-  if (Math.abs(query.length - word.length) > budget) return null;
+  const band = Math.floor(budget);
+  if (!(Math.abs(query.length - word.length) <= band)) return null;
 
+  const outside = band + 1;
   let twoRowsBack: number[] = [];
-  let previousRow: number[] = Array.from({ length: word.length + 1 }, (_, index) => index);
+  let previousRow: number[] = [];
+  let currentRow: number[] = [];
+  const initialEnd = Math.min(band, word.length);
+  for (let index = 0; index <= initialEnd; index++) previousRow[index] = index;
+  previousRow[initialEnd + 1] = outside;
 
-  for (let queryIndex = 1; queryIndex <= query.length; queryIndex += 1) {
-    const currentRow = [queryIndex];
+  for (let queryIndex = 1; queryIndex <= query.length; queryIndex++) {
+    const start = Math.max(1, queryIndex - band);
+    const end = Math.min(word.length, queryIndex + band);
+    // Cells outside the band already need more insertions or deletions than allowed.
+    currentRow[start - 1] = start === 1 ? queryIndex : outside;
+    currentRow[end + 1] = outside;
     let rowBest = queryIndex;
-    for (let wordIndex = 1; wordIndex <= word.length; wordIndex += 1) {
-      const substitutionCost = query[queryIndex - 1] === word[wordIndex - 1] ? 0 : 1;
+    const char = query[queryIndex - 1];
+    for (let wordIndex = start; wordIndex <= end; wordIndex++) {
+      const substitutionCost = char === word[wordIndex - 1] ? 0 : 1;
       let cost = Math.min(
         currentRow[wordIndex - 1] + 1,
         previousRow[wordIndex] + 1,
         previousRow[wordIndex - 1] + substitutionCost,
       );
-      const isTransposition =
+      if (
         queryIndex > 1 &&
         wordIndex > 1 &&
-        query[queryIndex - 1] === word[wordIndex - 2] &&
-        query[queryIndex - 2] === word[wordIndex - 1];
-      if (isTransposition) {
+        char === word[wordIndex - 2] &&
+        query[queryIndex - 2] === word[wordIndex - 1]
+      ) {
         cost = Math.min(cost, twoRowsBack[wordIndex - 2] + 1);
       }
-      currentRow.push(cost);
+      currentRow[wordIndex] = cost;
       rowBest = Math.min(rowBest, cost);
     }
-    if (rowBest > budget) return null;
+    if (rowBest > band) return null;
+    const reusable = twoRowsBack;
     twoRowsBack = previousRow;
     previousRow = currentRow;
+    currentRow = reusable;
   }
 
   const distance = previousRow[word.length];
-  return distance <= budget ? distance : null;
+  return distance <= band ? distance : null;
 }
 
 function transpositionDistance(query: string, word: string): number | null {
@@ -168,31 +181,25 @@ export function fuzzyPolicyForToken(token: string): FuzzyPolicy | null {
 function scoreFuzzyMatch(query: string, text: string, policy: FuzzyPolicy): MatchScore | null {
   if (policy.maxEdits <= 0 || query.length <= policy.maxEdits) return null;
 
-  let best: MatchScore | null = null;
   const wordPattern = /[a-z0-9]+/g;
-  let word = wordPattern.exec(text);
-  while (word !== null) {
-    // Compare against the whole word and against its leading slices, so a typo
-    // in a prefix ("confug" for "configuration") still lands — the length gap
-    // to the full word would otherwise blow the budget on its own.
-    const candidates = new Set([
-      word[0],
-      word[0].slice(0, query.length),
-      word[0].slice(0, query.length + policy.maxEdits),
-    ]);
-    for (const candidate of candidates) {
-      const distance = policy.transpositionsOnly
-        ? transpositionDistance(query, candidate)
-        : boundedEditDistance(query, candidate, policy.maxEdits);
-      if (distance === null) continue;
-      const score: MatchScore = { tier: TIER_FUZZY, offset: word.index, spread: distance };
-      if (!best || compareMatchScores(score, best) < 0) {
-        best = score;
-      }
+  for (let match = wordPattern.exec(text); match; match = wordPattern.exec(text)) {
+    const word = match[0];
+    const prefix = word.slice(0, query.length);
+    if (policy.transpositionsOnly) {
+      const distance = transpositionDistance(query, prefix);
+      if (distance !== null) return { tier: TIER_FUZZY, offset: match.index, spread: distance };
+      continue;
     }
-    word = wordPattern.exec(text);
+    // A longer word can only match through one of these prefixes.
+    const longest = word.slice(0, query.length + policy.maxEdits);
+    const distance = boundedEditDistance(query, longest, policy.maxEdits);
+    const prefixDistance =
+      prefix.length === longest.length ? null : boundedEditDistance(query, prefix, policy.maxEdits);
+    const best = Math.min(distance ?? Infinity, prefixDistance ?? Infinity);
+    // Offset outranks edit distance, so later words cannot improve this score.
+    if (best !== Infinity) return { tier: TIER_FUZZY, offset: match.index, spread: best };
   }
-  return best;
+  return null;
 }
 
 export function scoreMatch(
