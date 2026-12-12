@@ -14,6 +14,7 @@ import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { resolvePluginPlatform } from "../platform";
+import { usePluginHostNavigation } from "../host-navigation";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
@@ -58,6 +59,7 @@ function PluginTimelineItemBody({
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const navigation = usePluginHostNavigation(serverId);
   const itemTimestampMs = item.timestamp.getTime();
   const occurrenceContext = useMemo(
     () => ({
@@ -77,6 +79,7 @@ function PluginTimelineItemBody({
     theme,
     host,
     layout,
+    navigation,
     timestamp: item.timestamp,
     item: {
       type: "plugin",

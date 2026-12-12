@@ -59,6 +59,8 @@ import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { buttonMatches, type RegisteredPluginButton } from "./model";
 import { pluginButtonStore } from "./store";
+import { usePluginHostNavigation } from "../host-navigation";
+import { closingOnNavigate } from "../host-navigation-model";
 import { resolvePluginPlatform } from "../platform";
 
 interface ButtonView {
@@ -213,11 +215,16 @@ function ButtonBody({
 }) {
   const menu = useMenuContext("PluginButton");
   const close = useCallback(() => menu.setOpen(false), [menu]);
+  const hostNavigation = usePluginHostNavigation(view.entry.installation.serverId);
+  const navigation = useMemo(
+    () => closingOnNavigate(hostNavigation, close),
+    [close, hostNavigation],
+  );
   if (behavior.kind === "popover") {
     const Content = behavior.Content;
     return (
       <PluginPopoverContent>
-        <Content {...view.props} close={close} />
+        <Content {...view.props} navigation={navigation} close={close} />
       </PluginPopoverContent>
     );
   }

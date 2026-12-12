@@ -46,6 +46,7 @@ import {
   selectSidebarGrouping,
 } from "../support/helpers/sidebar";
 import { getServerId } from "../support/helpers/server-id";
+import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import { claudeAndCodexReports } from "../support/helpers/usage-sidebar-item";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -456,6 +457,43 @@ test.describe("Plugin sidebar items", () => {
       await qaScreenshot(page, "phase2-compact-sheet");
       await page.getByRole("button", { name: "Close sync details", exact: true }).click();
       await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+    });
+  });
+
+  test("a popover opens a workspace through navigation and closes", async ({ page }) => {
+    const workspaceRoute = buildHostWorkspaceRoute(getServerId(), workspaceId);
+    const openWorkspace = (current: Page) =>
+      current.getByRole("button", {
+        name: `Open workspace ${workspaceId} from popover`,
+        exact: true,
+      });
+
+    await test.step("on a wide layout the popover closes after navigating", async () => {
+      await page.setViewportSize(WIDE);
+      await gotoAppShell(page);
+      await approveSidebarPluginsInUi(page);
+      const deploys = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
+      await expect(deploys).toBeVisible({ timeout: 30_000 });
+      await deploys.click();
+      await expect(page.getByText("Deploys screen body", { exact: true })).toBeVisible();
+      await footerItem(page, SHOWCASE_PLUGIN_ID, "sync").click();
+      await openWorkspace(page).click();
+      await expect(page).toHaveURL(workspaceRoute);
+      await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+    });
+
+    await test.step("on a compact layout the sheet, the More sheet and the sidebar close", async () => {
+      await page.setViewportSize(COMPACT);
+      await gotoAppShell(page);
+      await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+      await openPhoneMoreSheet(page);
+      const compactSync = footerItem(page, SHOWCASE_PLUGIN_ID, "sync");
+      await expect(compactSync).toBeInViewport();
+      await compactSync.click();
+      await openWorkspace(page).click();
+      await expect(page).toHaveURL(workspaceRoute);
+      await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
+      await expect(compactSync).not.toBeInViewport();
     });
   });
 
