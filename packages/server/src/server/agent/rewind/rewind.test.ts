@@ -677,6 +677,33 @@ describe("AgentManager conversation rewind", () => {
     ).toEqual([{ type: "remove", parentAgentId: agentId, subagentId: "child-of-B" }]);
   });
 
+  test("a provider subagent that the rewound conversation still contains ends as the provider reports during the rewind", async () => {
+    const harness = await createConversationHarness();
+    const { manager, agentId, session } = harness;
+    session.subagentPrompts.add("A");
+    await harness.prompt("A");
+    await harness.prompt("B");
+    await manager.flush();
+    expect((await manager.listProviderSubagents(agentId)).map((child) => child.status)).toEqual([
+      "running",
+    ]);
+    // The provider replaces its process for the rewind, and the children it ran die with it.
+    session.emitDuringConversationRewind = [
+      {
+        type: "provider_subagent",
+        provider: "claude",
+        event: { type: "upsert", id: "child-of-A", status: "failed" },
+      },
+    ];
+
+    await manager.rewind(agentId, "B", "conversation");
+    await manager.flush();
+
+    expect(
+      (await manager.listProviderSubagents(agentId)).map((child) => [child.id, child.status]),
+    ).toEqual([["child-of-A", "failed"]]);
+  });
+
   test("rewinding files leaves the conversation as it is", async () => {
     const harness = await createConversationHarness();
     const { manager, agentId, session } = harness;
