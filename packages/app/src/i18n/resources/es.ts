@@ -108,12 +108,14 @@ export const es: TranslationResources = {
       workspaces: "Espacios de trabajo",
       recentWorkspaces: "Espacios de trabajo recientes",
       archivedWorkspaces: "Espacios de trabajo archivados",
-      archivedPlaceholder: "Buscar espacios archivados...",
+      archivedPlaceholder: "Buscar archivados...",
+      noArchivedWorkspaces: "No hay espacios de trabajo archivados",
       archivedCut: "Se muestran los {{count}} más recientes. Escribe para buscar.",
       archivedMatchesCut: "{{count}} resultados más recientes. Escribe más.",
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",
+        archived: "Archivados",
         actions: "Acciones",
       },
       newAgent: "Nuevo agente",
@@ -347,7 +349,6 @@ export const es: TranslationResources = {
   },
   archivedAgents: {
     title: "Agentes archivados",
-    placeholder: "Buscar agentes archivados...",
     empty: "No hay agentes archivados",
     showAll: "Mostrar todos",
     loading: "Cargando...",
@@ -1104,6 +1105,10 @@ export const es: TranslationResources = {
           deletedLines: "{{count}}líneas eliminadas",
           unpushedCommit: "Confirmación no enviada de{{count}}",
           unpushedCommits: "Confirmaciones no enviadas de{{count}}",
+          runningAgent:
+            "Se detendrá {{count}} agente en ejecución (Deshacer no puede reanudar un turno detenido)",
+          runningAgents:
+            "Se detendrán {{count}} agentes en ejecución (Deshacer no puede reanudar un turno detenido)",
         },
       },
       diff: {
@@ -1483,7 +1488,19 @@ export const es: TranslationResources = {
       confirmations: {
         removeTitle: "¿Quitar proyecto?",
         removeMessage:
-          '¿Quitar "{{projectName}}" de la barra lateral?\n\nLos archivos en el disco no se cambiarán.',
+          '¿Quitar "{{projectName}}"?\n\nEsto quitará el proyecto de Paseo. Los archivos en el disco no se cambiarán.',
+        removeMessageWithWorkspaces:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y cerrará las terminales. Los archivos en el disco no se cambiarán.',
+        removeMessageWithAgents:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y {{agents}}, y cerrará las terminales. Los archivos en el disco no se cambiarán.',
+        removeMessageWithRunningAgents:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y detendrá {{runningAgents}} (archivando {{agents}} y cerrando las terminales). Los archivos en el disco no se cambiarán.',
+        workspaceCount_one: "{{count}} espacio de trabajo",
+        workspaceCount_other: "{{count}} espacios de trabajo",
+        agentCount_one: "{{count}} agente",
+        agentCount_other: "{{count}} agentes",
+        runningAgentCount_one: "{{count}} agente en ejecución",
+        runningAgentCount_other: "{{count}} agentes en ejecución",
         removeConfirm: "Eliminar",
         cancel: "Cancelar",
       },

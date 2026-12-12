@@ -20,6 +20,7 @@ import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
+const dockerfilePath = new URL("docker/base/Dockerfile", repoRoot);
 const nixWorkflowPath = new URL(".github/workflows/nix.yml", repoRoot);
 const desktopPackagesWorkflowPath = new URL(".github/workflows/desktop-packages.yml", repoRoot);
 const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
@@ -44,6 +45,7 @@ const gatedCiJobs = new Map([
   ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
   ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
   ["app-tests", { name: "app-tests", contract: "app" }],
+  ["web-bundle", { name: "web-bundle", contract: "browser" }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
   ["playwright-2", { name: "playwright (shard 2/8)", contract: "browser" }],
   ["playwright-3", { name: "playwright (shard 3/8)", contract: "browser" }],
@@ -136,6 +138,16 @@ test("gated checks are statically named jobs with real job-level gating", () => 
       assert.match(job, new RegExp(`needs\\.changes\\.outputs\\.${contract} != 'false'`));
     }
   }
+});
+
+test("CI injects OpenRouter as its only provider inference secret", () => {
+  const source = readFileSync(ciWorkflowPath, "utf8");
+  const providerSecrets = new Set(
+    [...source.matchAll(/secrets\.([A-Z0-9_]+)/g)]
+      .map((match) => match[1])
+      .filter((name) => /ANTHROPIC|CLAUDE|OPENAI|OPENROUTER|CODEX|GEMINI/.test(name)),
+  );
+  assert.deepEqual([...providerSecrets], ["OPENROUTER_API_KEY"]);
 });
 
 test("pull-request checks run for every base branch, including stacked PRs", () => {
@@ -414,6 +426,31 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
   ]);
 });
 
+test("Docker image installs the daemon closure traced from the lockfile tree", () => {
+  const dockerfile = readFileSync(dockerfilePath, "utf8").replace(/\\\n/g, " ");
+  const stages = dockerfile.split(/^FROM /m).slice(1);
+  const finalStage = stages.at(-1);
+
+  assert.doesNotMatch(dockerfile, /npm install\b/, "no install resolves dependencies afresh");
+  assert.doesNotMatch(dockerfile, /npm pack\b|paseo-packs/, "no workspace tarballs");
+  assert.match(dockerfile, /^RUN .*\bnpm ci\b/m, "dependencies come from package-lock.json");
+  assert.match(
+    dockerfile,
+    /scripts\/trace-daemon\.mjs/,
+    "the closure is traced like the Nix package",
+  );
+  const closureStage = stages.find((stage) => /\bAS closure\b/.test(stage.split("\n", 1)[0]));
+  assert.ok(closureStage, "a closure stage assembles the runtime tree");
+  assert.doesNotMatch(
+    closureStage.split("\n", 1)[0],
+    /--platform=\$BUILDPLATFORM/,
+    "native packages resolve for the target architecture",
+  );
+  assert.doesNotMatch(finalStage, /\bnpm\b/, "the final stage never talks to the npm registry");
+  assert.match(finalStage, /COPY --from=\S+ \/opt\/paseo \/opt\/paseo/);
+  assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
+});
+
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
@@ -596,9 +633,22 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 23);
+  assert.equal(jobs.size, 24);
+  const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
+  assert.match(webBundle, /^    needs: changes$/m);
+  assert.match(
+    webBundle,
+    /cd packages\/app && PASEO_WEB_PROFILING=1 npx expo export --platform web/,
+  );
+  assert.match(webBundle, /name: e2e-build-outputs/);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
+    assert.match(job, /^    needs: \[changes, web-bundle\]$/m);
+    assert.doesNotMatch(
+      job,
+      /needs\.web-bundle\.result == 'success'/,
+      "required Playwright checks must fail rather than skip when web-bundle fails",
+    );
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));
     assert.match(job, new RegExp(`PLAYWRIGHT_ARTIFACT: "${shard}"`));
     assert.match(
@@ -607,7 +657,9 @@ test("eight Playwright shards share two-worker coverage", () => {
     );
   }
   const shared = jobs.get("playwright-1").join("\n");
+  assert.match(shared, /if: \$\{\{ needs\.web-bundle\.result != 'success' \}\}/);
   assert.match(shared, /E2E_WORKERS: "2"/);
+  assert.match(shared, /E2E_WEB_DIST_DIR: packages\/app\/dist/);
   const weights = /PWTEST_SHARD_WEIGHTS: "([\d:]+)"/.exec(shared)[1].split(":").map(Number);
   assert.equal(weights.length, 8);
   assert.ok(weights.every((weight) => weight > 0));
@@ -693,10 +745,11 @@ test("Windows units and integration run independently with complete routed cover
   const windows = jobs.get("server-tests-windows").join("\n");
   const integration = jobs.get("server-integration-windows").join("\n");
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
-  assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server/);
+  assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
+  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
   assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
-  assert.doesNotMatch(integration, /test:unit|server_plugin_tests|server_hub_contract/);
+  assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
   for (const job of [windows, integration]) {
     assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
     assert.match(job, /^    runs-on: windows-latest$/m);
@@ -753,9 +806,10 @@ test("Windows units and integration run independently with complete routed cover
   }
   const unitCondition = condition(windows);
   const integrationCondition = condition(integration);
-  const unitStep = /      - name: Run server unit tests\n        if: \$\{\{ (.+) \}\}/.exec(
-    windows,
-  )[1];
+  const unitStep =
+    /      - name: Run server unit tests \(shard 2\/2\)\n        if: \$\{\{ (.+) \}\}/.exec(
+      windows,
+    )[1];
   const hubStep =
     /      - &server_hub_contract\n        name: Run Hub CLI\/daemon contract\n        if: \$\{\{ (.+) \}\}/.exec(
       ubuntu,
@@ -1229,6 +1283,31 @@ test("release attestation jobs require checkout to match the workflow commit", (
       assert.ok(job.indexOf("git rev-parse HEAD") < job.indexOf("attest-build-provenance"));
     }
   }
+});
+
+test("android release jobs check out the explicit tag ref and verify it before running release scripts", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/android-apk-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["ensure-release", "publish-android-apk"]) {
+    const job = jobs.get(name).join("\n");
+    assert.match(
+      job,
+      /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
+      name,
+    );
+  }
+
+  const ensureRelease = jobs.get("ensure-release").join("\n");
+  const verifyStep = ensureRelease.indexOf("Verify checkout is the release tag");
+  assert.ok(verifyStep >= 0, "ensure-release verifies the checkout");
+  const verifyScript = ensureRelease.slice(
+    verifyStep,
+    ensureRelease.indexOf("- name:", verifyStep + 1),
+  );
+  assert.match(verifyScript, /git rev-parse HEAD/);
+  assert.ok(verifyScript.includes('git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}"'));
+  assert.ok(verifyStep < ensureRelease.indexOf("emit-release-env.mjs"));
 });
 
 test("npm publication serializes releases and runs checksum tests in CI", () => {

@@ -107,12 +107,14 @@ export const zhCN: TranslationResources = {
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
       archivedWorkspaces: "已归档的工作区",
-      archivedPlaceholder: "搜索已归档的工作区...",
+      archivedPlaceholder: "搜索归档...",
+      noArchivedWorkspaces: "没有已归档的工作区",
       archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",
       archivedMatchesCut: "显示最近 {{count}} 个匹配项。继续输入以缩小范围。",
       tabs: {
         all: "全部",
         workspaces: "工作区",
+        archived: "已归档",
         actions: "操作",
       },
       newAgent: "新建 Agent",
@@ -342,7 +344,6 @@ export const zhCN: TranslationResources = {
   },
   archivedAgents: {
     title: "已归档的智能体",
-    placeholder: "搜索已归档的智能体...",
     empty: "没有已归档的智能体",
     showAll: "全部显示",
     loading: "加载中...",
@@ -1063,6 +1064,8 @@ export const zhCN: TranslationResources = {
           deletedLines: "删除 {{count}} 行",
           unpushedCommit: "{{count}} 个未 push 的 commit",
           unpushedCommits: "{{count}} 个未 push 的 commit",
+          runningAgent: "将停止 {{count}} 个正在运行的 Agent（撤销无法恢复已停止的轮次）",
+          runningAgents: "将停止 {{count}} 个正在运行的 Agent（撤销无法恢复已停止的轮次）",
         },
       },
       diff: {
@@ -1437,7 +1440,20 @@ export const zhCN: TranslationResources = {
       },
       confirmations: {
         removeTitle: "移除 project？",
-        removeMessage: "从侧边栏移除「{{projectName}}」？\n\n磁盘上的文件不会被更改。",
+        removeMessage:
+          "移除「{{projectName}}」？\n\n这将从 Paseo 中移除该 project。磁盘上的文件不会被更改。",
+        removeMessageWithWorkspaces:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}并关闭终端。磁盘上的文件不会被更改。",
+        removeMessageWithAgents:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}和 {{agents}}，并关闭终端。磁盘上的文件不会被更改。",
+        removeMessageWithRunningAgents:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}并停止 {{runningAgents}}（同时归档 {{agents}}并关闭终端）。磁盘上的文件不会被更改。",
+        workspaceCount_one: "{{count}} 个工作区",
+        workspaceCount_other: "{{count}} 个工作区",
+        agentCount_one: "{{count}} 个 Agent",
+        agentCount_other: "{{count}} 个 Agent",
+        runningAgentCount_one: "{{count}} 个正在运行的 Agent",
+        runningAgentCount_other: "{{count}} 个正在运行的 Agent",
         removeConfirm: "移除",
         cancel: "取消",
       },

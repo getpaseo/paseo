@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { seedSubagent } from "../support/helpers/subagents";
-import { expectWorkspaceHeaderVisible, submitMessage } from "../support/helpers/composer";
+import { expectWorkspaceHeaderVisible, submitMessageWithButton } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
 import {
@@ -924,7 +924,7 @@ test.describe("touch composer tracks", () => {
         workspaceId: workspace.workspaceId,
         agentId: workspace.agentId,
       });
-      await submitMessage(page, "emit 1 agent stream updates");
+      await submitMessageWithButton(page, "emit 1 agent stream updates");
       const tasks = page.getByTestId("agent-task-list-header");
       const subagents = page.getByTestId("subagents-track-header");
       const changes = page.getByTestId("composer-diff-stat-pill");

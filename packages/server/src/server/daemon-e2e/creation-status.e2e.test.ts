@@ -11,7 +11,7 @@ test("creation never regresses a running subscription to the pre-prompt idle sna
   });
   try {
     const workspace = await ctx.client.createWorkspace({
-      source: { kind: "directory", path: ctx.daemon.staticDir },
+      source: { kind: "directory", path: ctx.daemon.workDir },
     });
     if (!workspace.workspace) throw new Error(workspace.error ?? "Missing workspace");
     const observations: {
@@ -38,7 +38,7 @@ test("creation never regresses a running subscription to the pre-prompt idle sna
     const agent = await ctx.client.createAgent({
       workspaceId: workspace.workspace.id,
       provider: "mock",
-      cwd: ctx.daemon.staticDir,
+      cwd: ctx.daemon.workDir,
       initialPrompt: "Work on this task",
     });
     await expect

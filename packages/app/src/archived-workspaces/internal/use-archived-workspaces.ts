@@ -88,6 +88,8 @@ export interface ArchivedWorkspaceList {
   hasMore: boolean;
   /** Still loading the current query, debounce included. */
   pending: boolean;
+  /** The hosts answered for `query` (or `query` is empty and the unqueried list settled). */
+  matchedByHost: boolean;
   /** Why a host did not answer. Its workspaces are missing from the list. */
   error: string | null;
 }
@@ -108,7 +110,7 @@ export function useArchivedWorkspaces(input: {
   const runtimeConnected = useArchiveHosts();
   const connected = input.hosts ?? runtimeConnected;
   // Someone searching for a workspace wants it whether or not it ran in the background.
-  const { archives, pending, error } = useHostArchives(
+  const { archives, pending, isPlaceholderData, error } = useHostArchives(
     input.enabled ? connected : NO_HOSTS,
     {
       limit: input.limit,
@@ -122,10 +124,15 @@ export function useArchivedWorkspaces(input: {
     [archives, input.limit],
   );
   const workspaces = useStillArchived(merged.workspaces);
+  const listPending = input.enabled && connected.length > 0 && (pending || query !== typed);
+  const matchedByHost =
+    input.enabled &&
+    (connected.length === 0 || (query === typed && !pending && !isPlaceholderData));
   return {
     workspaces,
     hasMore: merged.hasMore,
-    pending: input.enabled && connected.length > 0 && (pending || query !== typed),
+    pending: listPending,
+    matchedByHost,
     error,
   };
 }

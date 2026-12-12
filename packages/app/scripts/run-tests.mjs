@@ -7,17 +7,23 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const vitestEntry = join(dirname(require.resolve("vitest/package.json")), "vitest.mjs");
 
-// Vitest isolates each browser test file in a fresh ?browserv= iframe inside one Chromium page,
-// so running all ~108 browser files in one process grows the single renderer past ~1.7 GiB and
-// drops the browser connection on CI runners. Running unit tests separately and splitting the
-// browser project across three shards keeps each Chromium instance bounded; on CI runners (4 CPUs,
-// 16 GiB RAM) running two shards at a time with isolated Vite cache dirs gives each Chromium two
-// cores without starving rendering tests.
+// Running unit tests separately and splitting the browser project across three shards keeps each
+// Chromium instance bounded; on CI runners (4 CPUs, 16 GiB RAM) running two shards at a time with
+// isolated Vite cache dirs gives each Chromium two cores without starving rendering tests.
 const BROWSER_SHARDS = 3;
 const CI_BROWSER_CONCURRENCY = 2;
 
+// Vitest loads each browser test file in a fresh iframe that revalidates the module graph as 304s,
+// and Chromium keeps a 2 MiB shared-memory mapping per 304 until the renderer's next major GC. Once
+// a renderer maps 32 GiB, Chromium closes every websocket on the page with 1001 and Vitest reports
+// "Browser connection was closed while running tests". Vitest garbage-collects the page between
+// files, but only when the temp dir has under this many GiB free, and these mappings never touch
+// disk. https://github.com/vitest-dev/vitest/issues/12024
+const vitestEnv = { ...process.env, VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB: "Infinity" };
+
 function runVitestSync(vitestArgs) {
   const result = spawnSync(process.execPath, [vitestEntry, "run", ...vitestArgs], {
+    env: vitestEnv,
     stdio: "inherit",
   });
   if (result.error) {
@@ -93,7 +99,7 @@ async function runBrowserShards() {
           statuses[index] = await runVitestStreaming(
             invocations[index],
             {
-              ...process.env,
+              ...vitestEnv,
               PASEO_VITEST_CACHE_DIR: cacheDirs[index],
             },
             `[browser ${index + 1}/${BROWSER_SHARDS}] `,
