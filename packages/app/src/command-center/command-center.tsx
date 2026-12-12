@@ -428,7 +428,7 @@ interface CommandCenterState {
   searchError: string | null;
   /** Any search or primary hydration is still pending, so an empty list does not mean no matches. */
   searchPending: boolean;
-  /** True while the Archived tab is loading its initial unqueried list with no rows yet. */
+  /** True while the Archived tab waits for both its lists before showing either. */
   showArchivedSkeleton: boolean;
   /** What an empty list says. */
   emptyText: string;
@@ -668,20 +668,26 @@ function handleCommandCenterKey(input: {
   return input.interaction.move(moveForArrowKey(input.listDirection, pressed));
 }
 
+/**
+ * The Archived tab's unqueried lists, archived agents and archived workspaces, have not both
+ * answered. Only these hold the tab back: rows render from the deferred query, so a search that
+ * is still loading must not blank the rows the last query showed.
+ */
+function archivedListsArePending(input: {
+  query: string;
+  workspacesPending: boolean;
+  agentsPending: boolean;
+}): boolean {
+  return !input.query.trim() && (input.workspacesPending || input.agentsPending);
+}
+
+/** The Archived tab holds its rows until both its lists answer. */
 function shouldShowArchivedSkeleton(input: {
   isArchivedTab: boolean;
-  query: string;
-  listPending: boolean;
+  listsPending: boolean;
   error: string | null;
-  rowCount: number;
 }): boolean {
-  return (
-    input.isArchivedTab &&
-    !input.query.trim() &&
-    input.listPending &&
-    !input.error &&
-    input.rowCount === 0
-  );
+  return input.isArchivedTab && input.listsPending && !input.error;
 }
 
 function useCommandCenterNavigation(input: {
@@ -849,6 +855,11 @@ function useCommandCenterState(
     listing: open && isArchivedTab,
     showBackground,
   });
+  const archivedListsPending = archivedListsArePending({
+    query,
+    workspacesPending: archived.listPending,
+    agentsPending: archivedAgents.pending,
+  });
   const workspaceRows = useWorkspaceRows(open, archived.warmWorkspaces, archived.workspaces);
   const [rankWorkspaces] = useState(createWorkspaceRanker);
   const currentWorkspaceId = activeWorkspace
@@ -894,6 +905,7 @@ function useCommandCenterState(
             files,
             archivedAgents: archivedAgents.results,
             archivedAgentsMatchedByHost: archivedAgents.matchedByHost,
+            archivedListsPending,
             titles: {
               recentWorkspaces: t("shell.commandCenter.recentWorkspaces"),
               workspaces: t("shell.commandCenter.workspaces"),
@@ -910,6 +922,7 @@ function useCommandCenterState(
       archived.matchedByHost,
       archivedAgents.matchedByHost,
       archivedAgents.results,
+      archivedListsPending,
       currentWorkspaceId,
       deferredQuery,
       files,
@@ -974,10 +987,8 @@ function useCommandCenterState(
   const loading = remoteStatus.pending || (listsWorkspaces && workspaceRows.loading);
   const showArchivedSkeleton = shouldShowArchivedSkeleton({
     isArchivedTab,
-    query,
-    listPending: archived.listPending || archivedAgents.pending,
+    listsPending: archivedListsPending,
     error: remoteStatus.error,
-    rowCount: projection.rows.length,
   });
   const emptyText = resolveEmptyText({
     isArchivedTab,

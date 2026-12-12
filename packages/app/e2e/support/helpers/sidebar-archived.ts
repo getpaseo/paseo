@@ -47,7 +47,13 @@ export async function forgetArchivedWorkspaces(client: SeedDaemonClient): Promis
 }
 
 interface RequestFrame {
-  message?: { type?: string; requestId?: string; query?: string; workspaceId?: string };
+  message?: {
+    type?: string;
+    requestId?: string;
+    query?: string;
+    workspaceId?: string;
+    filter?: { archivedOnly?: boolean };
+  };
 }
 
 type HostRequest = NonNullable<RequestFrame["message"]>;
@@ -57,11 +63,12 @@ type HostAnswer = "answer" | "refuse" | "hold";
 interface HostRouteRule {
   decide: (request: HostRequest) => HostAnswer | null;
   error: string;
+  /** Requests this rule holds, sent on when it releases them. */
+  held: (() => void)[];
 }
 
 interface HostRouteRouter {
   rules: HostRouteRule[];
-  releaseHeld: () => void;
 }
 
 const pageRouters = new WeakMap<Page, HostRouteRouter>();
@@ -70,13 +77,7 @@ async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
   const existing = pageRouters.get(page);
   if (existing) return existing;
 
-  const held: (() => void)[] = [];
-  const router: HostRouteRouter = {
-    rules: [],
-    releaseHeld: () => {
-      for (const send of held.splice(0)) send();
-    },
-  };
+  const router: HostRouteRouter = { rules: [] };
   pageRouters.set(page, router);
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
@@ -84,12 +85,12 @@ async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
     server.onMessage((message) => ws.send(message));
     ws.onMessage((message) => {
       const request = parseWsJsonFrame<RequestFrame>(message)?.message;
-      let match: { answer: HostAnswer; error: string } | null = null;
+      let match: { answer: HostAnswer; rule: HostRouteRule } | null = null;
       if (request) {
         for (const rule of router.rules) {
           const answer = rule.decide(request);
           if (answer && answer !== "answer") {
-            match = { answer, error: rule.error };
+            match = { answer, rule };
             break;
           }
         }
@@ -99,7 +100,7 @@ async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
         return;
       }
       if (match.answer === "hold") {
-        held.push(() => server.send(message));
+        match.rule.held.push(() => server.send(message));
         return;
       }
       ws.send(
@@ -110,7 +111,7 @@ async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
             payload: {
               requestId: request.requestId,
               requestType: request.type,
-              error: match.error,
+              error: match.rule.error,
               code: "transport",
             },
           },
@@ -132,8 +133,11 @@ async function routeHostRequests(
   error: string,
 ): Promise<() => void> {
   const router = await getOrInstallRouter(page);
-  router.rules.push({ decide, error });
-  return router.releaseHeld;
+  const rule: HostRouteRule = { decide, error, held: [] };
+  router.rules.push(rule);
+  return () => {
+    for (const send of rule.held.splice(0)) send();
+  };
 }
 
 /** The host answers everything except the requests `fails` picks, which get `error`. */
@@ -179,6 +183,42 @@ export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() 
     },
     "Test unarchive failure.",
   );
+}
+
+export interface HeldArchiveAnswers {
+  /** Holds every following request until `release`. */
+  hold(): void;
+  /** Sends the held requests on, and answers the rest at once again. */
+  release(): void;
+}
+
+/**
+ * Holds the host's answers to the Archived tab's unqueried lists: the open workspace's archived
+ * agents, or the archived workspaces. Each answers late on its own, as a slow host would.
+ */
+export async function holdArchivedListAnswers(
+  page: Page,
+  list: "archived-agents" | "archived-workspaces",
+): Promise<HeldArchiveAnswers> {
+  let holding = false;
+  const asks = (request: HostRequest) =>
+    list === "archived-agents"
+      ? request.type === "fetch_agent_history_request" && request.filter?.archivedOnly === true
+      : request.type === "workspace.archive.list.request" && !request.query && !request.workspaceId;
+  const releaseHeld = await routeHostRequests(
+    page,
+    (request) => (holding && asks(request) ? "hold" : "answer"),
+    "Held archive list answers do not fail.",
+  );
+  return {
+    hold: () => {
+      holding = true;
+    },
+    release: () => {
+      holding = false;
+      releaseHeld();
+    },
+  };
 }
 
 /**
