@@ -3,6 +3,9 @@ import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_ITEM_GAP,
   SIDEBAR_ROW_PADDING,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
 } from "@/components/sidebar/sidebar-metrics";
 import { useTranslation } from "react-i18next";
 import { View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
@@ -292,11 +295,11 @@ export function ArchivedRow({
 const styles = StyleSheet.create((theme) => ({
   // The gap sits outside the measured box, so a measure is the row's own height.
   slot: {
-    marginBottom: SIDEBAR_ITEM_GAP,
+    marginBottom: scaleSidebarMetric(SIDEBAR_ITEM_GAP, sidebarScale(theme.fontSize.base)),
   },
   row: {
-    minHeight: density.rowHeight,
-    paddingVertical: SIDEBAR_ROW_PADDING,
+    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
+    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

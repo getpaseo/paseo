@@ -38,6 +38,7 @@ export function selectArchivedGroup(input: {
   /** Null until the sidebar has been measured. */
   space: number | null;
   sizing: ControlSizing;
+  scale?: number;
   /** The tallest rendered row; null until a row has been measured. */
   rowHeight: number | null;
 }): ArchivedGroup | null {
@@ -52,6 +53,7 @@ export function selectArchivedGroup(input: {
     rowsThatFit({
       maxHeight,
       sizing: input.sizing,
+      scale: input.scale,
       rowHeight: input.rowHeight,
       withShowAll,
     });
@@ -70,10 +72,12 @@ export function closedGroupHeight(input: {
   /** Null until that row has been measured. */
   closedRowHeight: number | null;
   sizing: ControlSizing;
+  scale?: number;
 }): number {
-  if (!input.hasClosedRow) return sidebarSectionHeight([], input.sizing);
+  if (!input.hasClosedRow) return sidebarSectionHeight([], input.sizing, input.scale);
   return (
-    sidebarSectionHeight(["row"], input.sizing) + measuredExtra(input.closedRowHeight, input.sizing)
+    sidebarSectionHeight(["row"], input.sizing, input.scale) +
+    measuredExtra(input.closedRowHeight, input.sizing, input.scale)
   );
 }
 
@@ -95,15 +99,17 @@ function arrange(
 function rowsThatFit(input: {
   maxHeight: number | null;
   sizing: ControlSizing;
+  scale?: number;
   rowHeight: number | null;
   withShowAll: boolean;
 }) {
   const { maxHeight, sizing } = input;
   if (maxHeight === null) return ARCHIVED_GROUP_LIMIT;
-  const extraPerRow = measuredExtra(input.rowHeight, sizing);
+  const extraPerRow = measuredExtra(input.rowHeight, sizing, input.scale);
   for (let count = ARCHIVED_GROUP_LIMIT; count > 1; count--) {
     const height =
-      sidebarSectionHeight(groupItems(count, input.withShowAll), sizing) + count * extraPerRow;
+      sidebarSectionHeight(groupItems(count, input.withShowAll), sizing, input.scale) +
+      count * extraPerRow;
     if (height <= maxHeight) return count;
   }
   return 1;
@@ -134,18 +140,19 @@ export function openGroupHeight(input: {
   group: ArchivedGroup;
   rowHeight: number | null;
   sizing: ControlSizing;
+  scale?: number;
 }): number {
   const { group, sizing } = input;
-  const extraPerRow = measuredExtra(input.rowHeight, sizing);
+  const extraPerRow = measuredExtra(input.rowHeight, sizing, input.scale);
   return (
-    sidebarSectionHeight(groupItems(group.rows.length, group.showMore), sizing) +
+    sidebarSectionHeight(groupItems(group.rows.length, group.showMore), sizing, input.scale) +
     group.rows.length * extraPerRow
   );
 }
 
 /** How much a measured row differs from the row the table counts; nothing until one is measured. */
-function measuredExtra(rowHeight: number | null, sizing: ControlSizing): number {
-  return rowHeight === null ? 0 : rowHeight - sidebarItemHeight("row", sizing);
+function measuredExtra(rowHeight: number | null, sizing: ControlSizing, scale?: number): number {
+  return rowHeight === null ? 0 : rowHeight - sidebarItemHeight("row", sizing, scale);
 }
 
 function groupItems(rows: number, withShowAll: boolean): SidebarItemKind[] {

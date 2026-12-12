@@ -4,6 +4,9 @@ import {
   SIDEBAR_ROW_PADDING,
   SIDEBAR_TRAILING_CONTROL_GAP,
   TRAILING_GLYPH_INSET,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
@@ -2805,9 +2808,9 @@ const styles = StyleSheet.create((theme) => ({
     right: theme.spacing[2],
   },
   workspaceRow: {
-    minHeight: density.rowHeight,
-    marginBottom: theme.spacing[0.5],
-    paddingVertical: SIDEBAR_ROW_PADDING,
+    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
+    marginBottom: scaleSidebarMetric(theme.spacing[0.5], sidebarScale(theme.fontSize.base)),
+    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,

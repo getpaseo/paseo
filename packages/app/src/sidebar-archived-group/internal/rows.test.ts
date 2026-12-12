@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { ArchivedWorkspace } from "@/archived-workspaces";
 import { sidebarSectionHeight } from "@/components/sidebar/sidebar-metrics";
 import { ROW_HEIGHTS } from "@/styles/density";
-import { ARCHIVED_GROUP_LIMIT, recordRowHeight, selectArchivedGroup } from "./rows";
+import {
+  ARCHIVED_GROUP_LIMIT,
+  closedGroupHeight,
+  openGroupHeight,
+  recordRowHeight,
+  selectArchivedGroup,
+} from "./rows";
 
 function archived(workspaceId: string): ArchivedWorkspace {
   return {
@@ -282,5 +288,67 @@ describe("recordRowHeight", () => {
         [rendered[2], oneLineRow],
       ]),
     );
+  });
+});
+
+// Heights at scale 1.5 follow the current section table (a scaled header and the
+// scaled gaps around an unscaled glyph), so a one-row group is 116 rather than the
+// previous model's 123, and three rows are 230 rather than 237. Row boxes are still
+// 54 and project headers 45.
+describe("scaled archived geometry", () => {
+  it("scales the closed header and selected row", () => {
+    expect(
+      closedGroupHeight({
+        hasClosedRow: false,
+        closedRowHeight: null,
+        sizing: "pointer",
+        scale: 1,
+      }),
+    ).toBe(33);
+    expect(
+      closedGroupHeight({
+        hasClosedRow: false,
+        closedRowHeight: null,
+        sizing: "pointer",
+        scale: 1.5,
+      }),
+    ).toBe(49);
+    expect(
+      closedGroupHeight({ hasClosedRow: true, closedRowHeight: 36, sizing: "pointer", scale: 1 }),
+    ).toBe(82);
+    expect(
+      closedGroupHeight({ hasClosedRow: true, closedRowHeight: 54, sizing: "pointer", scale: 1.5 }),
+    ).toBe(116);
+  });
+
+  it("adds only the measured height beyond the scaled row", () => {
+    expect(
+      closedGroupHeight({ hasClosedRow: true, closedRowHeight: 40, sizing: "pointer", scale: 1 }),
+    ).toBe(86);
+    expect(
+      closedGroupHeight({ hasClosedRow: true, closedRowHeight: 60, sizing: "pointer", scale: 1.5 }),
+    ).toBe(122);
+  });
+
+  it("scales the open group and accounts for taller measured rows", () => {
+    const group = { rows: LATEST.slice(0, 3), showMore: false, closedRow: null };
+    expect(openGroupHeight({ group, rowHeight: 36, sizing: "pointer", scale: 1 })).toBe(158);
+    expect(openGroupHeight({ group, rowHeight: 54, sizing: "pointer", scale: 1.5 })).toBe(230);
+    expect(openGroupHeight({ group, rowHeight: 60, sizing: "pointer", scale: 1.5 })).toBe(248);
+  });
+
+  it("fits fewer enlarged rows in the same available space", () => {
+    const input = {
+      latest: LATEST,
+      hasMore: true,
+      open: null,
+      expanded: true,
+      selection: null,
+      space: 400,
+      sizing: "pointer",
+      rowHeight: null,
+    } as const;
+    expect(selectArchivedGroup({ ...input, scale: 1 })?.rows).toHaveLength(3);
+    expect(selectArchivedGroup({ ...input, scale: 1.5 })?.rows).toHaveLength(1);
   });
 });
