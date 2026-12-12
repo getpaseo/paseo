@@ -138,7 +138,7 @@ These check that React Native sizes text at the window's density when the window
 `modules/paseo-saved-state` makes `MainActivity` save nothing. The activity calls `onCreate(null)`, so it
 never restores state, but Android still parcels the window's view hierarchy into the binder
 transaction of `onStop()`, and a large view tree overflows it (`TransactionTooLargeException`).
-Its test mounts a view tree that parcels to about 600 KB and checks that the override leaves a
+Its test mounts a view tree that parcels to over 500 KB and checks that the override leaves a
 near-empty bundle:
 
 ```bash
