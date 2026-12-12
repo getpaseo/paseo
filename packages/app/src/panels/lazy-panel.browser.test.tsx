@@ -152,7 +152,10 @@ it("native: closing a panel that is still loading never detaches a node from a s
 it("native: shows the fallback while the panel loads, then the panel", async () => {
   let finishLoading: (panel: () => React.ReactElement) => void = () => {};
   const Panel = createNativeLazyPanel(
-    () => new Promise((resolve) => (finishLoading = resolve)),
+    () =>
+      new Promise<() => React.ReactElement>((resolve) => {
+        finishLoading = resolve;
+      }),
     <p>loading terminal</p>,
   );
 
