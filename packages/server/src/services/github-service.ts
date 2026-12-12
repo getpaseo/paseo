@@ -1,4 +1,5 @@
 import { LRUCache } from "lru-cache";
+import { parseCliHttpResponse, parseRetryAfterMs } from "./change-request-poller.js";
 import type { ChangeRequestSource } from "./change-request-source.js";
 import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
@@ -133,6 +134,7 @@ export const GITHUB_POLL_ERROR_BACKOFF_CAP_MS = 300_000;
 export const GITHUB_POLL_BATCH_MAX = 25;
 export const GITHUB_POLL_ALIGNMENT_MS = 5_000;
 const GITHUB_GRAPHQL_RESERVE_RATIO = 0.4;
+const GITHUB_REST_RESERVE_RATIO = 0.4;
 const GITHUB_GRAPHQL_RESET_GRACE_MS = 1_000;
 const BATCH_PR_CANDIDATE_LIMIT = 10;
 // How many of a fork branch's own pull requests are read in full. One is the
@@ -140,6 +142,7 @@ const BATCH_PR_CANDIDATE_LIMIT = 10;
 // carrying the checkout's head commit is read whichever attempt it belongs to.
 const FORK_PR_VIEW_LIMIT = 3;
 const FORK_PR_PAGE_SIZE = 100;
+const FORK_PR_ETAG_CACHE_MAX_ENTRIES = 512;
 const FROZEN_PR_CHECKS_CACHE_MAX_ENTRIES = 512;
 const GITHUB_CACHE_MAX_ENTRIES = 1024;
 const GITHUB_REPO_VIEW_CACHE_MAX_ENTRIES = 512;
@@ -700,12 +703,16 @@ const GitHubGraphqlRateLimitSchema = z.object({
   resetAt: z.string(),
 });
 
+const GitHubRateLimitBucketSchema = z.object({
+  limit: z.number().optional(),
+  remaining: z.number(),
+  reset: z.number(),
+});
+
 const GitHubRateLimitResponseSchema = z.object({
   resources: z.object({
-    graphql: z.object({
-      remaining: z.number(),
-      reset: z.number(),
-    }),
+    core: GitHubRateLimitBucketSchema.optional(),
+    graphql: GitHubRateLimitBucketSchema,
   }),
 });
 
@@ -1067,6 +1074,18 @@ class GitHubGraphqlPollPausedError extends Error {
   }
 }
 
+class GitHubRestPollPausedError extends Error {
+  readonly remaining: number;
+  readonly resetAt: string;
+
+  constructor(params: { remaining: number; resetAt: string }) {
+    super(`GitHub REST polling paused until ${params.resetAt}`);
+    this.name = "GitHubRestPollPausedError";
+    this.remaining = params.remaining;
+    this.resetAt = params.resetAt;
+  }
+}
+
 export class GitHubEnterpriseHostProbeError extends Error {
   readonly host: string;
   override readonly cause: Error;
@@ -1104,6 +1123,7 @@ interface InFlightCacheEntry {
   cwd: string;
   promise: Promise<unknown>;
   force: boolean;
+  background: boolean;
 }
 
 interface GitHubPollTarget extends CurrentPullRequestLookup {
@@ -1207,11 +1227,16 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
   // Rollup nodes for merged/closed PRs keyed by repo#number@headOid: their
   // checks can no longer change, so each is fetched at most once per daemon run.
   const frozenPullRequestChecksCache = new Map<string, unknown[]>();
+  const forkPullRequestListCache = new Map<
+    string,
+    { etag: string; refs: z.infer<typeof ForkPullRequestRefsSchema> }
+  >();
   const pollRepositoryRedirects = new LRUCache<
     string,
     { owner: string; name: string; headRepositoryOwner: string }
   >({ max: GITHUB_POLL_REDIRECTS_MAX_ENTRIES });
   const pollPausedUntilByHost = new Map<string, number>();
+  const restPollPausedUntilByHost = new Map<string, number>();
   const hostQueries = new Map<string, Promise<unknown>>();
   const activePollWaveHosts = new Set<string>();
   const authenticatedWatchHosts = new Set<string>();
@@ -1236,7 +1261,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     GITHUB_ENTERPRISE_TOKEN: "",
   };
   const watchPollMs = 15_000;
-  const rateLimitResetLoads = new Map<string, Promise<number | null>>();
+  const rateLimitResetLoads = new Map<
+    string,
+    Promise<z.infer<typeof GitHubRateLimitResponseSchema>["resources"] | null>
+  >();
   let githubPollTimer: NodeJS.Timeout | null = null;
   let api!: GitHubService;
 
@@ -1245,6 +1273,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     method: string;
     args: unknown;
     readOptions?: ForgeReadOptions;
+    background?: boolean;
     load: () => Promise<T>;
   }): Promise<T> {
     if (params.readOptions?.force && !params.readOptions.reason) {
@@ -1262,8 +1291,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return cachedEntry.value as T;
     }
 
+    const isBackground = params.background === true;
     const existing = inFlight.get(key);
-    if (existing && (!params.readOptions?.force || existing.force)) {
+    if (
+      existing &&
+      (!params.readOptions?.force || existing.force) &&
+      (isBackground || !existing.background)
+    ) {
       return existing.promise as Promise<T>;
     }
 
@@ -1288,6 +1322,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       cwd: params.cwd,
       promise: request,
       force: params.readOptions?.force === true,
+      background: isBackground,
     });
     return request;
   }
@@ -1516,6 +1551,57 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       return 0;
     }
     return pauseUntil;
+  }
+
+  function getRestPollPauseUntil(host: string): number {
+    const pauseUntil = restPollPausedUntilByHost.get(host) ?? 0;
+    if (pauseUntil <= deps.now()) {
+      restPollPausedUntilByHost.delete(host);
+      return 0;
+    }
+    return pauseUntil;
+  }
+
+  function pauseGitHubRestPollHostUntil(host: string, pauseUntil: number): void {
+    if (pauseUntil <= deps.now()) {
+      return;
+    }
+    const currentPause = restPollPausedUntilByHost.get(host) ?? 0;
+    restPollPausedUntilByHost.set(host, Math.max(currentPause, pauseUntil));
+  }
+
+  function observeRestRateLimitHeaders(host: string, headers: ReadonlyMap<string, string>): void {
+    const pauseUntil = parseRestRateLimitPauseUntil(headers, deps.now());
+    if (pauseUntil !== null) {
+      pauseGitHubRestPollHostUntil(host, pauseUntil);
+    }
+  }
+
+  function rememberForkPullRequestList(
+    key: string,
+    entry: { etag: string; refs: z.infer<typeof ForkPullRequestRefsSchema> },
+  ): void {
+    forkPullRequestListCache.delete(key);
+    forkPullRequestListCache.set(key, entry);
+    while (forkPullRequestListCache.size > FORK_PR_ETAG_CACHE_MAX_ENTRIES) {
+      const oldestKey = forkPullRequestListCache.keys().next().value;
+      if (!oldestKey) {
+        break;
+      }
+      forkPullRequestListCache.delete(oldestKey);
+    }
+  }
+
+  function pauseRestPollTarget(target: GitHubPollTarget, pauseUntil: number, error: Error): void {
+    if (target.retainCount <= 0) {
+      return;
+    }
+    target.pollCycleStartedAt = null;
+    target.nextDueAt = Math.max(target.nextDueAt ?? 0, pauseUntil, getPollPauseUntil(target.cwd));
+    for (const callback of target.errorCallbacks) {
+      callback(error);
+    }
+    armGitHubPollTimer();
   }
 
   function alignGitHubPollTime(dueAt: number): number {
@@ -1972,17 +2058,14 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     armGitHubPollTimer();
   }
 
-  function loadGitHubGraphqlResetAt(
+  function loadGitHubRateLimitBuckets(
     host: string,
     read: () => Promise<string>,
-  ): Promise<number | null> {
+  ): Promise<z.infer<typeof GitHubRateLimitResponseSchema>["resources"] | null> {
     const existing = rateLimitResetLoads.get(host);
     if (existing) return existing;
     const pending = read()
-      .then(
-        (stdout) =>
-          GitHubRateLimitResponseSchema.parse(JSON.parse(stdout)).resources.graphql.reset * 1_000,
-      )
+      .then((stdout) => GitHubRateLimitResponseSchema.parse(JSON.parse(stdout)).resources)
       .catch(() => null)
       .finally(() => {
         if (rateLimitResetLoads.get(host) === pending) rateLimitResetLoads.delete(host);
@@ -2040,9 +2123,43 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     });
   }
 
-  async function pauseGitHubPollAfterLimitError(host: string, readReset: () => Promise<string>) {
-    const resetAt = await loadGitHubGraphqlResetAt(host, readReset);
-    if (resetAt !== null) pauseGitHubPollHostUntil(host, resetAt + GITHUB_GRAPHQL_RESET_GRACE_MS);
+  async function pauseGitHubPollAfterLimitError(
+    host: string,
+    readReset: () => Promise<string>,
+    preferredBucket: "graphql" | "core" = "graphql",
+  ): Promise<void> {
+    const resources = await loadGitHubRateLimitBuckets(host, readReset);
+    if (!resources) {
+      return;
+    }
+    const core = resources.core;
+    const coreAtReserve =
+      core !== undefined &&
+      (core.remaining <= 0 ||
+        (core.limit !== undefined && core.remaining <= core.limit * GITHUB_REST_RESERVE_RATIO));
+    const graphql = resources.graphql;
+    const graphqlAtReserve =
+      graphql.remaining <= 0 ||
+      (graphql.limit !== undefined &&
+        graphql.remaining <= graphql.limit * GITHUB_GRAPHQL_RESERVE_RATIO);
+
+    if (coreAtReserve && core) {
+      pauseGitHubRestPollHostUntil(host, core.reset * 1_000 + GITHUB_GRAPHQL_RESET_GRACE_MS);
+    }
+    if (graphqlAtReserve) {
+      pauseGitHubPollHostUntil(host, graphql.reset * 1_000 + GITHUB_GRAPHQL_RESET_GRACE_MS);
+    }
+    if (!coreAtReserve && !graphqlAtReserve) {
+      if (preferredBucket === "core") {
+        // Keep an already-recorded shorter Retry-After pause instead of overwriting
+        // it with the full core window reset on a secondary rate limit.
+        if (getRestPollPauseUntil(host) === 0 && core) {
+          pauseGitHubRestPollHostUntil(host, core.reset * 1_000 + GITHUB_GRAPHQL_RESET_GRACE_MS);
+        }
+      } else {
+        pauseGitHubPollHostUntil(host, graphql.reset * 1_000 + GITHUB_GRAPHQL_RESET_GRACE_MS);
+      }
+    }
   }
 
   function runWorkspacePollGraphql(entry: GitHubBatchPollEntry, args: string[]) {
@@ -2439,14 +2556,29 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           });
         } catch (error) {
           if (isGitHubRateLimitError(error)) {
-            await pauseGitHubPollAfterLimitError(host, () =>
-              run(["api", "rate_limit"], { cwd }, host),
+            await pauseGitHubPollAfterLimitError(
+              host,
+              () => run(["api", "rate_limit"], { cwd }, host),
+              isGitHubRestCommandError(error) ? "core" : "graphql",
             );
           }
           throw error;
         }
       });
     } catch (error) {
+      const restPauseUntil = getRestPollPauseUntil(host);
+      if (
+        restPauseUntil > 0 &&
+        (error instanceof GitHubRestPollPausedError ||
+          (isGitHubRateLimitError(error) && isGitHubRestCommandError(error)))
+      ) {
+        pauseRestPollTarget(
+          target,
+          restPauseUntil,
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return;
+      }
       updatePollTargetAfterError(target, error);
     }
   }
@@ -2604,6 +2736,7 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     },
 
     getCurrentPullRequestStatus(input) {
+      const isBackgroundPoll = input.reason === "self-heal-github";
       return cached({
         cwd: input.cwd,
         method: "getCurrentPullRequestStatus",
@@ -2614,7 +2747,9 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
           currentBranch: input.currentBranch,
         },
         readOptions: input,
+        background: isBackgroundPoll,
         load: async () => {
+          const host = (await resolveRepoHostCached(input.cwd)) ?? "github.com";
           const status = await loadCurrentPullRequestView({
             cwd: input.cwd,
             headRef: input.headRef,
@@ -2624,6 +2759,23 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
             resolveOriginRepo: () => resolveRepoSlugCached(input.cwd),
             readRepoView: (repo) =>
               getRepoViewCached({ cwd: input.cwd, repo, force: input.force === true }),
+            forkListOptions: {
+              host,
+              getCached: (key) => forkPullRequestListCache.get(key),
+              remember: rememberForkPullRequestList,
+              onRestHeaders: (headers) => observeRestRateLimitHeaders(host, headers),
+              beforeRestCall: isBackgroundPoll
+                ? () => {
+                    const pauseUntil = getRestPollPauseUntil(host);
+                    if (pauseUntil > 0) {
+                      throw new GitHubRestPollPausedError({
+                        remaining: 0,
+                        resetAt: new Date(pauseUntil).toISOString(),
+                      });
+                    }
+                  }
+                : undefined,
+            },
             run,
           });
           return addCurrentPullRequestGithubFacts({ cwd: input.cwd, status, run });
@@ -3235,6 +3387,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       watchedRequests.clear();
       pollRepositoryRedirects.clear();
       pollPausedUntilByHost.clear();
+      restPollPausedUntilByHost.clear();
+      forkPullRequestListCache.clear();
       rateLimitResetLoads.clear();
       cache.clear();
       repoViewByKey.clear();
@@ -3544,10 +3698,85 @@ function isGitHubRateLimitError(error: unknown): boolean {
   );
 }
 
+function isGitHubRestCommandError(error: unknown): boolean {
+  return (
+    error instanceof GitHubCommandError &&
+    error.args[0] === "api" &&
+    error.args[1] !== "graphql" &&
+    error.args[1] !== "rate_limit"
+  );
+}
+
+function parseOptionalHeaderNumber(
+  headers: ReadonlyMap<string, string>,
+  ...names: string[]
+): number {
+  for (const name of names) {
+    const raw = headers.get(name)?.trim();
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+  }
+  return Number.NaN;
+}
+
+function parseRestRateLimitPauseUntil(
+  headers: ReadonlyMap<string, string>,
+  nowMs: number,
+): number | null {
+  const resource = headers.get("x-ratelimit-resource")?.trim().toLowerCase();
+  if (resource && resource !== "core") {
+    return null;
+  }
+  const limit = parseOptionalHeaderNumber(headers, "x-ratelimit-limit", "ratelimit-limit");
+  const remaining = parseOptionalHeaderNumber(
+    headers,
+    "x-ratelimit-remaining",
+    "ratelimit-remaining",
+  );
+  const resetSec = parseOptionalHeaderNumber(headers, "x-ratelimit-reset", "ratelimit-reset");
+  const limitEnabled = !Number.isFinite(limit) || limit > 0;
+  let reservePauseUntil: number | null = null;
+  if (
+    limitEnabled &&
+    Number.isFinite(remaining) &&
+    Number.isFinite(resetSec) &&
+    resetSec > 0 &&
+    (remaining <= 0 || (Number.isFinite(limit) && remaining <= limit * GITHUB_REST_RESERVE_RATIO))
+  ) {
+    const resetAtMs = resetSec * 1_000 + GITHUB_GRAPHQL_RESET_GRACE_MS;
+    if (resetAtMs > nowMs) {
+      reservePauseUntil = resetAtMs;
+    }
+  }
+  const retryAfterPauseUntil = limitEnabled ? parseRetryAfterMs(headers, nowMs) : null;
+  if (reservePauseUntil !== null && retryAfterPauseUntil !== null) {
+    return Math.max(reservePauseUntil, retryAfterPauseUntil);
+  }
+  return reservePauseUntil ?? retryAfterPauseUntil;
+}
+
+interface ForkPullRequestListCacheEntry {
+  etag: string;
+  refs: z.infer<typeof ForkPullRequestRefsSchema>;
+}
+
+interface ForkPullRequestListOptions {
+  host: string;
+  getCached(key: string): ForkPullRequestListCacheEntry | undefined;
+  remember(key: string, entry: ForkPullRequestListCacheEntry): void;
+  onRestHeaders?(headers: ReadonlyMap<string, string>): void;
+  beforeRestCall?(): void;
+}
+
 async function loadCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
     resolveOriginRepo(): Promise<string | null>;
     readRepoView?(repo?: string): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
+    forkListOptions?: ForkPullRequestListOptions;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
@@ -3570,9 +3799,25 @@ async function loadCurrentPullRequestView(
   return isOnDefaultBranch(options, origin?.defaultBranchRef?.name) ? null : status;
 }
 
+function isForkOnOriginDefaultBranch(input: {
+  options: Pick<CurrentPullRequestLookup, "currentBranch" | "headRef">;
+  repo: z.infer<typeof GitHubRepoViewSchema>;
+  forkOwner: string;
+  originRepo: string | null;
+}): boolean {
+  const { options, repo, forkOwner, originRepo } = input;
+  const repoName = repo.name ? `${forkOwner}/${repo.name}` : null;
+  if (originRepo && originRepo.toLowerCase() !== repoName?.toLowerCase()) {
+    return false;
+  }
+  return isOnDefaultBranch(options, repo.defaultBranchRef?.name);
+}
+
 async function resolveCurrentPullRequestView(
   options: CurrentPullRequestLookup & {
+    resolveOriginRepo(): Promise<string | null>;
     readRepo(): Promise<z.infer<typeof GitHubRepoViewSchema> | null>;
+    forkListOptions?: ForkPullRequestListOptions;
     run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
   },
 ): Promise<CurrentPullRequestStatus | null> {
@@ -3594,17 +3839,19 @@ async function resolveCurrentPullRequestView(
   if (!headRepositoryOwner) {
     const repo = await options.readRepo();
     const forkOwner = repo?.owner?.login;
-    const parentOwner = repo?.parent?.owner?.login;
-    const parentName = repo?.parent?.name;
-    if (!forkOwner) {
+    if (!repo || !forkOwner) {
       return viewMatch?.status ?? null;
     }
+    const parentOwner = repo.parent?.owner?.login;
+    const parentName = repo.parent?.name;
     if (parentOwner && parentName) {
+      const originRepo = await options.resolveOriginRepo();
       return resolveForkPullRequestView({
         ...options,
         forkOwner,
         viewMatch,
         repo: `${parentOwner}/${parentName}`,
+        onlyOpen: isForkOnOriginDefaultBranch({ options, repo, forkOwner, originRepo }),
       });
     }
     headRepositoryOwner = forkOwner;
@@ -3639,6 +3886,8 @@ async function resolveForkPullRequestView(options: {
   forkOwner: string;
   viewMatch: ResolvedPullRequestCandidate | null;
   repo: string;
+  onlyOpen?: boolean;
+  forkListOptions?: ForkPullRequestListOptions;
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
 }): Promise<CurrentPullRequestStatus | null> {
   const numbers = await listForkPullRequestNumbers(options);
@@ -3677,19 +3926,31 @@ async function listForkPullRequestNumbers(options: {
   headSha?: string;
   forkOwner: string;
   repo: string;
+  onlyOpen?: boolean;
+  forkListOptions?: ForkPullRequestListOptions;
   run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
 }): Promise<number[]> {
+  options.forkListOptions?.beforeRestCall?.();
   const query = new URLSearchParams({
-    state: "all",
+    state: options.onlyOpen ? "open" : "all",
     per_page: String(FORK_PR_PAGE_SIZE),
     head: `${options.forkOwner}:${options.headRef}`,
   });
-  const args = ["api", `repos/${options.repo}/pulls?${query.toString()}`];
-  const stdout = await options.run(args, { cwd: options.cwd });
-  const refs = parseGitHubJsonOutput(stdout, ForkPullRequestRefsSchema, {
+  const endpoint = `repos/${options.repo}/pulls?${query.toString()}`;
+  const cacheKey = options.forkListOptions
+    ? `${options.forkListOptions.host.toLowerCase()}\n${options.repo.toLowerCase()}\n${query.toString()}`
+    : null;
+  const cached = cacheKey ? options.forkListOptions?.getCached(cacheKey) : undefined;
+  const args = cached
+    ? ["api", endpoint, "-i", "-H", `If-None-Match: ${cached.etag}`]
+    : ["api", endpoint, "-i"];
+  const refs = await loadForkPullRequestRefs({
     args,
     cwd: options.cwd,
-    emptyFallback: "[]",
+    cacheKey,
+    cached,
+    forkListOptions: options.forkListOptions,
+    run: options.run,
   });
   function carriesHeadSha(ref: (typeof refs)[number]): boolean {
     return options.headSha !== undefined && ref.head?.sha === options.headSha;
@@ -3697,6 +3958,86 @@ async function listForkPullRequestNumbers(options: {
   return [...refs.filter(carriesHeadSha), ...refs.filter((ref) => !carriesHeadSha(ref))]
     .slice(0, FORK_PR_VIEW_LIMIT)
     .map((ref) => ref.number);
+}
+
+function recoverCachedRefsFromRestError(input: {
+  error: unknown;
+  cacheKey: string | null;
+  cached: ForkPullRequestListCacheEntry | undefined;
+  forkListOptions?: ForkPullRequestListOptions;
+}): z.infer<typeof ForkPullRequestRefsSchema> | null {
+  const { error, cacheKey, cached, forkListOptions } = input;
+  if (!(error instanceof GitHubCommandError)) {
+    return null;
+  }
+  const parsedError = error.stdout ? parseCliHttpResponse(error.stdout) : null;
+  if (parsedError && parsedError.headers.size > 0) {
+    forkListOptions?.onRestHeaders?.(parsedError.headers);
+  }
+  const isNotModified =
+    parsedError?.status === 304 ||
+    (parsedError?.status == null && /\bHTTP\s+304\b/i.test(error.stderr));
+  if (cached && isNotModified) {
+    if (cacheKey) {
+      forkListOptions?.remember(cacheKey, cached);
+    }
+    return cached.refs;
+  }
+  return null;
+}
+
+async function loadForkPullRequestRefs(options: {
+  args: string[];
+  cwd: string;
+  cacheKey: string | null;
+  cached: ForkPullRequestListCacheEntry | undefined;
+  forkListOptions?: ForkPullRequestListOptions;
+  run: (args: string[], options: GitHubCommandRunnerOptions) => Promise<string>;
+}): Promise<z.infer<typeof ForkPullRequestRefsSchema>> {
+  let stdout: string;
+  try {
+    stdout = await options.run(options.args, { cwd: options.cwd });
+  } catch (error) {
+    const recovered = recoverCachedRefsFromRestError({
+      error,
+      cacheKey: options.cacheKey,
+      cached: options.cached,
+      forkListOptions: options.forkListOptions,
+    });
+    if (recovered) {
+      return recovered;
+    }
+    throw error;
+  }
+  const parsed = parseCliHttpResponse(stdout);
+  if (parsed.headers.size > 0) {
+    options.forkListOptions?.onRestHeaders?.(parsed.headers);
+  }
+  if (parsed.status === 304 && options.cached) {
+    if (options.cacheKey) {
+      options.forkListOptions?.remember(options.cacheKey, options.cached);
+    }
+    return options.cached.refs;
+  }
+  if (parsed.status !== null && parsed.status !== 200) {
+    throw new GitHubCommandError({
+      args: options.args,
+      cwd: options.cwd,
+      exitCode: null,
+      stdout,
+      stderr: `Unexpected GitHub API HTTP ${parsed.status} response`,
+    });
+  }
+  const refs = parseGitHubJsonOutput(parsed.body, ForkPullRequestRefsSchema, {
+    args: options.args,
+    cwd: options.cwd,
+    emptyFallback: "[]",
+  });
+  const etag = parsed.headers.get("etag")?.trim();
+  if (etag && options.cacheKey) {
+    options.forkListOptions?.remember(options.cacheKey, { etag, refs });
+  }
+  return refs;
 }
 
 async function addCurrentPullRequestGithubFacts(options: {
