@@ -4,6 +4,7 @@ import { delimiter, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { PullRequestCommandStatus, PullRequestTimelineItem } from "./forge-service.js";
+import { extractCandidateHost, findTeaLoginNameForHost } from "./gitea-checks.js";
 import {
   type CreateGiteaServiceOptions,
   createGiteaService,
@@ -3494,6 +3495,71 @@ describe("detectGiteaFamilySoftware", () => {
       runTea: async () => ({ stdout: "[]", stderr: "" }),
     });
     expect(software).toBe("gitea");
+  });
+
+  it("resolves forgejo when tea login has an ssh_host with port", async () => {
+    const runTea = async (args: string[]): Promise<{ stdout: string; stderr: string }> => {
+      if (args[0] === "login") {
+        return {
+          stdout: JSON.stringify([
+            {
+              name: "example-user",
+              url: "https://git.example.com",
+              ssh_host: "ssh.example.internal:222",
+              user: "example-user",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      return { stdout: '{"version":"1.0+gitea"}', stderr: "HTTP/1.1 200 OK\nServer: Caddy\n" };
+    };
+    const software = await detectGiteaFamilySoftware("ssh.example.internal", {
+      runTea,
+    });
+    expect(software).toBe("forgejo");
+  });
+});
+
+describe("findTeaLoginNameForHost & extractCandidateHost", () => {
+  it("extracts hostname from candidate strings with ports, users, or protocols", () => {
+    expect(extractCandidateHost("ssh.example.internal:222")).toBe("ssh.example.internal");
+    expect(extractCandidateHost("git@ssh.example.internal:222")).toBe("ssh.example.internal");
+    expect(extractCandidateHost("https://git.example.com:8443")).toBe("git.example.com");
+    expect(extractCandidateHost("http://[::1]:3000")).toBe("::1");
+    expect(extractCandidateHost("[::1]:222")).toBe("::1");
+    expect(extractCandidateHost("plain-host")).toBe("plain-host");
+    expect(extractCandidateHost(undefined)).toBeNull();
+    expect(extractCandidateHost("   ")).toBeNull();
+  });
+
+  it("matches tea login entries when ssh_host has a port suffix", () => {
+    const stdout = JSON.stringify([
+      {
+        name: "example-user",
+        url: "https://git.example.com",
+        ssh_host: "ssh.example.internal:222",
+        user: "example-user",
+        default: "true",
+      },
+    ]);
+
+    expect(findTeaLoginNameForHost(stdout, "ssh.example.internal")).toBe("example-user");
+    expect(findTeaLoginNameForHost(stdout, "git.example.com")).toBe("example-user");
+    expect(findTeaLoginNameForHost(stdout, "other.host.com")).toBeNull();
+  });
+
+  it("matches tea login entries by IPv6 with port", () => {
+    const stdout = JSON.stringify([
+      {
+        name: "local_ipv6",
+        url: "http://[::1]:3000",
+        ssh_host: "[::1]:2222",
+        user: "git",
+      },
+    ]);
+
+    expect(findTeaLoginNameForHost(stdout, "::1")).toBe("local_ipv6");
   });
 });
 
