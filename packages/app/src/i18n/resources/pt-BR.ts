@@ -2566,6 +2566,7 @@ export const ptBR: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "Código de saída: {{code}}",
     error: "Erro",
     empty: "Nenhum detalhe adicional disponível",
     input: "Entrada",

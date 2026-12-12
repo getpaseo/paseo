@@ -2497,6 +2497,7 @@ export const zhCN: TranslationResources = {
     },
   },
   toolCallDetails: {
+    exitCode: "退出代码：{{code}}",
     error: "错误",
     empty: "没有可用的更多详情",
     input: "输入",

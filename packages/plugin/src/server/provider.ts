@@ -625,7 +625,15 @@ interface ProviderTimelineIdentity {
 }
 
 export type ProviderToolCallDetail =
-  | { type: "shell"; command: string; cwd?: string; output?: string; exitCode?: number | null }
+  | {
+      type: "shell";
+      command: string;
+      cwd?: string;
+      output?: string;
+      /** Number of UTF-16 code units in the provider header at the start of output. */
+      outputHeaderLength?: number;
+      exitCode?: number | null;
+    }
   | { type: "read"; filePath: string; content?: string; offset?: number; limit?: number }
   | {
       type: "edit";
@@ -1345,6 +1353,7 @@ const toolCallDetailSchema: z.ZodType<ProviderToolCallDetail> = z.discriminatedU
       command: z.string(),
       cwd: z.string().optional(),
       output: z.string().optional(),
+      outputHeaderLength: z.int().nonnegative().optional(),
       exitCode: z.number().nullable().optional(),
     })
     .strip(),
