@@ -138,6 +138,11 @@ import {
   captureWorkspaceDraftCleanup,
   handOffDraftMetadata,
 } from "./new-workspace/background-handoff";
+import {
+  buildSubmissionSlot,
+  runSlotSubmission,
+  useIsSlotSubmissionInFlight,
+} from "./new-workspace/in-flight-submissions";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
@@ -145,13 +150,20 @@ function useIsNewWorkspaceDraftHandoffActive(input: {
   selectedServerId: string;
 }): boolean {
   const normalizedDraftId = input.draftId?.trim() ?? "";
-  return useCreateFlowStore((state) =>
+  const isHandedOff = useCreateFlowStore((state) =>
     isActiveCreateFlowForDraft({
       draftId: normalizedDraftId,
       serverId: input.selectedServerId,
       pending: normalizedDraftId ? state.pendingByDraftId[normalizedDraftId] : null,
     }),
   );
+  const isSubmitting = useIsSlotSubmissionInFlight(
+    buildSubmissionSlot({
+      serverId: input.selectedServerId,
+      draftKey: buildNewWorkspaceDraftKey(input.draftId),
+    }),
+  );
+  return isHandedOff || isSubmitting;
 }
 
 function resolveVisibleDraftContextScopeKeys(input: {
@@ -484,15 +496,8 @@ function buildComposerInitialValues(input: {
   return undefined;
 }
 
-const pendingWorkspaceSubmissions = new Map<string, Promise<SubmitOutcome>>();
 function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
-  const key = JSON.stringify([input.serverId, input.draftId]);
-  const pending = pendingWorkspaceSubmissions.get(key);
-  if (pending) return pending;
-  const submission = Promise.resolve().then(() => createWorkspaceChatAgent(input));
-  pendingWorkspaceSubmissions.set(key, submission);
-  void submission.finally(() => pendingWorkspaceSubmissions.delete(key)).catch(() => undefined);
-  return submission;
+  return runSlotSubmission(buildSubmissionSlot(input), () => createWorkspaceChatAgent(input));
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
