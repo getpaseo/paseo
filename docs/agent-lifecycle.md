@@ -239,16 +239,17 @@ unless a real prompt is batched into or steered into the turn. Heartbeats, recur
 change-request watches, and other daemon background items never count: they are external triggers,
 not work the caller is waiting for.
 
-Every turn end reports `finished` at once, unless the child already sent an agent message to its
+The prompt's turn end reports `finished` at once, unless the child already sent an agent message to its
 caller during that turn and started no further tool work afterwards. In that case the child's
 message already delivered its reply, so the redundant `finished` notice is skipped: a settled watch
-ends silently, and a watch with pending work keeps following silently until a later turn starts or
-the work drains. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
+ends silently, and a watch with pending work keeps following silently until the child settles. Starting another non-reporting tool call or a new turn clears that mark (plain text output after the
 message does not), and errors, permission requests, cancellations, and closes are never suppressed. When work is still
-pending on an unreported turn end, the notice names it and the subscription follows the child: each
-later turn end reports `finished` again, except that a turn started only by finish notices while
-already following keeps following without another interim notice; the child settling with nothing
-pending still sends the final `finished` and removes the subscription, even when the work drains without another turn. Reporting
+pending on an unreported turn end, the notice names it and the subscription follows the child
+silently: later turn ends that leave work pending send nothing, because the notice already told the
+caller it will hear again when the child settles, errors, or needs permission. An orchestrator that
+its own workers wake many times would otherwise wake its caller on every check-in. The child
+settling with nothing pending sends the final `finished` and removes the subscription, even when
+the work drains without another turn. Reporting
 at once keeps a long-lived task, such as a dev server, from leaving the caller without the child's
 reply. Following is what lets the caller hear the reply a background task wakes up later
 ([#6346](https://github.com/getpaseo/paseo/issues/6346)). A work change that leaves work pending

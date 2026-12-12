@@ -326,7 +326,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
     if (result.status === "permission") return "needs permission";
     return result.reason ?? "finished";
   }
-  /** Interim notices repeat, so each is its own message. */
+  /** The interim notice is sent once, when following starts, so it needs no outcome id. */
   function noticeId(
     record: FinishSubscription,
     notice: Notice,
