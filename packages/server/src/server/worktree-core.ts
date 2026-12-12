@@ -38,6 +38,7 @@ import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { runWithRepositoryRoot } from "../utils/git-repository-discovery.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
+import { normalizePathForIdentity } from "../utils/path.js";
 
 import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
@@ -177,6 +178,9 @@ async function createWorktreeAtRepositoryRoot(
       cwd: repoRoot,
       worktreeSlug: normalizedSlug,
       worktreePath: transformed.path,
+      preserveProjectDirectory:
+        transformed.path !== defaultPath &&
+        normalizePathForIdentity(transformed.path) !== normalizePathForIdentity(defaultPath),
       source: intent,
       preparedBranchOff,
       paseoHome: input.paseoHome,
