@@ -135,6 +135,16 @@ Run the display density regression tests the same way:
 
 These check that React Native sizes text at the window's density when the window is on another display, such as Samsung DeX.
 
+`modules/paseo-saved-state` makes `MainActivity` save nothing. The activity calls `onCreate(null)`, so it
+never restores state, but Android still parcels the window's view hierarchy into the binder
+transaction of `onStop()`, and a large view tree overflows it (`TransactionTooLargeException`).
+Its test mounts a view tree that parcels to about 600 KB and checks that the override leaves a
+near-empty bundle:
+
+```bash
+./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+```
+
 ### Diagnostic logs without ADB
 
 In a dogfood build, open Android's Files app → Downloads → **Paseo diagnostics** and share all
