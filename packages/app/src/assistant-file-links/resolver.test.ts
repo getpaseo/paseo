@@ -48,6 +48,27 @@ it.each([
   },
 );
 
+it.each([
+  ["sandbox:/tmp/paseo-link-repro/guide.md", "/tmp/paseo-link-repro/guide.md"],
+  ["sandbox:/tmp/paseo-link-repro/my%20guide.md", "/tmp/paseo-link-repro/my guide.md"],
+  ["sandbox:/repo/src/app.ts#L12", "/repo/src/app.ts"],
+])("opens the absolute path behind the Codex link %s", (href, expected) => {
+  expect(classifyForResolution({ href }, { workspaceRoot: "/repo" })).toMatchObject({
+    kind: "resolved",
+    value: { kind: "file", target: { path: expected } },
+  });
+});
+
+it.each(["sandbox:relative/guide.md", "sandbox://host/guide.md"])(
+  "keeps %s external because it is not sandbox:/ plus an absolute path",
+  (href) => {
+    expect(classifyForResolution({ href }, { workspaceRoot: "/repo" })).toMatchObject({
+      kind: "resolved",
+      value: { kind: "external", url: href },
+    });
+  },
+);
+
 it("keeps inferred paths and chat links rooted at the workspace", () => {
   const context = { workspaceRoot: "/repo", relativePathBase: "/repo/docs" };
   expect(classifyForResolution({ href: "src/file.ts", markup: "linkify" }, context)).toMatchObject({
