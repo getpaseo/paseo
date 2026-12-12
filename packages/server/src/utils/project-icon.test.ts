@@ -79,6 +79,36 @@ describe("findProjectIcon", () => {
     expect(result).toBeNull();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "follows symlinked asset folders and skips broken icon links",
+    async () => {
+      const target = join(tempDir, "art");
+      mkdirSync(target);
+      writeFileSync(join(target, "image.png"), "icon content");
+      symlinkSync("missing", join(target, "favicon.svg"));
+      symlinkSync("image.png", join(target, "favicon.png"));
+      symlinkSync(target, join(tempDir, "public"));
+      expect(await findProjectIcon(tempDir)).toBe(join(tempDir, "public", "favicon.png"));
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "preserves directory order when an entry decodes to an existing directory name",
+    async () => {
+      const publicDir = join(tempDir, "public");
+      const first = join(publicDir, "a\uFFFD");
+      const second = join(publicDir, "aé");
+      mkdirSync(first, { recursive: true });
+      mkdirSync(second);
+      // The raw byte sorts before either directory and decodes to the first one's name.
+      writeFileSync(Buffer.concat([Buffer.from(`${publicDir}/a`), Buffer.from([0x80])]), "");
+      writeFileSync(join(first, "favicon.svg"), "first");
+      writeFileSync(join(second, "favicon.svg"), "second");
+
+      expect(await findProjectIcon(tempDir)).toBe(join(first, "favicon.svg"));
+    },
+  );
+
   it("finds favicon.ico in root directory", async () => {
     writeFileSync(join(tempDir, "favicon.ico"), "icon content");
 
@@ -482,6 +512,25 @@ describe("getProjectIcon", () => {
     expect(result).not.toBeNull();
     expect(result?.mimeType).toBe("image/svg+xml");
   });
+
+  it.skipIf(process.platform !== "linux")(
+    "skips a wildcard match whose filename cannot be decoded as UTF-8",
+    async () => {
+      const invalidPath = Buffer.concat([
+        Buffer.from(`${tempDir}/favicon-a`),
+        Buffer.from([0xff]),
+        Buffer.from(".svg"),
+      ]);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+      writeFileSync(invalidPath, "<svg/>");
+      writeFileSync(join(tempDir, "favico.svg"), svg);
+
+      expect(await getProjectIcon(tempDir)).toEqual({
+        mimeType: "image/svg+xml",
+        data: Buffer.from(svg).toString("base64"),
+      });
+    },
+  );
 
   it("returns null for files over 32KB", async () => {
     const largeContent = Buffer.alloc(33 * 1024, 0);
