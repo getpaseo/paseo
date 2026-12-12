@@ -1,12 +1,12 @@
 import { resolve } from "node:path";
-import { type DirectoryWatcher, watchDirectory } from "../../../utils/watch-directory.js";
-import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
+import { watchDirectory } from "../../../utils/watch-directory.js";
+import type {
+  BackendDiagnostics,
+  ObservationBackend,
+  ObservationHost,
+  WatchDirectory,
+} from "./contracts.js";
 import { toError } from "./paths.js";
-
-type WatchDirectory = (
-  root: string,
-  listener: (eventType: string, filename: string | null) => void,
-) => DirectoryWatcher;
 
 const watchRecursively: WatchDirectory = (root, listener) =>
   watchDirectory(root, { recursive: true }, listener);
@@ -26,7 +26,7 @@ export function createNativeChangesBackend(
 }
 
 class NativeChangesBackend implements ObservationBackend {
-  private watcher: DirectoryWatcher | null = null;
+  private watcher: ReturnType<WatchDirectory> | null = null;
 
   constructor(
     private readonly host: ObservationHost,
@@ -52,14 +52,16 @@ class NativeChangesBackend implements ObservationBackend {
       if (this.host.isActive()) this.host.fail(toError(error));
     });
     this.watcher = watcher;
+    if (watcher.ready) await watcher.ready;
   }
 
   // Ignored roots are checked per event, so a new set applies to the next event.
   async updateIgnore(): Promise<void> {}
 
   async close(): Promise<void> {
-    this.watcher?.close();
+    const watcher = this.watcher;
     this.watcher = null;
+    await watcher?.close();
   }
 
   getDiagnostics(): BackendDiagnostics {

@@ -1,5 +1,6 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
 import { createLinuxBackend } from "./internal/linux.js";
+import { createMacWatch } from "./internal/macos-watch.js";
 import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
@@ -72,12 +73,13 @@ export type SubscribeToFileChanges = FileObserver["subscribe"];
 export function createFileObserver(): FileObserver {
   const platform = process.platform;
   const paths = createObserverPaths(platform);
+  const watch = platform === "darwin" ? createMacWatch() : undefined;
   const createBackend: CreateObservationBackend =
     platform === "darwin" || platform === "win32"
       ? (host) =>
           host.precision === "changes"
-            ? createNativeChangesBackend(host)
-            : createNativeRecursiveBackend(host, paths)
+            ? createNativeChangesBackend(host, watch)
+            : createNativeRecursiveBackend(host, paths, watch)
       : (host) => createLinuxBackend(host, paths);
   return new FileObserverService(createBackend, paths);
 }

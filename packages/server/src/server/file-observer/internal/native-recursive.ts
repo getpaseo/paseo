@@ -1,9 +1,14 @@
 import type { Dirent } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { type DirectoryWatcher, watchDirectory } from "../../../utils/watch-directory.js";
+import { watchDirectory } from "../../../utils/watch-directory.js";
 import { FileObservationLimitError } from "./errors.js";
-import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
+import type {
+  BackendDiagnostics,
+  ObservationBackend,
+  ObservationHost,
+  WatchDirectory,
+} from "./contracts.js";
 import type { ObserverPaths } from "./paths.js";
 import { isMissingPathError, toError } from "./paths.js";
 import { createScanSliceBudget, type ScanSliceBudget } from "./scan-slice.js";
@@ -33,11 +38,6 @@ interface Inventory {
   entries: Map<string, DirectoryEntry>;
   files: Set<string>;
 }
-
-type WatchDirectory = (
-  root: string,
-  listener: (eventType: string, filename: string | null) => void,
-) => DirectoryWatcher;
 
 const watchRecursively: WatchDirectory = (root, listener) =>
   watchDirectory(root, { recursive: true }, listener);
@@ -96,6 +96,8 @@ class NativeRecursiveBackend implements ObservationBackend {
 
   async start(): Promise<void> {
     this.watchRoot();
+    if (this.watcher?.ready) await this.watcher.ready;
+    if (!this.host.isActive()) return;
     this.fullAuditRequested = true;
     this.auditQueued = true;
     await this.enqueueAudit(false, this.generation);
@@ -115,9 +117,9 @@ class NativeRecursiveBackend implements ObservationBackend {
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.cancelAudits();
-    this.watcher?.close();
+    const released = this.watcher?.close();
     this.watcher = null;
-    this.closePromise = this.finishClose();
+    this.closePromise = this.finishClose(released);
     return this.closePromise;
   }
 
@@ -138,12 +140,10 @@ class NativeRecursiveBackend implements ObservationBackend {
     };
   }
 
-  private async finishClose(): Promise<void> {
-    await this.reconcileTail;
+  private async finishClose(released: void | Promise<void>): Promise<void> {
+    await Promise.all([this.reconcileTail, released]);
     this.classificationQueue.length = 0;
     await Promise.allSettled(this.classifications);
-    this.watcher?.close();
-    this.watcher = null;
     this.files.clear();
     this.orphanFiles.clear();
     this.directories.clear();

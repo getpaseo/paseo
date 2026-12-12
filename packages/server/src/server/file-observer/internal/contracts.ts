@@ -40,3 +40,12 @@ export interface ObservationHost {
 }
 
 export type CreateObservationBackend = (host: ObservationHost) => ObservationBackend;
+
+export type WatchDirectory = (
+  root: string,
+  listener: (eventType: string, filename: string | null) => void,
+) => {
+  readonly ready?: Promise<void>;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  close(): void | Promise<void>;
+};
