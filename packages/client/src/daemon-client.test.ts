@@ -7429,6 +7429,18 @@ test("fetches paginated agent history separately from active agents", async () =
       hasMore: false,
     },
   });
+  const controller = new AbortController();
+  const cancelled = client.fetchAgentHistory({
+    search: "old search",
+    searchGroup: "history-tab",
+    signal: controller.signal,
+  });
+  expect(parseSentFrame(mock.sent[1])).toMatchObject({
+    type: "fetch_agent_history_request",
+    searchGroup: "history-tab",
+  });
+  controller.abort();
+  await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
 });
 
 test("fetches scoped recent provider sessions", async () => {

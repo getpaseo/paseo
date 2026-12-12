@@ -3409,6 +3409,48 @@ test("fetch_agent_history_request filters across history and paginates chronolog
   expect(second.payload.pageInfo.hasMore).toBe(false);
 });
 
+test.each([true, false])(
+  "History replacement respects the requesting connection (same=%s)",
+  async (sameSource) => {
+    const emitted: SessionOutboundMessage[] = [];
+    const session = createSessionForWorkspaceTests();
+    const source = {};
+    const ready = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let calls = 0;
+    session.emit = (message) => {
+      if (isSessionOutboundMessage(message)) emitted.push(message);
+    };
+    session.listAgentPayloads = async () => {
+      if (++calls === 1) {
+        ready.resolve();
+        await resume.promise;
+      }
+      return [];
+    };
+    const request = {
+      type: "fetch_agent_history_request" as const,
+      requestId: "first",
+      search: "first",
+      searchGroup: "history",
+    };
+    const first = session.handleMessage(request, source);
+    await ready.promise;
+    await session.handleMessage(
+      { ...request, requestId: "second", search: "second" },
+      sameSource ? source : {},
+    );
+    resume.resolve();
+    await first;
+    expect(
+      filterByType(emitted, "fetch_agent_history_response").map((m) => m.payload.requestId),
+    ).toEqual(sameSource ? ["second"] : ["second", "first"]);
+    expect(filterByType(emitted, "rpc_error").map((m) => m.payload.code)).toEqual(
+      sameSource ? ["fetch_agent_history_cancelled"] : [],
+    );
+  },
+);
+
 test("fetch_agent_history_request rejects a malformed search cursor", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests();
