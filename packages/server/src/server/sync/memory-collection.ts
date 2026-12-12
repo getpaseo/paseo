@@ -8,7 +8,11 @@ import type {
   VersionedItem,
 } from "@getpaseo/protocol/sync/descriptor";
 import type { SyncBackend, SyncLiveFrame, SyncReadResult } from "./handler.js";
-import { type CollectionRead, VersionedCollection } from "./versioned-collection.js";
+import {
+  type CollectionRead,
+  VersionedCollection,
+  type VersionedValue,
+} from "./versioned-collection.js";
 
 /** A partition's complete current state, as the source of truth reports it. */
 export interface CollectionSourceState<TItem, TMeta> {
@@ -103,7 +107,6 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
   });
   const entryId = (entry: Entry<TItem, TMeta>): string =>
     entry.kind === "meta" ? META_ID : `${ITEM_PREFIX}${entry.id}`;
-
   const createPartition = (key: string, args: TArgs): Part => ({
     key,
     args,
@@ -157,7 +160,7 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
   const apply = (partition: Part, change: (entries: Part["entries"]) => void): void => {
     const before = partition.entries.headSeq;
     change(partition.entries);
-    if (partition.entries.headSeq !== before) {
+    if (partition.subscribers.size > 0 && partition.entries.headSeq !== before) {
       publish(partition, partition.entries.readAfter(before));
     }
   };
@@ -166,7 +169,12 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
     entries: Part["entries"],
     state: CollectionSourceState<TItem, TMeta>,
   ): void => {
-    entries.replaceAll([...state.items.map(itemEntry), { kind: "meta", meta: state.meta }]);
+    const nextEntries: Entry<TItem, TMeta>[] = [];
+    for (const item of state.items) {
+      nextEntries.push({ kind: "item", id: resource.itemId(item), item });
+    }
+    nextEntries.push({ kind: "meta", meta: state.meta });
+    entries.replaceAll(nextEntries);
   };
 
   const load = async (partition: Part): Promise<void> => {
@@ -214,10 +222,12 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
     };
   };
 
-  const toSnapshot = (partition: Part): SyncCollectionSnapshot<TItem, TMeta> => {
+  const toSnapshot = (
+    values: readonly VersionedValue<Entry<TItem, TMeta>>[],
+  ): SyncCollectionSnapshot<TItem, TMeta> => {
     const items: VersionedItem<TItem>[] = [];
     let meta: { value: TMeta } | undefined;
-    for (const { seq, value } of partition.entries.readSnapshot().values) {
+    for (const { seq, value } of values) {
       if (value.kind === "meta") meta = { value: value.meta };
       else items.push({ seq, value: value.item });
     }
@@ -235,7 +245,7 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
         mode: "snapshot",
         ...meta,
         reason: cursor ? "epoch_changed" : "no_cursor",
-        snapshot: toSnapshot(partition),
+        snapshot: toSnapshot(partition.entries.readSnapshot().values),
       };
     }
     const changes = partition.entries.readAfter(cursor.afterSeq);
@@ -244,7 +254,7 @@ export function createMemoryCollectionBackend<TArgs, TItem, TMeta>(
         mode: "snapshot",
         ...meta,
         reason: "cursor_expired",
-        snapshot: toSnapshot(partition),
+        snapshot: toSnapshot(changes.values),
       };
     }
     return { mode: "changes", ...meta, delta: toDelta(changes) };
