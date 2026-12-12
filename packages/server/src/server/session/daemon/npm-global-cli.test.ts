@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { DefaultNpmGlobalPaseoCli } from "./npm-global-cli.js";
 
 interface CommandCall {
@@ -24,6 +24,7 @@ describe("DefaultNpmGlobalPaseoCli", () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -92,11 +93,37 @@ describe("DefaultNpmGlobalPaseoCli", () => {
       {
         command: "npm",
         args: ["-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long"],
-        timeout: 10_000,
+        timeout: 30_000,
         maxBuffer: 10 * 1024 * 1024,
       },
     ]);
   });
+
+  async function inspectProbeTimeouts(): Promise<Array<number | undefined>> {
+    const install = createGlobalInstall({ linked: false });
+    const timeouts: Array<number | undefined> = [];
+    const cli = new DefaultNpmGlobalPaseoCli(async (_command, _args, options) => {
+      timeouts.push(options?.timeout);
+      return { exitCode: 0, stdout: install.npmLsJson, stderr: "" };
+    });
+    await cli.inspect();
+    return timeouts;
+  }
+
+  test("uses PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS as the npm -g ls timeout", async () => {
+    vi.stubEnv("PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS", "120000");
+
+    await expect(inspectProbeTimeouts()).resolves.toEqual([120_000]);
+  });
+
+  test.each(["", "abc", "0", "-1", "1.5", "2147483648"])(
+    "ignores PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS=%j and uses the default",
+    async (value) => {
+      vi.stubEnv("PASEO_SELF_UPDATE_PROBE_TIMEOUT_MS", value);
+
+      await expect(inspectProbeTimeouts()).resolves.toEqual([30_000]);
+    },
+  );
 
   test("runs the global install command for the latest cli", async () => {
     const calls: CommandCall[] = [];
