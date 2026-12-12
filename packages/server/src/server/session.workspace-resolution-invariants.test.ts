@@ -177,7 +177,7 @@ function createHarness(input: {
         workspaces.delete(id);
       },
     }),
-    filesystem: { isDirectory: async () => true },
+    filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
     scheduleService: createStub<SessionOptions["scheduleService"]>({}),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({
