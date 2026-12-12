@@ -234,7 +234,15 @@ export type AgentPromptContentBlock =
 
 export type AgentPromptInput = string | AgentPromptContentBlock[];
 
+/** Internal admission constraints for a turn started from a plan review. */
+export interface PlanReviewTurn {
+  mode: "plan" | "implement";
+  permissionRequestId: string;
+  signal: AbortSignal;
+}
+
 export interface AgentRunOptions {
+  planReview?: PlanReviewTurn;
   outputSchema?: unknown;
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;
@@ -253,6 +261,8 @@ export type SteerResult =
   | { status: "unavailable" };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
+  /** Supersede only this proposal while delivering a review steer. */
+  planPermissionRequestId?: string;
   expectedTurnId: string;
 }
 
@@ -602,8 +612,8 @@ export type AgentPermissionResponse =
 
 /** A requested turn was canceled before the provider accepted it. */
 export class AgentTurnStartCanceledError extends Error {
-  constructor() {
-    super("Turn was canceled before starting");
+  constructor(message = "Turn was canceled before starting") {
+    super(message);
     this.name = "AgentTurnStartCanceledError";
   }
 }
@@ -830,6 +840,11 @@ export interface AgentPermissionResult {
   followUpPrompt?: AgentPromptInput;
 }
 
+export interface AgentPermissionResolutionOptions {
+  /** Release a blocking native plan prompt while retaining the proposal for a separate turn. */
+  deferPlanApproval?: true;
+}
+
 export interface AgentUsageSession {
   launch?: import("@getpaseo/plugin/server/provider").ProviderLaunch;
   provider: string;
@@ -881,9 +896,12 @@ export interface AgentSession {
   getCurrentMode(): Promise<string | null>;
   setMode(modeId: string): Promise<void | AgentProviderNotice>;
   getPendingPermissions(): AgentPermissionRequest[];
+  /** A provider-held plan approval whose native request was released and survives turn termination. */
+  getDeferredPlanApprovalId?(): string | undefined;
   respondToPermission(
     requestId: string,
     response: AgentPermissionResponse,
+    options?: AgentPermissionResolutionOptions,
   ): Promise<AgentPermissionResult | void>;
   /** Null until a new provider process could resume this session; see docs/providers.md. */
   describePersistence(): AgentPersistenceHandle | null;
