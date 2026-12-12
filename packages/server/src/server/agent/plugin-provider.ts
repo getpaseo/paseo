@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
+import { AntigravityActivity } from "./background-work/antigravity-activity.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
 import { resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
@@ -1517,6 +1518,7 @@ class PluginAgentSession implements AgentSession {
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
   private currentTurnId: string | null = null;
+  private readonly scheduledActivity?: AntigravityActivity;
   private closed = false;
   private closePromise: Promise<void> | null = null;
   private heldDuringClose: AgentStreamEvent[] | null = null;
@@ -1542,6 +1544,9 @@ class PluginAgentSession implements AgentSession {
     givenOptions: Readonly<Record<string, JsonValue>>,
     private readonly usageLaunch: ProviderLaunch | undefined,
   ) {
+    if (provider === "antigravity") {
+      this.scheduledActivity = new AntigravityActivity((event) => this.emit(event));
+    }
     this.subagentIdsBySession.set(bridge.id, null);
     // Every setting the session opened with that was not given, including ones nobody set.
     this.committedOptions = { ...givenOptions };
@@ -1866,10 +1871,21 @@ class PluginAgentSession implements AgentSession {
   }
 
   private accept(event: ProviderEvent, live: boolean): void {
+    if (
+      event.type === "session.turn" ||
+      event.type === "session.closed" ||
+      event.type === "session.runtime_failed"
+    ) {
+      this.scheduledActivity?.clear();
+    }
     const translated = this.translate(event);
     for (const next of translated) {
       this.history.push(next);
-      if (live) this.emit(next);
+      if (!live) continue;
+      if (next.type === "timeline" && next.turnId === undefined) {
+        this.scheduledActivity?.observe(next.item);
+      }
+      this.emit(next);
     }
   }
 
@@ -2166,6 +2182,7 @@ class PluginAgentSession implements AgentSession {
     }
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.scheduledActivity?.clear();
     this.subagentIdsBySession.clear();
     this.history.clear();
     this.timelineSnapshots.clear();
