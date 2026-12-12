@@ -8,6 +8,8 @@ import type {
 import { addModelVisibleStructuredContent } from "./tools/paseo-tool-serialization.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./tools/paseo-tools.js";
 import type { PaseoToolResult } from "./tools/types.js";
+import { normalizeStringifiedObjectInput } from "./tools/stringified-object-input.js";
+import { z } from "zod";
 
 export type AgentMcpServerOptions = PaseoToolHostDependencies;
 
@@ -35,6 +37,25 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
   });
 
   for (const tool of catalog.tools.values()) {
+    const rawSchema = tool.inputSchema;
+    let schema: z.ZodType | undefined;
+    if (rawSchema) {
+      schema = rawSchema instanceof z.ZodType ? rawSchema : z.object(rawSchema as z.ZodRawShape);
+    }
+    const inputSchema = schema
+      ? (new Proxy(schema, {
+          get(target, property, receiver) {
+            if (property === "~standard") {
+              return {
+                ...target["~standard"],
+                validate: (input: unknown) =>
+                  target["~standard"].validate(normalizeStringifiedObjectInput(target, input)),
+              };
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        }) as StandardSchemaWithJSON)
+      : undefined;
     server.registerTool(
       tool.name,
       {
@@ -44,7 +65,7 @@ export async function createAgentMcpServer(options: AgentMcpServerOptions): Prom
         // its input schema through the `zod/v4` core entry. Both are the same zod
         // runtime, but the two entry points carry distinct type identities, so a
         // single narrowing cast is required at this boundary.
-        inputSchema: tool.inputSchema as StandardSchemaWithJSON,
+        inputSchema,
       },
       async (args: unknown, context?: McpToolContext) =>
         toMcpToolResult(
