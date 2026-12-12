@@ -52,7 +52,11 @@ import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/inde
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
-import { registerDialogHandlers, showExternalProtocolPrompt } from "./features/dialogs.js";
+import {
+  registerDialogHandlers,
+  showExternalProtocolPrompt,
+  showBrowserLoopbackPrompt,
+} from "./features/dialogs.js";
 import { createExternalProtocolPolicy } from "./features/external-protocol-policy.js";
 import {
   registerNotificationHandlers,
@@ -998,7 +1002,9 @@ async function createWindow(
       return;
     }
     if (params.partition) {
-      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+      installBrowserWebviewSessionPermissions(session.fromPartition(params.partition), {
+        requestLoopbackAccess: showBrowserLoopbackPrompt,
+      });
     }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep
