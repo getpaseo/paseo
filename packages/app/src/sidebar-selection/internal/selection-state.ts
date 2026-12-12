@@ -81,16 +81,22 @@ export function selectWorkspaceRange(
   };
 }
 
+export type AvailableWorkspaceKeys = Pick<ReadonlySet<string>, "has">;
+
 export function reconcileWorkspaceSelection(
   state: WorkspaceSelectionState,
-  availableKeys: ReadonlySet<string>,
+  availableKeys: AvailableWorkspaceKeys,
 ): WorkspaceSelectionState {
   if (!state.active) return state;
 
   const selectedKeys = keepAvailableKeys(state.selectedKeys, availableKeys);
-  const rangeBaseKeys = state.rangeBaseKeys
-    ? keepAvailableKeys(state.rangeBaseKeys, availableKeys)
-    : null;
+  let rangeBaseKeys: ReadonlySet<string> | null = null;
+  if (state.rangeBaseKeys !== null) {
+    rangeBaseKeys =
+      state.rangeBaseKeys === state.selectedKeys
+        ? selectedKeys
+        : keepAvailableKeys(state.rangeBaseKeys, availableKeys);
+  }
   const anchorKey = state.anchorKey && availableKeys.has(state.anchorKey) ? state.anchorKey : null;
   if (
     selectedKeys === state.selectedKeys &&
@@ -105,11 +111,18 @@ export function reconcileWorkspaceSelection(
 
 function keepAvailableKeys(
   keys: ReadonlySet<string>,
-  availableKeys: ReadonlySet<string>,
+  availableKeys: AvailableWorkspaceKeys,
 ): ReadonlySet<string> {
+  if (keys.size === 0) return keys;
   for (const key of keys) {
     if (!availableKeys.has(key)) {
-      return new Set([...keys].filter((candidate) => availableKeys.has(candidate)));
+      const kept = new Set<string>();
+      for (const candidate of keys) {
+        if (availableKeys.has(candidate)) {
+          kept.add(candidate);
+        }
+      }
+      return kept.size === 0 ? EMPTY_KEYS : kept;
     }
   }
   return keys;
