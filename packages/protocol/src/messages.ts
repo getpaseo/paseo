@@ -3436,6 +3436,7 @@ export const FileExplorerRequestSchema = z.object({
   acceptBinary: z.boolean().optional(),
   maxBytes: z.number().int().positive().optional(),
   ifRevision: z.string().optional(),
+  probeOnly: z.boolean().optional(),
 });
 
 export const FileVersionSchema = z.discriminatedUnion("status", [

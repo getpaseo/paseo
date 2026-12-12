@@ -8,12 +8,21 @@ import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { isAbsolutePath } from "@/utils/path";
 import { resolveMissingNestedRelativeFile, type GetDirectorySuggestions } from "./resolver";
 
+export type ListDirectoryForProbe = (
+  root: string,
+  path: string,
+  requestId: undefined,
+  options: { probeOnly: true },
+) => Promise<unknown>;
+
 interface PathOpenInput {
   file?: string;
   directory: string;
   lineStart?: number;
   workspaceRoot: string;
-  client: { listDirectory(root: string, path: string): Promise<unknown> } | null;
+  client: {
+    listDirectory: ListDirectoryForProbe;
+  } | null;
 }
 
 type PathOpenTarget =
@@ -43,7 +52,7 @@ export async function resolveInlinePathOpen(input: PathOpenInput): Promise<PathO
     : { cwd: input.workspaceRoot, path: input.file };
   if (!probe) return { kind: "file" };
   try {
-    await input.client.listDirectory(probe.cwd, probe.path);
+    await input.client.listDirectory(probe.cwd, probe.path, undefined, { probeOnly: true });
   } catch {
     return { kind: "file" };
   }
@@ -63,7 +72,7 @@ export async function resolveInlinePathDestination(input: {
   target: InlinePathTarget;
   workspaceRoot: string;
   client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
+    listDirectory: ListDirectoryForProbe;
     getDirectorySuggestions: GetDirectorySuggestions;
   } | null;
   resolveRelativeFiles?: boolean;
@@ -102,7 +111,7 @@ export async function resolveInlinePathDestination(input: {
 export function createInlinePathOpener(input: {
   workspaceRoot: string;
   client: {
-    listDirectory(root: string, path: string): Promise<unknown>;
+    listDirectory: ListDirectoryForProbe;
     getDirectorySuggestions: GetDirectorySuggestions;
   } | null;
   resolveRelativeFiles?: boolean;

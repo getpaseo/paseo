@@ -4538,7 +4538,7 @@ test("a connection loss rejects an in-flight file context action", async () => {
   await expect(pending).rejects.toThrow(/network lost|disconnected|closed/i);
 });
 
-test("listDirectory sends a list file explorer request and returns directory entries", async () => {
+test.each([false, true])("listDirectory sends a request with probeOnly=%s", async (probeOnly) => {
   const logger = createMockLogger();
   const mock = createMockTransport();
 
@@ -4555,7 +4555,7 @@ test("listDirectory sends a list file explorer request and returns directory ent
   mock.triggerOpen();
   await connectPromise;
 
-  const responsePromise = client.listDirectory("/tmp/project", "src", "req-list");
+  const responsePromise = client.listDirectory("/tmp/project", "src", "req-list", { probeOnly });
 
   expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
     type: "session",
@@ -4564,6 +4564,7 @@ test("listDirectory sends a list file explorer request and returns directory ent
       cwd: "/tmp/project",
       path: "src",
       mode: "list",
+      ...(probeOnly ? { probeOnly: true } : {}),
       requestId: "req-list",
     },
   });

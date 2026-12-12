@@ -6454,10 +6454,19 @@ export class DaemonClientCore {
     path: string,
     mode: "list" | "file",
     requestId?: string,
-    acceptBinary = false,
-    maxBytes?: number,
-    timeout?: number,
-    ifRevision?: string,
+    {
+      acceptBinary,
+      maxBytes,
+      timeout,
+      ifRevision,
+      probeOnly,
+    }: {
+      acceptBinary?: boolean;
+      maxBytes?: number;
+      timeout?: number;
+      ifRevision?: string;
+      probeOnly?: boolean;
+    } = {},
   ): Promise<FileExplorerPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
@@ -6469,6 +6478,7 @@ export class DaemonClientCore {
         ...(acceptBinary ? { acceptBinary: true } : {}),
         ...(maxBytes ? { maxBytes } : {}),
         ...(ifRevision ? { ifRevision } : {}),
+        ...(probeOnly ? { probeOnly: true } : {}),
       },
       responseType: "file_explorer_response",
       timeout,
@@ -6479,8 +6489,9 @@ export class DaemonClientCore {
     cwd: string,
     path: string,
     requestId?: string,
+    options?: { probeOnly?: boolean },
   ): Promise<FileExplorerDirectoryPayload> {
-    const payload = await this.requestFileExplorer(cwd, path, "list", requestId);
+    const payload = await this.requestFileExplorer(cwd, path, "list", requestId, options);
     if (payload.error) {
       throw new Error(payload.error);
     }
@@ -6512,16 +6523,12 @@ export class DaemonClientCore {
       maxBytes: options?.maxBytes,
     });
     try {
-      const payload = await this.requestFileExplorer(
-        cwd,
-        path,
-        "file",
-        resolvedRequestId,
-        true,
-        options?.maxBytes,
-        options?.timeout,
-        options?.ifRevision,
-      );
+      const payload = await this.requestFileExplorer(cwd, path, "file", resolvedRequestId, {
+        acceptBinary: true,
+        maxBytes: options?.maxBytes,
+        timeout: options?.timeout,
+        ifRevision: options?.ifRevision,
+      });
       if (payload.error) {
         throw new Error(payload.error);
       }
