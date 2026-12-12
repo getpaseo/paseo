@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const pkg = require("./package.json");
 const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storage-size");
+const withAndroidDisableViewPreallocation = require("./plugins/with-android-disable-view-preallocation");
 const withAndroidIgnoreBoldText = require("./plugins/with-android-ignore-bold-text");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
@@ -155,6 +156,7 @@ export default {
       withAndroidScroll,
       withAndroidDisplayMetrics,
       withAndroidSavedState,
+      withAndroidDisableViewPreallocation,
       withAndroidIgnoreBoldText,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
