@@ -76,15 +76,18 @@ ANDROID_SERIAL=emulator-5562 ./gradlew :react-native-svg:connectedDebugAndroidTe
 The same patch makes `SVGLength` read a length that is not a number, such as the `-inf` Inkscape writes
 into filter regions, as no length. Without it, a repository `logo.svg` containing one throws
 `NumberFormatException` on the Android UI thread and closes the app when the workspace sidebar
-renders. `SvgLengthTest` covers it. Run it with `--tests com.horcrux.svg.SvgLengthTest` in place of the
-class argument above. Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
+renders. `SvgLengthTest` covers it. Run it by replacing the class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgLengthTest`. Font size, letter
+spacing and `baseline-shift` parse through `PropHelper.fromRelative`, which the hunk does not cover.
+Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
 
 It also makes `PathParser.parse` stop at the first malformed segment or number and keep the segments
 before it. Without it, a repository or provider SVG whose `<path d>` has a truncated command or a
 non-numeric token (the parser's `Invalid number formating character` error) throws on the Android UI
-thread inside `PathView.setD` and closes the app. `SvgPathTest` covers it; run it with
-`--tests com.horcrux.svg.SvgPathTest`. Remove the hunk when the installed `react-native-svg` ignores
-malformed path data.
+thread inside `PathView.setD` and closes the app. `SvgPathTest` covers it. Run it by replacing the
+class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgPathTest`. Remove the hunk when
+the installed `react-native-svg` ignores malformed path data.
 
 The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
 It backports

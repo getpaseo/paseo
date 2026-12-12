@@ -190,13 +190,20 @@ diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horc
 new file mode 100644
 --- /dev/null
 +++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,109 @@
 +package com.horcrux.svg;
 +
++import static org.junit.Assert.assertEquals;
++
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.view.View;
 +import androidx.test.ext.junit.runners.AndroidJUnit4;
 +import androidx.test.platform.app.InstrumentationRegistry;
 +import com.facebook.react.bridge.BridgeReactContext;
 +import com.facebook.react.bridge.DynamicFromObject;
++import com.facebook.react.bridge.JavaOnlyMap;
 +import com.facebook.react.soloader.OpenSourceMergedSoMapping;
 +import com.facebook.react.uimanager.DisplayMetricsHolder;
 +import com.facebook.soloader.SoLoader;
@@ -231,7 +238,58 @@ new file mode 100644
 +    });
 +  }
 +
++  // A shape whose length is not a number draws nothing, and the valid shape beside it still draws.
++  @Test
++  public void validShapeStillDrawsBesideShapeWithInvalidLength() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = new DrawingContext(appContext());
++      SvgView svg = new SvgView(context);
++      RectView invalid = filledRectangle(context, 30, "inf");
++      RectView valid = filledRectangle(context, 0, "20");
++      svg.addView(invalid);
++      svg.addView(valid);
++
++      svg.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
++          View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY));
++      svg.layout(0, 0, 400, 200);
++      Bitmap image = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888);
++      svg.draw(new Canvas(image));
++      try {
++        float scale = valid.mScale;
++        assertEquals("valid rectangle is painted", Color.RED,
++            image.getPixel((int) (10 * scale), (int) (10 * scale)));
++        assertEquals("rectangle with a length that is not a number paints nothing",
++            Color.TRANSPARENT, image.getPixel((int) (35 * scale), (int) (10 * scale)));
++      } finally {
++        image.recycle();
++      }
++    });
++  }
++
++  private static RectView filledRectangle(BridgeReactContext context, double x, String width) {
++    RectView rectangle = new RectView(context);
++    rectangle.setX(new DynamicFromObject(x));
++    rectangle.setY(new DynamicFromObject(0.0));
++    rectangle.setWidth(new DynamicFromObject(width));
++    rectangle.setHeight(new DynamicFromObject(20.0));
++    rectangle.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++    return rectangle;
++  }
++
++  // Pixel rendering needs a React context but does not send layout events to JavaScript.
++  private static final class DrawingContext extends BridgeReactContext
++      implements com.facebook.react.uimanager.events.EventDispatcherProvider {
++    DrawingContext(android.content.Context context) { super(context); }
++
++    @Override
++    public com.facebook.react.uimanager.events.EventDispatcher getEventDispatcher() { return null; }
++  }
++
 +  private static BridgeReactContext reactContext() {
++    return new BridgeReactContext(appContext());
++  }
++
++  private static android.content.Context appContext() {
 +    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
 +    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
 +    try {
@@ -239,7 +297,7 @@ new file mode 100644
 +    } catch (java.io.IOException exception) {
 +      throw new RuntimeException(exception);
 +    }
-+    return new BridgeReactContext(app);
++    return app;
 +  }
 +}
 diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
