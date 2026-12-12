@@ -347,11 +347,17 @@ describe("FrameTransport deflate-raw E2E", () => {
               (send as (...args: unknown[]) => void)(data, ...rest);
               if (!connected) return;
               // Process exit, app kill, or a dropped TCP connection right after the write.
+              const raw = (socket as unknown as { _socket: Socket })._socket;
               if (dropWithError) {
-                const raw = (socket as unknown as { _socket: Socket })._socket;
                 raw.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
-              } else socket.terminate();
-              requestWritten();
+                requestWritten();
+                return;
+              }
+              // End with a FIN and no close frame, then wait for the daemon's FIN. A reset
+              // (terminate() with unread incoming data) makes Windows discard bytes the daemon
+              // has not read yet, so the request would never reach it.
+              raw.once("close", requestWritten);
+              raw.end();
             }) as WebSocket["send"];
             return socket;
           },
