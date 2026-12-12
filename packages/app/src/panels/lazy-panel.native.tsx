@@ -18,7 +18,11 @@ export function createLazyPanel<P extends object>(
     const [failure, setFailure] = useState<{ error: unknown } | null>(null);
 
     useEffect(() => {
-      if (Loaded) return undefined;
+      // Another instance may have finished loading after this one rendered its fallback.
+      if (Loaded) {
+        setLoaded(true);
+        return undefined;
+      }
       let cancelled = false;
       load().then(
         (component) => {

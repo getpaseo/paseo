@@ -188,3 +188,36 @@ it("native: starts a new download when Retry is pressed after the first one fail
   await expect.element(page.getByText("terminal ready")).toBeVisible();
   expect(downloads).toBe(2);
 });
+
+it("native: a panel that mounts while another instance is loading shows the panel once it loads", async () => {
+  let finishLoading: (panel: () => React.ReactElement) => void = () => {};
+  // Rendering the fallback finishes the download, so it lands after the second instance
+  // renders and before that instance's effects run.
+  function FinishDownloadWhileRendering() {
+    finishLoading(() => <p>terminal ready</p>);
+    return <p>loading terminal</p>;
+  }
+  const Panel = createNativeLazyPanel(
+    () =>
+      new Promise<() => React.ReactElement>((resolve) => {
+        finishLoading = resolve;
+      }),
+    <FinishDownloadWhileRendering />,
+  );
+
+  renderInPanelBoundary(<Panel key="first" />);
+  await expect.element(page.getByText("loading terminal")).toBeVisible();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  root.render(
+    <RenderErrorBoundary
+      resetKeys={NO_RESET_KEYS}
+      onError={ignoreError}
+      renderError={renderRetryableError}
+    >
+      <Panel key="first" />
+      <Panel key="second" />
+    </RenderErrorBoundary>,
+  );
+
+  await expect.poll(() => page.getByText("terminal ready").elements().length).toBe(2);
+});
