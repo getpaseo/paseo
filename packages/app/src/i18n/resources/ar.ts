@@ -3251,6 +3251,8 @@ export const ar: TranslationResources = {
         switchRecentWorkspace: "التبديل إلى مساحة عمل حديثة",
         switchRecentWorkspaceReverse: "التبديل إلى مساحة عمل حديثة (عكسي)",
         jumpToTab: "انتقل إلى علامة التبويب",
+        goBack: "رجوع",
+        goForward: "تقدّم",
         previousWorkspace: "مساحة العمل السابقة",
         nextWorkspace: "مساحة العمل التالية",
         previousTab: "علامة التبويب السابقة",

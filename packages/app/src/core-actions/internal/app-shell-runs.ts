@@ -26,6 +26,8 @@ export const APP_SHELL_ACTION_IDS = [
   "paseo/workspace.navigate.index",
   "paseo/workspace.previous",
   "paseo/workspace.next",
+  "paseo/workspace.history.back",
+  "paseo/workspace.history.forward",
   "paseo/workspace.switcher.next",
   "paseo/workspace.switcher.previous",
 ] as const;
@@ -49,6 +51,7 @@ export interface AppShell {
   navigateToWorkspace(target: SidebarShortcutWorkspaceTarget): void;
   /** Returns whether there was a workspace to go back to. */
   navigateToLastWorkspace(): boolean;
+  navigateHistory(direction: 1 | -1): void;
   /** Returns whether the switcher took the step. */
   cycleWorkspaceSwitcher(delta: 1 | -1): boolean;
   openProjectPicker(): void;
@@ -128,6 +131,8 @@ export function createAppShellRuns(shell: AppShell): AppShellRuns {
     },
     "paseo/workspace.previous": () => jumpRelative(-1),
     "paseo/workspace.next": () => jumpRelative(1),
+    "paseo/workspace.history.back": () => shell.navigateHistory(-1),
+    "paseo/workspace.history.forward": () => shell.navigateHistory(1),
     "paseo/workspace.switcher.next": () => cycleSwitcher(1),
     "paseo/workspace.switcher.previous": () => cycleSwitcher(-1),
   };

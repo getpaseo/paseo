@@ -9,6 +9,27 @@ export interface WorkspaceAgentVisibility {
   foreignAgentIds: Set<string>;
 }
 
+export function canRestoreWorkspaceAgentTab({
+  workspaceId,
+  directoryAgent,
+  agentDetail,
+  agentsHydrated,
+  pinned,
+}: {
+  workspaceId: string;
+  directoryAgent: Pick<Agent, "workspaceId" | "archivedAt"> | undefined;
+  agentDetail: Pick<Agent, "workspaceId" | "archivedAt"> | undefined;
+  agentsHydrated: boolean;
+  pinned: boolean;
+}): boolean {
+  const agent = directoryAgent ?? agentDetail;
+  const ownerId = normalizeWorkspaceOpaqueId(agent?.workspaceId);
+  const destinationId = normalizeWorkspaceOpaqueId(workspaceId);
+  if (ownerId && ownerId !== destinationId) return false;
+  if (pinned) return true;
+  return !agent?.archivedAt && (!agentsHydrated || (!!directoryAgent && ownerId === destinationId));
+}
+
 export function deriveWorkspaceAgentVisibility(input: {
   sessionAgents: Map<string, Agent> | undefined;
   agentDetails?: Map<string, Agent> | undefined;

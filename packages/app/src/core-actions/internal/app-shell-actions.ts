@@ -3,6 +3,10 @@ import { usePathname, useRouter } from "expo-router";
 import { useActionHandler, useActionRegistry } from "@/actions";
 import { getDisplayPlatform, useKeybindings } from "@/keyboard";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
+import {
+  navigateAppVisitHistory,
+  useAppVisitHistoryPathname,
+} from "@/navigation/app-visit-history-navigation";
 import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import {
   type ActiveWorkspaceSelection,
@@ -32,6 +36,7 @@ export function useAppShellActions({
   const actions = useActionRegistry();
   const bindings = useKeybindings();
   const pathname = usePathname();
+  useAppVisitHistoryPathname(pathname);
   const router = useRouter();
   const openProjectPicker = useOpenAddProject();
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
@@ -59,6 +64,8 @@ export function useAppShellActions({
       navigateToWorkspace(target);
     },
     navigateToLastWorkspace,
+    navigateHistory: (direction) =>
+      navigateAppVisitHistory(direction, pathname, activeWorkspaceSelection),
     cycleWorkspaceSwitcher: (delta) => {
       const currentWorkspace = activeWorkspaceSelection
         ? (getLastWorkspaceSelection() ?? activeWorkspaceSelection)

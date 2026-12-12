@@ -7896,6 +7896,8 @@ export const ListTerminalsResponseSchema = z.object({
   payload: z.object({
     cwd: z.string().optional(),
     terminals: z.array(TerminalInfoSchema.partial({ cwd: true })),
+    // Only an authoritative snapshot can establish that a missing terminal has closed.
+    complete: z.boolean().optional(),
     requestId: z.string(),
   }),
 });

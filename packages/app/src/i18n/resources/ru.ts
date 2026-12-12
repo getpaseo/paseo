@@ -3268,6 +3268,8 @@ export const ru: TranslationResources = {
         switchRecentWorkspace: "Переключить недавнее рабочее пространство",
         switchRecentWorkspaceReverse: "Переключить недавнее рабочее пространство (назад)",
         jumpToTab: "Перейти на вкладку",
+        goBack: "Назад",
+        goForward: "Вперёд",
         previousWorkspace: "Предыдущее рабочее пространство",
         nextWorkspace: "Следующее рабочее пространство",
         previousTab: "Предыдущая вкладка",

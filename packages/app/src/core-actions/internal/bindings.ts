@@ -216,39 +216,78 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
   {
     id: "workspace-navigate-relative-cmd-left-mac",
     actionId: "paseo/workspace.previous",
-    combo: "Cmd+[",
+    combo: "",
     when: { mac: true, desktop: true, commandCenter: false },
   },
   {
     id: "workspace-navigate-relative-ctrl-left-non-mac",
     actionId: "paseo/workspace.previous",
-    combo: "Ctrl+[",
+    combo: "",
     when: { mac: false, desktop: true, commandCenter: false, terminal: false },
   },
   {
     id: "workspace-navigate-relative-cmd-right-mac",
     actionId: "paseo/workspace.next",
-    combo: "Cmd+]",
+    combo: "",
     when: { mac: true, desktop: true, commandCenter: false },
   },
   {
     id: "workspace-navigate-relative-ctrl-right-non-mac",
     actionId: "paseo/workspace.next",
-    combo: "Ctrl+]",
+    combo: "",
     when: { mac: false, desktop: true, commandCenter: false, terminal: false },
   },
   {
     id: "workspace-navigate-relative-alt-left-web",
     actionId: "paseo/workspace.previous",
-    combo: "Alt+[",
+    combo: "",
     when: { desktop: false, commandCenter: false },
   },
   {
     id: "workspace-navigate-relative-alt-right-web",
     actionId: "paseo/workspace.next",
+    combo: "",
+    when: { desktop: false, commandCenter: false },
+  },
+
+  // --- Workspace visit history ---
+  {
+    id: "workspace-history-back-cmd-mac",
+    actionId: "paseo/workspace.history.back",
+    combo: "Cmd+[",
+    when: { mac: true, desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-history-back-ctrl-non-mac",
+    actionId: "paseo/workspace.history.back",
+    combo: "Ctrl+[",
+    when: { mac: false, desktop: true, commandCenter: false, terminal: false },
+  },
+  {
+    id: "workspace-history-forward-cmd-mac",
+    actionId: "paseo/workspace.history.forward",
+    combo: "Cmd+]",
+    when: { mac: true, desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-history-forward-ctrl-non-mac",
+    actionId: "paseo/workspace.history.forward",
+    combo: "Ctrl+]",
+    when: { mac: false, desktop: true, commandCenter: false, terminal: false },
+  },
+  {
+    id: "workspace-history-back-alt-web",
+    actionId: "paseo/workspace.history.back",
+    combo: "Alt+[",
+    when: { desktop: false, commandCenter: false },
+  },
+  {
+    id: "workspace-history-forward-alt-web",
+    actionId: "paseo/workspace.history.forward",
     combo: "Alt+]",
     when: { desktop: false, commandCenter: false },
   },
+
   // --- Fast MRU workspace switcher ---
   // Physical Ctrl+Tab / Ctrl+Shift+Tab on all desktop OSes (macOS, Windows, Linux), including
   // terminal focus. Web browsers reserve Ctrl+Tab, so web uses Alt+` / Alt+Shift+` in Paseo's

@@ -57,6 +57,14 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
         labelKey: "settings.shortcuts.help.jumpToWorkspace",
       },
       {
+        actionId: "paseo/workspace.history.back",
+        labelKey: "settings.shortcuts.help.goBack",
+      },
+      {
+        actionId: "paseo/workspace.history.forward",
+        labelKey: "settings.shortcuts.help.goForward",
+      },
+      {
         actionId: "paseo/workspace.previous",
         labelKey: "settings.shortcuts.help.previousWorkspace",
       },

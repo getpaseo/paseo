@@ -3261,6 +3261,8 @@ export const ptBR: TranslationResources = {
         switchRecentWorkspace: "Alternar workspace recente",
         switchRecentWorkspaceReverse: "Alternar workspace recente (reverso)",
         jumpToTab: "Ir para aba",
+        goBack: "Voltar",
+        goForward: "Avançar",
         previousWorkspace: "Workspace anterior",
         nextWorkspace: "Próximo workspace",
         previousTab: "Aba anterior",
