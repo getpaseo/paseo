@@ -237,6 +237,14 @@ describe("matchesAgentUpdatesFilter", () => {
     ).toBe(false);
   });
 
+  test("label filters ignore inherited and non-enumerable keys", () => {
+    const labels: Record<string, string> = { team: "payments" };
+    Object.setPrototypeOf(labels, { surface: "cli" });
+    Object.defineProperty(labels, "hidden", { value: "internal" });
+    const agent = makeAgentPayload({ id: "a", labels: { team: "payments" } });
+    expect(matchesAgentUpdatesFilter({ agent, project, filter: { labels } })).toBe(true);
+  });
+
   test("archived agents are excluded unless includeArchived", () => {
     const agent = makeAgentPayload({ id: "a", archivedAt: "2026-03-02T00:00:00.000Z" });
     expect(matchesAgentUpdatesFilter({ agent, project, filter: {} })).toBe(false);
@@ -306,6 +314,20 @@ describe("matchesAgentUpdatesFilter", () => {
         agent,
         project: otherProject,
         filter: { projectKeys: ["proj-1"] },
+      }),
+    ).toBe(false);
+    expect(
+      matchesAgentUpdatesFilter({
+        agent,
+        project: inProject,
+        filter: { projectKeys: ["", "proj-2", "proj-1", "proj-1"] },
+      }),
+    ).toBe(true);
+    expect(
+      matchesAgentUpdatesFilter({
+        agent,
+        project: inProject,
+        filter: { projectKeys: ["", " proj-1 "] },
       }),
     ).toBe(false);
     // A whitespace-only key is trimmed away, leaving no constraint.
