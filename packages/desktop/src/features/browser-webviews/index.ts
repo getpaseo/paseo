@@ -1,3 +1,4 @@
+import path from "node:path";
 import { webContents as allWebContents, type WebContents } from "electron";
 import { getBrowserPartition, parseBrowserPartition } from "../browser-partition.js";
 import {
@@ -16,6 +17,8 @@ export {
   PendingBrowserWindowOpenRequests,
 };
 export type { BrowserWorkspaceScope };
+
+export const BROWSER_GUEST_PRELOAD_PATH = path.join(__dirname, "guest-preload.js");
 
 const browserRegistry = new PaseoBrowserWebviewRegistry();
 
