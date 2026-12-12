@@ -678,7 +678,7 @@ jobs:
           E2E_WORKERS: "2"
           E2E_WEB_DIST_DIR: packages/app/dist
           # File groups are weighted from static-export shard timings and verified directly against `playwright test --list --shard=1..8`.
-          PWTEST_SHARD_WEIGHTS: "128:146:158:116:102:118:128:104"
+          PWTEST_SHARD_WEIGHTS: "126:126:142:128:124:126:124:104"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
