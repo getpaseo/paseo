@@ -61,13 +61,15 @@ function createAssistantItemId(
   text: string,
   timestamp: Date,
   reservedItemIds?: ReadonlySet<string>,
+  hydratedIds?: ReadonlySet<string>,
 ): string {
   if (!messageId) {
     return createUniqueTimelineId(state, "assistant", text, timestamp);
   }
 
   const isOccupied = (id: string) =>
-    reservedItemIds?.has(id) === true || state.some((item) => item.id === id);
+    reservedItemIds?.has(id) === true ||
+    (hydratedIds?.has(id) ?? state.some((item) => item.id === id));
   if (!isOccupied(messageId)) {
     return messageId;
   }
@@ -319,7 +321,10 @@ function produceUserMessage(
       return { items, index: -1, message: incoming, matched: false };
     }
     return {
-      items: [...items.slice(0, insertAt), incoming, ...items.slice(insertAt)],
+      items:
+        insertAt === items.length
+          ? [...items, incoming]
+          : [...items.slice(0, insertAt), incoming, ...items.slice(insertAt)],
       index: insertAt,
       message: incoming,
       matched: false,
@@ -1127,6 +1132,27 @@ function findSteeredAssistantIndex(
     : -1;
 }
 
+function findExtendableAssistantIndex(
+  state: StreamItem[],
+  source: StreamUpdateSource,
+  messageId: string | undefined,
+  turnId: string | undefined,
+): number {
+  const lastIndex = state.length - 1;
+  const last = state[lastIndex];
+  if (
+    last?.kind === "assistant_message" &&
+    (messageId === undefined || last.messageId === messageId)
+  ) {
+    return lastIndex;
+  }
+  if (source !== "live") return -1;
+  if (messageId !== undefined) return findSteeredAssistantIndex(state, messageId, turnId);
+  return last?.kind === "user_message" && state[lastIndex - 1]?.kind === "assistant_message"
+    ? lastIndex - 1
+    : -1;
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -1136,31 +1162,14 @@ function appendAssistantMessage(
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  hydratedIds?: Set<string>,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
 
-  const lastIndex = state.length - 1;
-  const last = state[lastIndex];
-  let index = -1;
-  if (
-    last?.kind === "assistant_message" &&
-    (messageId === undefined || last.messageId === messageId)
-  ) {
-    index = lastIndex;
-  } else if (source === "live") {
-    if (messageId !== undefined) {
-      index = findSteeredAssistantIndex(state, messageId, turnId);
-    } else if (
-      last?.kind === "user_message" &&
-      state[lastIndex - 1]?.kind === "assistant_message"
-    ) {
-      index = lastIndex - 1;
-    }
-  }
-
+  const index = findExtendableAssistantIndex(state, source, messageId, turnId);
   const previous = state[index];
   if (previous?.kind === "assistant_message") {
     const updated: AssistantMessageItem = {
@@ -1168,8 +1177,11 @@ function appendAssistantMessage(
       text: `${previous.text}${chunk}`,
       timestamp,
       ...advanceTimelinePosition(previous.timelineCursor, timelineCursor),
+      ...(turnId ? { turnId } : {}),
     };
-    return [...state.slice(0, index), updated, ...state.slice(index + 1)];
+    const next = hydratedIds ? state : [...state];
+    next[index] = updated;
+    return next;
   }
 
   if (!hasContent) {
@@ -1177,7 +1189,14 @@ function appendAssistantMessage(
   }
 
   const idSeed = chunk.trim() || chunk;
-  const entryId = createAssistantItemId(state, messageId, idSeed, timestamp, reservedItemIds);
+  const entryId = createAssistantItemId(
+    state,
+    messageId,
+    idSeed,
+    timestamp,
+    reservedItemIds,
+    hydratedIds,
+  );
   const item: AssistantMessageItem = {
     kind: "assistant_message",
     id: entryId,
@@ -1185,7 +1204,13 @@ function appendAssistantMessage(
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
+    ...(turnId ? { turnId } : {}),
   };
+  if (hydratedIds) {
+    hydratedIds.add(item.id);
+    state.push(item);
+    return state;
+  }
   return [...state, item];
 }
 
@@ -1230,16 +1255,15 @@ function appendThought(
 }
 
 function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
-  let mutated = false;
-  const nextState = state.map((entry) => {
+  let next = state;
+  for (let i = 0; i < state.length; i++) {
+    const entry = state[i]!;
     if (entry.kind === "thought" && entry.status !== "ready") {
-      mutated = true;
-      return markThoughtReady(entry);
+      if (next === state) next = [...state];
+      next[i] = markThoughtReady(entry);
     }
-    return entry;
-  });
-
-  return mutated ? nextState : state;
+  }
+  return next;
 }
 
 export function streamTimelineItemIdentity(item: StreamItem): string | null {
@@ -1418,8 +1442,41 @@ function isUnchangedAgentToolCall(existing: AgentToolCallItem, merged: AgentTool
   );
 }
 
+interface HistoryIndex {
+  toolPositions: Map<string, number>;
+  ids?: Set<string>;
+}
+
+function createHistoryIndex(items: StreamItem[]): HistoryIndex {
+  const toolPositions = new Map<string, number>();
+  for (const [position, item] of items.entries()) {
+    const identity = streamTimelineItemIdentity(item);
+    if (identity !== null && !toolPositions.has(identity)) toolPositions.set(identity, position);
+  }
+  return { toolPositions };
+}
+
+/** Returns the index if an event reduced through the ordinary reducer left its positions valid. */
+function reuseHistoryIndex(
+  index: HistoryIndex | null,
+  event: AgentStreamEventPayload,
+  previousLength: number,
+  items: StreamItem[],
+): HistoryIndex | null {
+  if (!index || event.type !== "timeline") return null;
+  const appended = items.length === previousLength + 1;
+  // Reasoning extends the last thought or appends one, and a new user row appends.
+  // A reconciled user row may change ID.
+  if (event.item.type !== "reasoning" && !(event.item.type === "user_message" && appended)) {
+    return null;
+  }
+  if (appended) index.ids?.add(items[previousLength]!.id);
+  return index;
+}
+
 interface AppendAgentToolCallInput {
   state: StreamItem[];
+  hydrationIndex?: HistoryIndex;
   data: AgentToolCallData;
   timestamp: Date;
   turnId?: string;
@@ -1427,9 +1484,11 @@ interface AppendAgentToolCallInput {
 }
 
 function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
-  const { state, data, timestamp, turnId, timelineCursor } = input;
+  const { state, data, timestamp, turnId, timelineCursor, hydrationIndex } = input;
   const identity = agentToolCallIdentity({ callId: data.callId, turnId });
-  const existingIndex = findExistingTimelineIdentityIndex(state, identity);
+  const existingIndex = hydrationIndex
+    ? (hydrationIndex.toolPositions.get(identity) ?? -1)
+    : findExistingTimelineIdentityIndex(state, identity);
 
   if (existingIndex >= 0) {
     const existing = state[existingIndex];
@@ -1442,7 +1501,7 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
       return state;
     }
 
-    const next = [...state];
+    const next = hydrationIndex ? state : [...state];
     next[existingIndex] = merged;
     return next;
   }
@@ -1462,6 +1521,12 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
     },
   };
 
+  if (hydrationIndex) {
+    hydrationIndex.toolPositions.set(identity, state.length);
+    hydrationIndex.ids?.add(item.id);
+    state.push(item);
+    return state;
+  }
   return [...state, item];
 }
 
@@ -1623,6 +1688,7 @@ function reduceTimelineToolCall(
   >,
   timestamp: Date,
   timelineCursor?: TimelinePosition,
+  hydrationIndex?: HistoryIndex,
 ): StreamItem[] {
   const normalizedToolName = item.name
     .trim()
@@ -1667,6 +1733,7 @@ function reduceTimelineToolCall(
 
   return appendAgentToolCall({
     state,
+    hydrationIndex,
     data: {
       provider: event.provider,
       callId: item.callId,
@@ -1988,9 +2055,54 @@ export function hydrateStreamState(
   }>,
   options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
 ): StreamItem[] {
-  const hydrated = events.reduce<StreamItem[]>((state, { event, timestamp, timelineCursor }) => {
-    return reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
-  }, []);
+  let hydrated: StreamItem[] = [];
+  let index: HistoryIndex | null = null;
+  for (const { event, timestamp, timelineCursor } of events) {
+    if (
+      event.type !== "timeline" ||
+      (event.item.type !== "tool_call" && event.item.type !== "assistant_message")
+    ) {
+      const next = reduceStreamUpdate(hydrated, event, timestamp, { ...options, timelineCursor });
+      index = reuseHistoryIndex(index, event, hydrated.length, next);
+      hydrated = next;
+      continue;
+    }
+
+    // Hydration owns this array. Consecutive tool and text events can append in place.
+    const last = hydrated[hydrated.length - 1];
+    // While the index is valid, only trailing reasoning rows can still be loading.
+    if (!index || (last?.kind === "thought" && last.status === "loading")) {
+      hydrated = finalizeActiveThoughts(hydrated);
+    }
+    index ??= createHistoryIndex(hydrated);
+    if (event.item.type === "assistant_message") {
+      index.ids ??= new Set(hydrated.map((item) => item.id));
+      hydrated = appendAssistantMessage(
+        hydrated,
+        event.item.text,
+        timestamp,
+        options?.source ?? "live",
+        event.item.messageId,
+        options?.reservedItemIds,
+        timelineCursor,
+        event.turnId,
+        index.ids,
+      );
+    } else {
+      const next = applyTimelineTurnId(
+        hydrated,
+        reduceTimelineToolCall(hydrated, event, event.item, timestamp, timelineCursor, index),
+        event,
+      );
+      // Todo tools can write other row kinds through the ordinary immutable reducer.
+      if (next !== hydrated) index = null;
+      hydrated = next;
+    }
+    // Stamping replaces one row in a copy, so indexed positions and IDs stay valid.
+    if (event.turnMetrics?.length) {
+      hydrated = stampCompletedTurnMetrics(hydrated, event.turnMetrics, event.turnId);
+    }
+  }
 
   return finalizeActiveThoughts(hydrated);
 }
