@@ -215,6 +215,36 @@ describe("translation resources", () => {
     }
   });
 
+  it("resolves all Arabic and Russian plural forms for project removal count labels", async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: en },
+        ar: { translation: ar },
+        ru: { translation: ru },
+      },
+    });
+    const english = i18n.getFixedT("en");
+    const keys = [
+      "sidebar.project.confirmations.workspaceCount",
+      "sidebar.project.confirmations.agentCount",
+      "sidebar.project.confirmations.runningAgentCount",
+    ] as const;
+
+    const arabic = i18n.getFixedT("ar");
+    const russian = i18n.getFixedT("ru");
+    for (const key of keys) {
+      for (let count = 0; count <= 120; count++) {
+        expect(arabic(key, { count }), `ar ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(arabic(key, { count }), `ar ${key} ${count}`).toMatch(/[\u0600-\u06FF]/);
+        expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
+      }
+    }
+  });
+
   it("keeps non-English supported languages translated beyond fallback labels", () => {
     const totalStrings = Object.keys(flattenStrings(en)).length;
     const maxFallbackStrings = Math.floor(totalStrings * 0.25);

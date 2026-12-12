@@ -1078,6 +1078,10 @@ export const ko: TranslationResources = {
           deletedLines: "삭제된 줄 {{count}}개",
           unpushedCommit: "푸시되지 않은 커밋 {{count}}개",
           unpushedCommits: "푸시되지 않은 커밋 {{count}}개",
+          runningAgent:
+            "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
+          runningAgents:
+            "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
         },
       },
       diff: {
@@ -1454,7 +1458,19 @@ export const ko: TranslationResources = {
       confirmations: {
         removeTitle: "프로젝트를 제거할까요?",
         removeMessage:
-          '"{{projectName}}"을(를) 사이드바에서 제거할까요?\n\n디스크의 파일은 변경되지 않습니다.',
+          '"{{projectName}}"을(를) 제거할까요?\n\nPaseo에서 프로젝트가 제거됩니다. 디스크의 파일은 변경되지 않습니다.',
+        removeMessageWithWorkspaces:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 터미널을 닫습니다. 디스크의 파일은 변경되지 않습니다.',
+        removeMessageWithAgents:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫습니다. 디스크의 파일은 변경되지 않습니다.',
+        removeMessageWithRunningAgents:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 {{runningAgents}}를 중단합니다({{agents}} 보관 및 터미널 종료). 디스크의 파일은 변경되지 않습니다.',
+        workspaceCount_one: "워크스페이스 {{count}}개",
+        workspaceCount_other: "워크스페이스 {{count}}개",
+        agentCount_one: "에이전트 {{count}}개",
+        agentCount_other: "에이전트 {{count}}개",
+        runningAgentCount_one: "실행 중인 에이전트 {{count}}개",
+        runningAgentCount_other: "실행 중인 에이전트 {{count}}개",
         removeConfirm: "제거",
         cancel: "취소",
       },
