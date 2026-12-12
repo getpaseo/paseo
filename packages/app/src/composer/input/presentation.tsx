@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ComposerFullscreenBody, ComposerFullscreenFooter } from "@/composer/dock";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { isWeb } from "@/constants/platform";
+import { composerMinInputHeight } from "@/constants/presentation";
 import {
   iconSizeFor,
   TOOLBAR_CONTROL_HEIGHT,
@@ -146,7 +147,8 @@ export function ComposerInputPresentation({
 
 const styles = StyleSheet.create((theme) => ({
   inline: { flexShrink: 1, position: "relative" },
-  inlineTextSurface: { flexShrink: 1, position: "relative" },
+  // The text keeps its minimum height, so a crowded composer shrinks its other rows first.
+  inlineTextSurface: { flexShrink: 1, minHeight: composerMinInputHeight, position: "relative" },
   iconButton: {
     width: TOOLBAR_CONTROL_HEIGHT,
     height: TOOLBAR_CONTROL_HEIGHT,
