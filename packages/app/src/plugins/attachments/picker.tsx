@@ -162,11 +162,12 @@ export function usePluginAttachmentPicker(
   const [approvedRemoteKey, setApprovedRemoteKey] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const active = sources.find((candidate) => candidate.key === activeKey) ?? null;
+  const destinationConnected = useHostRuntimeIsConnected(input.serverId);
   const awaitingRemoteConsent = active?.remote === true && approvedRemoteKey !== active.key;
   const { items, offlineMessage, search } = useAttachmentSearch({
     active,
     query,
-    enabled: !awaitingRemoteConsent,
+    enabled: !awaitingRemoteConsent && (active?.remote !== true || destinationConnected),
   });
   const options = useMemo(() => attachmentOptions(items), [items]);
   const close = useCallback(() => {

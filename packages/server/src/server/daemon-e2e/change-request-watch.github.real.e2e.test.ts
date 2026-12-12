@@ -62,7 +62,7 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
   const startDaemon = () =>
     createDaemonTestContext({
       paseoHomeRoot: root,
-      staticDir: path.join(root, "static"),
+      workDir: path.join(root, "static"),
       cleanup: false,
       mcpEnabled: true,
       resumeOnStartup: false,

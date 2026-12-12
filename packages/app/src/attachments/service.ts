@@ -224,7 +224,17 @@ export async function uploadImageAttachments(input: {
     const uploaded: UploadedFileAttachment[] = [];
     for (const attachment of input.images ?? []) {
       const fileName = resolveUploadedImageFileName(attachment);
-      const bytes = await readAttachmentBytes(attachment);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readAttachmentBytes(attachment);
+      } catch (error) {
+        // Same as encodeAttachmentsForSend: an unreadable file is dropped, the rest of the message goes.
+        console.error("[attachments] Failed to read attachment for upload", {
+          id: attachment.id,
+          error,
+        });
+        continue;
+      }
       if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
         throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
       }
@@ -242,7 +252,7 @@ export async function uploadImageAttachments(input: {
       });
     }
 
-    return uploaded;
+    return uploaded.length > 0 ? uploaded : undefined;
   });
 }
 
