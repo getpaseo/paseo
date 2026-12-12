@@ -3,12 +3,14 @@ import type { CommandCenterContribution } from "./contributions";
 import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
 import {
   buildContributionSections,
+  findArchivedAgentsEndOffset,
   joinSubtitleParts,
   moveActiveResultId,
   moveForArrowKey,
   PINNED_SECTION_BAND,
   preserveActiveResultId,
   projectCommandCenterRows,
+  type CommandCenterArchivedAgentResult,
   type CommandCenterWorkspaceResult,
 } from "./results";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -805,5 +807,78 @@ describe("joinSubtitleParts", () => {
     expect(joinSubtitleParts(["host", "paseo", "master"])).toBe("host · paseo · master");
     // No branch: degrades to project (or host · project).
     expect(joinSubtitleParts([null, "paseo", null])).toBe("paseo");
+  });
+});
+
+describe("findArchivedAgentsEndOffset", () => {
+  const agentRow: CommandCenterArchivedAgentResult = {
+    kind: "archived-agent",
+    id: "archived-agent:s:a1",
+    serverId: "s",
+    workspaceId: "w",
+    agentId: "a1",
+    provider: "mock",
+    title: "Archived chat",
+    activityAt: new Date(Date.UTC(2026, 9, 30)),
+    run: () => undefined,
+  };
+  const workspaceRow: CommandCenterWorkspaceResult = {
+    kind: "workspace",
+    id: "workspace:s:w2",
+    serverId: "s",
+    workspaceId: "w2",
+    title: "Archived workspace",
+    subtitle: "paseo · main",
+    project: { viewKey: "paseo", name: "paseo", iconDataUri: null },
+    changeRequestNumber: null,
+    activityAt: new Date(Date.UTC(2026, 9, 29)),
+    agents: [],
+    matchedAgent: null,
+    archived: true,
+    background: false,
+    run: () => undefined,
+    openAgent: () => undefined,
+  };
+
+  it("returns the bottom offset of Archived agents when Archived workspaces follow", () => {
+    const projected = projectCommandCenterRows(
+      [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          title: "Archived agents",
+          results: [agentRow],
+        },
+        {
+          id: "archived-workspaces",
+          band: PINNED_SECTION_BAND,
+          rank: 1,
+          title: "Archived workspaces",
+          results: [workspaceRow],
+        },
+      ],
+      COMMAND_CENTER_LIST_METRICS.desktop,
+    );
+    const expected =
+      COMMAND_CENTER_LIST_METRICS.desktop.sectionTitle +
+      COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow;
+    expect(findArchivedAgentsEndOffset(projected.rows, projected.offsets)).toBe(expected);
+  });
+
+  it("returns null when no results follow Archived agents", () => {
+    const projected = projectCommandCenterRows(
+      [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          title: "Archived agents",
+          results: [agentRow],
+        },
+      ],
+      COMMAND_CENTER_LIST_METRICS.desktop,
+    );
+    expect(findArchivedAgentsEndOffset(projected.rows, projected.offsets)).toBeNull();
   });
 });

@@ -11,7 +11,21 @@ import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-context";
-import type { StreamItem, ToolCallItem, UserMessageItem } from "@/types/stream";
+import {
+  appendSubmittedUserMessage,
+  applyStreamEvent,
+  removeSubmittedUserMessage,
+  type StreamItem,
+  type ToolCallItem,
+  type UserMessageItem,
+} from "@/types/stream";
+import {
+  dispatchComposerAgentMessage,
+  type ComposerSendClient,
+  type MessageSubmissionWriter,
+} from "@/composer/actions";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
+import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
 
 void testI18n;
 
@@ -312,5 +326,384 @@ describe("AgentStreamView live expanded turn rail", () => {
       expect(container.querySelector('[data-testid="timeline-plan-card"]')).not.toBeNull();
     });
     expect(container.querySelector('[data-testid="tool-call-badge"]')).toBeNull();
+  });
+});
+
+describe("AgentStreamView optimistic steer footer geometry", () => {
+  function mountWithDisplay(props: AgentStreamViewProps, chatDisplay: ChatDisplay) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    queryClient = new QueryClient();
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_APP_SETTINGS,
+      chatDisplay,
+      autoExpandReasoning: false,
+    });
+    renderFrame(props);
+  }
+
+  function renderFrame(props: AgentStreamViewProps) {
+    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+    const tree = (
+      <QueryClientProvider client={queryClient}>
+        <PortalProvider>
+          <CoreRegistriesProvider>
+            <ToastApiProvider api={noopToast}>
+              <PaneFocusProvider value={focus}>
+                <View style={STREAM_FRAME_STYLE}>
+                  <AgentStreamView {...props} />
+                </View>
+                <FloatingPanelPortalHost />
+              </PaneFocusProvider>
+            </ToastApiProvider>
+          </CoreRegistriesProvider>
+        </PortalProvider>
+      </QueryClientProvider>
+    );
+    act(() => root.render(tree));
+  }
+
+  function createDeferredSend() {
+    let resolveSend!: () => void;
+    let rejectSend!: (error: Error) => void;
+    let markDispatched!: () => void;
+    const dispatched = new Promise<void>((resolve) => {
+      markDispatched = resolve;
+    });
+    let sentMessageId = "";
+    const client: ComposerSendClient = {
+      sendAgentMessage: (_agentId, _text, options) => {
+        sentMessageId = options.messageId;
+        markDispatched();
+        return new Promise<void>((resolve, reject) => {
+          resolveSend = resolve;
+          rejectSend = reject;
+        });
+      },
+      uploadFile: async () => ({ requestId: "req-1", file: null, error: null }),
+      getLastServerInfoMessage: () => null,
+    };
+    return {
+      client,
+      dispatched,
+      messageId: () => sentMessageId,
+      resolve: () => resolveSend(),
+      reject: (error: Error) => rejectSend(error),
+    };
+  }
+
+  function createStreamHarness(initialTail: StreamItem[]) {
+    let tail = [...initialTail];
+    let head: StreamItem[] = [];
+    const submission: MessageSubmissionWriter = {
+      begin: (_agentId, message) => {
+        const next = appendSubmittedUserMessage({ tail, head, message });
+        tail = next.tail;
+        head = next.head;
+      },
+      accept: () => {},
+      reject: (_agentId, clientMessageId) => {
+        const next = removeSubmittedUserMessage({ tail, head, clientMessageId });
+        tail = next.tail;
+        head = next.head;
+        return "rejected";
+      },
+    };
+    return {
+      submission,
+      getTail: () => tail,
+      getHead: () => head,
+      applyCanonicalUser: (clientMessageId: string, text: string, turnId: string) => {
+        const next = applyStreamEvent({
+          tail,
+          head,
+          event: {
+            type: "timeline",
+            provider: "codex",
+            turnId,
+            item: {
+              type: "user_message",
+              text,
+              clientMessageId,
+              messageId: `server-${clientMessageId}`,
+            },
+          },
+          timestamp: new Date("2026-04-20T00:00:05.000Z"),
+        });
+        tail = next.tail;
+        head = next.head;
+      },
+    };
+  }
+
+  function waitForLayout() {
+    return new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  }
+
+  function relativeTop(el: Element): number {
+    const scroll = container.querySelector('[data-testid="agent-chat-scroll"]');
+    expect(scroll).not.toBeNull();
+    return Math.round(
+      el.getBoundingClientRect().top - scroll!.getBoundingClientRect().top + scroll!.scrollTop,
+    );
+  }
+
+  function measureRows() {
+    const footers = Array.from(container.querySelectorAll('[data-testid="turn-footer"]'));
+    const users = Array.from(container.querySelectorAll('[data-testid="user-message"]'));
+    return {
+      footerTops: footers.map(relativeTop),
+      userTops: users.map(relativeTop),
+    };
+  }
+
+  function activeTurnItems(): StreamItem[] {
+    return [
+      userPrompt("u1", "Run the migration check"),
+      {
+        kind: "assistant_message",
+        id: "a1",
+        messageId: "a1",
+        turnId: "turn-1",
+        text: "Running the migration check now.",
+        timestamp: new Date("2026-04-20T00:00:01.000Z"),
+      },
+      shellTool("c1", "npm run db:check", "checking..."),
+    ];
+  }
+
+  it.each([
+    {
+      label: "non-steering provider mid-turn steer send",
+      agentId: "agent-acp-steer",
+      text: "Check staging instead",
+      supportsActiveTurnSteering: false,
+    },
+    {
+      label: "slash command mid-turn steer send on steering-capable provider",
+      agentId: "agent-slash-steer",
+      text: "/compact",
+      supportsActiveTurnSteering: true,
+    },
+  ])(
+    "renders CompletedTurnFooterRow immediately and reconciles into T2 with 0px shift on $label",
+    async ({ agentId, text, supportsActiveTurnSteering }) => {
+      const harness = createStreamHarness(activeTurnItems());
+      const deferred = createDeferredSend();
+
+      // Frame 1: running turn T1 with bottom RunningTurnFooter.
+      mountWithDisplay(baseProps(agentId, harness.getTail(), harness.getHead(), true), "full");
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain("Running the migration check now.");
+        expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+      });
+      await waitForLayout();
+      const frame1 = measureRows();
+      expect(frame1.footerTops).toHaveLength(1);
+      expect(frame1.userTops).toHaveLength(1);
+
+      // Frame 2: optimistic send before daemon ack.
+      const sendPromise = dispatchComposerAgentMessage({
+        client: deferred.client,
+        agentId,
+        text,
+        attachments: [],
+        uploadImages: async () => [],
+        submission: harness.submission,
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering,
+      });
+      renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+      const frame2 = measureRows();
+      // CompletedTurnFooterRow renders immediately in Frame 1's footer slot above User #2.
+      expect(frame2.footerTops).toHaveLength(2);
+      expect(frame2.userTops).toHaveLength(2);
+      expect(frame2.footerTops[0]).toBe(frame1.footerTops[0]);
+      expect(frame2.userTops[1]).toBeGreaterThan(frame2.footerTops[0]);
+      expect(frame2.footerTops[1]).toBeGreaterThan(frame2.userTops[1]);
+
+      // Frame 3: daemon falls back to turn replacement (turn-2).
+      await deferred.dispatched;
+      harness.applyCanonicalUser(deferred.messageId(), text, "turn-2");
+      deferred.resolve();
+      await sendPromise;
+      renderFrame({
+        ...baseProps(agentId, harness.getTail(), harness.getHead(), true),
+        turnPresentation: {
+          isActive: true,
+          isCancelling: false,
+          startedAt: new Date("2026-04-20T00:00:05.000Z"),
+          turnId: "turn-2",
+        },
+      });
+      const frame3 = measureRows();
+      expect(frame3.footerTops).toEqual(frame2.footerTops);
+      expect(frame3.userTops).toEqual(frame2.userTops);
+    },
+  );
+
+  it("keeps steering-capable mid-turn prompt inside T1 with 0px shift on accepted same-turn steer", async () => {
+    const agentId = "agent-steerable";
+    const text = "Focus on the retry path too";
+    const harness = createStreamHarness(activeTurnItems());
+    const deferred = createDeferredSend();
+
+    mountWithDisplay(baseProps(agentId, harness.getTail(), harness.getHead(), true), "full");
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Running the migration check now.");
+      expect(container.querySelector('[data-testid="turn-summary"]')).toBeNull();
+    });
+    await waitForLayout();
+    const frame1 = measureRows();
+    expect(frame1.footerTops).toHaveLength(1);
+
+    const sendPromise = dispatchComposerAgentMessage({
+      client: deferred.client,
+      agentId,
+      text,
+      attachments: [],
+      uploadImages: async () => [],
+      submission: harness.submission,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const frame2 = measureRows();
+    // Same-turn steer: no completed footer above User #2; only the bottom running footer exists.
+    expect(frame2.footerTops).toHaveLength(1);
+    expect(frame2.userTops).toHaveLength(2);
+    expect(frame2.footerTops[0]).toBeGreaterThan(frame2.userTops[1]);
+
+    // Canonical user_message lands inside turn-1 -> 0px shift.
+    await deferred.dispatched;
+    harness.applyCanonicalUser(deferred.messageId(), text, "turn-1");
+    deferred.resolve();
+    await sendPromise;
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const frame3 = measureRows();
+    expect(frame3.footerTops).toEqual(frame2.footerTops);
+    expect(frame3.userTops).toEqual(frame2.userTops);
+  });
+
+  it("handles collapseTurns and failure rollback cleanly for non-steering mid-turn sends", async () => {
+    const agentId = "agent-collapse-rollback";
+    const text = "Try another approach";
+    const harness = createStreamHarness([
+      userPrompt("u1", "Run the migration check"),
+      shellTool("c1", "npm run db:check", "checking..."),
+      {
+        kind: "assistant_message",
+        id: "a1",
+        messageId: "a1",
+        turnId: "turn-1",
+        text: "Running the migration check now.",
+        timestamp: new Date("2026-04-20T00:00:02.000Z"),
+      },
+    ]);
+    const deferred = createDeferredSend();
+
+    // Frame 1: running turn T1 with expanded live rail.
+    mountWithDisplay(
+      baseProps(agentId, harness.getTail(), harness.getHead(), true),
+      "collapseTurns",
+    );
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain("Running the migration check now.");
+    });
+    await waitForLayout();
+    const frame1 = measureRows();
+    expect(frame1.footerTops).toHaveLength(1);
+    expect(container.textContent).toContain("npm run db:check");
+
+    // Frame 2: optimistic send with supportsActiveTurnSteering: false folds T1 and places CompletedTurnFooterRow immediately.
+    const sendPromise = dispatchComposerAgentMessage({
+      client: deferred.client,
+      agentId,
+      text,
+      attachments: [],
+      uploadImages: async () => [],
+      submission: harness.submission,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: false,
+    });
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const frame2 = measureRows();
+    expect(frame2.footerTops).toHaveLength(2);
+    expect(frame2.userTops).toHaveLength(2);
+    expect(container.textContent).not.toContain("npm run db:check");
+
+    // Failure rollback: host rejects send -> optimistic User #2 is removed and RunningTurnFooter returns cleanly.
+    await deferred.dispatched;
+    const rejection = new Error("transport disconnected");
+    deferred.reject(rejection);
+    await expect(sendPromise).rejects.toBe(rejection);
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const afterRollback = measureRows();
+    expect(afterRollback.footerTops).toHaveLength(1);
+    expect(afterRollback.userTops).toHaveLength(1);
+  });
+
+  it("reconciles collapseTurns into T2 with 0px shift on non-steering mid-turn steer send", async () => {
+    const agentId = "agent-collapse-reconcile";
+    const text = "Check production metrics instead";
+    const harness = createStreamHarness([
+      userPrompt("u1", "Run the migration check"),
+      shellTool("c1", "npm run db:check", "checking..."),
+      {
+        kind: "assistant_message",
+        id: "a1",
+        messageId: "a1",
+        turnId: "turn-1",
+        text: "Running the migration check now.",
+        timestamp: new Date("2026-04-20T00:00:02.000Z"),
+      },
+    ]);
+    const deferred = createDeferredSend();
+
+    mountWithDisplay(
+      baseProps(agentId, harness.getTail(), harness.getHead(), true),
+      "collapseTurns",
+    );
+    expect(container.textContent).toContain("npm run db:check");
+
+    const sendPromise = dispatchComposerAgentMessage({
+      client: deferred.client,
+      agentId,
+      text,
+      attachments: [],
+      uploadImages: async () => [],
+      submission: harness.submission,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: false,
+    });
+    renderFrame(baseProps(agentId, harness.getTail(), harness.getHead(), true));
+    const frame2 = measureRows();
+    expect(frame2.footerTops).toHaveLength(2);
+    expect(frame2.userTops).toHaveLength(2);
+    expect(container.textContent).not.toContain("npm run db:check");
+
+    await deferred.dispatched;
+    harness.applyCanonicalUser(deferred.messageId(), text, "turn-2");
+    deferred.resolve();
+    await sendPromise;
+    renderFrame({
+      ...baseProps(agentId, harness.getTail(), harness.getHead(), true),
+      turnPresentation: {
+        isActive: true,
+        isCancelling: false,
+        startedAt: new Date("2026-04-20T00:00:05.000Z"),
+        turnId: "turn-2",
+      },
+    });
+    const frame3 = measureRows();
+    expect(frame3.footerTops).toEqual(frame2.footerTops);
+    expect(frame3.userTops).toEqual(frame2.userTops);
   });
 });

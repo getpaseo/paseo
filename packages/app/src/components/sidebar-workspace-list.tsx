@@ -1,4 +1,9 @@
-import { takeSidebarJump, useSidebarJump } from "./sidebar/sidebar-jump";
+import {
+  resolveSidebarJumpProject,
+  takeSidebarJump,
+  useSidebarJump,
+  type SidebarJump,
+} from "./sidebar/sidebar-jump";
 import { useRetainedPanelActive } from "./retained-panel";
 import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import {
@@ -14,7 +19,6 @@ import {
   View,
   Text,
   type GestureResponderEvent,
-  type LayoutChangeEvent,
   type PointerEvent,
   type PressableStateCallbackType,
   type StyleProp,
@@ -96,14 +100,12 @@ import {
 import { useToast } from "@/contexts/toast-context";
 import {
   SidebarListScroll,
-  SidebarListExtentProvider,
   useSidebarListBottomInsets,
   useSidebarGroupReveal,
   SidebarRowRevealContext,
   createSidebarRowRevealStore,
   useSidebarRevealRow,
 } from "@/components/sidebar/sidebar-list-scroll";
-import { SidebarArchivedGroup } from "@/sidebar-archived-group";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
@@ -1947,6 +1949,19 @@ function areProjectBlockSelectionsEqual(
 
 const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 
+function resolveJumpProjectKey(
+  jump: SidebarJump | null,
+  projects: readonly SidebarProjectEntry[],
+  workspaceKey: string | null,
+): string | undefined {
+  if (!jump) return undefined;
+  if (jump.kind === "project") return resolveSidebarJumpProject(jump, projects)?.viewKey;
+  if (jump.key !== workspaceKey) return undefined;
+  return projects.find((project) =>
+    project.workspaces.some((row) => row.workspaceKey === workspaceKey),
+  )?.viewKey;
+}
+
 export function SidebarWorkspaceList({
   workspaceGroups,
   projectIconTargets,
@@ -1984,14 +1999,8 @@ export function SidebarWorkspaceList({
           ?.key
       : undefined;
   const projectKey =
-    groupMode === "project" && pending
-      ? pinnedGroups.unpinnedProjects.find((project) =>
-          pending.kind === "project"
-            ? project.viewKey === pending.key
-            : matchingWorkspace &&
-              !pinned &&
-              project.workspaces.some((row) => row.workspaceKey === workspaceKey),
-        )?.viewKey
+    groupMode === "project"
+      ? resolveJumpProjectKey(pending, pinnedGroups.unpinnedProjects, pinned ? null : workspaceKey)
       : undefined;
   const expandSections = useCallback(() => {
     const sections = useSidebarCollapsedSectionsStore.getState();
@@ -2040,14 +2049,7 @@ export function SidebarWorkspaceList({
     expandSections,
   ]);
   const hosts = useHosts();
-  // The height the list and Archived share: Archived may take half of it.
-  const [archivedOverlap, setArchivedOverlap] = useState(0);
-  const [space, setSpace] = useState<number | null>(null);
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    setSpace(event.nativeEvent.layout.height);
-  }, []);
   const rowItems = useSidebarRowItems();
-  const isCompact = useIsCompactFormFactor();
   const { toasts: toastsEnd } = useSidebarListBottomInsets();
   const toastAreaStyle = useMemo(() => [styles.toastArea, { bottom: toastsEnd }], [toastsEnd]);
   // Host badge visibility is a lattice, not three competing switches: this gate is the global
@@ -2146,30 +2148,16 @@ export function SidebarWorkspaceList({
       />
     );
 
-  // Archived sits outside the scroll, so it stays above the footer at every scroll position. The
-  // toast stage ends on Archived's top edge, so a toast never covers it. A phone reaches Archived
-  // from its More sheet instead, and its toasts end above the controls floating over the list.
+  // Archived lives in Command Center's Archived tab (opened from the sidebar footer on desktop
+  // and the More sheet on a phone); the toast stage sits over the bottom edge of the list.
   return (
-    <View style={styles.container} onLayout={handleLayout}>
-      <SidebarListExtentProvider bottomOverlap={isCompact ? 0 : archivedOverlap}>
-        <SidebarRowRevealContext.Provider value={revealStore}>
-          <View style={styles.listArea}>{content}</View>
-        </SidebarRowRevealContext.Provider>
-        {isCompact ? (
-          <View style={toastAreaStyle} pointerEvents="box-none">
-            <SidebarToastStage />
-          </View>
-        ) : (
-          <SidebarArchivedGroup
-            space={space}
-            onOverlapChange={setArchivedOverlap}
-            hostBadgeByServerId={hostBadgeByServerId}
-            onNavigate={onWorkspacePress}
-          >
-            <SidebarToastStage />
-          </SidebarArchivedGroup>
-        )}
-      </SidebarListExtentProvider>
+    <View style={styles.container}>
+      <SidebarRowRevealContext.Provider value={revealStore}>
+        <View style={styles.listArea}>{content}</View>
+      </SidebarRowRevealContext.Provider>
+      <View style={toastAreaStyle} pointerEvents="box-none">
+        <SidebarToastStage />
+      </View>
     </View>
   );
 }

@@ -1,3 +1,4 @@
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { takeSidebarJump, useSidebarJump } from "./sidebar-jump";
 import React, { type ComponentProps } from "react";
 import { ScrollView, View } from "react-native";
@@ -111,3 +112,36 @@ it("cancels the queued row frame when a native drag starts", async () => {
   expect(store.getState().request).toBeNull();
   expect(useSidebarJump.getState().pending).toBeNull();
 });
+
+it.each([true, false])(
+  "a native drag cancels a jump waiting for the directory only in the active list (%s)",
+  (active) => {
+    const store = createSidebarRowRevealStore();
+    render(
+      <RetainedPanelActivity active={active}>
+        <SidebarRowRevealContext.Provider value={store}>
+          <SidebarListScroll testID="scroll">
+            <Row />
+          </SidebarListScroll>
+        </SidebarRowRevealContext.Provider>
+      </RetainedPanelActivity>,
+    );
+    const jump = { kind: "workspace" as const, key: "target" };
+    try {
+      act(() => {
+        useSidebarJump.setState({ pending: jump });
+        expect(
+          takeSidebarJump(jump, store, { groupMode: "project", visibleWorkspaceKey: null }),
+        ).toBe(false);
+        native.beginDrag!();
+      });
+      expect(useSidebarJump.getState().pending).toBe(active ? null : jump);
+      if (active)
+        expect(
+          takeSidebarJump(jump, store, { groupMode: "project", visibleWorkspaceKey: "target" }),
+        ).toBe(false);
+    } finally {
+      useSidebarJump.setState({ pending: null });
+    }
+  },
+);

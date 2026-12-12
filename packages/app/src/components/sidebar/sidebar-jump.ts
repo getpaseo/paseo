@@ -1,10 +1,27 @@
+import type { SidebarProjectEntry } from "@/hooks/sidebar-workspaces-view-model";
 import { create } from "zustand";
 import type { createSidebarRowRevealStore } from "./sidebar-list-scroll";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 
-export interface SidebarJump {
-  kind: "workspace" | "project";
-  key: string;
+type ProjectPlacement = Pick<SidebarProjectEntry["hosts"][number], "serverId" | "projectId">;
+interface ProjectJump {
+  kind: "project";
+  hosts: readonly ProjectPlacement[];
+}
+export type SidebarJump = { kind: "workspace"; key: string } | ProjectJump;
+
+export function resolveSidebarJumpProject<T extends { hosts: readonly ProjectPlacement[] }>(
+  jump: ProjectJump,
+  catalog: readonly T[],
+): T | undefined {
+  return catalog.find((project) =>
+    project.hosts.some((host) =>
+      jump.hosts.some(
+        (placement) =>
+          placement.serverId === host.serverId && placement.projectId === host.projectId,
+      ),
+    ),
+  );
 }
 export const useSidebarJump = create<{ pending: SidebarJump | null }>(() => ({ pending: null }));
 
@@ -23,7 +40,7 @@ export function takeSidebarJump(
   const isProject = pending.kind === "project";
   if (
     isProject
-      ? target.groupMode !== "project" || target.projectKey !== pending.key
+      ? target.groupMode !== "project" || !target.projectKey
       : target.visibleWorkspaceKey !== pending.key
   ) {
     rows.setState({ request: null });
@@ -40,8 +57,8 @@ export function takeSidebarJump(
     request: {
       jump: pending,
       expandIfClipped: target.expandIfClipped,
-      key: `${pending.kind}:${pending.key}`,
-      projectKey: isProject ? pending.key : target.projectKey,
+      key: isProject ? `project:${target.projectKey}` : `workspace:${pending.key}`,
+      projectKey: target.projectKey,
       complete: false,
     },
   });

@@ -1505,15 +1505,13 @@ export class HubRelationshipHarness {
     this.root = await mkdtemp(path.join(tmpdir(), "paseo-hub-relationship-"));
     await cp(await getHubGitTemplate(), this.root, { recursive: true });
     this.paseoHome = path.join(this.root, ".paseo");
-    const staticDir = path.join(this.root, "static");
-    await Promise.all([mkdir(this.paseoHome, { recursive: true }), mkdir(staticDir)]);
+    await mkdir(this.paseoHome, { recursive: true });
     this.config = {
       listen: "0.0.0.0:0",
       paseoHome: this.paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: this.mcpEnabled,
-      staticDir,
       mcpDebug: false,
       agentClients: this.agentClients ?? {
         ...createTestAgentClients(),

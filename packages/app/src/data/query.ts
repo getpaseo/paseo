@@ -172,6 +172,12 @@ type FetchInfiniteQueryInput<TPage, TQueryKey extends QueryKey, TPageParam> = Om
   "initialData" | "placeholderData" | "staleTime"
 > & {
   staleTimeMs: number;
+  /**
+   * Whether the previous key's pages may stand in for this key's while they load. Defaults to
+   * always; a list whose key also names what it lists (a workspace, a version) lets only another
+   * search of the same list stand in.
+   */
+  keepPreviousWhen?: (previousKey: TQueryKey) => boolean;
 };
 
 /**
@@ -184,10 +190,13 @@ export function useFetchInfiniteQuery<TPage, TQueryKey extends QueryKey, TPagePa
   if (!Number.isFinite(input.staleTimeMs)) {
     throw new Error("Fetch queries must declare a finite staleTimeMs.");
   }
-  const { meta, staleTimeMs, ...options } = input;
+  const { meta, staleTimeMs, keepPreviousWhen, ...options } = input;
   return useInfiniteQuery({
     ...options,
-    placeholderData: keepPreviousData,
+    placeholderData: keepPreviousWhen
+      ? (previous, previousQuery) =>
+          previousQuery && keepPreviousWhen(previousQuery.queryKey) ? previous : undefined
+      : keepPreviousData,
     meta: {
       ...meta,
       serverDataPolicy: { class: "fetch", dataShape: "list" },

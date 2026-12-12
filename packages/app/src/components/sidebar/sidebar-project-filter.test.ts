@@ -1,3 +1,4 @@
+import { resolveSidebarJumpProject, useSidebarJump } from "./sidebar-jump";
 import { describe, expect, test } from "vitest";
 import type { ProjectSummary } from "@/utils/projects";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -114,15 +115,21 @@ test("a jump only extends an allowlist that is active after selecting the projec
   }
   const b = project("b", "host-b");
   const c = project("c", "host-b");
-  const catalog = [b, c].map(({ viewKey }) => ({ viewKey, workspaces: [] }));
+  const catalog = [b, c].map(({ viewKey, hosts }) => ({ viewKey, hosts, workspaces: [] }));
+  // Cmd-K's globally allocated key can differ from the filtered sidebar's key.
+  const selected = { ...b, viewKey: "b:collision" };
   const previous = useSidebarViewStore.getState();
   try {
     useSidebarViewStore.setState({ hostFilters: ["host-b"], projectFilters: ["a"] });
-    revealSidebarProject(b, { isCompact: false, docked: true });
-    reconcileSidebarProjectFilters(b.viewKey, catalog, new Map());
+    revealSidebarProject(selected, { isCompact: false, docked: true });
+    const pending = useSidebarJump.getState().pending;
+    if (pending?.kind !== "project") throw new Error("Expected a project jump");
+    const target = resolveSidebarJumpProject(pending, catalog);
+    expect(target?.viewKey).toBe("b");
+    reconcileSidebarProjectFilters(target!.viewKey, catalog, new Map());
     expect(useSidebarViewStore.getState().projectFilters).toEqual(["a"]);
     useSidebarViewStore.setState({ hostFilters: ["host-a"], projectFilters: ["c"] });
-    revealSidebarProject(b, { isCompact: false, docked: true });
+    revealSidebarProject(selected, { isCompact: false, docked: true });
     reconcileSidebarProjectFilters(b.viewKey, catalog.slice(1), new Map());
     expect(useSidebarViewStore.getState().projectFilters).toEqual(["c"]);
     reconcileSidebarProjectFilters(b.viewKey, catalog, new Map());
@@ -130,6 +137,7 @@ test("a jump only extends an allowlist that is active after selecting the projec
     expect(useSidebarViewStore.getState().projectFilters).toEqual(["c", "b"]);
   } finally {
     useSidebarViewStore.setState(previous);
+    useSidebarJump.setState({ pending: null });
   }
 });
 

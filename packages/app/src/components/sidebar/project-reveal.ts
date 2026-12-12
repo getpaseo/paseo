@@ -55,7 +55,12 @@ export function revealSidebarProject(
     view.toggleHostFilter(firstHost.serverId);
   }
   if (view.groupMode !== "project") view.setGroupMode("project");
-  useSidebarJump.setState({ pending: { kind: "project", key: project.viewKey } });
+  useSidebarJump.setState({
+    pending: {
+      kind: "project",
+      hosts: project.hosts.map(({ serverId, projectId }) => ({ serverId, projectId })),
+    },
+  });
   const panels = usePanelStore.getState();
   panels.exitFocusMode();
   panels.openAgentListForLayout(layout);

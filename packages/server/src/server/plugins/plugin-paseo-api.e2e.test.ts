@@ -60,10 +60,10 @@ test.each(["React Native", "native"])(
     const api = sdk.createPaseoApi(client);
     try {
       await client.connect();
-      const snapshot = await api.providers.waitForReady({ cwd: daemon.staticDir });
+      const snapshot = await api.providers.waitForReady({ cwd: daemon.workDir });
       expect(snapshot.entries.length).toBeGreaterThan(0);
       expect(snapshot.entries.every((entry) => entry.status !== "loading")).toBe(true);
-      const waiting = api.providers.waitForReady({ cwd: daemon.staticDir });
+      const waiting = api.providers.waitForReady({ cwd: daemon.workDir });
       const canceled = expect(waiting).rejects.toThrow(/disposed|released/);
       await api.dispose();
       await canceled;
@@ -268,7 +268,6 @@ test("password-protected config reload preserves startup auth and session constr
       listen: "127.0.0.1:0",
       mcpEnabled: false,
       agentClients: createTestAgentClients(),
-      staticDir: home,
     },
     pino({ level: "silent" }),
     {

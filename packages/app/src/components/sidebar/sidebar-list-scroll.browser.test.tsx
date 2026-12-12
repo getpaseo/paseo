@@ -1,11 +1,13 @@
-import React from "react";
-import { takeSidebarJump, useSidebarJump } from "./sidebar-jump";
+import React, { useCallback } from "react";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { ToastProvider, useToast } from "@/contexts/toast-context";
+import { SidebarToastRegion, SidebarToastStage } from "./sidebar-toast-region";
+import { takeSidebarJump, useSidebarJump, type SidebarJump } from "./sidebar-jump";
 import { View } from "react-native";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createSidebarRowRevealStore,
-  SidebarListExtentProvider,
   SidebarListScroll,
   SidebarRowRevealContext,
   useSidebarRevealRow,
@@ -113,97 +115,6 @@ it.each([
   expect(scroll.scrollTop).toBe(expected);
 });
 
-it.each([0, 64])(
-  "top-aligns the final row with an initial Archived overlap of %i",
-  async (initialOverlap) => {
-    const store = createSidebarRowRevealStore();
-    const list = (overlap: number) => (
-      <View style={containerStyle}>
-        <SidebarListExtentProvider bottomOverlap={overlap}>
-          <SidebarRowRevealContext.Provider value={store}>
-            <SidebarListScroll testID="scroll">
-              <View style={gapStyle} />
-              <Row id="last" />
-            </SidebarListScroll>
-          </SidebarRowRevealContext.Provider>
-        </SidebarListExtentProvider>
-      </View>
-    );
-    const tree = render(list(initialOverlap));
-    const scroll = tree.getByTestId("scroll");
-    const row = tree.getByTestId("last");
-    act(() => store.setState({ request: { key: "last", complete: false } }));
-    await waitFor(() => expect(store.getState().request?.complete).toBe(true));
-    const expectTopAligned = () =>
-      expect(
-        Math.abs(row.getBoundingClientRect().top - scroll.getBoundingClientRect().top),
-      ).toBeLessThanOrEqual(1);
-    await waitFor(expectTopAligned);
-    const overlap = 64;
-    tree.rerender(list(overlap));
-    await waitFor(() => {
-      const viewport = scroll.getBoundingClientRect();
-      const target = row.getBoundingClientRect();
-      expectTopAligned();
-      expect(target.bottom).toBeLessThanOrEqual(viewport.bottom - overlap + 1);
-    });
-  },
-);
-
-it("keeps the live list still when Archived opens after a completed jump", async () => {
-  const store = createSidebarRowRevealStore();
-  const list = (overlap: number) => (
-    <View style={containerStyle}>
-      <SidebarListExtentProvider bottomOverlap={overlap}>
-        <SidebarRowRevealContext.Provider value={store}>
-          <SidebarListScroll testID="scroll">
-            <View style={beforeRow} />
-            <Row id="target" />
-          </SidebarListScroll>
-        </SidebarRowRevealContext.Provider>
-      </SidebarListExtentProvider>
-    </View>
-  );
-  const tree = render(list(0));
-  const scroll = tree.getByTestId("scroll");
-  act(() => store.setState({ request: { key: "target", complete: false } }));
-  await waitFor(() => expect(store.getState().request?.complete).toBe(true));
-  tree.rerender(list(64));
-  await waitFor(() => expect(scroll.scrollHeight).toBe(beforeRow.height + rowStyle.height + 64));
-  await act(async () => {
-    await new Promise(requestAnimationFrame);
-  });
-  expect(scroll.scrollTop).toBe(0);
-
-  // A new jump still respects the overlay's current occlusion.
-  act(() => store.setState({ request: { key: "target", complete: false } }));
-  await waitFor(() => expect(scroll.scrollTop).toBe(beforeRow.height));
-});
-
-it("holds the live scroll offset on Archived close and reclaims its clearance on return", async () => {
-  const list = (overlap: number) => (
-    <View style={containerStyle}>
-      <SidebarListExtentProvider bottomOverlap={overlap}>
-        <SidebarListScroll testID="scroll">
-          <View style={gapStyle} />
-        </SidebarListScroll>
-      </SidebarListExtentProvider>
-    </View>
-  );
-  const tree = render(list(64));
-  const scroll = tree.getByTestId("scroll");
-  const naturalMax = gapStyle.height - containerStyle.height;
-  scroll.scrollTop = naturalMax + 64;
-  tree.rerender(list(0));
-  await act(async () => {
-    await new Promise(requestAnimationFrame);
-  });
-  expect(scroll.scrollTop).toBe(naturalMax + 64);
-  scroll.scrollTop = naturalMax - 10;
-  await waitFor(() => expect(scroll.scrollHeight - scroll.clientHeight).toBe(naturalMax));
-  expect(scroll.scrollTop).toBe(naturalMax - 10);
-});
-
 it("top-aligns a clipped peek even if expanding remounts it fully inside the viewport", async () => {
   const store = createSidebarRowRevealStore();
   const key = "workspace:peek";
@@ -243,7 +154,10 @@ it.each(["workspace", "project"] as const)(
   "retries an unmeasured %s jump after reopening",
   async (kind) => {
     const store = createSidebarRowRevealStore();
-    const jump = { kind, key: "last" };
+    const jump: SidebarJump =
+      kind === "project"
+        ? { kind, hosts: [{ serverId: "host", projectId: "project" }] }
+        : { kind, key: "last" };
     const key = kind + ":last";
     const tree = render(
       <View style={containerStyle}>
@@ -314,5 +228,56 @@ it.each([true, false])(
     await waitFor(() => expect(useSidebarJump.getState().pending).toBeNull());
     expect(expand).toHaveBeenCalledTimes(visible ? 0 : 2);
     expect(tree.getByTestId("scroll").scrollTop).toBe(visible ? 0 : gapStyle.height);
+  },
+);
+
+const safeAreaInsets = { top: 0, left: 0, right: 0, bottom: 0 };
+const toastStageStyle = { position: "absolute", bottom: 0, left: 0, right: 0 } as const;
+
+function ShowSidebarToast() {
+  const toast = useToast();
+  const show = useCallback(() => toast.show("Sidebar toast", { durationMs: null }), [toast]);
+  return (
+    <button type="button" onClick={show}>
+      Show toast
+    </button>
+  );
+}
+
+it.each(["workspace", "project"])(
+  "scrolls a %s row that is behind the measured toast",
+  async (kind) => {
+    const store = createSidebarRowRevealStore();
+    const key = `${kind}:target`;
+    const tree = render(
+      <SafeAreaInsetsContext.Provider value={safeAreaInsets}>
+        <ToastProvider>
+          <View style={containerStyle}>
+            <SidebarToastRegion active>
+              <SidebarRowRevealContext.Provider value={store}>
+                <SidebarListScroll testID="scroll">
+                  <View style={beforeRow} />
+                  <Row id={key} />
+                  <View style={gapStyle} />
+                </SidebarListScroll>
+              </SidebarRowRevealContext.Provider>
+              <View style={toastStageStyle}>
+                <SidebarToastStage />
+              </View>
+              <View style={toastStageStyle} pointerEvents="none">
+                <ShowSidebarToast />
+              </View>
+            </SidebarToastRegion>
+          </View>
+        </ToastProvider>
+      </SafeAreaInsetsContext.Provider>,
+    );
+    act(() => tree.getByText("Show toast").click());
+    await waitFor(() =>
+      expect(tree.getByTestId("sidebar-toast-clearance").offsetHeight).toBeGreaterThan(20),
+    );
+    act(() => store.setState({ request: { key, complete: false } }));
+    await waitFor(() => expect(store.getState().request?.complete).toBe(true));
+    expect(tree.getByTestId("scroll").scrollTop).toBe(beforeRow.height);
   },
 );

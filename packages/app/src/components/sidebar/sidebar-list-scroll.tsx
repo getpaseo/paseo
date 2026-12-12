@@ -23,7 +23,11 @@ import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { StyleSheet } from "react-native-unistyles";
 import { finishSidebarJump, useSidebarJump, type SidebarJump } from "./sidebar-jump";
 import { EdgeFade } from "@/components/ui/edge-fade";
-import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
+import { useRetainedPanelActive } from "@/components/retained-panel";
+import {
+  SidebarToastClearance,
+  useSidebarToastOverlap,
+} from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
 
 interface RowReveal {
@@ -211,21 +215,6 @@ export function useSidebarListBottomInsets(): SidebarListBottomInsets {
   return useContext(BottomInsetsContext);
 }
 
-/** Shares the sidebar list's extent with what is drawn over its bottom, such as Archived. */
-const BottomOverlapContext = createContext(0);
-
-export function SidebarListExtentProvider({
-  children,
-  bottomOverlap = 0,
-}: {
-  children: ReactNode;
-  bottomOverlap?: number;
-}) {
-  return (
-    <BottomOverlapContext.Provider value={bottomOverlap}>{children}</BottomOverlapContext.Provider>
-  );
-}
-
 function subscribeToNothing() {
   return () => {};
 }
@@ -247,15 +236,12 @@ export function SidebarListScroll({
   const [tailHeight, setTailHeight] = useState(0);
   const tailStyle = useMemo(() => ({ height: tailHeight }), [tailHeight]);
   const scrollRef = useRef<ScrollView>(null);
-  const archivedOverlap = useContext(BottomOverlapContext);
-  const bottomInset = useSidebarListBottomInsets().list;
-  const bottomOverlap = archivedOverlap + bottomInset;
+  const { list: bottomInset, toasts: toastInset } = useSidebarListBottomInsets();
+  const toastCoverage = useSidebarToastOverlap();
+  const bottomOverlap =
+    toastCoverage === null ? null : Math.max(bottomInset, toastInset + toastCoverage);
   const overlapRef = useRef(bottomOverlap);
-  const [retainedOverlap, setRetainedOverlap] = useState(archivedOverlap);
-  const archivedClearance = Math.max(retainedOverlap, archivedOverlap);
-  const excessClearance = archivedClearance - archivedOverlap;
-  const overlapHeight = archivedClearance + bottomInset;
-  const overlapStyle = useMemo(() => ({ height: overlapHeight }), [overlapHeight]);
+  const overlapStyle = useMemo(() => ({ height: bottomInset }), [bottomInset]);
   // Native virtualization can shift the target after a jump. Follow rows that actually
   // needed scrolling while their measured cells settle.
   const lastReveal = useRef<{
@@ -264,8 +250,8 @@ export function SidebarListScroll({
     offset: number;
   } | null>(null);
   const measurement = useRef(0);
-  const scrollRevision = useRef(0);
   const rowStore = useContext(SidebarRowRevealContext);
+  const panelActive = useRetainedPanelActive();
   const reveal = useCallback(async (block: View, follow?: RowFollow) => {
     const revision = ++measurement.current;
     const [bounds, tail] = await Promise.all([
@@ -278,19 +264,17 @@ export function SidebarListScroll({
     let next = offset;
     if (follow) {
       if (!tail) return;
+      const overlap = overlapRef.current;
+      if (overlap === null) {
+        lastReveal.current = { block, follow, offset };
+        return;
+      }
       const {
         alignTop,
         offset: destination,
         room,
         needsLayout,
-      } = rowJumpLayout(
-        group,
-        viewport,
-        content,
-        tail,
-        overlapRef.current,
-        follow.target.alignTop === true,
-      );
+      } = rowJumpLayout(group, viewport, content, tail, overlap, follow.target.alignTop === true);
       follow.target.alignTop = alignTop;
       if (alignTop && !follow.target.complete && follow.target.expandIfClipped?.()) {
         follow.retry();
@@ -326,38 +310,9 @@ export function SidebarListScroll({
   useLayoutEffect(() => {
     const previous = overlapRef.current;
     overlapRef.current = bottomOverlap;
-    if (bottomOverlap > previous && !lastReveal.current?.follow.target.complete) followLastReveal();
+    if (bottomOverlap !== previous && !lastReveal.current?.follow.target.complete)
+      followLastReveal();
   }, [bottomOverlap, followLastReveal]);
-
-  useLayoutEffect(() => {
-    if (archivedOverlap > retainedOverlap) {
-      setRetainedOverlap(archivedOverlap);
-      return;
-    }
-    if (excessClearance === 0) return;
-    // Keep the old scroll range on close until enough of it is safely below the viewport.
-    let current = true;
-    const revision = scrollRevision.current;
-    async function releaseClearance() {
-      const [viewport, content] = await Promise.all([
-        measure(viewportRef.current),
-        measure(contentRef.current),
-      ]);
-      if (
-        current &&
-        revision === scrollRevision.current &&
-        viewport?.height &&
-        content &&
-        viewport.y - content.y <=
-          Math.max(0, content.height - viewport.height - excessClearance) + 0.5
-      )
-        setRetainedOverlap(archivedOverlap);
-    }
-    void releaseClearance();
-    return () => {
-      current = false;
-    };
-  }, [archivedOverlap, retainedOverlap, excessClearance]);
 
   const stopFollowing = useCallback(() => {
     ++measurement.current;
@@ -366,28 +321,24 @@ export function SidebarListScroll({
 
   const onDragStart = useCallback(() => {
     stopFollowing();
-    const request = rowStore?.getState().request;
-    if (request) {
-      rowStore?.setState({ request: null });
-      finishSidebarJump(request.jump);
-    }
-  }, [rowStore, stopFollowing]);
+    if (!panelActive || !rowStore) return;
+    rowStore.setState({ request: null });
+    // The visible list owns the jump even if the directory cannot place its row yet.
+    finishSidebarJump(useSidebarJump.getState().pending ?? undefined);
+  }, [panelActive, rowStore, stopFollowing]);
 
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      ++scrollRevision.current;
       const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
       const last = lastReveal.current;
       if (last && Math.abs(contentOffset.y - last.offset) > 1) stopFollowing();
       const maxOffset = contentSize.height - layoutMeasurement.height;
       const discardTail = lastReveal.current?.follow.current() ? 0 : tailHeight;
-      // Drop the two spacers together only when the remaining range still holds this offset.
-      if (contentOffset.y <= Math.max(0, maxOffset - discardTail - excessClearance) + 0.5) {
+      if (contentOffset.y <= Math.max(0, maxOffset - discardTail) + 0.5) {
         if (discardTail) setTailHeight(0);
-        if (excessClearance) setRetainedOverlap(archivedOverlap);
       }
     },
-    [stopFollowing, tailHeight, archivedOverlap, excessClearance],
+    [stopFollowing, tailHeight],
   );
 
   const topScrimHeight = useContext(TopScrimHeightContext);
@@ -403,7 +354,7 @@ export function SidebarListScroll({
         <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
       </View>
       <SidebarToastClearance />
-      {overlapHeight > 0 ? <View style={overlapStyle} /> : null}
+      {bottomInset > 0 ? <View style={overlapStyle} /> : null}
       <View ref={tailRef} style={tailStyle} collapsable={false} onLayout={followLastReveal} />
     </View>
   );
