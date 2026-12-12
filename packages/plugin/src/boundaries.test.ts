@@ -1296,6 +1296,44 @@ describe("agent chat SDK boundary", () => {
   });
 });
 
+describe("ACP transformer SDK boundary", () => {
+  it("types toolCallTimeline returning items, an empty suppression array, or undefined", () => {
+    expect(
+      typeErrors(`
+      import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+
+      const single: AcpTransformer = {
+        toolCallTimeline(call, context) {
+          if (call.name !== "update_steps") return undefined;
+          if (call.status === "in_progress" && context.previous === undefined) return [];
+          return {
+            type: "todo",
+            id: "acp-plan",
+            items: [{ text: call.title, completed: call.status === "completed" }],
+          };
+        },
+      };
+
+      const invalidItem: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline must return ProviderTimelineItem or undefined
+        toolCallTimeline() {
+          return { type: "not_a_timeline_item" };
+        },
+      };
+
+      const invalidPrimitive: AcpTransformer = {
+        // @ts-expect-error toolCallTimeline cannot return a primitive
+        toolCallTimeline() {
+          return 42;
+        },
+      };
+
+      void [single, invalidItem, invalidPrimitive];
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("composer pill item SDK boundary", () => {
   it("types addComposerPillItem, PluginComposerPillItemProps, and ComposerPill", () => {
     expect(

@@ -3,7 +3,10 @@ import {
   type AcpToolCallSnapshot,
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
-import type { ProviderToolCallDetail } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderTimelineItem,
+  ProviderToolCallDetail,
+} from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
 const wrappedMcpInput = z.object({
@@ -23,6 +26,54 @@ const fileRead = z.object({
 });
 const fileWrite = z.object({ Path: z.string(), Content: z.string().optional() });
 const webSearch = z.object({ query: z.string() });
+
+const updateStepsInput = z.object({
+  steps: z.array(
+    z.object({
+      title: z.string(),
+      status: z.enum(["pending", "in_progress", "done", "completed", "skipped", "failed"]),
+    }),
+  ),
+});
+
+type TodoItem = Extract<ProviderTimelineItem, { type: "todo" }>["items"][number];
+
+function mapUpdateStep(
+  step: z.infer<typeof updateStepsInput>["steps"][number],
+  seenTitles: Map<string, number>,
+): TodoItem | null {
+  const title = step.title.trim();
+  if (!title) return null;
+  const occurrence = (seenTitles.get(title) ?? 0) + 1;
+  seenTitles.set(title, occurrence);
+  const id = JSON.stringify([title, occurrence]);
+  switch (step.status) {
+    case "done":
+    case "completed":
+      return { id, text: title, status: "completed", completed: true };
+    case "in_progress":
+      return { id, text: title, status: "in_progress", completed: false };
+    case "pending":
+      return { id, text: title, status: "pending", completed: false };
+    case "skipped":
+      return { id, text: `${title} (skipped)`, status: "completed", completed: true };
+    case "failed":
+      return { id, text: `${title} (failed)`, status: "pending", completed: false };
+  }
+}
+
+export const mapToolCallTimeline: NonNullable<AcpTransformer["toolCallTimeline"]> = (call) => {
+  if (call.name !== "update_steps" || call.status === "failed") return undefined;
+  if (call.status === "pending" || call.status === "in_progress") return [];
+  const parsed = updateStepsInput.safeParse(call.input);
+  if (!parsed.success) return undefined;
+  const seenTitles = new Map<string, number>();
+  const items = parsed.data.steps.flatMap((step) => {
+    const mapped = mapUpdateStep(step, seenTitles);
+    return mapped ? [mapped] : [];
+  });
+  return { type: "todo", id: "acp-plan", items };
+};
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
   if (call.name === "call_mcp_tool") {
