@@ -38,6 +38,7 @@ import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import { projectTimelineRows } from "./timeline-projection.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
 import {
   isStaleProviderSessionError,
@@ -2701,6 +2702,219 @@ describe("PluginAgentClientRegistry", () => {
     } finally {
       await session.close();
       registry.replace([]);
+    }
+  });
+
+  async function openDeferredSession(options: ProviderHarnessOptions) {
+    const harness = createProviderHarness(options);
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    const open = harness.inputs.find((input) => input.type === "session.open")!;
+    const sessionId = open.sessionId;
+    const readiness = (turnId: string, ready: boolean) =>
+      harness.emit({ type: "session.deferred_prompt", sessionId, turnId, ready });
+    return {
+      harness,
+      session,
+      sessionId,
+      readiness,
+      async close() {
+        await session.close();
+        registry.replace([]);
+      },
+    };
+  }
+
+  const DEFERRED_CAPABILITIES = [
+    ...CAPABILITIES,
+    "prompt.command",
+    "prompt.steer",
+    "prompt.steer_if_deferred",
+  ] as const;
+
+  test("tracks deferred prompt readiness for the turn the provider names", async () => {
+    const { session, readiness, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+    });
+    try {
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(true);
+      expect(session.canSteerDeferredTurn!("turn-2")).toBe(false);
+
+      // Another turn's end says nothing about the ready turn.
+      readiness("turn-2", false);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(true);
+
+      // The provider publishes false when the turn finishes or is stopped.
+      readiness("turn-1", false);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+
+      readiness("turn-2", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      expect(session.canSteerDeferredTurn!("turn-2")).toBe(true);
+    } finally {
+      await close();
+    }
+    expect(session.canSteerDeferredTurn!("turn-2")).toBe(false);
+  });
+
+  test("drops deferred prompt readiness when the provider closes the session", async () => {
+    const { harness, session, sessionId, readiness, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+    });
+    try {
+      readiness("turn-1", true);
+      harness.emit({ type: "session.closed", sessionId });
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  test("ignores deferred prompt readiness without prompt.steer_if_deferred", async () => {
+    const { session, readiness, close } = await openDeferredSession({
+      capabilities: [...CAPABILITIES, "prompt.steer"],
+    });
+    try {
+      readiness("turn-1", true);
+      expect(session.canSteerDeferredTurn!("turn-1")).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+
+  test("keeps a late tool update on the turn that started the call", async () => {
+    const { harness, session, sessionId, close } = await openDeferredSession({
+      capabilities: [...CAPABILITIES],
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const turn = (turnId: string, state: "started" | "completed") =>
+      harness.emit({ type: "session.turn", sessionId, turnId, state });
+    const tool = (callId: string, status: "running" | "completed") =>
+      harness.emit({
+        type: "timeline.item",
+        sessionId,
+        item: {
+          type: "tool_call",
+          id: callId,
+          callId,
+          name: "schedule",
+          detail: { type: "unknown", input: null, output: null },
+          status,
+          error: null,
+        },
+      });
+    try {
+      turn("turn-1", "started");
+      tool("during-turn", "running");
+      tool("while-idle", "running");
+      turn("turn-1", "completed");
+      turn("turn-2", "started");
+      // An intermediate and a terminal update arrive during a later turn.
+      tool("during-turn", "running");
+      tool("during-turn", "completed");
+      turn("turn-2", "completed");
+      tool("while-idle", "completed");
+      // A trailing echo stays with its call; a new run of the same id is a new call.
+      tool("during-turn", "completed");
+      turn("turn-3", "started");
+      tool("while-idle", "running");
+
+      const rows = eventsOfType(events, "timeline").map((event, index) => ({
+        seq: index + 1,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        item: event.item,
+        turnId: event.turnId,
+      }));
+      expect(
+        rows.map((row) => [row.item.type === "tool_call" && row.item.callId, row.turnId]),
+      ).toEqual([
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-1"],
+        ["during-turn", "turn-1"],
+        ["while-idle", "turn-3"],
+      ]);
+      expect(
+        projectTimelineRows({ rows: rows.slice(0, -1), mode: "projected" }).map((entry) => [
+          entry.turnId,
+          entry.item.type === "tool_call" && entry.item.status,
+        ]),
+      ).toEqual([
+        ["turn-1", "completed"],
+        ["turn-1", "completed"],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("sends a deferred-only steer as steer_if_deferred and reports a refusal", async () => {
+    let reply: Extract<ProviderEvent, { type: "session.prompt_result" }>["result"] = {
+      type: "steer",
+      turnId: "turn-1",
+    };
+    const { harness, session, close } = await openDeferredSession({
+      capabilities: [...DEFERRED_CAPABILITIES],
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.prompt") return false;
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: input.prompt.clientMessageId,
+          result: reply,
+        });
+        return true;
+      },
+    });
+    const steer = (clientMessageId: string, deferredOnly: boolean) =>
+      session.steerActiveTurn!("/compact now", {
+        expectedTurnId: "turn-1",
+        clientMessageId,
+        deferredOnly,
+      });
+    try {
+      const open = harness.inputs.find((input) => input.type === "session.open")!;
+      harness.emit({
+        type: "session.commands",
+        sessionId: open.sessionId,
+        commands: [{ name: "compact", description: "Compact" }],
+      });
+
+      await expect(steer("deferred", true)).resolves.toEqual({ status: "accepted" });
+      await expect(steer("plain", false)).resolves.toEqual({ status: "accepted" });
+      reply = { type: "failed", error: { message: "the model resumed" } };
+      await expect(steer("refused", true)).resolves.toEqual({ status: "unavailable" });
+
+      const prompts = harness.inputs.flatMap((input) =>
+        input.type === "session.prompt" ? [input.prompt] : [],
+      );
+      // A guarded steer maps input as a new turn does; a plain steer is always a message.
+      expect(prompts).toMatchObject([
+        {
+          clientMessageId: "deferred",
+          delivery: "steer_if_deferred",
+          input: { type: "command", name: "compact", arguments: "now" },
+        },
+        {
+          clientMessageId: "plain",
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text: "/compact now" }] },
+        },
+        { clientMessageId: "refused", delivery: "steer_if_deferred" },
+      ]);
+    } finally {
+      await close();
     }
   });
 

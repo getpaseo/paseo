@@ -324,11 +324,28 @@ Paseo 刷新 Agent 的方式是关闭它当前的 Provider 会话，然后用当
 - `input.type: "message"` 携带文本、图片和附件；
 - `input.type: "command"` 携带所选的命令及其参数；
 - `delivery: "steer"` 要求你把输入加入当前正在进行的轮次；
+- `delivery: "steer_if_deferred"` 要求你仅在当前轮次等待后台任务时才把输入加入该轮次；
 - `delivery: "auto"` 允许你开始一个轮次，或者在没有轮次的情况下完成一条命令。
 
 发布 `session.commands`，向 Composer 添加结构化命令。命令可以开始一个普通轮次，也可以作为副作用完成，并返回一个 `completed` 的提示词结果。
 
 只声明你实现了的能力。如果不支持引导，请省略 `prompt.steer`；Paseo 可以改为替换当前轮次。
+
+### 在轮次等待期间接收消息 {#accept-messages-while-a-turn-waits}
+
+某些 Agent 会在模型等待后台任务时保持轮次打开。为了让 Paseo 此时可以投递排队消息，请在连接和会话的 `session.opened` capabilities 中同时声明 `prompt.steer` 和 `prompt.steer_if_deferred`，并在该轮次可接收消息时报告状态：
+
+```ts
+emit({ type: "session.deferred_prompt", sessionId, turnId, ready: true });
+```
+
+- 仅在协商了 `prompt.steer_if_deferred` 时才发布该事件。
+- 就绪状态归属于所指定的轮次，且每个轮次开始时默认为未就绪。
+- 仅在值发生变化时发布。
+- 仅在轮次正在等待后台任务且原生会话可以接收提示词时发布 `ready: true`：当前没有进行中的回复、权限请求或其他提示词。
+- 一旦不再满足上述条件，请立即发布 `ready: false`。这包括你开始停止该轮次的时刻，以及发布该轮次终态事件之前。
+
+当 `steer_if_deferred` 提示词到达时请再次检查就绪状态，因为模型可能在你上次发布事件之后已经恢复运行。如果可以接收，请返回指定当前轮次的 `steer` 提示词结果；否则在不发送输入的情况下返回 `failed` 结果，Paseo 会保留该消息在队列中。与 `auto` 一样，输入也可以是一条命令。
 
 ## 允许清理空闲运行时 {#permit-idle-runtime-cleanup}
 

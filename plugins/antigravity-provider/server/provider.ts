@@ -250,16 +250,19 @@ export function createAntigravityProvider(): ProviderRegistration {
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {
+          // Both one-shot and recurring schedules ask agy to end the turn and wait.
+          if (toolCall.name === "schedule") return false;
           const input = toolCall.input;
           if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
-          if (input.IsDaemon === true) return false;
-
-          // agy leaves recurring schedules in progress after registering them.
-          const recurringSchedule =
-            toolCall.name === "schedule" &&
-            typeof input.CronExpression === "string" &&
-            input.CronExpression.trim().length > 0;
-          return !recurringSchedule;
+          return input.IsDaemon !== true;
+        },
+        // A one-shot timer reports its own end when it fires. A recurring schedule never does.
+        remainsPendingAfterTurn(toolCall) {
+          if (toolCall.name !== "schedule") return false;
+          const input = toolCall.input;
+          if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
+          const cron = input.CronExpression;
+          return typeof cron !== "string" || cron.trim().length === 0;
         },
       },
       autoAcceptMode: {

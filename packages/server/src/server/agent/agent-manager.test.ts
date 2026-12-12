@@ -54,6 +54,7 @@ import {
 } from "./agent-messages/index.js";
 import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
+import { wrapSessionProvider } from "./provider-registry.js";
 import {
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
@@ -18117,6 +18118,204 @@ test.each(["turn_completed", "turn_failed", "turn_canceled"] as const)(
     }
   },
 );
+
+test("queued delivery steers a passive turn and stays queued when the model is active", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-queued-deferred-"));
+  class DeferredSession extends SteeringTestSession {
+    passive = false;
+    canSteerDeferredTurn(turnId: string): boolean {
+      return this.passive && turnId === "active-turn-1";
+    }
+
+    override async steerActiveTurn(...args: Parameters<SteeringTestSession["steerActiveTurn"]>) {
+      expect(args[1].deferredOnly).toBe(true);
+      this.passive = false;
+      return super.steerActiveTurn(...args);
+    }
+  }
+  const session = new DeferredSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return wrapSessionProvider("codex", session);
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  let tick = () => {};
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: (id) => manager.hasInFlightRun(id),
+    canSteerDeferredTurn: (id) => manager.canSteerDeferredTurn(id),
+    schedule: (_delay, callback) => {
+      tick = callback;
+      return () => {};
+    },
+    dispatch: async (request) =>
+      (
+        await sendPreparedPromptToAgent({
+          agentManager: manager,
+          agentStorage: storage,
+          agentId: request.recipientId,
+          prompt: request.prompt,
+          idleOnly: request.idleOnly,
+          admit: request.admit,
+          activeTurnBehavior: request.activeTurnBehavior,
+          runOptions: { clientMessageId: request.messageIds[0] },
+          logger,
+        })
+      ).disposition,
+    onError: (error) => {
+      throw error;
+    },
+  });
+  try {
+    await startAgentRun(manager, agent.id, "original", logger);
+    await manager.waitForAgentRunStart(agent.id);
+    const peer = await delivery.enqueue({
+      recipientId: agent.id,
+      text: "peer report",
+      activeTurnBehavior: "queue",
+      source: { kind: "agent-message", agentId: "child" },
+    });
+    tick();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(session.steerCount).toBe(0);
+    expect(delivery.hasPending(agent.id)).toBe(true);
+
+    session.passive = true;
+    tick();
+    await expect(peer.dispatched).resolves.toBe("steered");
+
+    const user = await delivery.enqueue({ recipientId: agent.id, text: "user follow-up" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(session.steerCount).toBe(1);
+    expect(delivery.hasPending(agent.id)).toBe(true);
+
+    session.passive = true;
+    tick();
+    await expect(user.dispatched).resolves.toBe("steered");
+    expect(manager.hasInFlightRun(agent.id)).toBe(true);
+    expect(session.startCount).toBe(1);
+    expect(session.interruptCount).toBe(0);
+  } finally {
+    await delivery.close();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a queued mode change waits out a passive turn and applies at idle", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-queued-deferred-mode-"));
+  class DeferredModeSession extends SteeringTestSession {
+    mode = "plan";
+    busy = false;
+    startedModes: string[] = [];
+    canSteerDeferredTurn(): boolean {
+      return this.busy;
+    }
+    override async setMode(mode?: string) {
+      if (!mode) throw new Error("Mode required");
+      if (this.busy) throw new Error("Finish or stop the current turn before switching modes.");
+      this.mode = mode;
+    }
+    override async getCurrentMode() {
+      return this.mode;
+    }
+    override async startTurn(prompt: AgentPromptInput) {
+      this.busy = true;
+      this.startedModes.push(this.mode);
+      return super.startTurn(prompt);
+    }
+    finish() {
+      this.busy = false;
+      this.pushEvent({ type: "turn_completed", provider: this.provider, turnId: "active-turn-1" });
+    }
+  }
+  const session = new DeferredModeSession({ provider: "codex", cwd: workdir });
+  const client = new (class extends TestAgentClient {
+    override async createSession(): Promise<AgentSession> {
+      return session;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.setAgentMode(agent.id, "plan");
+  let tick = () => {};
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: (id) => manager.hasInFlightRun(id),
+    canSteerDeferredTurn: (id) => manager.canSteerDeferredTurn(id),
+    schedule: (_delay, callback) => {
+      tick = callback;
+      return () => {};
+    },
+    dispatch: async (request) =>
+      (
+        await sendPreparedPromptToAgent({
+          agentManager: manager,
+          agentStorage: storage,
+          agentId: request.recipientId,
+          prompt: request.prompt,
+          idleOnly: request.idleOnly,
+          admit: request.admit,
+          sessionMode: request.sessionMode,
+          activeTurnBehavior: request.activeTurnBehavior,
+          runOptions: { clientMessageId: request.messageIds[0] },
+          logger,
+        })
+      ).disposition,
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const providerStarted = new Promise<void>((resolve) => {
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_started") {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+  try {
+    await startAgentRun(manager, agent.id, "original", logger);
+    await manager.waitForAgentRunStart(agent.id);
+    // The turn must have started at the provider before this test can complete it.
+    await providerStarted;
+    const queued = await delivery.enqueue({
+      recipientId: agent.id,
+      text: "approved",
+      sessionMode: "full-access",
+    });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      tick();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    expect(session.steerCount).toBe(0);
+    expect(session.mode).toBe("plan");
+    expect(delivery.hasPending(agent.id)).toBe(true);
+
+    session.finish();
+    // A dispatch already preparing may see the idle recipient first; otherwise the next tick does.
+    await expect
+      .poll(() => {
+        tick();
+        return session.startedModes;
+      })
+      .toEqual(["plan", "full-access"]);
+    await expect(queued.dispatched).resolves.toBe("turn_started");
+    expect(session.steerCount).toBe(0);
+  } finally {
+    await delivery.close();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
 
 test("an idle-only prompt waits for idle and checks admission before handoff", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-queued-mode-"));
