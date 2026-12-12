@@ -6419,7 +6419,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     } as unknown as DaemonClient;
 
     const config = await buildRoutedProbeClientConfig({
-      origin,
+      getOrigin: () => origin,
       serverId: "srv_routed_target",
       getClientId: async () => "cid_persisted_device",
       resolveClientIdentity: () => ({

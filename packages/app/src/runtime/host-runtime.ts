@@ -593,8 +593,17 @@ function probeIntervalForConnection(
   return PROBE_MAX_BACKOFF_MS;
 }
 
+function createRoutedTransportFactory(
+  getOrigin: () => DaemonClient,
+  serverId: string,
+  scopeId: string,
+): ReturnType<typeof createHostChannelTransport> {
+  // Resolve the gateway for each attempt, including retries of an adopted probe client.
+  return (options) => createHostChannelTransport(getOrigin(), serverId, scopeId, null)(options);
+}
+
 export async function buildRoutedProbeClientConfig(params: {
-  origin: DaemonClient;
+  getOrigin: () => DaemonClient;
   serverId: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
@@ -611,12 +620,7 @@ export async function buildRoutedProbeClientConfig(params: {
     clientType: appIdentity.clientType,
     clientInfo: appIdentity.clientInfo,
     frameCodecs: createAppFrameCodecs(),
-    transportFactory: createHostChannelTransport(
-      params.origin,
-      params.serverId,
-      probeScopeId,
-      null,
-    ),
+    transportFactory: createRoutedTransportFactory(params.getOrigin, params.serverId, probeScopeId),
     reconnect: { enabled: false },
     logger: createHostLogger(() => params.serverId),
     appVersion: resolveAppVersion() ?? undefined,
@@ -633,6 +637,12 @@ function createDefaultDeps(
   const appCapabilities = browserHostRegistration
     ? { [CLIENT_CAPS.browserHost]: browserHostRegistration }
     : {};
+
+  const getConnectedOrigin = (serverId: string): DaemonClient => {
+    const origin = resolveOrigin(serverId);
+    if (!origin?.isConnected) throw new Error(`Origin host ${serverId} is unavailable`);
+    return origin;
+  };
 
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
@@ -657,12 +667,14 @@ function createDefaultDeps(
           readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
-        const origin = resolveOrigin(connection.originServerId);
-        if (!origin) throw new Error(`Origin host ${connection.originServerId} is unavailable`);
         return new DaemonClient({
           ...base,
           url: "ws://routed-host/ws",
-          transportFactory: createHostChannelTransport(origin, host.serverId, clientId, null),
+          transportFactory: createRoutedTransportFactory(
+            () => getConnectedOrigin(connection.originServerId),
+            host.serverId,
+            clientId,
+          ),
         });
       }
       if (connection.type === "directSocket" || connection.type === "directPipe") {
@@ -718,12 +730,9 @@ function createDefaultDeps(
     },
     connectToDaemon: async ({ host, connection, timeoutMs }) => {
       if (connection.type === "routed") {
-        const origin = resolveOrigin(connection.originServerId);
-        if (!origin?.isConnected)
-          throw new Error(`Origin host ${connection.originServerId} is unavailable`);
         const client = new DaemonClient(
           await buildRoutedProbeClientConfig({
-            origin,
+            getOrigin: () => getConnectedOrigin(connection.originServerId),
             serverId: host.serverId,
             capabilities: appCapabilities,
             trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
