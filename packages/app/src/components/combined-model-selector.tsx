@@ -331,6 +331,7 @@ function CompactCombinedModelSelector({
           selectedModel={selectedModel}
           serverId={serverId}
           profiles={profiles?.rows ?? null}
+          activeProfileId={profiles?.activeProfileId ?? null}
           actions={pickerActions}
         />
       </AdaptiveModalSheet>
@@ -471,6 +472,7 @@ function ModelSelectorTrigger({
       </Pressable>
     );
   }
+  const hasProvider = selectedProvider.trim().length > 0;
   return (
     <ComboboxTrigger
       ref={anchorRef}
@@ -484,7 +486,7 @@ function ModelSelectorTrigger({
       chevron={showCaret === false ? null : undefined}
       tooltip={tooltip}
     >
-      {selectedProvider.trim().length > 0 ? (
+      {hasProvider ? (
         <View style={toolbar ? styles.toolbarGlyph : styles.glyph}>
           <ModelProviderGlyph
             provider={selectedProvider}

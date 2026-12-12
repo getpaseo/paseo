@@ -33,6 +33,20 @@ export const AgentProfileSchema = z
 
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
+/**
+ * Lightweight profile attribution stored on an agent record and projected on snapshots.
+ * Clients prefer the live host profile matching `id` when present, falling back to these
+ * stored display fields if the profile was deleted or before host config loads.
+ */
+export const AgentProfileRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  icon: z.string().optional(),
+  color: z.string().optional(),
+});
+
+export type AgentProfileRef = z.infer<typeof AgentProfileRefSchema>;
+
 export const AgentSkillSelectionSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("all") }),
   z.object({ mode: z.literal("custom"), skills: z.array(z.string()) }),

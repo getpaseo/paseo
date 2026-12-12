@@ -94,6 +94,7 @@ function makeState(
       modeId: "",
       model: "",
       thinkingOptionId: "",
+      profileId: "",
       systemPrompt: "",
 
       ...overrides,
@@ -586,6 +587,7 @@ describe("resolveFormState", () => {
         model: true,
         thinkingOptionId: true,
         systemPrompt: false,
+        profileId: false,
       },
       makeState({
         provider: "codex",
@@ -1089,6 +1091,7 @@ describe("resolveAgentForm", () => {
     it("drops a stale saved mode for a modeless profile provider", () => {
       const next = resolveAgentForm(makeState({ provider: "codex", modeId: "full-access" }), {
         type: "APPLY_PROFILE_FROM_USER",
+        profileId: "pi-profile",
         provider: "pi",
         modelId: "anthropic/sonnet",
         modeId: "",
@@ -1103,6 +1106,7 @@ describe("resolveAgentForm", () => {
         provider: "pi",
         model: "anthropic/sonnet",
         modeId: "",
+        profileId: "pi-profile",
         systemPrompt: "",
       });
     });
@@ -1110,6 +1114,7 @@ describe("resolveAgentForm", () => {
     it("restores thinking for the selected model when the profile omits it", () => {
       const next = resolveAgentForm(makeState(), {
         type: "APPLY_PROFILE_FROM_USER",
+        profileId: "codex-profile",
         provider: "codex",
         modelId: "gpt-5.3-codex",
         modeId: "full-access",
@@ -1123,9 +1128,10 @@ describe("resolveAgentForm", () => {
       expect(next.form.thinkingOptionId).toBe("low");
     });
 
-    it("sets systemPrompt from the profile, preserves it across mode/thinking edits, and clears it on model switch", () => {
+    it("sets profileId and systemPrompt from the profile, preserves them across mode/thinking edits, and clears them on model switch or clear", () => {
       let state = resolveAgentForm(makeState(), {
         type: "APPLY_PROFILE_FROM_USER",
+        profileId: "tdd-dev",
         provider: "codex",
         modelId: "gpt-5.3-codex",
         modeId: "auto",
@@ -1134,6 +1140,7 @@ describe("resolveAgentForm", () => {
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
       });
+      expect(state.form.profileId).toBe("tdd-dev");
       expect(state.form.systemPrompt).toBe("Always write tests first.");
 
       state = resolveAgentForm(state, { type: "SET_MODE_FROM_USER", modeId: "full-access" });
@@ -1141,6 +1148,7 @@ describe("resolveAgentForm", () => {
         type: "SET_THINKING_OPTION_FROM_USER",
         thinkingOptionId: "low",
       });
+      expect(state.form.profileId).toBe("tdd-dev");
       expect(state.form.systemPrompt).toBe("Always write tests first.");
 
       const afterModelPick = resolveAgentForm(state, {
@@ -1149,6 +1157,7 @@ describe("resolveAgentForm", () => {
         availableModels: CODEX_MODELS,
         providerPrefs: undefined,
       });
+      expect(afterModelPick.form.profileId).toBe("");
       expect(afterModelPick.form.systemPrompt).toBe("");
 
       const afterProviderModelPick = resolveAgentForm(state, {
@@ -1158,10 +1167,18 @@ describe("resolveAgentForm", () => {
         providerDef: TEST_CLAUDE_DEFINITION,
         providerModels: null,
       });
+      expect(afterProviderModelPick.form.profileId).toBe("");
       expect(afterProviderModelPick.form.systemPrompt).toBe("");
+
+      const afterClear = resolveAgentForm(state, {
+        type: "CLEAR_PROVIDER_SELECTION_FROM_USER",
+      });
+      expect(afterClear.form.profileId).toBe("");
+      expect(afterClear.form.systemPrompt).toBe("");
 
       const afterProfileWithoutPrompt = resolveAgentForm(state, {
         type: "APPLY_PROFILE_FROM_USER",
+        profileId: "plain-codex",
         provider: "codex",
         modelId: "gpt-5.3-codex",
         modeId: "auto",
@@ -1170,6 +1187,7 @@ describe("resolveAgentForm", () => {
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
       });
+      expect(afterProfileWithoutPrompt.form.profileId).toBe("plain-codex");
       expect(afterProfileWithoutPrompt.form.systemPrompt).toBe("");
     });
   });

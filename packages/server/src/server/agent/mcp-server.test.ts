@@ -7899,6 +7899,85 @@ describe("agent profile listing MCP tool", () => {
     );
   });
 
+  it("attributes create_agent via settings.profileId and fills systemPrompt when omitted", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const profiles: AgentProfile[] = [
+      {
+        id: "developer",
+        name: "Developer",
+        icon: "code",
+        color: "blue",
+        provider: "opencode",
+        model: "test-model",
+        systemPrompt: "You are a developer.",
+      },
+    ];
+    spies.agentManager.createAgent.mockResolvedValue({
+      id: "dev-worker-agent",
+      provider: "opencode",
+      cwd: process.cwd(),
+      workspaceId: "ws-profile",
+      lifecycle: "idle",
+      currentModeId: null,
+      availableModes: [],
+      profile: { id: "developer", name: "Developer", icon: "code", color: "blue" },
+      config: { title: "Dev worker", profileId: "developer", systemPrompt: "You are a developer." },
+    } as ManagedAgent);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub(profiles),
+      ensureWorkspaceForCreate: async () => "ws-profile",
+      logger,
+    });
+    const tool = registeredTool(server, "create_agent");
+
+    await tool.handler({
+      title: "Dev worker",
+      provider: "opencode/test-model",
+      initialPrompt: "Implement the feature",
+      settings: {
+        profileId: "developer",
+      },
+    });
+
+    expect(spies.agentManager.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: "opencode",
+        model: "test-model",
+        profileId: "developer",
+        systemPrompt: "You are a developer.",
+      }),
+      undefined,
+      expect.any(Object),
+    );
+  });
+
+  it("rejects unknown settings.profileId on create_agent", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      daemonConfigStore: daemonConfigStoreStub([]),
+      ensureWorkspaceForCreate: async () => "ws-profile",
+      logger,
+    });
+    const tool = registeredTool(server, "create_agent");
+
+    await expect(
+      tool.handler({
+        title: "Dev worker",
+        provider: "opencode/test-model",
+        initialPrompt: "Implement the feature",
+        settings: {
+          profileId: "missing-profile",
+        },
+      }),
+    ).rejects.toThrow("Unknown agent profile: missing-profile");
+  });
+
   it("returns an empty array when no profiles are configured", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({

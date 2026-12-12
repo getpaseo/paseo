@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
+  AgentProfileRefSchema,
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   ForgeWebSchema,
@@ -287,6 +288,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
+  profile: AgentProfileRefSchema.optional(),
   // Require metadata so older rows invalidate the agent cursor and refetch from the daemon.
   metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
   // Optional: clients without background_agents never received a background agent to cache.
@@ -813,6 +815,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     persistence: null,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
+    ...(agent.profile ? { profile: agent.profile } : {}),
     labels: agent.labels,
     metadata: agent.metadata ?? {},
     ...(agent.background ? { background: true } : {}),

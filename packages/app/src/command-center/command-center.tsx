@@ -1091,9 +1091,10 @@ function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "show
   } else if (result.kind === "archived-agent") {
     accessibilityLabel = result.title;
   }
+  const selectedState = presentation?.selected;
   const accessibilityState = useMemo(
-    () => (isNative && choice ? { selected: choice.selected } : undefined),
-    [choice],
+    () => (isNative && selectedState !== undefined ? { selected: selectedState } : undefined),
+    [selectedState],
   );
   const style = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
@@ -1121,7 +1122,7 @@ function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "show
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
-      aria-pressed={isWeb ? choice?.selected : undefined}
+      aria-pressed={isWeb ? selectedState : undefined}
       tabIndex={isWeb ? -1 : undefined}
       testID={testID}
     >
@@ -1580,7 +1581,7 @@ function ActionResultContent({
   const hasSublist = Boolean(result.contribution.sublist);
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
-  const hasTrailing = Boolean(presentation.value || hasShortcut);
+  const hasTrailing = Boolean(presentation.value || hasShortcut || presentation.selected);
   const titleStyle = hasSubtitle ? styles.title : styles.titleSingleLine;
   return (
     <View style={styles.rowContent}>
@@ -1631,6 +1632,11 @@ function ActionResultContent({
           ) : null}
           {hasShortcut && presentation.shortcutKeys ? (
             <Shortcut chord={presentation.shortcutKeys} style={styles.rowShortcut} />
+          ) : null}
+          {presentation.selected ? (
+            <View style={styles.iconSlot}>
+              <ThemedCheck size={16} strokeWidth={2.2} />
+            </View>
           ) : null}
         </View>
       ) : null}

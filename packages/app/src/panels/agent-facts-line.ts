@@ -1,5 +1,6 @@
 import type { AgentMode, AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import { useShallow } from "zustand/shallow";
+import { useActiveAgentProfile } from "@/agent-profiles";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import { resolveAgentModelSelection } from "@/composer/agent-controls/utils";
@@ -7,6 +8,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useSessionStore } from "@/stores/session-store";
 
 export interface AgentFactsInput {
+  profileName?: string | null;
   models: AgentModelDefinition[] | null;
   runtimeModelId: string | null | undefined;
   configuredModelId: string | null | undefined;
@@ -24,10 +26,13 @@ export interface AgentFactsInput {
  * the agent has a model at all.
  */
 export function buildAgentFactsLine(input: AgentFactsInput): string | null {
+  const profileName = input.profileName?.trim() || null;
   const hasModel = Boolean(input.runtimeModelId?.trim() || input.configuredModelId?.trim());
-  if (!hasModel) return null;
+  if (!hasModel) return profileName;
   const selection = resolveAgentModelSelection(input);
-  const parts = [selection.displayModel];
+  const parts: string[] = [];
+  if (profileName) parts.push(profileName);
+  parts.push(selection.displayModel);
   if (selection.selectedThinkingId) parts.push(selection.displayThinking);
   const mode = resolveModeLabel(input.availableModes, input.currentModeId);
   if (mode) parts.push(mode);
@@ -45,6 +50,7 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
         ? {
             provider: current.provider,
             cwd: current.cwd,
+            profile: current.profile,
             runtimeModelId: current.runtimeInfo?.model ?? null,
             configuredModelId: current.model ?? null,
             runtimeThinkingOptionId: current.runtimeInfo?.thinkingOptionId ?? null,
@@ -57,9 +63,12 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
         : null;
     }),
   );
+  const activeProfile = useActiveAgentProfile({ serverId, stored: agent?.profile });
   const { entries } = useProvidersSnapshot(serverId, { cwd: agent?.cwd });
   const models = entries?.find((entry) => entry.provider === agent?.provider)?.models ?? null;
-  return agent ? buildAgentFactsLine({ ...agent, models }) : null;
+  return agent
+    ? buildAgentFactsLine({ ...agent, profileName: activeProfile?.name ?? null, models })
+    : null;
 }
 
 /** The mode control shows the current mode, or the provider's first one until the agent reports. */

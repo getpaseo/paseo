@@ -1688,3 +1688,23 @@ it("preserves supportsActiveTurnSteering across replica cache reload", async () 
   expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
   expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
 });
+
+it("restores active profile attribution and keeps the agent cursor when the directory cache reopens", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const profile = {
+    id: "profile-team-lead",
+    name: "Team Lead",
+    icon: "🧭",
+    color: "#3b82f6",
+  };
+  baseline.agents.set("agent-1", { ...agent(), profile });
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get("agent-1")?.profile).toEqual(profile);
+  expect(restored.checkpoint).toEqual(baseline.checkpoint);
+  expect(storage.rows.has(`${SERVER_ID}:agent:agent-1`)).toBe(true);
+});

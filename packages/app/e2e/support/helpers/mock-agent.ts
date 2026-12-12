@@ -21,6 +21,8 @@ export interface MockAgentOptions {
   thinkingOptionId?: string;
   modeId?: string;
   featureValues?: Record<string, unknown>;
+  systemPrompt?: string;
+  profileId?: string;
 }
 
 /**
@@ -47,6 +49,8 @@ export async function seedMockAgentWorkspace(
       thinkingOptionId: options.thinkingOptionId,
       initialPrompt: options.initialPrompt,
       featureValues: options.featureValues,
+      systemPrompt: options.systemPrompt,
+      profileId: options.profileId,
     });
     return {
       agentId: agent.id,

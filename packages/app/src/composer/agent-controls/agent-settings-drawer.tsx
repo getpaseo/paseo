@@ -52,6 +52,7 @@ export interface AgentSettingsDrawerProps {
   controls: AgentSheetControls;
   /** Drawn below the controls on Home. */
   pluginItems: ReactNode;
+  activeProfileName?: string | null;
   profiles: AgentProfilePicker | null;
   onSelect: (provider: string, modelId: string) => void;
   onApplyProfile?: (profileId: string) => void;
@@ -81,6 +82,7 @@ export function AgentSettingsDrawer({
   disabled,
   controls,
   pluginItems,
+  activeProfileName = null,
   profiles,
   onSelect,
   onApplyProfile,
@@ -284,6 +286,8 @@ export function AgentSettingsDrawer({
         {profiles !== null ? (
           <CollapsibleProfilesCard
             profiles={profiles.rows}
+            activeProfileId={profiles.activeProfileId}
+            activeProfileName={activeProfileName}
             expanded={profilesExpanded}
             onToggle={toggleProfiles}
             serverId={serverId}
@@ -301,6 +305,7 @@ export function AgentSettingsDrawer({
       </View>
     ),
     [
+      activeProfileName,
       disabled,
       handleApplyProfile,
       handleEditProfiles,
@@ -336,6 +341,7 @@ export function AgentSettingsDrawer({
           selectedModel={selectedModel}
           serverId={serverId}
           profiles={profiles?.rows ?? null}
+          activeProfileId={profiles?.activeProfileId ?? null}
           actions={pickerActions}
         />
       );

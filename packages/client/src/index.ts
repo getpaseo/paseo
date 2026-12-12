@@ -301,6 +301,7 @@ export interface PaseoAgentConfig {
    * provider offers a composer control for, such as `service_tier` or `fast_mode`.
    */
   options?: PaseoAgentSessionConfig["providerOptions"];
+  profileId?: PaseoAgentSessionConfig["profileId"];
   systemPrompt?: PaseoAgentSessionConfig["systemPrompt"];
   toolPolicy?: PaseoAgentSessionConfig["toolPolicy"];
   mcpServers?: PaseoAgentSessionConfig["mcpServers"];

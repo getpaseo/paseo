@@ -286,6 +286,12 @@ export const ja: TranslationResources = {
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
     },
+    profile: {
+      title: "エージェントプロファイル",
+      searchPlaceholder: "エージェントプロファイルを検索...",
+      selectWithValue: "エージェントプロファイルを選択（{{value}}）",
+      empty: "保存済みのエージェントプロファイルはありません",
+    },
     sheet: {
       title: "エージェント設定",
     },
@@ -293,6 +299,7 @@ export const ja: TranslationResources = {
       thinking: "思考モード",
       model: "モデルを変更",
       mode: "権限モードを変更",
+      profile: "エージェントプロファイルを変更",
     },
   },
   agentStream: {
@@ -1970,6 +1977,8 @@ export const ja: TranslationResources = {
     createProfile: "プロファイルを作成",
     createProfileFromModel: "このモデルからプロファイルを作成",
     profileSaved: "「{{name}}」を保存しました",
+    profileSettingsAppliedWithoutPrompt:
+      "{{name}} の設定を適用しました。システムプロンプトは新しいエージェントにのみ適用されます。",
     undo: "元に戻す",
     undoProfileSave: "プロファイル保存を取り消す",
     editProfileLabel: "{{name}}を編集",

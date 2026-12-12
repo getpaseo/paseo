@@ -703,6 +703,19 @@ export async function drillIntoProvider(page: Page, providerId: string): Promise
   await pickerViewport(page).getByTestId(`model-provider-${providerId}`).click();
 }
 
+export async function expectProfileRowSelected(
+  page: Page,
+  name: string,
+  selected = true,
+): Promise<void> {
+  await openPickerProfiles(page);
+  await expect(profilePickerRow(page, name)).toHaveAttribute(
+    "aria-selected",
+    selected ? "true" : "false",
+    { timeout: 30_000 },
+  );
+}
+
 export async function expectModelRowSelected(
   page: Page,
   input: { provider: string; modelId: string },
@@ -888,10 +901,76 @@ export async function expectSearchResultsVirtualized(
 
 // ─── Composer agent controls ───────────────────────────────────────────────
 
+function visibleComposer(page: Page): Locator {
+  return page.locator('[data-testid="message-input-root"]:visible').first();
+}
+
 export async function expectComposerModel(page: Page, modelLabel: string): Promise<void> {
   await expect(
-    page.getByRole("button", { name: `Select model (${modelLabel})`, exact: true }),
+    visibleComposer(page).getByRole("button", {
+      name: `Select model (${modelLabel})`,
+      exact: true,
+    }),
   ).toBeVisible({ timeout: 30_000 });
+}
+
+export async function expectComposerProfile(page: Page, profileName: string): Promise<void> {
+  await expect(
+    visibleComposer(page).getByRole("button", {
+      name: `Select agent profile (${profileName})`,
+      exact: true,
+    }),
+  ).toBeVisible({ timeout: 30_000 });
+}
+
+export async function expectComposerNoProfile(page: Page): Promise<void> {
+  await expect(
+    visibleComposer(page).locator('[data-testid="profile-control"]:visible'),
+  ).toHaveCount(0);
+}
+
+export async function expectComposerProfileAndModel(
+  page: Page,
+  input: { profileName: string; modelLabel: string },
+): Promise<void> {
+  await expectComposerProfile(page, input.profileName);
+  await expectComposerModel(page, input.modelLabel);
+  const composer = visibleComposer(page);
+  const toolbar = composer.getByTestId("agent-controls-toolbar");
+  const profileButton = composer.getByTestId("profile-control");
+  const modelButton = composer.getByTestId("combined-model-selector");
+  await expect
+    .poll(async () => {
+      const [toolbarBox, profileBox, modelBox] = await Promise.all([
+        toolbar.boundingBox(),
+        profileButton.boundingBox(),
+        modelButton.boundingBox(),
+      ]);
+      if (!toolbarBox || !profileBox || !modelBox) return false;
+      const withinToolbar =
+        profileBox.width >= 28 &&
+        modelBox.width >= 28 &&
+        modelBox.x + modelBox.width <= toolbarBox.x + toolbarBox.width + 1;
+      const compactModelLabel = composer.getByTestId("combined-model-selector-model-label");
+      if ((await compactModelLabel.count()) > 0 && (await compactModelLabel.isVisible())) {
+        const labelBox = await compactModelLabel.boundingBox();
+        return withinToolbar && Boolean(labelBox && labelBox.width >= 50);
+      }
+      return withinToolbar;
+    })
+    .toBe(true);
+}
+
+export async function applyProfileFromControl(page: Page, name: string): Promise<void> {
+  await page.getByTestId("profile-control").filter({ visible: true }).first().click();
+  const viewport = pickerViewport(page);
+  await expect(viewport).toBeVisible({ timeout: 30_000 });
+  const row = viewport
+    .locator('[data-testid^="profile-control-option-"]')
+    .filter({ has: page.getByText(name, { exact: true }) });
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.click();
+  await expect(viewport).toHaveCount(0, { timeout: 30_000 });
 }
 
 export async function expectComposerMode(page: Page, modeLabel: string): Promise<void> {
@@ -900,7 +979,7 @@ export async function expectComposerMode(page: Page, modeLabel: string): Promise
   ).toBeVisible({ timeout: 30_000 });
 }
 
-/** The composer never shows the profile's name — a profile is not a selection. */
+/** Asserts that the visible composer does not attribute the active draft/session to `profileName`. */
 export async function expectComposerDoesNotName(page: Page, profileName: string): Promise<void> {
   await expect(
     page.locator('[data-testid="message-input-root"]:visible').getByText(profileName),

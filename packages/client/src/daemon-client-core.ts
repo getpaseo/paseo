@@ -745,6 +745,7 @@ export interface SwitchAgentProviderOptions {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   providerOptions?: Record<string, unknown>;
+  profileId?: string;
   text: string;
   messageId?: string;
   images?: Array<{ data: string; mimeType: string }>;
@@ -5029,6 +5030,7 @@ export class DaemonClientCore {
       ...(options.providerOptions !== undefined
         ? { providerOptions: options.providerOptions }
         : {}),
+      ...(options.profileId !== undefined ? { profileId: options.profileId } : {}),
       text: options.text,
       messageId,
       images: options.images,

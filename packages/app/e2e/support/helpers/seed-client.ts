@@ -135,6 +135,8 @@ export interface SeedDaemonClient {
     model?: string;
     thinkingOptionId?: string;
     featureValues?: Record<string, unknown>;
+    systemPrompt?: string;
+    profileId?: string;
     initialPrompt?: string;
     labels?: Record<string, string>;
     background?: boolean;
@@ -148,6 +150,12 @@ export interface SeedDaemonClient {
         workspaceId?: string;
         model: string | null;
         currentModeId: string | null;
+        profile?: {
+          id: string;
+          name: string;
+          icon?: string;
+          color?: string;
+        };
         status: string;
         title?: string | null;
         metadata?: Record<string, unknown>;

@@ -50,6 +50,7 @@ export async function startProviderSwitchTurn(
     modeId: providerSwitch.modeId,
     thinkingOptionId: providerSwitch.thinkingOptionId,
     providerOptions: providerSwitch.providerOptions,
+    ...(providerSwitch.profileId ? { profileId: providerSwitch.profileId } : {}),
     prompt: turn.prompt,
     messageId,
     interruptRunning: turn.interruptRunning,
@@ -140,11 +141,12 @@ export async function runQueuedProviderSwitch(
 async function applySettings(
   agentManager: AgentManager,
   agentId: string,
-  { model, modeId, thinkingOptionId, providerOptions }: QueuedProviderSwitch,
+  { model, modeId, thinkingOptionId, providerOptions, profileId }: QueuedProviderSwitch,
 ): Promise<void> {
   if (model) await agentManager.setAgentModel(agentId, model);
   if (modeId) await agentManager.setAgentMode(agentId, modeId);
   if (thinkingOptionId) await agentManager.setAgentThinkingOption(agentId, thinkingOptionId);
   if (providerOptions && Object.keys(providerOptions).length > 0)
     await agentManager.setAgentOptions(agentId, providerOptions);
+  if (profileId) await agentManager.adoptAgentProfile(agentId, profileId);
 }

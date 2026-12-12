@@ -284,6 +284,12 @@ export const ko: TranslationResources = {
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
     },
+    profile: {
+      title: "에이전트 프로필",
+      searchPlaceholder: "에이전트 프로필 검색...",
+      selectWithValue: "에이전트 프로필 선택 ({{value}})",
+      empty: "저장된 에이전트 프로필이 없습니다",
+    },
     sheet: {
       title: "에이전트 설정",
     },
@@ -291,6 +297,7 @@ export const ko: TranslationResources = {
       thinking: "사고 모드",
       model: "모델 변경",
       mode: "모드 변경",
+      profile: "에이전트 프로필 변경",
     },
   },
   agentStream: {
@@ -1976,6 +1983,8 @@ export const ko: TranslationResources = {
     createProfile: "프로필 만들기",
     createProfileFromModel: "이 모델에서 프로필 만들기",
     profileSaved: '"{{name}}" 저장됨',
+    profileSettingsAppliedWithoutPrompt:
+      "{{name}} 설정을 적용했습니다. 시스템 프롬프트는 새 에이전트에만 적용됩니다.",
     undo: "실행 취소",
     undoProfileSave: "프로필 저장 취소",
     editProfileLabel: "{{name}} 편집",

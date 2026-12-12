@@ -6,6 +6,9 @@ import {
 import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
+import { useQueryClient } from "@tanstack/react-query";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
@@ -1220,6 +1223,7 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
@@ -1717,6 +1721,22 @@ function ComposerContentImpl({
               });
               if (!settled.applied) {
                 setSendError(settled.errorMessage);
+              } else if (
+                stagedProviderSwitch.profileId &&
+                agent &&
+                agent.profile?.id !== stagedProviderSwitch.profileId
+              ) {
+                const stagedProfile = queryClient
+                  .getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId))
+                  ?.agentProfiles?.find((entry) => entry.id === stagedProviderSwitch.profileId);
+                if (stagedProfile) {
+                  toast.show(
+                    t("modelSelector.profileSettingsAppliedWithoutPrompt", {
+                      name: stagedProfile.name,
+                    }),
+                    { variant: "info" },
+                  );
+                }
               }
             }
           },
@@ -1739,7 +1759,16 @@ function ComposerContentImpl({
       }
       onAttentionPromptSend?.();
     };
-  }, [appSettings.sendBehavior, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
+  }, [
+    appSettings.sendBehavior,
+    client,
+    onAttentionPromptSend,
+    queryClient,
+    serverId,
+    supportsForgeSearch,
+    t,
+    toast,
+  ]);
 
   useEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;

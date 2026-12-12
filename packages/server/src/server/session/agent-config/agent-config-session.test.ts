@@ -15,6 +15,7 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
   readonly modelCalls: Array<{ agentId: string; modelId: string | null }> = [];
   readonly optionsCalls: Array<{ agentId: string; patch: Record<string, unknown> }> = [];
   readonly thinkingCalls: Array<{ agentId: string; thinkingOptionId: string | null }> = [];
+  readonly adoptProfileCalls: Array<{ agentId: string; profileId: string }> = [];
   /** Cross-operation ordering, which the per-operation arrays above cannot show. */
   readonly callLog: string[] = [];
   modeNotice: AgentProviderNotice | null = null;
@@ -54,6 +55,12 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
     this.callLog.push("thinking");
     if (this.failWith) throw this.failWith;
     return this.thinkingNotice;
+  }
+
+  async adoptProfile(agentId: string, profileId: string): Promise<void> {
+    this.adoptProfileCalls.push({ agentId, profileId });
+    this.callLog.push("profile");
+    if (this.failWith) throw this.failWith;
   }
 }
 
@@ -509,5 +516,56 @@ describe("AgentConfigSession", () => {
 
     expect(settled).toBe(true);
     expect(delivered).toEqual(["agent_update", "set_agent_thinking_response"]);
+  });
+
+  test("apply: adopts profileId last after all config steps succeed", async () => {
+    const { subsystem, emitted, operations } = makeSubsystem();
+
+    await subsystem.handleAgentConfigApplyRequest({
+      type: "agent.config.apply.request",
+      agentId: "agent-1",
+      config: {
+        modelId: "opus-5",
+        modeId: "plan",
+        thinkingOptionId: "high",
+        options: { fast_mode: true },
+        profileId: "dev",
+      },
+      requestId: "req-1",
+    });
+
+    expect(operations.callLog).toEqual(["model", "mode", "thinking", "options", "profile"]);
+    expect(operations.adoptProfileCalls).toEqual([{ agentId: "agent-1", profileId: "dev" }]);
+    expect(emitted).toEqual([
+      {
+        type: "agent.config.apply.response",
+        payload: {
+          requestId: "req-1",
+          agentId: "agent-1",
+          accepted: true,
+          error: null,
+          notice: null,
+        },
+      },
+    ]);
+  });
+
+  test("apply: does not adopt profileId when an earlier bundle step fails", async () => {
+    const { subsystem, operations } = makeSubsystem();
+    operations.failWith = new Error("model rejected");
+
+    await subsystem.handleAgentConfigApplyRequest({
+      type: "agent.config.apply.request",
+      agentId: "agent-1",
+      config: {
+        modelId: "opus-5",
+        modeId: "plan",
+        profileId: "dev",
+      },
+      requestId: "req-1",
+    });
+
+    expect(operations.callLog).toEqual(["model"]);
+    expect(operations.adoptProfileCalls).toEqual([]);
   });
 });

@@ -8,6 +8,7 @@ export interface StagedProviderSwitch {
   thinkingOptionId: string | null;
   modeId: string | null;
   providerOptions: ProviderOptions;
+  profileId?: string | null;
 }
 
 function stagedKey(serverId: string, agentId: string): string {

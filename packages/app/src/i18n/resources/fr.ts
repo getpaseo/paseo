@@ -287,6 +287,12 @@ export const fr: TranslationResources = {
       searchPlaceholder: "Rechercher un mode…",
       selectWithValue: "Choisir le mode de l’agent ({{value}})",
     },
+    profile: {
+      title: "Profil d’agent",
+      searchPlaceholder: "Rechercher un profil d’agent…",
+      selectWithValue: "Choisir le profil de l’agent ({{value}})",
+      empty: "Aucun profil d’agent enregistré",
+    },
     sheet: {
       title: "Réglages de l'agent",
     },
@@ -294,6 +300,7 @@ export const fr: TranslationResources = {
       thinking: "Mode de réflexion",
       model: "Changer de modèle",
       mode: "Changer de mode",
+      profile: "Changer de profil d’agent",
     },
   },
   agentStream: {
@@ -1998,6 +2005,8 @@ export const fr: TranslationResources = {
     createProfile: "Créer un profil",
     createProfileFromModel: "Créer un profil à partir de ce modèle",
     profileSaved: "« {{name}} » enregistré",
+    profileSettingsAppliedWithoutPrompt:
+      "Paramètres de {{name}} appliqués. Les prompts système ne s'appliquent qu'aux nouveaux agents.",
     undo: "Annuler",
     undoProfileSave: "Annuler l’enregistrement du profil",
     editProfileLabel: "Modifier {{name}}",
