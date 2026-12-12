@@ -4,6 +4,8 @@ export const MARKDOWN_COPY_LIST_MARKER_ATTRIBUTE = "data-paseo-markdown-list-mar
 export const MARKDOWN_COPY_UNWRAP_ATTRIBUTE = "data-paseo-markdown-unwrap";
 /** A link Paseo recognized in the reply text, as opposed to one the Markdown wrote. */
 export const MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE = "data-paseo-markdown-recognized-link";
+/** Preserves a link's Markdown title for selection copy while omitting native `title` tooltips. */
+export const MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE = "data-paseo-markdown-link-title";
 export const MARKDOWN_COPY_LIST_START_ATTRIBUTE = "data-paseo-markdown-list-start";
 export const MARKDOWN_COPY_LANGUAGE_ATTRIBUTE = "data-paseo-markdown-language";
 export const MARKDOWN_COPY_FENCE_SOURCE_ATTRIBUTE = "data-paseo-markdown-fence-source";

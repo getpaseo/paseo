@@ -475,10 +475,14 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     expect(view.queryByTestId("command-center-empty")).toBeNull();
 
     // Inverted list: active row sits closest to the bottom bar, warm above it, footer at far end above warm.
+    // Wait for LegendList to settle the added sectionDivider height (+17px) on section:workspaces before snapping warmTopBefore.
     await waitFor(() => {
       expect(activeRow.getBoundingClientRect().top).toBeGreaterThan(
         warmRow.getBoundingClientRect().top,
       );
+      expect(
+        activeRow.getBoundingClientRect().top - warmRow.getBoundingClientRect().bottom,
+      ).toBeGreaterThanOrEqual(LIST_METRICS.sectionTitle + LIST_METRICS.sectionDivider - 1);
       expect(footer.getBoundingClientRect().top).toBeLessThan(warmRow.getBoundingClientRect().top);
     });
     await captureFullscreen("mobile-fullscreen-after-in-flight.png");
