@@ -15,11 +15,17 @@ export interface WorkspaceRef {
   workspaceId: string;
 }
 
+export function archivedAgentsQueryKey(serverId: string, workspaceId: string) {
+  return ["archivedAgents", serverId, workspaceId] as const;
+}
+
 export interface ArchivedAgentList {
   /** Latest archive first. */
   agents: ArchivedAgent[];
   /** Still loading the current query, debounce included. */
   pending: boolean;
+  /** The host answered for this exact query, typos forgiven; retained rows otherwise filter synchronously. */
+  matchedByHost: boolean;
   /** Why the host did not answer. */
   error: string | null;
   /** The host holds more than the pages loaded so far. */
@@ -74,7 +80,7 @@ export function useArchivedAgents(input: {
   const enabled = input.enabled && supported && connected && client !== null;
   const version = useWorkspaceArchiveVersion(input.workspace, enabled);
   const query = useFetchInfiniteQuery({
-    queryKey: ["archivedAgents", serverId, workspaceId, search, input.pageSize, version],
+    queryKey: [...archivedAgentsQueryKey(serverId, workspaceId), search, input.pageSize, version],
     queryFn: ({ pageParam }) => {
       if (!client) throw new Error("The host is not connected.");
       return fetchArchivedAgentsPage({
@@ -99,11 +105,13 @@ export function useArchivedAgents(input: {
   const loadMore = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
   }, [fetchNextPage, hasNextPage, isFetchingNextPage]);
+  const pending =
+    enabled && (query.isLoading || (query.isPlaceholderData && search !== "") || search !== typed);
+  const matchedByHost = enabled && search === typed && !query.isLoading && !query.isPlaceholderData;
   return {
     agents,
-    pending:
-      enabled &&
-      (query.isLoading || (query.isPlaceholderData && search !== "") || search !== typed),
+    pending,
+    matchedByHost,
     error: enabled && query.error ? toErrorMessage(query.error) : null,
     hasMore: enabled && hasNextPage,
     loadMore,

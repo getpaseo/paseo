@@ -54,27 +54,51 @@ type HostRequest = NonNullable<RequestFrame["message"]>;
 
 type HostAnswer = "answer" | "refuse" | "hold";
 
-/**
- * The host answers each request as `decide` says: as usual, with `error`, or only once the
- * returned function is called.
- */
-async function routeHostRequests(
-  page: Page,
-  decide: (request: HostRequest) => HostAnswer,
-  error: string,
-): Promise<() => void> {
+interface HostRouteRule {
+  decide: (request: HostRequest) => HostAnswer | null;
+  error: string;
+}
+
+interface HostRouteRouter {
+  rules: HostRouteRule[];
+  releaseHeld: () => void;
+}
+
+const pageRouters = new WeakMap<Page, HostRouteRouter>();
+
+async function getOrInstallRouter(page: Page): Promise<HostRouteRouter> {
+  const existing = pageRouters.get(page);
+  if (existing) return existing;
+
   const held: (() => void)[] = [];
+  const router: HostRouteRouter = {
+    rules: [],
+    releaseHeld: () => {
+      for (const send of held.splice(0)) send();
+    },
+  };
+  pageRouters.set(page, router);
+
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => ws.send(message));
     ws.onMessage((message) => {
       const request = parseWsJsonFrame<RequestFrame>(message)?.message;
-      const answer = request ? decide(request) : "answer";
-      if (answer === "answer" || !request) {
+      let match: { answer: HostAnswer; error: string } | null = null;
+      if (request) {
+        for (const rule of router.rules) {
+          const answer = rule.decide(request);
+          if (answer && answer !== "answer") {
+            match = { answer, error: rule.error };
+            break;
+          }
+        }
+      }
+      if (!match || !request || match.answer === "answer") {
         server.send(message);
         return;
       }
-      if (answer === "hold") {
+      if (match.answer === "hold") {
         held.push(() => server.send(message));
         return;
       }
@@ -86,7 +110,7 @@ async function routeHostRequests(
             payload: {
               requestId: request.requestId,
               requestType: request.type,
-              error,
+              error: match.error,
               code: "transport",
             },
           },
@@ -94,9 +118,22 @@ async function routeHostRequests(
       );
     });
   });
-  return () => {
-    for (const send of held.splice(0)) send();
-  };
+
+  return router;
+}
+
+/**
+ * Installs or appends a rule answering host requests as `decide` says (`null` / `"answer"`
+ * passes through, `"refuse"` replies with `error`, `"hold"` buffers until the returned function).
+ */
+async function routeHostRequests(
+  page: Page,
+  decide: (request: HostRequest) => HostAnswer | null,
+  error: string,
+): Promise<() => void> {
+  const router = await getOrInstallRouter(page);
+  router.rules.push({ decide, error });
+  return router.releaseHeld;
 }
 
 /** The host answers everything except the requests `fails` picks, which get `error`. */
@@ -144,13 +181,6 @@ export async function refuseFirstUnarchiveAndHoldSecond(page: Page): Promise<() 
   );
 }
 
-/** The row shows its unarchive in progress, in place of its time and menu. */
-export async function expectUnarchiving(page: Page, workspaceId: string): Promise<void> {
-  await expect(
-    archivedRow(page, workspaceId).getByTestId("workspace-archive-pending-indicator"),
-  ).toBeVisible();
-}
-
 /**
  * Archives one at a time, each at a later millisecond than the one before. A host can archive
  * two within a millisecond, and the list then orders them by ID, not by which came last.
@@ -166,38 +196,38 @@ export async function archiveInOrder(
   }
 }
 
-export function archivedHeader(page: Page): Locator {
-  return page.getByTestId("sidebar-archived-section-header");
+/** Opens Command Center straight onto the Archived tab via the desktop sidebar footer button. */
+export async function openArchivedTabFromSidebarFooter(page: Page): Promise<Locator> {
+  const button = page.locator('[data-testid="sidebar-archived"]:visible');
+  await expect(button).toBeVisible({ timeout: 30_000 });
+  await button.click();
+  const panel = page.getByTestId("command-center-panel");
+  await expect(panel).toBeVisible({ timeout: 30_000 });
+  return panel;
 }
 
-export function archivedRow(page: Page, workspaceId: string, serverId = getServerId()): Locator {
-  return page.getByTestId(`sidebar-archived-row-${serverId}:${workspaceId}`);
-}
-
-/** An archived workspace's row in the Command Center's Archived list or search results. */
+/** An archived workspace's row in the Command Center's Archived tab or search results. */
 export function archivedResult(page: Page, workspaceId: string, serverId = getServerId()): Locator {
   return page
     .getByTestId("command-center-panel")
     .getByTestId(`command-center-workspace-${serverId}:${workspaceId}`);
 }
 
+export function unarchiveResultButton(
+  page: Page,
+  workspaceId: string,
+  serverId = getServerId(),
+): Locator {
+  return page
+    .getByTestId("command-center-panel")
+    .getByTestId(`command-center-unarchive-${serverId}:${workspaceId}`);
+}
+
 export function liveRow(page: Page, workspaceId: string): Locator {
   return page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspaceId}`);
 }
 
-/** The titles of the rows the Archived group shows, top to bottom. */
-export function archivedTitles(page: Page): Locator {
-  return page
-    .getByTestId("sidebar-archived-group")
-    .locator('[data-testid^="sidebar-workspace-title-"]');
-}
-
-/** Waits until the open group shows fewer than `count` rows. */
-export async function expectArchivedRowsFewerThan(page: Page, count: number) {
-  await expect.poll(() => archivedTitles(page).count()).toBeLessThan(count);
-}
-
-/** The scroll of the live list above Archived, in project or status grouping. */
+/** The scroll of the live list, in project or status grouping. */
 function liveList(page: Page): Locator {
   return page.locator(
     '[data-testid="sidebar-project-workspace-list-scroll"], [data-testid="sidebar-status-list-scroll"]',
@@ -208,83 +238,6 @@ export async function scrollLiveList(page: Page, to: "top" | "end"): Promise<voi
   await liveList(page).evaluate((element, edge) => {
     element.scrollTop = edge === "top" ? 0 : element.scrollHeight;
   }, to);
-}
-
-/** How far the live list is scrolled, to tell whether something moved it. */
-export function liveListScrollOffset(page: Page): Promise<number> {
-  return liveList(page).evaluate((element) => element.scrollTop);
-}
-
-/** The fade scrim selector, kept to verify the cut-off fade stays absent. */
-export function listCutOffFade(page: Page): Locator {
-  return page.getByTestId("sidebar-list-cut-off-fade");
-}
-
-/** Moves the pointer onto the Archived header and returns where it is, to press there again. */
-export async function pointAtArchivedHeader(page: Page): Promise<{ x: number; y: number }> {
-  const box = await archivedHeader(page).boundingBox();
-  if (!box) throw new Error("The Archived header is not on screen");
-  const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  await page.mouse.move(pointer.x, pointer.y);
-  return pointer;
-}
-
-export async function toggleArchivedGroup(page: Page): Promise<void> {
-  await archivedHeader(page).click();
-}
-
-export async function expectArchivedGroup(
-  page: Page,
-  state: "open" | "closed",
-  titles: readonly string[],
-): Promise<void> {
-  await expect(archivedHeader(page)).toHaveAttribute("aria-expanded", String(state === "open"), {
-    timeout: 30_000,
-  });
-  await expect(archivedTitles(page)).toHaveText([...titles], { timeout: 30_000 });
-}
-
-/** The Archived bar and these rows take a press: nothing, such as a toast, sits over them. */
-export async function expectArchivedGroupInReach(
-  page: Page,
-  workspaceIds: readonly string[],
-): Promise<void> {
-  await archivedHeader(page).click({ trial: true, timeout: 5_000 });
-  for (const workspaceId of workspaceIds) {
-    await archivedRow(page, workspaceId).click({ trial: true, timeout: 5_000 });
-  }
-}
-
-export async function expectArchiveTimeOnEveryRow(page: Page, count: number): Promise<void> {
-  await expect(
-    page.getByTestId("sidebar-archived-group").getByTestId("sidebar-workspace-timestamp"),
-  ).toHaveText(Array(count).fill("now"));
-}
-
-/**
- * The Archived header shows what the rows are, so no row draws its own archived badge; a screen
- * reader still hears "Archived" on every row, because it does not hear the header with each one.
- */
-export async function expectRowsMarkedArchivedOnlyForScreenReaders(
-  page: Page,
-  count: number,
-): Promise<void> {
-  const group = page.getByTestId("sidebar-archived-group");
-  await expect(group.getByRole("button", { name: /, Archived$/ })).toHaveCount(count);
-  await expect(group.getByText("Archived", { exact: true })).toHaveCount(1);
-}
-
-export async function unarchiveFromRowMenu(page: Page, workspaceId: string): Promise<void> {
-  const key = `${getServerId()}:${workspaceId}`;
-  await archivedRow(page, workspaceId).hover();
-  await page.getByTestId(`sidebar-archived-kebab-${key}`).click();
-  await page.getByTestId(`sidebar-archived-menu-unarchive-${key}`).click();
-}
-
-export async function unarchiveFromContextMenu(page: Page, workspaceId: string): Promise<void> {
-  const key = `${getServerId()}:${workspaceId}`;
-  await archivedRow(page, workspaceId).click({ button: "right" });
-  await page.getByTestId(`sidebar-archived-context-unarchive-${key}`).click();
 }
 
 /** The titles the command center's archived list shows, top to bottom. */

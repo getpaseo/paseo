@@ -108,11 +108,13 @@ export const ar: TranslationResources = {
       recentWorkspaces: "مساحات العمل الأخيرة",
       archivedWorkspaces: "مساحات العمل المؤرشفة",
       archivedPlaceholder: "ابحث في المؤرشفة...",
+      noArchivedWorkspaces: "لا توجد مساحات عمل مؤرشفة",
       archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
       archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
+        archived: "المؤرشفة",
         actions: "الإجراءات",
       },
       newAgent: "وكيل جديد",
@@ -342,7 +344,6 @@ export const ar: TranslationResources = {
   },
   archivedAgents: {
     title: "الوكلاء المؤرشفون",
-    placeholder: "ابحث في الوكلاء المؤرشفين...",
     empty: "لا يوجد وكلاء مؤرشفون",
     showAll: "عرض الكل",
     loading: "جارٍ التحميل...",

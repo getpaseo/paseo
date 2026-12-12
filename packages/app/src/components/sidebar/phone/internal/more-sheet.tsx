@@ -24,7 +24,6 @@ import {
   type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
-import { COMMAND_CENTER_ARCHIVED_SUBLIST_ID } from "@/command-center/sublist";
 import {
   builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
@@ -88,7 +87,7 @@ export function PhoneMoreSheet({
   const helpLabel = t("sidebar.help.trigger");
 
   const openArchived = useCallback(() => {
-    setCommandCenterOpen(true, { sublistId: COMMAND_CENTER_ARCHIVED_SUBLIST_ID });
+    setCommandCenterOpen(true, { tab: "archived" });
   }, [setCommandCenterOpen]);
   const openSchedules = useCallback(() => {
     closeSidebar();
