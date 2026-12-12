@@ -110,13 +110,13 @@ it("uses compact group and period shorthands when multiple groups are reported",
   expect(await source.fetch(account!.input)).toMatchObject({
     status: "available",
     windows: [
+      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h" },
       {
         id: "gemini-weekly",
         label: "Gemini · Weekly",
         shortLabel: "Gemini wk",
         durationSeconds: 604_800,
       },
-      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h" },
       { id: "3p-weekly", label: "Claude and GPT · Weekly", shortLabel: "Claude and GPT wk" },
     ],
   });
@@ -176,15 +176,15 @@ it("maps agy's real /usage output and hides the reset time of an untouched windo
   expect(await source.fetch(account!.input)).toMatchObject({
     status: "available",
     windows: [
+      { id: "gemini-5h", label: "Gemini · 5h", resetsAt: "2026-12-01T11:03:55Z" },
       {
         id: "gemini-weekly",
         label: "Gemini · Weekly",
         usedPct: expect.closeTo(6.76, 2),
         resetsAt: "2026-12-08T06:03:55Z",
       },
-      { id: "gemini-5h", label: "Gemini · 5h", resetsAt: "2026-12-01T11:03:55Z" },
-      { id: "3p-weekly", label: "Claude and GPT · Weekly", usedPct: 0, resetsAt: null },
       { id: "3p-5h", label: "Claude and GPT · 5h", usedPct: 0, resetsAt: null },
+      { id: "3p-weekly", label: "Claude and GPT · Weekly", usedPct: 0, resetsAt: null },
     ],
   });
 });
