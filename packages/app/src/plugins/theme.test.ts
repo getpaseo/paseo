@@ -69,6 +69,7 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerSections: [],
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
