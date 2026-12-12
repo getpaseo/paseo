@@ -1,3 +1,4 @@
+import { retainWorkspaceSubagentTranscript } from "@/subagents/workspace-transcript";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -164,6 +165,18 @@ function ProviderSubagentPanel() {
     void refreshProviderSubagents(client, serverId, target.parentAgentId).catch(() => undefined);
   }, [client, isConnected, serverId, supported, target.parentAgentId]);
 
+  useEffect(
+    () =>
+      retainWorkspaceSubagentTranscript({
+        serverId,
+        workspaceId,
+        tabId,
+        parentAgentId: target.parentAgentId,
+        subagentId: target.subagentId,
+      }),
+    [serverId, workspaceId, tabId, target.parentAgentId, target.subagentId],
+  );
+
   useEffect(() => {
     if (!client || !isConnected || !supported) return;
     return observeProviderSubagentTimeline({
@@ -181,7 +194,16 @@ function ProviderSubagentPanel() {
         });
       },
     });
-  }, [client, isConnected, supported, serverId, target.parentAgentId, target.subagentId]);
+  }, [
+    client,
+    isConnected,
+    supported,
+    serverId,
+    workspaceId,
+    tabId,
+    target.parentAgentId,
+    target.subagentId,
+  ]);
 
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!client || !supported || isLoadingOlder || !timeline?.hasOlder || !timeline.epoch) {

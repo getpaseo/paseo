@@ -1,3 +1,5 @@
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { retainWorkspaceSubagentTranscript } from "./workspace-transcript";
 import { createHistoryStartPagination } from "@/agent-stream/history-start-pagination";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -7,6 +9,7 @@ import {
   observeProviderSubagentTimeline,
   providerSubagentKey,
   refreshProviderSubagents,
+  retainProviderSubagentTimeline,
   resyncProviderSubagents,
   useProviderSubagentStore,
 } from "./provider-store";
@@ -15,7 +18,16 @@ const SERVER_ID = "server-1";
 const PARENT_ID = "parent-1";
 const SUBAGENT_ID = "child-1";
 
+const releases: Array<() => void> = [];
+
+function retainTimeline(): () => void {
+  const release = retainProviderSubagentTimeline(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+  releases.push(release);
+  return release;
+}
+
 afterEach(() => {
+  for (const release of releases.splice(0)) release();
   useProviderSubagentStore.setState({
     descriptors: new Map(),
     timelines: new Map(),
@@ -25,7 +37,42 @@ afterEach(() => {
 });
 
 describe("provider subagent client store", () => {
+  test("keeps a finished Claude Code subagent listed without retaining its unopened timeline", () => {
+    const store = useProviderSubagentStore.getState();
+    const subagent: ProviderSubagentDescriptorPayload = {
+      id: SUBAGENT_ID,
+      parentAgentId: PARENT_ID,
+      provider: "claude",
+      title: "Explore",
+      description: null,
+      toolCallId: null,
+      status: "running",
+      createdAt: "2026-07-12T10:00:00.000Z",
+      updatedAt: "2026-07-12T10:00:00.000Z",
+    };
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
+    store.applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      provider: "claude",
+      epoch: "epoch-1",
+      seq: 1,
+      timestamp: "2026-07-12T10:00:01.000Z",
+      item: { type: "assistant_message", text: "Subagent output." },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, status: "completed", updatedAt: "2026-07-12T10:00:02.000Z" },
+    });
+
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    expect(useProviderSubagentStore.getState().descriptors.get(key)?.status).toBe("completed");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+  });
+
   test("builds a shared stream model from ordered provider updates", () => {
+    retainTimeline();
     const subagents = useProviderSubagentStore.getState();
     subagents.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -124,6 +171,7 @@ describe("provider subagent client store", () => {
   });
 
   test("removes timelines for children no longer returned by the provider", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -136,6 +184,8 @@ describe("provider subagent client store", () => {
       item: { type: "assistant_message", text: "Removed child output." },
     });
 
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(true);
     store.replaceList(SERVER_ID, PARENT_ID, []);
 
     expect(
@@ -146,6 +196,7 @@ describe("provider subagent client store", () => {
   });
 
   test("hides finished children locally without removing their timelines", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -263,6 +314,7 @@ describe("provider subagent client store", () => {
     expect(useProviderSubagentStore.getState().hiddenFromTrack.has(key)).toBe(true);
   });
   test("applies terminal list status to a timeline received before its descriptor", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -299,6 +351,7 @@ describe("provider subagent client store", () => {
   });
 
   test("keeps late timeline rows terminal after the descriptor completes", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -394,6 +447,7 @@ describe("provider subagent client store", () => {
   });
 
   test("ignores delayed live updates from a stale timeline epoch", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.replaceTimeline(SERVER_ID, {
       projection: "projected",
@@ -441,6 +495,7 @@ describe("provider subagent client store", () => {
   });
 
   test("replaces cached rows with an authoritative tail page after a reconnect gap", () => {
+    retainTimeline();
     const store = useProviderSubagentStore.getState();
     store.replaceTimeline(SERVER_ID, {
       projection: "projected",
@@ -568,6 +623,7 @@ describe("projected child history", () => {
       .replaceTimeline(SERVER_ID, response(value, seqStart, seqEnd, direction));
   }
   test("older child history completes only after the delayed page is applied", async () => {
+    retainTimeline();
     const tail = { ...response("B", 2, 2), hasOlder: true };
     useProviderSubagentStore.getState().replaceTimeline(SERVER_ID, tail);
     let deliver!: (payload: Payload) => void;
@@ -594,7 +650,30 @@ describe("projected child history", () => {
     expect(await request).toBe(true);
     expect(current().cursor?.startSeq).toBe(1);
   });
+  test("discards older history requested by a pane that closed before it arrived", async () => {
+    const release = retainTimeline();
+    useProviderSubagentStore
+      .getState()
+      .replaceTimeline(SERVER_ID, { ...response("B", 2, 2), hasOlder: true });
+    const read = Promise.withResolvers<Payload>();
+    const pending = loadOlderProviderSubagentTimeline({
+      client: { fetchProviderSubagentTimeline: () => read.promise },
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      limit: 100,
+    });
+
+    release();
+    retainTimeline();
+    page("C", 3, 3);
+    read.resolve({ ...response("A", 1, 1), direction: "before" });
+    expect(await pending).toBe(false);
+    expect(text()).toBe("C");
+  });
+
   test("bounds an older child request so a timeout permits another attempt", async () => {
+    retainTimeline();
     vi.useFakeTimers();
     try {
       useProviderSubagentStore
@@ -657,6 +736,7 @@ describe("projected child history", () => {
     }
   });
   test("replaces overlapping fetched text and continues live streaming", () => {
+    retainTimeline();
     page("AB", 1, 2);
     stream(3, "C");
     page("ABCD", 1, 4, "after");
@@ -664,7 +744,100 @@ describe("projected child history", () => {
     stream(5, "E");
     expect(text()).toBe("ABCDE");
   });
+  test("releases the transcript after the last pane closes and ignores later live output", () => {
+    const releaseFirst = retainTimeline();
+    const releaseSecond = retainTimeline();
+    page("A", 1, 1);
+    releaseFirst();
+    stream(2, "B");
+    expect(text()).toBe("AB");
+
+    releaseSecond();
+    stream(3, "C");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+
+    retainTimeline();
+    page("ABC", 1, 3);
+    expect(text()).toBe("ABC");
+  });
+
+  test("keeps loaded history and live output after an open tab's pane unmounts", () => {
+    const layout = useWorkspaceLayoutStore.getState();
+    const workspaceId = "subagent-retention-test";
+    const workspaceKey = `${SERVER_ID}:${workspaceId}`;
+    const target = {
+      kind: "provider_subagent",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    } as const;
+    const tabId = layout.openTab({ workspaceKey, target, intent: "reveal" });
+    if (!tabId) throw new Error("Expected an open child tab");
+    try {
+      const mount = () =>
+        retainWorkspaceSubagentTranscript({
+          serverId: SERVER_ID,
+          workspaceId,
+          tabId,
+          parentAgentId: PARENT_ID,
+          subagentId: SUBAGENT_ID,
+        });
+      const unmount = mount();
+      page("AB", 1, 2);
+      unmount();
+      stream(3, "C");
+      expect(useProviderSubagentStore.getState().timelines.get(key)?.cursor?.startSeq).toBe(1);
+      expect(text()).toBe("ABC");
+      mount()();
+    } finally {
+      layout.closeTab(workspaceKey, tabId);
+    }
+    stream(4, "D");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+  });
+
+  test("discards a pending tail reply when the last tab closes before the pane unmounts", async () => {
+    const layout = useWorkspaceLayoutStore.getState();
+    const workspaceId = "subagent-pending-tail-test";
+    const workspaceKey = `${SERVER_ID}:${workspaceId}`;
+    const target = {
+      kind: "provider_subagent",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    } as const;
+    const tabId = layout.openTab({ workspaceKey, target, intent: "reveal" });
+    if (!tabId) throw new Error("Expected an open child tab");
+    const release = retainWorkspaceSubagentTranscript({
+      serverId: SERVER_ID,
+      workspaceId,
+      tabId,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+    });
+    const read = Promise.withResolvers<Payload>();
+    const stop = observeProviderSubagentTimeline({
+      client: { fetchProviderSubagentTimeline: () => read.promise },
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      limit: 100,
+      reportError: (error) => {
+        throw error;
+      },
+    });
+
+    try {
+      layout.closeTab(workspaceKey, tabId);
+      read.resolve(response("A", 1, 1));
+      await read.promise;
+      expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+    } finally {
+      stop();
+      release();
+    }
+  });
+
   test("reconciles a tail snapshot racing newer live text", () => {
+    retainTimeline();
     stream(1, "A");
     stream(2, "B");
     stream(3, "C");
@@ -674,6 +847,7 @@ describe("projected child history", () => {
     expect(current().needsRefresh).toBe(false);
   });
   test("recovers a live sequence gap while observed and stops fetching when closed", async () => {
+    retainTimeline();
     let calls = 0;
     const client = {
       async fetchProviderSubagentTimeline() {
@@ -707,6 +881,7 @@ describe("projected child history", () => {
     expect(errors).toEqual([]);
   });
   test("retries a disconnected history read on the next stream update", async () => {
+    retainTimeline();
     let calls = 0;
     const errors: unknown[] = [];
     const stop = observeProviderSubagentTimeline({
@@ -739,6 +914,7 @@ describe("projected child history", () => {
     }
   });
   test("reports unexpected child history failures", async () => {
+    retainTimeline();
     const failure = new TypeError("Invalid child timeline response");
     const errors: unknown[] = [];
     const stop = observeProviderSubagentTimeline({
@@ -798,6 +974,7 @@ describe("projected child history", () => {
     ]);
   });
   test("retains projected display state rather than cumulative tool snapshots", () => {
+    retainTimeline();
     for (let seq = 1; seq <= 2000; seq++) {
       useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
         kind: "timeline",
