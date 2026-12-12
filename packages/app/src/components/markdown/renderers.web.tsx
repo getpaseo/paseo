@@ -1,14 +1,12 @@
 import { Text, View } from "react-native";
 import {
   forwardRef,
-  isValidElement,
   useCallback,
   useContext,
   useMemo,
   useState,
   type ComponentProps,
   type MouseEvent,
-  type ReactNode,
 } from "react";
 import {
   registerKaTeXStyleLoader,
@@ -89,31 +87,6 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
     return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
   }
   return rawHref;
-}
-
-function extractPlainText(children: ReactNode): string | null {
-  if (children === null || children === undefined || typeof children === "boolean") {
-    return "";
-  }
-  if (typeof children === "string" || typeof children === "number") {
-    return String(children);
-  }
-  if (Array.isArray(children)) {
-    let result = "";
-    for (const child of children) {
-      const part = extractPlainText(child);
-      if (part === null) return null;
-      result += part;
-    }
-    return result;
-  }
-  if (isValidElement(children)) {
-    const props = children.props as { children?: ReactNode } | null;
-    if (props && "children" in props) {
-      return extractPlainText(props.children);
-    }
-  }
-  return null;
 }
 
 function matchesLinkDestination(
@@ -210,7 +183,7 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
   );
   const rawDestination = forgeUrl ?? anchorProps.href;
   const resolvedHref = resolveWebAnchorHref(rawDestination);
-  const visibleText = useMemo(() => plainText ?? extractPlainText(children), [children, plainText]);
+  const visibleText = plainText ?? null;
   const tooltipState = useMemo(
     () =>
       resolveWebLinkTooltip({
