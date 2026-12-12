@@ -209,3 +209,66 @@ it("reports API key sign-in as having no subscription quota", async () => {
     },
   });
 });
+
+it("reports per-model usage when agy omits window names", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const payload = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "All Models",
+            buckets: [
+              {
+                id: "gemini-4-carbon-medium",
+                name: "Gemini 4 Carbon (Medium)",
+                remaining_fraction: 1,
+                reset_time: "1970-01-01T00:00:00Z",
+              },
+              {
+                id: "gemini-4-carbon-high",
+                name: "Gemini 4 Carbon (High)",
+                remaining_fraction: 1,
+                reset_time: "1970-01-01T00:00:00Z",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  await writeFile(cli, `console.log(JSON.stringify(${JSON.stringify(payload)}));`);
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage().registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  const result = await source.fetch(account!.input);
+  expect(result).toMatchObject({
+    status: "available",
+    windows: [
+      {
+        id: "gemini-4-carbon-medium",
+        label: "All · Gemini 4 Carbon (Medium)",
+        usedPct: 0,
+        remainingPct: 100,
+        resetsAt: null,
+      },
+      {
+        id: "gemini-4-carbon-high",
+        label: "All · Gemini 4 Carbon (High)",
+        usedPct: 0,
+        remainingPct: 100,
+        resetsAt: null,
+      },
+    ],
+  });
+  if (result.status !== "available") throw new Error("Expected model usage");
+  for (const window of result.windows) {
+    expect(window).not.toHaveProperty("durationSeconds");
+    expect(window).not.toHaveProperty("summary");
+    expect(window).not.toHaveProperty("shortLabel");
+  }
+});
