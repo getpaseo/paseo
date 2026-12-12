@@ -25,6 +25,7 @@ describe("selection handle controller", () => {
       onLongPress: () => {},
       onTap: () => {},
       onScroll: () => {},
+      onSwipe: () => {},
       schedule: () => 1,
       cancel: () => {},
     });
@@ -49,6 +50,7 @@ it("selects on hold, preserves a handle tap, and cancels an active drag", () => 
     onLongPress: () => actions.push("long"),
     onTap: () => actions.push("tap"),
     onScroll: () => actions.push("scroll"),
+    onSwipe: () => actions.push("swipe"),
     schedule: (callback) => {
       timer = callback;
       return 1;
@@ -85,6 +87,7 @@ it("scrolls selection into history while holding a handle at the edge", () => {
     onScroll: (direction) => {
       if (direction === "up") firstRow--;
     },
+    onSwipe: () => {},
     schedule: (callback) => {
       timer = callback;
       return 1;
@@ -106,7 +109,7 @@ it("scrolls selection into history while holding a handle at the edge", () => {
   expect(timer).toBeNull();
 });
 
-it("scrolls outside handles without clearing selection and clears on an outside tap", () => {
+it("swipes outside handles without clearing selection and clears on an outside tap", () => {
   const actions: string[] = [];
   const controller = createTerminalSelectionController({
     getGeometry: () => ({
@@ -118,16 +121,19 @@ it("scrolls outside handles without clearing selection and clears on an outside 
     onMoveHandle: () => actions.push("move"),
     onLongPress: () => actions.push("long"),
     onTap: () => actions.push("tap"),
-    onScroll: (direction, rows) => actions.push(`${direction}:${rows}`),
+    onScroll: () => actions.push("scroll"),
+    onSwipe: ({ direction, rows, point }) =>
+      actions.push(`${direction}:${rows}@${point.x},${point.y}`),
     schedule: () => 1,
     cancel: () => {},
   });
   controller.press({ x: 95, y: 70 });
   controller.move({ x: 95, y: 90 });
+  controller.move({ x: 95, y: 75 });
   controller.release();
   controller.press({ x: 95, y: 70 });
   controller.release();
-  expect(actions).toEqual(["up:2", "tap"]);
+  expect(actions).toEqual(["up:2@95,90", "down:1@95,75", "tap"]);
 });
 
 it("extends the selection after a long press and drag", () => {
@@ -144,6 +150,7 @@ it("extends the selection after a long press and drag", () => {
     onLongPress: () => {},
     onTap: () => {},
     onScroll: () => {},
+    onSwipe: () => {},
     schedule: (callback) => {
       timer = callback;
       return 1;
@@ -204,6 +211,7 @@ it.each([
       onLongPress: () => {},
       onTap: () => {},
       onScroll: () => {},
+      onSwipe: () => {},
       schedule: () => 1,
       cancel: () => {},
     });
@@ -279,6 +287,7 @@ it.each([
       onLongPress: () => {},
       onTap: () => {},
       onScroll: () => {},
+      onSwipe: () => {},
       schedule: () => 1,
       cancel: () => {},
     });
@@ -318,6 +327,7 @@ it("cancels a drag when buffer coordinates are invalidated", () => {
     onLongPress: () => {},
     onTap: () => {},
     onScroll: () => {},
+    onSwipe: () => {},
     schedule: () => 1,
     cancel: () => {},
   });
@@ -350,6 +360,7 @@ it("preserves a newly selected word through small movement at the viewport edge"
     },
     onTap: () => {},
     onScroll: () => {},
+    onSwipe: () => {},
     schedule: (callback) => {
       timer = callback;
       return 1;
@@ -401,6 +412,7 @@ it("keeps edge grips reachable and preserves the offset from the cell when dragg
     onLongPress: () => {},
     onTap: () => {},
     onScroll: () => {},
+    onSwipe: () => {},
     schedule: () => 1,
     cancel: () => {},
   });

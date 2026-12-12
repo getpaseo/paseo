@@ -4,6 +4,7 @@ import {
   Terminal as HeadlessTerminal,
   type IBufferCell,
   type IBufferLine,
+  type IModes,
   type Terminal as HeadlessTerminalInstance,
 } from "@xterm/headless";
 import type { TerminalCell, TerminalState } from "@getpaseo/protocol/messages";
@@ -27,6 +28,7 @@ export interface NativeHeadlessTerminal {
   write(data: NativeTerminalWriteData): Promise<void>;
   getViewportState(input?: TerminalViewportStateInput): TerminalViewportState;
   getInputModeState(): NativeHeadlessTerminalInputModeState;
+  getScrollInputMode(): TerminalScrollInputMode;
   getBufferBounds(): TerminalBufferBounds;
   getBufferWindow(input: TerminalBufferWindowInput): TerminalBufferWindow;
   resize(input: { rows: number; cols: number }): void;
@@ -38,6 +40,16 @@ export interface NativeHeadlessTerminalInputModeState {
   applicationCursorKeys: boolean;
   bracketedPaste: boolean;
 }
+
+/** What the foreground app asked for, which decides where a touch scroll goes. */
+export interface TerminalScrollInputMode {
+  mouseTracking: IModes["mouseTrackingMode"];
+  mouseEncoding: TerminalMouseEncoding;
+  alternateBuffer: boolean;
+  applicationCursorKeys: boolean;
+}
+
+export type TerminalMouseEncoding = "DEFAULT" | "SGR" | "SGR_PIXELS";
 
 export interface TerminalBufferWindowInput {
   startRow: number;
@@ -95,6 +107,7 @@ interface XtermCoreService {
 interface HeadlessTerminalWithCore {
   _core?: {
     coreService?: XtermCoreService;
+    mouseStateService?: { activeEncoding?: unknown };
     _bufferService?: {
       buffer?: {
         lines?: {
@@ -264,6 +277,18 @@ function extractInputModeState(
   };
 }
 
+// xterm keeps the mouse encoding in an internal service; the public modes API omits it.
+function extractScrollInputMode(terminal: HeadlessTerminalInstance): TerminalScrollInputMode {
+  const encoding = (terminal as unknown as HeadlessTerminalWithCore)._core?.mouseStateService
+    ?.activeEncoding;
+  return {
+    mouseTracking: terminal.modes.mouseTrackingMode,
+    mouseEncoding: encoding === "SGR" || encoding === "SGR_PIXELS" ? encoding : "DEFAULT",
+    alternateBuffer: terminal.buffer.active.type === "alternate",
+    applicationCursorKeys: terminal.modes.applicationCursorKeysMode,
+  };
+}
+
 function extractViewportState(
   terminal: HeadlessTerminalInstance,
   coordinateEpoch: number,
@@ -357,6 +382,9 @@ export function createNativeHeadlessTerminal(
     },
     getInputModeState(): NativeHeadlessTerminalInputModeState {
       return extractInputModeState(terminal);
+    },
+    getScrollInputMode(): TerminalScrollInputMode {
+      return extractScrollInputMode(terminal);
     },
     getBufferBounds(): TerminalBufferBounds {
       return extractBufferBounds(terminal, coordinateEpoch, getActiveCoordinateStorage().oldestRow);
