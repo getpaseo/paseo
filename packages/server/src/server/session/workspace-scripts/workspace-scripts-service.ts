@@ -25,9 +25,20 @@ import {
 } from "../../script-status-projection.js";
 import { closeServiceTunnel, openServiceTunnel, type TunnelManager } from "../../tunnels/index.js";
 import { deriveProjectSlug } from "../../workspace-git-metadata.js";
+import {
+  getWorkspaceLaunchConfigs,
+  paseoConfigParseError,
+  readPaseoConfig,
+} from "../../../utils/worktree.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
+import type { WorkspaceRuntimeEnvironmentService } from "../../workspace-runtime-environment.js";
 
 type WorkspaceScriptsPayload = WorkspaceDescriptorPayload["scripts"];
+
+interface WorkspaceScriptsProjectionInput {
+  workspace: PersistedWorkspaceRecord;
+  suppressedScriptNames: ReadonlySet<string>;
+}
 
 /**
  * The configured scripts and services a workspace exposes: build the scripts
@@ -59,6 +70,7 @@ export function createWorkspaceScriptsService(deps: {
   scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
   terminalManager: TerminalManager | null;
   tunnelManager?: Pick<TunnelManager, "getExposure" | "expose" | "close"> | null;
+  projectRegistry: { get(id: string): Promise<PersistedProjectRecord | null> };
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
   workspaceRuntimeStore: Pick<WorkspaceRuntimeStore, "get">;
   getDaemonTcpHost: (() => string | null) | null;
@@ -66,26 +78,31 @@ export function createWorkspaceScriptsService(deps: {
     | ((workspaceId: string, scriptName: string) => ScriptHealthState | null)
     | null;
   getGlobalServicePorts: () => Promise<PaseoServicePortAllocation | undefined>;
+  workspaceRuntimeEnvironment?: Pick<WorkspaceRuntimeEnvironmentService, "ensure"> | null;
   logger: pino.Logger;
   emit: (message: SessionOutboundMessage) => void;
   // Script status is daemon state, so it reaches every client, not only the requester.
   publishStatusUpdate: (message: ScriptStatusUpdateMessage) => void;
   spawnWorkspaceScript: (options: SpawnWorkspaceScriptOptions) => Promise<WorktreeScriptResult>;
+  runWorkspaceOperation?: <T>(workspaceId: string, operation: () => Promise<T>) => Promise<T>;
   assertAutomationAllowed: (workspaceId: string) => Promise<void>;
 }): WorkspaceScriptsService {
   const {
     scriptRuntimeStore,
     terminalManager,
     tunnelManager,
+    projectRegistry,
     workspaceRegistry,
     workspaceRuntimeStore,
     getDaemonTcpHost,
     resolveScriptHealth,
     getGlobalServicePorts,
+    workspaceRuntimeEnvironment,
     logger,
     emit,
     publishStatusUpdate,
     spawnWorkspaceScript,
+    runWorkspaceOperation = (_workspaceId, operation) => operation(),
     assertAutomationAllowed,
   } = deps;
 
@@ -96,14 +113,27 @@ export function createWorkspaceScriptsService(deps: {
 
   async function buildSnapshot(
     workspace: PersistedWorkspaceRecord,
-    _project: PersistedProjectRecord | null = null,
+    project?: PersistedProjectRecord | null,
   ): Promise<WorkspaceScriptsPayload> {
     if (!scriptRuntimeStore) {
       return [];
     }
+    project ??= await projectRegistry.get(workspace.projectId);
+    return projectScripts({
+      workspace,
+      suppressedScriptNames: await getProjectLaunchNames(workspace, project),
+    });
+  }
+
+  async function projectScripts({
+    workspace,
+    suppressedScriptNames,
+  }: WorkspaceScriptsProjectionInput): Promise<WorkspaceScriptsPayload> {
+    if (!scriptRuntimeStore) return [];
     return buildWorkspaceScriptPayloads({
       workspaceId: workspace.workspaceId,
       paseoConfig: await readPaseoConfigForProjection(workspace.cwd, logger),
+      suppressedScriptNames,
       runtimeStore: scriptRuntimeStore,
       tunnelManager,
       resolveHealth: resolveScriptHealth
@@ -150,26 +180,44 @@ export function createWorkspaceScriptsService(deps: {
   }
 
   async function launchProcess(input: { workspaceId: string; scriptName: string }) {
-    const available = requireAvailable();
-    const globalServicePorts = await getGlobalServicePorts();
-    const workspace = await getWorkspace(input.workspaceId);
-    await assertAutomationAllowed(workspace.workspaceId);
-    const result = await spawnWorkspaceScript({
-      repoRoot: workspace.cwd,
-      workspaceId: workspace.workspaceId,
-      branchName: resolveCurrentBranch(workspace),
-      scriptName: input.scriptName,
-      daemonListenHost: getDaemonTcpHost?.() ?? null,
-      runtimeStore: available.runtimeStore,
-      terminalManager: available.terminalManager,
-      tunnelManager,
-      globalServicePorts,
-      logger,
-      onLifecycleChanged: () => {
-        void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
-      },
+    return await runWorkspaceOperation(input.workspaceId, async () => {
+      const available = requireAvailable();
+      const globalServicePorts = await getGlobalServicePorts();
+      const workspace = await getWorkspace(input.workspaceId);
+      await assertAutomationAllowed(workspace.workspaceId);
+      const project = await projectRegistry.get(workspace.projectId);
+      const projectConfig = await readPaseoConfig(project?.rootPath ?? workspace.cwd);
+      if (!projectConfig.ok) throw paseoConfigParseError(projectConfig);
+      const launchConfigs = getWorkspaceLaunchConfigs(projectConfig.config);
+      const suppressedScriptNames = await includeLiveLaunchNames(
+        workspace,
+        new Set(launchConfigs.keys()),
+      );
+      if (suppressedScriptNames.has(input.scriptName)) {
+        const message = launchConfigs.has(input.scriptName)
+          ? `Script '${input.scriptName}' is configured as a project launch; use 'paseo launch start ${input.scriptName}' instead`
+          : `Script '${input.scriptName}' is still owned by a project launch; stop that launch and wait for cleanup before starting the legacy script`;
+        throw new Error(message);
+      }
+      const result = await spawnWorkspaceScript({
+        repoRoot: workspace.cwd,
+        workspaceId: workspace.workspaceId,
+        branchName: resolveCurrentBranch(workspace),
+        scriptName: input.scriptName,
+        suppressedScriptNames,
+        daemonListenHost: getDaemonTcpHost?.() ?? null,
+        tunnelManager,
+        runtimeStore: available.runtimeStore,
+        terminalManager: available.terminalManager,
+        globalServicePorts,
+        workspaceRuntimeEnvironment: workspaceRuntimeEnvironment ?? undefined,
+        logger,
+        onLifecycleChanged: () => {
+          void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
+        },
+      });
+      return { workspace, project, terminalId: result.terminalId };
     });
-    return { workspace, terminalId: result.terminalId };
   }
 
   async function launch(input: {
@@ -199,7 +247,14 @@ export function createWorkspaceScriptsService(deps: {
     await closeServiceTunnel(tunnelManager, input.workspaceId, input.scriptName);
     await available.terminalManager.killTerminalAndWait(runtime.terminalId);
 
-    const script = await buildScriptPayload(workspace, input.scriptName);
+    const project = await projectRegistry.get(workspace.projectId);
+    const suppressedScriptNames = await getProjectLaunchNames(workspace, project);
+    suppressedScriptNames.delete(input.scriptName);
+    const scripts = await projectScripts({ workspace, suppressedScriptNames });
+    const script = scripts.find((entry) => entry.scriptName === input.scriptName);
+    if (!script) {
+      throw new Error(`Script '${input.scriptName}' did not produce a status record`);
+    }
     void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
     return script;
   }
@@ -264,6 +319,37 @@ export function createWorkspaceScriptsService(deps: {
     await closeServiceTunnel(tunnels, workspace.workspaceId, input.scriptName);
     void emitStatusUpdate(workspace.workspaceId, workspace.cwd);
     return buildScriptPayload(workspace, input.scriptName);
+  }
+
+  async function getProjectLaunchNames(
+    workspace: PersistedWorkspaceRecord,
+    project: PersistedProjectRecord | null,
+  ): Promise<Set<string>> {
+    const configDirectory = project?.rootPath ?? workspace.cwd;
+    const configuredNames = new Set(
+      getWorkspaceLaunchConfigs(await readPaseoConfigForProjection(configDirectory, logger)).keys(),
+    );
+    return await includeLiveLaunchNames(workspace, configuredNames);
+  }
+
+  async function includeLiveLaunchNames(
+    workspace: PersistedWorkspaceRecord,
+    names: Set<string>,
+  ): Promise<Set<string>> {
+    if (!terminalManager || terminalManager.getUnavailableError?.()) return names;
+    const terminals = await terminalManager.getTerminals(workspace.cwd, {
+      workspaceId: workspace.workspaceId,
+    });
+    const running = terminals.filter((terminal) => terminal.getExitInfo() === null);
+    const closing = terminalManager.getClosingTerminals?.() ?? [];
+    // Config removal does not stop a launch. Keep its legacy name suppressed
+    // until the worker has finished closing it, including after PTY exit.
+    for (const terminal of [...running, ...closing]) {
+      if (terminal.workspaceId === workspace.workspaceId && terminal.workspaceLaunch) {
+        names.add(terminal.workspaceLaunch.launchName);
+      }
+    }
+    return names;
   }
 
   async function start(request: StartWorkspaceScriptRequest): Promise<void> {

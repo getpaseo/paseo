@@ -949,12 +949,16 @@ export class WorkspaceDirectory {
   }
 
   async listObservationTargets(): Promise<
-    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]
+    Pick<
+      WorkspaceDescriptorPayload,
+      "id" | "workspaceDirectory" | "workspaceKind" | "projectRootPath"
+    >[]
   > {
     const [workspaces, projects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    const projectRoots = new Map(projects.map((project) => [project.projectId, project.rootPath]));
     return activeWorkspaceRecords(workspaces, projects)
       .filter(
         (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
@@ -964,6 +968,7 @@ export class WorkspaceDirectory {
         id: workspace.workspaceId,
         workspaceDirectory: workspace.cwd,
         workspaceKind: workspace.kind,
+        projectRootPath: projectRoots.get(workspace.projectId) ?? workspace.cwd,
       }));
   }
 
@@ -1519,6 +1524,7 @@ export function projectWorkspaceDescriptorRecord(input: {
   includeGitData: boolean;
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
   scripts?: WorkspaceDescriptorPayload["scripts"];
+  launches?: WorkspaceDescriptorPayload["launches"];
   project?: WorkspaceDescriptorPayload["project"];
 }): WorkspaceDescriptorPayload {
   const {
@@ -1528,6 +1534,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     includeGitData,
     setupStatus = null,
     scripts = [],
+    launches = [],
     project,
   } = input;
   const liveSnapshot = includeGitData && workspace.kind !== "directory" ? snapshot : undefined;
@@ -1563,6 +1570,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     createdAt: workspace.createdAt,
     diffStat: snapshot?.git.diffStat ?? null,
     scripts,
+    launches,
     ...resolveOptionalWorkspaceDescriptorFields({ workspace, project, branch }),
   };
 

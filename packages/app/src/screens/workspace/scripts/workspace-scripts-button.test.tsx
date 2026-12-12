@@ -33,6 +33,7 @@ const {
     spacing: { 1: 4, 1.5: 6, 2: 8, 3: 12 },
     borderWidth: { 1: 1 },
     borderRadius: { md: 6, lg: 8 },
+    opacity: { 50: 0.5 },
     fontSize: { xs: 11, sm: 12, base: 13 },
     fontWeight: { normal: "400", medium: "500" },
     colors: {
@@ -195,6 +196,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
       ))}
     </div>
   ),
+  DropdownMenuLabel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <div role="separator" />,
   DropdownMenuHint: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="dropdown-menu-hint">{children}</div>
@@ -338,6 +340,8 @@ function ScriptsOwner({
   return (
     <>
       <WorkspaceScriptsButton
+        serverId="host"
+        workspaceId="ws"
         actions={actions}
         scripts={scripts}
         liveTerminalIds={LIVE_TERMINAL_IDS}

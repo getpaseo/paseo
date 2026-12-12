@@ -245,6 +245,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/script/index.js")).createScriptCommand(),
   },
   {
+    name: "launch",
+    args: [],
+    description: "Manage configured workspace launches",
+    load: async () => (await import("./commands/launch/index.js")).createLaunchCommand(),
+  },
+  {
     name: "schedule",
     args: [],
     description: "Manage recurring schedules",

@@ -35,6 +35,12 @@ describe("canonical CLI surface", () => {
     expect((await createCli()).helpInformation()).toContain("--host <host>");
   });
 
+  it("loads launch commands from the lazy manifest", async () => {
+    const cli = await createCliForArgv(["launch", "--help"]);
+    const launch = cli.commands.find((command) => command.name() === "launch");
+    expect(launch?.commands.map((command) => command.name())).toEqual(["ls", "start", "stop"]);
+  });
+
   it("shows project, workspace, and heartbeat commands while hiding worktree compatibility", async () => {
     const cli = await createCli();
     const help = cli.helpInformation();

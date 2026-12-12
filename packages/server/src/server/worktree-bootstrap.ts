@@ -3,6 +3,7 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import type { TerminalSession } from "../terminal/terminal.js";
 import {
   getScriptConfigs,
+  getExplicitWorkspaceServicePorts,
   getWorktreeTerminalSpecs,
   isServiceScript,
   paseoConfigParseError,
@@ -24,10 +25,17 @@ import {
 } from "./workspace-service-env.js";
 import {
   ensureWorkspaceServicePortPlan,
+  getAllReservedWorkspaceServicePorts,
   requirePlannedWorkspaceServicePort,
   refreshWorkspaceServicePort,
+  releaseWorkspaceServicePorts,
 } from "./workspace-service-port-registry.js";
+import type {
+  WorkspaceRuntimeEnvironment,
+  WorkspaceRuntimeEnvironmentService,
+} from "./workspace-runtime-environment.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
+import { getWorkspaceServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 
 const MAX_WORKTREE_SETUP_COMMAND_OUTPUT_BYTES = 64 * 1024;
 const WORKTREE_SETUP_TRUNCATION_MARKER = "\n...<output truncated in the middle>...\n";
@@ -360,11 +368,14 @@ export interface SpawnWorkspaceScriptOptions {
   workspaceId: string;
   branchName: string | null;
   scriptName: string;
+  suppressedScriptNames?: ReadonlySet<string>;
   daemonListenHost?: string | null;
   runtimeStore: WorkspaceScriptRuntimeStore;
   terminalManager: TerminalManager;
   tunnelManager?: Pick<TunnelManager, "close"> | null;
   globalServicePorts?: PaseoServicePortAllocation;
+  workspaceRuntimeEnvironment?: Pick<WorkspaceRuntimeEnvironmentService, "ensure"> &
+    Partial<Pick<WorkspaceRuntimeEnvironmentService, "getReservedPorts">>;
   logger?: Logger;
   onLifecycleChanged?: () => void;
 }
@@ -372,6 +383,7 @@ export interface SpawnWorkspaceScriptOptions {
 interface ServiceScriptSetupResult {
   port: number;
   env: Record<string, string>;
+  dynamicPort?: number;
 }
 
 async function setupServiceScript(params: {
@@ -384,6 +396,7 @@ async function setupServiceScript(params: {
   daemonListenHost: string | null | undefined;
   existingRuntimeEntry: ReturnType<WorkspaceScriptRuntimeStore["get"]>;
   servicePortAllocation: PaseoServicePortAllocation | undefined;
+  getReservedPorts?: () => ReadonlySet<number>;
 }): Promise<ServiceScriptSetupResult> {
   const {
     scriptConfigs,
@@ -395,6 +408,7 @@ async function setupServiceScript(params: {
     daemonListenHost,
     existingRuntimeEntry,
     servicePortAllocation,
+    getReservedPorts,
   } = params;
 
   const serviceDeclarations: Array<{ scriptName: string; port?: number }> = [];
@@ -413,6 +427,7 @@ async function setupServiceScript(params: {
   const plannedPorts = await ensureWorkspaceServicePortPlan({
     workspaceId,
     services: serviceDeclarations,
+    getReservedPorts,
     allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
       allocateWorkspaceServicePort({
         allocation: servicePortAllocation,
@@ -428,6 +443,7 @@ async function setupServiceScript(params: {
       ? await refreshWorkspaceServicePort({
           workspaceId,
           service: { scriptName, port: config.port },
+          getReservedPorts,
           allocatePort: ({ scriptName: serviceScriptName, reservedPorts }) =>
             allocateWorkspaceServicePort({
               allocation: servicePortAllocation,
@@ -441,7 +457,8 @@ async function setupServiceScript(params: {
       : requirePlannedWorkspaceServicePort(plannedPorts, scriptName);
 
   const peers: WorkspaceServicePeer[] = [];
-  for (const [peerScriptName, peerPort] of plannedPorts) {
+  for (const { scriptName: peerScriptName } of serviceDeclarations) {
+    const peerPort = requirePlannedWorkspaceServicePort(plannedPorts, peerScriptName);
     peers.push({
       scriptName: peerScriptName,
       port: peerScriptName === scriptName ? port : peerPort,
@@ -454,7 +471,7 @@ async function setupServiceScript(params: {
     peers,
   });
 
-  return { port, env };
+  return { port, env, dynamicPort: config.port === undefined ? port : undefined };
 }
 
 async function acquireWorkspaceScriptTerminal(params: {
@@ -466,6 +483,8 @@ async function acquireWorkspaceScriptTerminal(params: {
   scriptName: string;
   command: string;
   env: Record<string, string> | undefined;
+  workspacePortBlock?: TerminalSession["workspacePortBlock"];
+  workspaceServicePort?: number;
 }): Promise<{ terminal: TerminalSession; reusableTerminal: TerminalSession | null }> {
   const {
     serviceScript,
@@ -476,10 +495,22 @@ async function acquireWorkspaceScriptTerminal(params: {
     scriptName,
     command,
     env,
+    workspacePortBlock,
+    workspaceServicePort,
   } = params;
   let reusableTerminal: TerminalSession | null = null;
   if (!serviceScript && existingRuntimeEntry?.terminalId) {
     reusableTerminal = terminalManager.getTerminal(existingRuntimeEntry.terminalId) ?? null;
+  }
+  if (
+    reusableTerminal &&
+    (reusableTerminal.workspaceScriptName !== scriptName ||
+      reusableTerminal.workspacePortBlock?.portBase !== workspacePortBlock?.portBase ||
+      reusableTerminal.workspacePortBlock?.portCount !== workspacePortBlock?.portCount)
+  ) {
+    // Persistent shells cannot receive new create-time metadata or environment.
+    await terminalManager.killTerminalAndWait(reusableTerminal.id);
+    reusableTerminal = null;
   }
   const terminal =
     reusableTerminal ??
@@ -490,8 +521,78 @@ async function acquireWorkspaceScriptTerminal(params: {
       name: scriptName,
       title: scriptName,
       env,
+      workspacePortBlock,
+      workspaceServicePort,
+      workspaceScriptName: scriptName,
     }));
   return { terminal, reusableTerminal };
+}
+
+async function resolveWorkspaceScriptRuntimeEnvironment(params: {
+  workspaceRuntimeEnvironment: Pick<WorkspaceRuntimeEnvironmentService, "ensure"> | undefined;
+  runtimeStore: WorkspaceScriptRuntimeStore;
+  terminalManager: TerminalManager;
+  suppressedScriptNames: ReadonlySet<string> | undefined;
+  workspaceId: string;
+  cwd: string;
+  branchName: string | null;
+  allocation: PaseoServicePortAllocation | undefined;
+  excludedPorts: (idleServiceNames: ReadonlySet<string>) => ReadonlySet<number>;
+}): Promise<WorkspaceRuntimeEnvironment | null> {
+  const unavailableError = params.terminalManager.getUnavailableError?.();
+  if (unavailableError) throw unavailableError;
+  const visible = params.suppressedScriptNames?.size
+    ? (
+        await Promise.all(
+          params.terminalManager
+            .listDirectories()
+            .map((directory) =>
+              params.terminalManager.getTerminals(directory, { workspaceId: params.workspaceId }),
+            ),
+        )
+      ).flat()
+    : [];
+  const workerOwnedScripts = new Set(
+    [...visible, ...(params.terminalManager.getClosingTerminals?.() ?? [])]
+      .filter((terminal) => terminal.workspaceId === params.workspaceId)
+      .map(
+        (terminal) =>
+          terminal.workspaceScriptName ??
+          (terminal.mayBeUnstampedWorkspaceScript ? terminal.name : undefined),
+      ),
+  );
+  const idleServiceNames = [...(params.suppressedScriptNames ?? [])].filter(
+    (scriptName) =>
+      !params.runtimeStore.isRunning({ workspaceId: params.workspaceId, scriptName }) &&
+      !workerOwnedScripts.has(scriptName),
+  );
+  // A project launch supersedes idle service definitions, including leases
+  // planned before the config changed. Running and closing owners keep theirs.
+  await releaseWorkspaceServicePorts(params.workspaceId, idleServiceNames);
+  // Existing servicePorts range/portScript settings allocate individual
+  // services. A block is an explicit opt-in for ordinary scripts and services;
+  // launches always request one through their own manager.
+  if (!params.workspaceRuntimeEnvironment || params.allocation?.blockSize === undefined) {
+    return null;
+  }
+  return await params.workspaceRuntimeEnvironment.ensure({
+    workspaceId: params.workspaceId,
+    cwd: params.cwd,
+    branchName: params.branchName,
+    allocation: params.allocation,
+    excludedPorts: () => params.excludedPorts(new Set(idleServiceNames)),
+  });
+}
+
+async function sendWorkspaceScriptCommand(params: {
+  terminal: TerminalSession;
+  reusableTerminal: TerminalSession | null;
+  command: string;
+}): Promise<void> {
+  if (!params.reusableTerminal) {
+    await waitForTerminalBootstrapReadiness(params.terminal);
+  }
+  params.terminal.send({ type: "input", data: `${params.command}\r` });
 }
 
 export async function spawnWorkspaceScript(
@@ -502,11 +603,13 @@ export async function spawnWorkspaceScript(
     workspaceId,
     branchName,
     scriptName,
+    suppressedScriptNames,
     daemonListenHost,
     runtimeStore,
     terminalManager,
     tunnelManager,
     globalServicePorts,
+    workspaceRuntimeEnvironment,
     logger,
     onLifecycleChanged,
   } = options;
@@ -514,7 +617,7 @@ export async function spawnWorkspaceScript(
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);
   }
-  const scriptConfigs = getScriptConfigs(configResult.config);
+  const scriptConfigs = getScriptConfigs(configResult.config, suppressedScriptNames);
   const config = scriptConfigs.get(scriptName);
   if (!config) {
     throw new Error(`Script '${scriptName}' is not configured in paseo.json`);
@@ -523,6 +626,7 @@ export async function spawnWorkspaceScript(
   const serviceScript = isServiceScript(config);
   const scriptType = serviceScript ? "service" : "script";
   let port: number | null = null;
+  let dynamicServicePort: number | undefined;
   let runtimeRegistered = false;
   let disposeLifecycleListeners: (() => void) | null = null;
 
@@ -532,7 +636,26 @@ export async function spawnWorkspaceScript(
     }
 
     const existingRuntimeEntry = runtimeStore.get({ workspaceId, scriptName });
-    let env: Record<string, string> | undefined;
+    const servicePortAllocation =
+      getWorkspaceServicePortAllocation(configResult.config?.worktree) ?? globalServicePorts;
+    const workspaceRuntime = await resolveWorkspaceScriptRuntimeEnvironment({
+      workspaceRuntimeEnvironment,
+      runtimeStore,
+      terminalManager,
+      suppressedScriptNames,
+      workspaceId,
+      cwd: repoRoot,
+      branchName,
+      allocation: servicePortAllocation,
+      excludedPorts: (idleServiceNames) => {
+        const ports = getExplicitWorkspaceServicePorts(configResult.config, idleServiceNames);
+        for (const reservedPort of getAllReservedWorkspaceServicePorts()) {
+          ports.add(reservedPort);
+        }
+        return ports;
+      },
+    });
+    let env: Record<string, string> | undefined = workspaceRuntime?.env;
     if (serviceScript) {
       await closeServiceTunnel(tunnelManager, workspaceId, scriptName);
       const serviceSetup = await setupServiceScript({
@@ -544,10 +667,18 @@ export async function spawnWorkspaceScript(
         workspaceId,
         daemonListenHost,
         existingRuntimeEntry,
-        servicePortAllocation: configResult.config?.worktree?.servicePorts ?? globalServicePorts,
+        servicePortAllocation,
+        getReservedPorts: () => {
+          const ports = new Set(workspaceRuntime?.reservedPorts);
+          for (const reservedPort of workspaceRuntimeEnvironment?.getReservedPorts?.() ?? []) {
+            ports.add(reservedPort);
+          }
+          return ports;
+        },
       });
       port = serviceSetup.port;
-      env = serviceSetup.env;
+      dynamicServicePort = serviceSetup.dynamicPort;
+      env = { ...workspaceRuntime?.env, ...serviceSetup.env };
     }
 
     const { terminal, reusableTerminal } = await acquireWorkspaceScriptTerminal({
@@ -559,6 +690,10 @@ export async function spawnWorkspaceScript(
       scriptName,
       command: config.command,
       env,
+      workspaceServicePort: dynamicServicePort,
+      workspacePortBlock: workspaceRuntime
+        ? { portBase: workspaceRuntime.portBase, portCount: workspaceRuntime.portCount }
+        : undefined,
     });
 
     runtimeStore.set({
@@ -622,10 +757,7 @@ export async function spawnWorkspaceScript(
       unsubscribeCommandFinished?.();
     };
 
-    if (!reusableTerminal) {
-      await waitForTerminalBootstrapReadiness(terminal);
-    }
-    terminal.send({ type: "input", data: `${config.command}\r` });
+    await sendWorkspaceScriptCommand({ terminal, reusableTerminal, command: config.command });
 
     logger?.info(
       {
