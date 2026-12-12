@@ -70,6 +70,8 @@ import { inheritWorkspaceBackground } from "../create-agent/intent.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { FirstAgentContext } from "../../messages.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
+import { runGitCommand } from "../../../utils/run-git-command.js";
+import { areEquivalentPaths } from "../../../utils/path.js";
 import { expandUserPath, isSameOrDescendantPath, resolvePathFromBase } from "../../path-utils.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import { encodeTerminalKeyInput } from "@getpaseo/protocol/terminal-key-input";
@@ -734,6 +736,8 @@ function trackWorktreeCreation() {
     const recovery = agentId
       ? `Inspect existing agent ${agentId} in workspace ${workspaceId} before retrying.`
       : `Reuse workspaceId ${workspaceId} without worktree when retrying.`;
+    if (error instanceof PaseoToolInputError)
+      throw new PaseoToolInputError(`${error.message} ${recovery}`, error.issues);
     throw new Error(`${error instanceof Error ? error.message : String(error)} ${recovery}`, {
       cause: error,
     });
@@ -1483,7 +1487,7 @@ function createToolCatalog(
       .strict()
       .optional()
       .describe(
-        "For independent edits on this host, pass {} or a branchName and baseBranch. Creates a private worktree under your project and keeps the child in your Subagents track. Mutually exclusive with workspaceId.",
+        "For independent edits on this host, pass {} or a branchName and baseBranch. Starts from your current commit (uncommitted edits excluded) unless baseBranch is given. Creates a managed worktree under your project and keeps the child in your Subagents track. Mutually exclusive with workspaceId.",
       ),
     notifyOnFinish: z
       .boolean()
@@ -1658,7 +1662,10 @@ function createToolCatalog(
     {
       title: "Create workspace",
       description:
-        "Create a standalone workspace using an existing local checkout or a new Paseo-managed worktree. For isolated subagents on this host, use create_agent with worktree instead.",
+        "Create a standalone workspace using an existing local checkout or a new Paseo-managed worktree." +
+        (scope === "agent"
+          ? " For isolated subagents on this host, use create_agent with worktree instead."
+          : ""),
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
         path: z
@@ -2069,7 +2076,10 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation shares your workspace across providers by default. For parallel edits on this host pass worktree: {} to isolate the child in your Subagents track without creating a sidebar entry. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        (scope === "agent"
+          ? "Create a subagent in your workspace across providers by default. For parallel edits on this host use worktree: {} to start from your current commit in Subagents."
+          : "Create an agent. Without workspaceId this creates a new local workspace.") +
+        " Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2122,6 +2132,7 @@ function createToolCatalog(
           cwd: resolvedArgs.cwd,
           workspaceId: resolvedArgs.workspaceId,
           worktree,
+          isolatedWorkspaceId: resolvedArgs.isolatedWorkspaceId,
           ...recovery?.hooks,
           thinking: settings.thinkingOptionId,
           providerOptions: settings.features,
@@ -2168,9 +2179,6 @@ function createToolCatalog(
   );
 
   async function resolveSubagentWorktree(args: AgentToAgentCreateAgentArgs, workspaceId?: string) {
-    if (args.workspaceId) {
-      throw new PaseoToolInputError("Choose either worktree or workspaceId");
-    }
     if (
       !localHostOperations.has("create_workspace") ||
       callerContext?.lockedCwd ||
@@ -2178,23 +2186,44 @@ function createToolCatalog(
     ) {
       throw new PaseoToolInputError("Worktree creation is unavailable to this caller");
     }
-    const parent = workspaceId && (await options.workspaceRegistry?.get(workspaceId));
+    const caller = resolveCallerAgent();
+    if (!options.workspaceRegistry || !caller)
+      throw new PaseoToolInputError("Worktree isolation is unavailable");
+    const parent = workspaceId && (await options.workspaceRegistry.get(workspaceId));
     if (!parent || parent.archivedAt) {
       throw new PaseoToolInputError(
         "An active parent workspace is required for worktree isolation",
       );
     }
+    // A custom runtime cwd can point outside the workspace. Linked checkouts of
+    // the same repository share a common directory, including in subdirectories.
+    if (!areEquivalentPaths(caller.cwd, parent.cwd)) {
+      const common = async (cwd: string) =>
+        (
+          await runGitCommand(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd })
+        ).stdout.trim();
+      const [source, owner] = await Promise.all([common(caller.cwd), common(parent.cwd)]);
+      if (!source || !areEquivalentPaths(source, owner))
+        throw new PaseoToolInputError(
+          "Worktree source must belong to the parent workspace repository",
+        );
+    }
     return {
       action: "branch-off" as const,
       branchName: args.worktree?.branchName,
       refName: args.worktree?.baseBranch,
-      isolatedProjectId: parent.projectId,
+      isolation: {
+        projectId: parent.projectId,
+        parentAgentId: caller.id,
+        untrustedSource: parent.untrustedSource,
+      },
     };
   }
 
   type ResolvedCreateAgentToolArgs =
     | {
         kind: "agent-scoped";
+        isolatedWorkspaceId?: string;
         parsedArgs: AgentToAgentCreateAgentArgs | LegacyAgentToAgentCreateAgentArgs;
         detached: boolean;
         cwd: string | undefined;
@@ -2202,6 +2231,7 @@ function createToolCatalog(
       }
     | {
         kind: "top-level";
+        isolatedWorkspaceId?: never;
         parsedArgs: TopLevelCreateAgentArgs | LegacyTopLevelCreateAgentArgs;
         detached: boolean;
         cwd: string | undefined;
@@ -2229,7 +2259,9 @@ function createToolCatalog(
         ].some((value) => value !== undefined))
     ) {
       throw new PaseoToolInputError(
-        "Legacy worktree arguments are unsupported. For isolated subagents use worktree: {}. For standalone workspaces use create_workspace first, then create_agent with workspaceId.",
+        callerAgentId
+          ? "For isolated subagents use worktree: {}. For standalone workspaces use create_workspace first."
+          : "Use create_workspace first, then create_agent with workspaceId.",
       );
     }
     if (callerAgentId) {
@@ -2249,12 +2281,18 @@ function createToolCatalog(
         };
       }
       const parsed = parseToolArguments(agentToAgentCreateAgentArgsSchema, args);
-      const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
-        prompt: parsed.initialPrompt,
-      });
+      if (parsed.worktree && parsed.workspaceId)
+        throw new PaseoToolInputError("Choose either worktree or workspaceId");
+      const { cwd, workspaceId, isolatedWorkspaceId } = await resolveCanonicalCreateAgentWorkspace(
+        parsed.workspaceId,
+        {
+          prompt: parsed.initialPrompt,
+        },
+      );
       return {
         kind: "agent-scoped",
         parsedArgs: parsed,
+        isolatedWorkspaceId,
         detached: false,
         cwd,
         workspaceId,
@@ -2321,13 +2359,14 @@ function createToolCatalog(
   ): Promise<{
     cwd: string | undefined;
     workspaceId: string;
+    isolatedWorkspaceId?: string;
   }> {
     if (workspaceId) {
       const resolved = await resolveCreateAgentWorkspace(
         { kind: "existing", workspaceId },
         undefined,
       );
-      return { cwd: resolved.cwd, workspaceId };
+      return { cwd: resolved.cwd, workspaceId, isolatedWorkspaceId: resolved.isolatedWorkspaceId };
     }
     if (!callerAgentId) {
       if (!options.ensureWorkspaceForCreate) {
@@ -2389,6 +2428,38 @@ function createToolCatalog(
     });
   }
 
+  async function resolveExistingWorkspace(workspace: { workspaceId: string; cwd?: string }) {
+    const persisted = await options.workspaceRegistry?.get(workspace.workspaceId);
+    const existingWorkspace =
+      persisted ??
+      (await options.listActiveWorkspaces?.())?.find(
+        (candidate) => candidate.workspaceId === workspace.workspaceId,
+      );
+    if (!existingWorkspace || persisted?.archivedAt) {
+      throw new PaseoToolInputError(`Workspace ${workspace.workspaceId} not found`);
+    }
+    const cwd = workspace.cwd
+      ? resolveScopedCwd(workspace.cwd, { required: true })
+      : existingWorkspace.cwd;
+    const lockedCwd = callerContext?.lockedCwd?.trim();
+    if (lockedCwd && !isSameOrDescendantPath(expandUserPath(lockedCwd), cwd)) {
+      throw new PaseoToolInputError(
+        `Workspace ${workspace.workspaceId} is outside the allowed cwd`,
+      );
+    }
+    return {
+      cwd,
+      workspaceId: workspace.workspaceId,
+      isolatedWorkspaceId:
+        callerAgentId &&
+        persisted?.background &&
+        persisted.isolatedForAgentId === callerAgentId &&
+        persisted.parentWorkspaceId === resolveCallerAgent()?.workspaceId
+          ? workspace.workspaceId
+          : undefined,
+    };
+  }
+
   async function resolveCreateAgentWorkspace(
     workspace:
       | LegacyAgentToAgentCreateAgentArgs["workspace"]
@@ -2397,6 +2468,7 @@ function createToolCatalog(
   ): Promise<{
     cwd: string | undefined;
     workspaceId: string | undefined;
+    isolatedWorkspaceId?: string;
   }> {
     if (workspace.kind === "current") {
       if (!callerAgentId) {
@@ -2413,28 +2485,7 @@ function createToolCatalog(
     }
 
     if (workspace.kind === "existing") {
-      if (!options.listActiveWorkspaces) {
-        throw new Error("Workspace lookup is not configured");
-      }
-      const existingWorkspace = (await options.listActiveWorkspaces()).find(
-        (candidate) => candidate.workspaceId === workspace.workspaceId,
-      );
-      if (!existingWorkspace) {
-        throw new PaseoToolInputError(`Workspace ${workspace.workspaceId} not found`);
-      }
-      const cwd = workspace.cwd
-        ? resolveScopedCwd(workspace.cwd, { required: true })
-        : existingWorkspace.cwd;
-      const lockedCwd = callerContext?.lockedCwd?.trim();
-      if (lockedCwd && !isSameOrDescendantPath(expandUserPath(lockedCwd), cwd)) {
-        throw new PaseoToolInputError(
-          `Workspace ${workspace.workspaceId} is outside the allowed cwd`,
-        );
-      }
-      return {
-        cwd,
-        workspaceId: workspace.workspaceId,
-      };
+      return resolveExistingWorkspace(workspace);
     }
 
     if (workspace.source.kind === "directory") {

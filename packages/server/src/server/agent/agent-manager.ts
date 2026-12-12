@@ -596,6 +596,7 @@ export interface AgentManagerOptions {
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
+  revealIsolatedWorkspace?: (workspaceId: string) => Promise<void>;
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
@@ -1386,6 +1387,7 @@ export class AgentManager {
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+  private readonly revealIsolatedWorkspace: AgentManagerOptions["revealIsolatedWorkspace"];
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
@@ -1404,6 +1406,7 @@ export class AgentManager {
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
+    this.revealIsolatedWorkspace = options.revealIsolatedWorkspace;
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -3974,7 +3977,7 @@ export class AgentManager {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
-          const detached = await this.detachAgentUnlocked(currentChild.id);
+          const detached = await this.detachAgentUnlocked(currentChild.id, "parent-archive");
           if (!detached.live) {
             this.dispatchStoredAgentState(detached.record);
           }
@@ -4456,13 +4459,27 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, () => this.detachAgentUnlocked(agentId));
   }
 
-  private async detachAgentUnlocked(agentId: string): Promise<{
+  private async detachAgentUnlocked(
+    agentId: string,
+    reason: "explicit" | "parent-archive" = "explicit",
+  ): Promise<{
     record: StoredAgentRecord;
     live: boolean;
     previousParentAgentId: string | null;
   }> {
     const registry = this.requireRegistry();
     const liveAgent = this.agents.get(agentId);
+    const stored = liveAgent ? null : await registry.get(agentId);
+    const current = liveAgent ?? stored;
+    // Publish first. A failed registry write must leave the child reachable through
+    // its parent. Archive cascades keep the cohort folded in background worktrees.
+    if (
+      reason === "explicit" &&
+      current?.workspaceId &&
+      current.metadata?.["paseo.isolatedWorkspaceId"] === current.workspaceId
+    ) {
+      await this.revealIsolatedWorkspace?.(current.workspaceId);
+    }
     if (liveAgent) {
       const previousParentAgentId = getParentAgentIdFromLabels(liveAgent.labels);
       if (!previousParentAgentId) {
@@ -4481,10 +4498,8 @@ export class AgentManager {
       return { record, live: true, previousParentAgentId };
     }
 
-    const record = await registry.get(agentId);
-    if (!record) {
-      throw new Error(`Agent not found: ${agentId}`);
-    }
+    if (!stored) throw new Error(`Agent not found: ${agentId}`);
+    const record = stored;
     const previousParentAgentId = getParentAgentIdFromLabels(record.labels);
     if (!previousParentAgentId) {
       return { record, live: false, previousParentAgentId: null };

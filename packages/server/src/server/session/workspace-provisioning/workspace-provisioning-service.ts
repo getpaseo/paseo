@@ -55,6 +55,7 @@ interface CreateDirectoryWorkspaceContext {
 }
 
 export interface CreateWorktreeWorkspaceInput {
+  isolatedForAgentId?: string;
   sourceCwd: string;
   projectId?: string;
   workspaceId?: string;
@@ -345,6 +346,7 @@ export function createWorkspaceProvisioningService(deps: {
         baseBranch: input.baseBranch,
         mainRepoRoot: repoRoot,
       }),
+      isolatedForAgentId: input.isolatedForAgentId,
       worktreeManagerPluginId: input.worktreeManagerPluginId ?? null,
       title: input.title,
       metadata: input.metadata,

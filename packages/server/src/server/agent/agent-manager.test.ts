@@ -7533,6 +7533,33 @@ test("reopening a closed agent keeps metadata saved while the loader was reading
   expect((await storage.get(agentId))?.metadata).toEqual({ first: 1, second: 2 });
 });
 
+test("failed promotion keeps an isolated child attached and supports retry", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "detach-retry-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const reveal = vi
+    .fn<(id: string) => Promise<void>>()
+    .mockRejectedValueOnce(new Error("storage full"))
+    .mockResolvedValue(undefined);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+    revealIsolatedWorkspace: reveal,
+  });
+  const child = await manager.createAgent({ provider: "codex", cwd, title: "Worker" }, undefined, {
+    workspaceId: "isolated",
+    labels: { [PARENT_AGENT_ID_LABEL]: "parent" },
+    metadata: { "paseo.isolatedWorkspaceId": "isolated" },
+  });
+  await expect(manager.detachAgent(child.id)).rejects.toThrow("storage full");
+  expect(manager.getAgent(child.id)?.labels[PARENT_AGENT_ID_LABEL]).toBe("parent");
+  expect((await manager.detachAgent(child.id)).previousParentAgentId).toBe("parent");
+  expect((await manager.detachAgent(child.id)).previousParentAgentId).toBeNull();
+  await manager.flush();
+  expect((await storage.get(child.id))?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+});
+
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-detach-live-"));
   const storagePath = join(workdir, "agents");

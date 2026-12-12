@@ -43,6 +43,8 @@ import type { UntrustedWorkspaceSource } from "./workspace-automation-gate.js";
 
 export interface CreateWorktreeCoreInput {
   cwd: string;
+  isolatedWorker?: boolean;
+  inheritedUntrustedSource?: UntrustedWorkspaceSource;
   worktreeSlug?: string;
   branchName?: string;
   refName?: string;
@@ -104,19 +106,13 @@ async function createWorktreeAtRepositoryRoot(
     : undefined;
   const requestedBranchName = input.branchName?.trim();
 
-  const intentInput = toIntentInput(input, requestedWorktreeSlug, requestedBranchName);
-
-  const forge = await resolveForge(repoRoot, deps, intentInput);
-  let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
-    forge: forge.forge,
-    forgeService: forge.service,
-    resolveDefaultBaseRef: resolveRepositoryDefaultBaseRef,
-    resolveDefaultBranch: resolveRepositoryDefaultBranch,
-    fetchRef: ({ repoRoot: cwd, sources, destination }) =>
-      fetchFirstAvailableRef({ cwd, sources, destination }),
-    resolveRemoteBranchBaseRef,
-  });
-  intent = await normalizeIntentBase(repoRoot, intent);
+  const intent = await resolveCreationIntent(
+    input,
+    deps,
+    repoRoot,
+    requestedWorktreeSlug,
+    requestedBranchName,
+  );
   let normalizedSlug: string;
 
   switch (intent.kind) {
@@ -157,16 +153,18 @@ async function createWorktreeAtRepositoryRoot(
     : request;
   const originalUntrustedSource = worktreeUntrustedSource(intent);
   normalizedSlug = validateWorktreeSlug(transformed.slug);
-  intent = creationIntentFromRequest(transformed, intent);
+  const finalIntent = creationIntentFromRequest(transformed, intent);
+  const source = checkoutSourceForIntent(finalIntent, intent, input.isolatedWorker);
   const untrustedSource =
+    input.inheritedUntrustedSource ??
     originalUntrustedSource ??
-    worktreeUntrustedSource(intent) ??
-    (await resolveIntentRefUntrustedSource(repoRoot, intent));
+    worktreeUntrustedSource(finalIntent) ??
+    (await resolveIntentRefUntrustedSource(repoRoot, finalIntent));
 
   const { worktree: managedWorktree, preparedBranchOff } = await tryCreateWithWorktreeManager({
     repoRoot,
     transformed,
-    intent,
+    intent: source,
     untrusted: Boolean(untrustedSource),
     input,
     deps,
@@ -177,7 +175,7 @@ async function createWorktreeAtRepositoryRoot(
       cwd: repoRoot,
       worktreeSlug: normalizedSlug,
       worktreePath: transformed.path,
-      source: intent,
+      source,
       preparedBranchOff,
       paseoHome: input.paseoHome,
       worktreesRoot: input.worktreesRoot,
@@ -194,11 +192,41 @@ async function createWorktreeAtRepositoryRoot(
   }
   return {
     worktree: createdWorktree,
-    intent,
+    intent: finalIntent,
     untrustedSource,
     repoRoot,
     created: true,
   };
+}
+
+async function resolveCreationIntent(
+  input: CreateWorktreeCoreInput,
+  deps: CreateWorktreeCoreDeps,
+  repoRoot: string,
+  requestedWorktreeSlug?: string,
+  requestedBranchName?: string,
+) {
+  const intentInput = toIntentInput(input, requestedWorktreeSlug, requestedBranchName);
+  // Pin the source checkout, including detached HEAD. Only a hash read here
+  // can bypass user-supplied ref resolution and its repository-wide ref scan.
+  const pinned =
+    input.isolatedWorker && !intentInput.refName
+      ? (await runGitCommand(["rev-parse", "--verify", "HEAD"], { cwd: input.cwd })).stdout.trim()
+      : undefined;
+  if (pinned) intentInput.refName = pinned;
+
+  const forge = await resolveForge(repoRoot, deps, intentInput);
+  let intent = await resolveWorktreeCreationIntent(intentInput, repoRoot, {
+    forge: forge.forge,
+    forgeService: forge.service,
+    resolveDefaultBaseRef: resolveRepositoryDefaultBaseRef,
+    resolveDefaultBranch: resolveRepositoryDefaultBranch,
+    fetchRef: ({ repoRoot: cwd, sources, destination }) =>
+      fetchFirstAvailableRef({ cwd, sources, destination }),
+    resolveRemoteBranchBaseRef,
+  });
+  if (!pinned) intent = await normalizeIntentBase(repoRoot, intent);
+  return intent;
 }
 
 function toIntentInput(
@@ -318,6 +346,23 @@ function describeCreationRequest(
     ...facts,
     branch: localBranchName ?? intent.headRef,
     baseRef: baseRefName,
+  };
+}
+
+// Keep execution hints off the returned intent and out of plugin payloads.
+function checkoutSourceForIntent(
+  intent: WorktreeCreationIntent,
+  original: WorktreeCreationIntent,
+  isolated?: boolean,
+): WorktreeCreationIntent {
+  if (intent.kind !== "branch-off") return intent;
+  return {
+    ...intent,
+    requireNewBranch: isolated,
+    resolvedBaseRef:
+      original.kind === "branch-off" && original.baseBranch === intent.baseBranch
+        ? intent.baseBranch
+        : undefined,
   };
 }
 

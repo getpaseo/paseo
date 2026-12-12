@@ -173,6 +173,18 @@ class WorkspaceStatus {
     this.providerSubagents.push(input);
   }
 
+  hasIsolatedWorkspace(): void {
+    this.workspaces.push({
+      ...this.worktreeWorkspace,
+      background: true,
+      isolatedForAgentId: "parent-agent",
+    });
+  }
+  async isWorkerDormant(): Promise<boolean> {
+    await this.directory.listDescriptors();
+    return this.directory.isDormantCheckout(this.worktreeWorkspace.workspaceId);
+  }
+
   hasWorktreeWorkspace(): void {
     this.workspaces.push(this.worktreeWorkspace);
   }
@@ -1110,6 +1122,14 @@ describe("WorkspaceDirectory empty projects", () => {
     expect(page2.pageInfo.hasMore).toBe(false);
     expect(page2.emptyProjects).toEqual([]);
   });
+});
+
+test("an empty isolated checkout can sleep and resumes observation on retry", async () => {
+  const workspace = new WorkspaceStatus();
+  workspace.hasIsolatedWorkspace();
+  expect(await workspace.isWorkerDormant()).toBe(true);
+  workspace.hasDelegatedAgentInWorktree({ id: "worker", status: "idle" });
+  expect(await workspace.isWorkerDormant()).toBe(false);
 });
 
 test("Git observation targets exclude archived records without hydrating app descriptors", async () => {

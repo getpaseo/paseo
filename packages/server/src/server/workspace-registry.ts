@@ -52,6 +52,7 @@ const PersistedProjectRecordSchema = z.object({
 
 const PersistedWorkspaceRecordSchema = z.object({
   parentWorkspaceId: z.string().optional(),
+  isolatedForAgentId: z.string().optional(),
   workspaceId: z.string(),
   projectId: z.string(),
   cwd: z.string(),
@@ -218,6 +219,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   private loaded = false;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
+  private pendingInserts?: { records: Map<string, TRecord>; completion: Promise<void> };
   private mutationsBlockedUntilRestart = false;
   private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
@@ -265,6 +267,30 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   async get(id: string): Promise<TRecord | null> {
     await this.load();
     return this.cache.get(id) ?? null;
+  }
+
+  // Coalesce distinct worker registrations waiting for the same write slot.
+  // Any other mutation is an ordering barrier. Each caller publishes only after
+  // the shared atomic write commits, and all observe the same persistence error.
+  protected insertWorker(record: TRecord): Promise<void> {
+    const parsed = this.schema.parse(record);
+    const id = this.getId(parsed);
+    const batch = this.pendingInserts;
+    if (batch && !batch.records.has(id)) {
+      batch.records.set(id, parsed);
+      return batch.completion;
+    }
+    const records = new Map([[id, parsed]]);
+    const completion = this.mutateCache((staged) => {
+      if (this.pendingInserts?.records === records) this.pendingInserts = undefined;
+      for (const [key, value] of records) staged.set(key, value);
+    });
+    this.pendingInserts = { records, completion };
+    const clear = () => {
+      if (this.pendingInserts?.records === records) this.pendingInserts = undefined;
+    };
+    void completion.then(clear, clear);
+    return completion;
   }
 
   async upsert(record: TRecord): Promise<void> {
@@ -351,6 +377,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       afterCommit?: () => void;
     },
   ): Promise<TResult> {
+    this.pendingInserts = undefined;
     const previous = this.mutationQueue;
     let release!: () => void;
     this.mutationQueue = new Promise<void>((resolve) => {
@@ -695,7 +722,8 @@ export class FileBackedWorkspaceRegistry
       }
       return;
     }
-    await super.upsert(record);
+    if (record.isolatedForAgentId && context?.expectsInitialAgent) await this.insertWorker(record);
+    else await super.upsert(record);
     if (record.archivedAt) {
       this.clearAllDeferredHolds(record.workspaceId);
     }
@@ -932,6 +960,7 @@ export function resolveProjectDisplayName(record: PersistedProjectRecord): strin
 
 export function createPersistedWorkspaceRecord(input: {
   parentWorkspaceId?: string;
+  isolatedForAgentId?: string;
   workspaceId: string;
   projectId: string;
   cwd: string;

@@ -280,6 +280,9 @@ export type WorktreeSource =
       kind: "branch-off";
       baseBranch: string;
       branchName: string;
+      /** Already resolved by worktree-core, valid only while the hook leaves the base unchanged. */
+      resolvedBaseRef?: string;
+      requireNewBranch?: boolean;
       /** Where the new branch starts when that is not `baseBranch`, such as a fork's head. */
       startPoint?: string;
     }
@@ -2620,8 +2623,14 @@ async function prepareWorktreeBranchOffAtRepositoryRoot(
   source: Extract<WorktreeSource, { kind: "branch-off" }>,
   previous?: PreparedWorktreeBranchOff,
 ): Promise<PreparedWorktreeBranchOff> {
-  const baseRef = previous?.baseRef ?? (await resolveBaseRefInput(cwd, source.baseBranch));
+  const baseRef =
+    previous?.baseRef ??
+    (source.resolvedBaseRef === source.baseBranch
+      ? source.baseBranch
+      : await resolveBaseRefInput(cwd, source.baseBranch));
   const branchExists = await localBranchExists(cwd, source.branchName);
+  if (source.requireNewBranch && branchExists)
+    throw new Error(`Branch already exists: ${source.branchName}`);
   const checkoutRef = branchExists ? source.branchName : (source.startPoint ?? baseRef);
   if (!previous) {
     await refreshRemoteBaseRef(cwd, baseRef);
@@ -2644,7 +2653,9 @@ async function resolveBranchOffWorktreeSourcePlan(
     preparedBranchOff,
   );
   const candidateBranch = branchExists ? desiredSlug : branchName;
-  const newBranchName = await resolveUniqueLocalBranchName(cwd, candidateBranch);
+  const newBranchName = source.requireNewBranch
+    ? branchName
+    : await resolveUniqueLocalBranchName(cwd, candidateBranch);
   const metadata = await resolveWorktreeMetadata({
     cwd,
     source,

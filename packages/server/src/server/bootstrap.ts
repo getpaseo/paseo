@@ -1110,6 +1110,16 @@ async function assemblePaseoDaemon({
     hasActiveVoiceTools,
     resolvePaseoToolPolicy: (provider) =>
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
+    revealIsolatedWorkspace: async (workspaceId) => {
+      const updated = await workspaceRegistry.update(workspaceId, (workspace) => {
+        if (workspace.archivedAt || !workspace.isPaseoOwnedWorktree || !workspace.parentWorkspaceId)
+          throw new Error("Isolated workspace is no longer available");
+        return workspace.background
+          ? { ...workspace, background: false, updatedAt: new Date().toISOString() }
+          : workspace;
+      });
+      if (!updated) throw new Error("Isolated workspace no longer exists");
+    },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);
       return (

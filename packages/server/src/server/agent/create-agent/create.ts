@@ -102,6 +102,7 @@ export interface CreateAgentFromMcpInput {
     agentId: string;
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
   }) => void;
+  isolatedWorkspaceId?: string;
   onWorktreeCreated?: (createdWorktree: CreatePaseoWorktreeWorkflowResult) => void;
   callerAgentId?: string;
   callerContext?: {
@@ -111,7 +112,11 @@ export interface CreateAgentFromMcpInput {
   } | null;
 
   worktree?: {
-    isolatedProjectId?: string;
+    isolation?: {
+      projectId: string;
+      parentAgentId: string;
+      untrustedSource?: CreatePaseoWorktreeInput["inheritedUntrustedSource"];
+    };
     worktreeName?: string;
     branchName?: string;
     baseBranch?: string;
@@ -350,6 +355,9 @@ async function resolveMcpCreateAgent(
     parentAgent,
   });
 
+  const isolatedWorkspaceId = input.worktree?.isolation
+    ? createdWorkspaceId
+    : input.isolatedWorkspaceId;
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
   return {
     config: buildMcpSessionConfig({
@@ -364,8 +372,8 @@ async function resolveMcpCreateAgent(
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
-      ...(input.worktree?.isolatedProjectId && createdWorkspaceId
-        ? { metadata: { "paseo.isolatedWorkspaceId": createdWorkspaceId } }
+      ...(isolatedWorkspaceId && isolatedWorkspaceId === intent.workspaceId
+        ? { metadata: { "paseo.isolatedWorkspaceId": isolatedWorkspaceId } }
         : {}),
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),
@@ -580,8 +588,14 @@ async function resolveMcpCwd(params: {
     input: {
       cwd: params.cwd,
       ...params.workspaceIntent,
-      ...(worktree.isolatedProjectId
-        ? { projectId: worktree.isolatedProjectId, background: true }
+      ...(worktree.isolation
+        ? {
+            projectId: worktree.isolation.projectId,
+            isolatedForAgentId: worktree.isolation.parentAgentId,
+            isolatedWorker: true,
+            inheritedUntrustedSource: worktree.isolation.untrustedSource,
+            background: true,
+          }
         : {}),
       worktreeSlug: worktree.worktreeName,
       branchName: worktree.branchName,

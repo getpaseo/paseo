@@ -1859,6 +1859,10 @@ export class Session {
     const demanded = [...this.workspaceUpdatesSubscriptions.values()].some((subscription) =>
       this.matchesWorkspaceFilter({ workspace: descriptor, filter: subscription.filter }),
     );
+    if (this.workspaceDirectory.isDormantCheckout(workspace.workspaceId)) {
+      this.workspaceGitObserver.removeForWorkspaceId(workspace.workspaceId);
+      return;
+    }
     if (demanded || this.wantsEvent("checkout_status_update"))
       this.workspaceGitObserver.syncObservers([descriptor]);
   }
@@ -4225,14 +4229,6 @@ export class Session {
 
     try {
       const result = await detachAgentCommand({ agentManager: this.agentManager }, agentId);
-      const workspaceId = result.record.workspaceId;
-      if (workspaceId && result.record.metadata?.["paseo.isolatedWorkspaceId"] === workspaceId) {
-        await this.workspaceRegistry.update(workspaceId, (workspace) =>
-          workspace.background && workspace.isPaseoOwnedWorktree && workspace.parentWorkspaceId
-            ? { ...workspace, background: false, updatedAt: new Date().toISOString() }
-            : workspace,
-        );
-      }
       const affectedWorkspaceIds = new Set<string>();
 
       if (!result.live) {
@@ -7521,6 +7517,7 @@ export class Session {
         options?.optimisticStatus,
       );
       const lastEmitted = subscription.lastEmittedByWorkspaceId.get(workspaceId);
+      this.syncBackgroundObservation(workspaceId, nextWorkspace);
       this.workspaceGitObserver.recordDescriptorState(workspaceId, nextWorkspace);
       if (!nextWorkspace) {
         if (this.shouldSkipWorkspaceRemoval(lastEmitted, options?.removedProjectId)) {
@@ -8236,6 +8233,17 @@ export class Session {
     return { snapshotByWorkspaceId };
   }
 
+  private syncBackgroundObservation(
+    workspaceId: string,
+    nextWorkspace: WorkspaceDescriptorPayload | null,
+  ) {
+    if (nextWorkspace?.background && nextWorkspace.workspaceKind === "worktree") {
+      if (this.workspaceDirectory.isDormantCheckout(workspaceId))
+        this.workspaceGitObserver.removeForWorkspaceId(workspaceId);
+      else this.workspaceGitObserver.syncObservers([nextWorkspace]);
+    }
+  }
+
   private async reconcileWorkspaceGitObservers(): Promise<void> {
     const all = this.wantsEvent("checkout_status_update")
       ? await this.workspaceDirectory.listObservationTargets()
@@ -8248,7 +8256,9 @@ export class Session {
       )
       .sort(compareWorkspaceObservationPriority);
     this.workspaceGitObserver.reconcileObservers(
-      this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries,
+      (this.wantsEvent("checkout_status_update") ? [...entries, ...all] : entries).filter(
+        (entry) => !this.workspaceDirectory.isDormantCheckout(entry.id),
+      ),
     );
   }
 

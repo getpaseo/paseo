@@ -1890,33 +1890,41 @@ describe("create_agent MCP tool", () => {
     ).rejects.toThrow("Caller agent parent-agent has no current workspace");
   });
 
-  it("does not bypass disabled workspace creation through create_agent", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.getAgent.mockReturnValue({
-      id: "parent-agent",
-      workspaceId: "parent-workspace",
-      config: {},
-      cwd: existingCwd,
-      provider: "codex",
-    } as ManagedAgent);
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      callerAgentId: "parent-agent",
-      paseoToolPolicy: { disabledTools: ["create_workspace"] },
-      logger,
-    });
-    await expect(
-      registeredTool(server, "create_agent").handler({
-        title: "Worker",
-        provider: "codex/gpt-5.4",
-        initialPrompt: "Do work",
-        worktree: {},
-      }),
-    ).rejects.toThrow("Worktree creation is unavailable");
-    expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
-  });
+  it.each([
+    { disabled: true, context: {} },
+    { disabled: false, context: { lockedCwd: "/restricted" } },
+    { disabled: false, context: { allowCustomCwd: false } },
+  ])(
+    "does not bypass workspace restrictions through create_agent %o",
+    async ({ disabled, context }) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      spies.agentManager.getAgent.mockReturnValue({
+        id: "parent-agent",
+        workspaceId: "parent-workspace",
+        config: {},
+        cwd: existingCwd,
+        provider: "codex",
+      } as ManagedAgent);
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        paseoToolPolicy: { disabledTools: disabled ? ["create_workspace"] : [] },
+        resolveCallerContext: () => context,
+        logger,
+      });
+      await expect(
+        registeredTool(server, "create_agent").handler({
+          title: "Worker",
+          provider: "codex/gpt-5.4",
+          initialPrompt: "Do work",
+          worktree: {},
+        }),
+      ).rejects.toThrow("Worktree creation is unavailable");
+      expect(spies.agentManager.createAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it("attaches create_agent to an existing workspace id", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();

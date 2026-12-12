@@ -116,6 +116,48 @@ describe("workspace registries", () => {
     expect(await projectRegistry.list()).toEqual([]);
   });
 
+  test("batches isolated worker inserts and publishes each only after durable commit", async () => {
+    const file = path.join(tmpDir, "workers.json");
+    const sizes: number[] = [];
+    const notifications: string[] = [];
+    const registry = new FileBackedWorkspaceRegistry(file, logger, {
+      writeRecords: async (target, records) => {
+        sizes.push(records.length);
+        if (records.length > 20) throw new Error("storage full");
+        await writeJsonFileAtomic(target, records);
+      },
+    });
+    registry.subscribeToMutations((m) => {
+      notifications.push(m.workspaceId);
+    });
+    const create = (i: number) =>
+      registry.upsert(
+        createPersistedWorkspaceRecord({
+          workspaceId: "worker-" + i,
+          projectId: "p",
+          isolatedForAgentId: "parent",
+          parentWorkspaceId: "w",
+          cwd: tmpDir,
+          kind: "worktree",
+          displayName: "worker",
+          background: true,
+          createdAt: "2026-03-01T00:00:00.000Z",
+          updatedAt: "2026-03-01T00:00:00.000Z",
+        }),
+        { expectsInitialAgent: true },
+      );
+    await Promise.all(Array.from({ length: 20 }, (_, i) => create(i)));
+    expect(sizes).toEqual([20]);
+    expect(new Set(notifications).size).toBe(20);
+    expect((await Promise.allSettled([create(20), create(21)])).map((r) => r.status)).toEqual([
+      "rejected",
+      "rejected",
+    ]);
+    expect(notifications).toHaveLength(20);
+    expect(await registry.listActive()).toHaveLength(20);
+    expect(await new FileBackedWorkspaceRegistry(file, logger).listActive()).toHaveLength(20);
+  });
+
   test("writes once per mutation and skips missing-record mutations", async () => {
     let writes = 0;
     const registry = new FileBackedProjectRegistry(

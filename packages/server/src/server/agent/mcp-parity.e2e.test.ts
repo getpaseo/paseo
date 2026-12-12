@@ -1259,9 +1259,23 @@ describe("Suite E: Workspace Tools", () => {
   }, 30_000);
 
   test("isolated subagents share the parent project and detach individually", async () => {
+    const source = await makeCwd("isolated-source");
+    execSync("git init -b main", { cwd: source });
+    const commit = (message: string) =>
+      execSync(
+        `git -c user.email=test@example.com -c user.name=Test -c commit.gpgsign=false commit -am ${message}`,
+        { cwd: source },
+      );
+    await writeFile(path.join(source, "README.md"), "# repo\n");
+    execSync("git add README.md", { cwd: source });
+    commit("initial");
+    execSync("git switch -c feature", { cwd: source, stdio: "pipe" });
+    await writeFile(path.join(source, "README.md"), "local commit");
+    commit("feature");
+    await writeFile(path.join(source, "README.md"), "uncommitted");
     const workspace = await callToolStructured(topLevelClient, "create_workspace", {
       isolation: "local",
-      path: worktreeRepoCwd,
+      path: source,
     });
     const workspaceId = str(workspace.workspaceId);
     const ownedWorkspaces = [workspaceId];
@@ -1292,6 +1306,14 @@ describe("Suite E: Workspace Tools", () => {
         { ...task, workspaceId },
         /either worktree or workspaceId/,
       );
+      const before = await client.listProjects();
+      await expectToolError(
+        scoped,
+        "create_agent",
+        { ...task, workspaceId: "missing" },
+        /either worktree or workspaceId/,
+      );
+      await expectToolError(topLevelClient, "create_agent", task, /worktree|unrecognized/i);
       const failed = await scoped.callTool({
         name: "create_agent",
         args: { ...task, settings: { modeId: "not-a-real-mode" } },
@@ -1301,7 +1323,18 @@ describe("Suite E: Workspace Tools", () => {
       const recoveryId = /Reuse workspaceId (\S+) without worktree/.exec(message)?.[1];
       expect(recoveryId, message).toBeTruthy();
       ownedWorkspaces.push(str(recoveryId));
-      const before = await client.listProjects();
+      const recovered = await callToolStructured(scoped, "create_agent", {
+        ...task,
+        worktree: undefined,
+        workspaceId: recoveryId,
+      });
+      expect(
+        daemonHandle.daemon.agentManager.getAgent(str(recovered.agentId))?.metadata?.[
+          "paseo.isolatedWorkspaceId"
+        ],
+      ).toBe(recoveryId);
+      await client.detachAgent(str(recovered.agentId));
+
       const launch = async (input: StructuredContent) => {
         const child = await callToolStructured(scoped!, "create_agent", input);
         const id = str(child.workspaceId);
@@ -1330,12 +1363,31 @@ describe("Suite E: Workspace Tools", () => {
         }),
       ]);
       expect(first.cwd).not.toBe(second.cwd);
-      expect(first.cwd).not.toBe(worktreeRepoCwd);
-      expect(second.cwd).not.toBe(worktreeRepoCwd);
+      expect(first.cwd).not.toBe(source);
+      expect(second.cwd).not.toBe(source);
       expect((await client.listProjects()).projects).toHaveLength(before.projects.length);
       const visible = async () => (await client.fetchWorkspaces()).entries.map((row) => row.id);
-      expect(await visible()).not.toContain(first.id);
-      expect(await visible()).not.toContain(second.id);
+      const hidden = await visible();
+      expect(hidden).toContain(recoveryId);
+      expect(hidden).not.toContain(first.id);
+      expect(hidden).not.toContain(second.id);
+      expect(await readFile(path.join(first.cwd, "README.md"), "utf8")).toBe("local commit");
+      await expectToolError(
+        scoped,
+        "create_agent",
+        { ...task, worktree: { branchName: "isolated-review" } },
+        /already exists/,
+      );
+      const reviewer = await callToolStructured(scoped, "create_agent", {
+        ...task,
+        worktree: undefined,
+        workspaceId: first.id,
+      });
+      expect(
+        daemonHandle.daemon.agentManager.getAgent(str(reviewer.agentId))?.metadata?.[
+          "paseo.isolatedWorkspaceId"
+        ],
+      ).toBe(first.id);
       await writeFile(path.join(first.cwd, "README.md"), "worker change");
       expect(await readFile(path.join(second.cwd, "README.md"), "utf8")).toBe("# repo\n");
       await client.detachAgent(first.agentId);
@@ -1343,7 +1395,14 @@ describe("Suite E: Workspace Tools", () => {
       expect(promoted).toContain(first.id);
       expect(promoted).not.toContain(second.id);
       expect(await readFile(path.join(first.cwd, "README.md"), "utf8")).toBe("worker change");
-      await writeFile(path.join(first.cwd, "README.md"), "# repo\n");
+      await writeFile(path.join(first.cwd, "README.md"), "local commit");
+      await client.archiveAgent(str(parent.agentId));
+      const survivor = await client.fetchAgent({ agentId: second.agentId });
+      expect(survivor?.agent.archivedAt).toBeFalsy();
+      expect(survivor?.agent.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+      expect(await visible()).not.toContain(second.id);
+      await client.detachAgent(second.agentId);
+      expect(await visible()).toContain(second.id);
     } finally {
       await scoped?.close();
       await client.close();
@@ -1351,8 +1410,47 @@ describe("Suite E: Workspace Tools", () => {
         await topLevelClient.callTool({ name: "archive_workspace", args: { workspaceId: id } });
       }
     }
-  }, 30_000);
+  }, 60_000);
 
+  test("rejects a worker checkout from a parent running in a different repository", async () => {
+    const owner = await callToolStructured(topLevelClient, "create_workspace", {
+      isolation: "local",
+      path: worktreeRepoCwd,
+    });
+    const other = await makeCwd("other-repository");
+    execSync("git init -b main", { cwd: other });
+    let scoped: McpClient | undefined;
+    try {
+      const parent = await callToolStructured(topLevelClient, "create_agent", {
+        relationship: { kind: "detached" },
+        workspace: { kind: "existing", workspaceId: owner.workspaceId, cwd: other },
+        title: "Parent",
+        provider: "claude/claude-test-model",
+        initialPrompt: "Say done.",
+      });
+      scoped = await createMcpClient(
+        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
+        readLocalCredential(daemonHandle.paseoHome)!,
+      );
+      await expectToolError(
+        scoped,
+        "create_agent",
+        {
+          title: "Worker",
+          provider: "claude/claude-test-model",
+          initialPrompt: "Say done.",
+          worktree: {},
+        },
+        /parent workspace repository/,
+      );
+    } finally {
+      await scoped?.close();
+      await topLevelClient.callTool({
+        name: "archive_workspace",
+        args: { workspaceId: owner.workspaceId },
+      });
+    }
+  });
   test("agent-scoped workspace creation inherits visibility and permits an explicit false override", async () => {
     const parentWorkspace = await callToolStructured(topLevelClient, "create_workspace", {
       isolation: "local",
