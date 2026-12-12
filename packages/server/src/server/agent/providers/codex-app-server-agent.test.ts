@@ -104,6 +104,7 @@ import {
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
 import { AgentManager } from "../agent-manager.js";
+import { startAgentRun } from "../agent-prompt.js";
 import { AgentStorage } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
 import { isolatePaseoHome } from "../../../test-utils/isolated-paseo-home.js";
@@ -955,6 +956,10 @@ describe("Codex active-turn steering admission", () => {
     expect(appServer.requests().filter((request) => request.method === "turn/steer")).toHaveLength(
       1,
     );
+    await expect(steer).rejects.toMatchObject({
+      deliveryOutcome: "unknown",
+      cause: expect.objectContaining({ name: "CodexAppServerExitError" }),
+    });
     await session.close();
   });
 });
@@ -10721,6 +10726,268 @@ describe("Codex interrupt recovery", () => {
       await manager.closeAgent(agent.id);
     }
   });
+
+  test.each(["acknowledged", "unconfirmed"] as const)(
+    "a replacement resumes once after a stalled interrupt with an %s original send",
+    async (admission) => {
+      const first = createFakeCodexAppServer(
+        admission === "unconfirmed" ? { "turn/start": () => new Promise(() => {}) } : {},
+      );
+      const next = createFakeCodexAppServer();
+      const children = [first.child, next.child];
+      const provider = createFakeCodexManagerClient(() => {
+        const child = children.shift();
+        if (!child) throw new Error("Unexpected Codex app-server spawn");
+        return child;
+      });
+      const manager = new AgentManager({
+        clients: { codex: provider },
+        logger: createTestLogger(),
+      });
+      const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+        workspaceId: undefined,
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const original = await startAgentRun(manager, agent.id, "original", createTestLogger(), {
+          runOptions: { clientMessageId: "original-id" },
+        });
+        if (original.disposition !== "turn_started") throw new Error("Expected a foreground start");
+        const originalOutcome =
+          admission === "unconfirmed"
+            ? expect(original.started).rejects.toMatchObject({ deliveryOutcome: "unknown" })
+            : expect(original.started).resolves.toBeUndefined();
+        await vi.waitFor(() => expect(countMethodRequests(first, "turn/start")).toBe(1));
+        first.startsTurn({ threadId: "thread-1", turnId: "original-turn" });
+        if (admission === "acknowledged") await manager.waitForAgentRunStart(agent.id);
+        const replaced = startAgentRun(manager, agent.id, "replacement", createTestLogger(), {
+          activeTurnBehavior: "interrupt",
+          replaceRunning: true,
+          runOptions: { clientMessageId: "replacement-id" },
+        });
+        // Observe early refusal even if it arrives while fake time is advancing.
+        void replaced.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(first.child.signalCode).toBeNull();
+        expect(countMethodRequests(next, "turn/start")).toBe(0);
+        await vi.advanceTimersByTimeAsync(30_000);
+        const replacement = await replaced;
+        if (replacement.disposition !== "turn_started")
+          throw new Error("Expected a replacement turn");
+        await replacement.started;
+        await vi.waitFor(() => expect(countMethodRequests(next, "turn/start")).toBe(1));
+        expect(next.requests()).toContainEqual(
+          expect.objectContaining({
+            method: "thread/resume",
+            params: expect.objectContaining({ threadId: "thread-1" }),
+          }),
+        );
+        next.startsTurn({ threadId: "thread-1", turnId: "replacement-turn" });
+        next.completeTurn();
+        await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+        await originalOutcome;
+        expect(countMethodRequests(first, "turn/start")).toBe(1);
+        if (admission === "unconfirmed") {
+          const rows = await manager.getTimelineRows(agent.id);
+          expect(
+            rows.some(
+              ({ item }) => item.type === "user_message" && item.clientMessageId === "original-id",
+            ),
+          ).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+
+  test.each(["before timeout", "after replacement reservation"] as const)(
+    "retirement leaves the replacement running when the original is identified %s",
+    async (identification) => {
+      const first = createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) });
+      const next = createFakeCodexAppServer();
+      const children = [first.child, next.child];
+      const manager = new AgentManager({
+        clients: {
+          codex: createFakeCodexManagerClient(() => {
+            const child = children.shift();
+            if (!child) throw new Error("Unexpected Codex app-server spawn");
+            return child;
+          }),
+        },
+        logger: createTestLogger(),
+      });
+      const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+        workspaceId: undefined,
+      });
+      const session = agent.session;
+      if (!session) throw new Error("Expected a live session");
+      const identifyOriginal = async () => {
+        const started = waitForNextEvent(session, "turn_started");
+        first.startsTurn({ threadId: "thread-1", turnId: "original-native" });
+        return started;
+      };
+      const canceled: AgentStreamEvent[] = [];
+      manager.subscribe((update) => {
+        if (update.type === "agent_stream" && update.event.type === "turn_canceled") {
+          canceled.push(update.event);
+        }
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const unknown = expect(manager.runAgent(agent.id, "original")).rejects.toMatchObject({
+          deliveryOutcome: "unknown",
+        });
+        await first.waitForTurnStart();
+        const earlyStart = identification === "before timeout" ? await identifyOriginal() : null;
+        await vi.advanceTimersByTimeAsync(90_000);
+        await unknown;
+        const replacement = manager.streamAgent(agent.id, "replacement");
+        const originalStart = earlyStart ?? (await identifyOriginal());
+        const admitted = await replacement.next();
+        expect(admitted.value).toMatchObject({ type: "turn_started" });
+        await vi.waitFor(() => expect(canceled).toHaveLength(1));
+        expect(manager.hasInFlightRun(agent.id)).toBe(true);
+        expect(originalStart.turnId).toEqual(expect.any(String));
+        expect(canceled[0]).toMatchObject({ turnId: originalStart.turnId });
+        expect(admitted.value.turnId).not.toBe(originalStart.turnId);
+        expect(countMethodRequests(first, "turn/start")).toBe(1);
+        expect(countMethodRequests(next, "turn/start")).toBe(1);
+        next.startsTurn({ threadId: "thread-1", turnId: "replacement-native" });
+        next.completeTurn();
+        expect(await Array.fromAsync(replacement)).toContainEqual(
+          expect.objectContaining({
+            type: "turn_completed",
+            turnId: admitted.value.turnId,
+          }),
+        );
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+
+  test("late identification does not give retirement ownership of an autonomous successor", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup(createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) }));
+    onTestFinished(harness.close);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const unknown = expect(harness.session.startTurn("original")).rejects.toMatchObject({
+        deliveryOutcome: "unknown",
+      });
+      await harness.first.waitForTurnStart();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await unknown;
+      const original = waitForNextEvent(harness.session, "turn_started");
+      harness.first.startsTurn({ threadId: "thread-1", turnId: "original-native" });
+      const { turnId } = await original;
+      expect(turnId).toEqual(expect.any(String));
+      const completed = waitForNextEvent(harness.session, "turn_completed");
+      harness.first.completeTurn();
+      await expect(completed).resolves.toMatchObject({ turnId });
+      const autonomous = waitForNextEvent(harness.session, "turn_started");
+      harness.first.startsTurn({ threadId: "thread-1", turnId: "autonomous-native" });
+      expect((await autonomous).turnId).not.toBe(turnId);
+      await expect(harness.session.startTurn("replacement")).rejects.toMatchObject({
+        deliveryOutcome: "not_submitted",
+      });
+      expect(harness.exitSignals).toEqual([]);
+      expect(harness.spawnCount()).toBe(1);
+      expect(countMethodRequests(harness.first, "turn/start")).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a later send retires an unconfirmed start without replaying it", async ({
+    onTestFinished,
+  }) => {
+    const harness = setup(createFakeCodexAppServer({ "turn/start": () => new Promise(() => {}) }));
+    onTestFinished(harness.close);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const unknown = expect(harness.session.startTurn("possibly delivered")).rejects.toMatchObject(
+        {
+          deliveryOutcome: "unknown",
+        },
+      );
+      await harness.first.waitForTurnStart();
+      await vi.advanceTimersByTimeAsync(90_000);
+      await unknown;
+      expect(harness.exitSignals).toEqual([]);
+      const kill = vi.spyOn(harness.first.child, "kill").mockReturnValue(true);
+      try {
+        const refused = expect(harness.session.startTurn("new request")).rejects.toMatchObject({
+          deliveryOutcome: "not_submitted",
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await refused;
+        expect(countMethodRequests(harness.replacement, "turn/start")).toBe(0);
+      } finally {
+        kill.mockRestore();
+      }
+      await harness.session.startTurn("new request");
+      expect(harness.exitSignals).toEqual(["SIGTERM"]);
+      expect(countMethodRequests(harness.first, "turn/start")).toBe(1);
+      expect(countMethodRequests(harness.replacement, "turn/start")).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["RPC rejection", "unconfirmed exit"] as const)(
+    "refuses replacement on %s without sending a second prompt",
+    async (failure) => {
+      const first = createFakeCodexAppServer(
+        failure === "RPC rejection"
+          ? {
+              "turn/interrupt": () => ({
+                __jsonRpcError: { code: -32000, message: "interrupt refused" },
+              }),
+            }
+          : {},
+      );
+      const spawn = vi.fn(() => first.child);
+      const manager = new AgentManager({
+        clients: { codex: createFakeCodexManagerClient(spawn) },
+        logger: createTestLogger(),
+      });
+      const agent = await manager.createAgent(createConfig({ cwd: process.cwd() }), undefined, {
+        workspaceId: undefined,
+      });
+      const kill = vi.spyOn(first.child, "kill").mockReturnValue(true);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        const original = manager.runAgent(agent.id, "original");
+        void original.catch(() => undefined);
+        await vi.waitFor(() => expect(countMethodRequests(first, "turn/start")).toBe(1));
+        first.startsTurn({ threadId: "thread-1", turnId: "original-turn" });
+        await manager.waitForAgentRunStart(agent.id);
+        const refused = expect(
+          manager.replaceAgentRun(agent.id, "replacement"),
+        ).rejects.toMatchObject({
+          deliveryOutcome: "not_submitted",
+        });
+        await vi.waitFor(() => expect(countMethodRequests(first, "turn/interrupt")).toBe(1));
+        await vi.advanceTimersByTimeAsync(35_000);
+        await refused;
+        if (failure === "RPC rejection") expect(kill).not.toHaveBeenCalled();
+        else expect(kill).toHaveBeenCalledWith("SIGKILL");
+        expect(spawn).toHaveBeenCalledTimes(1);
+        expect(countMethodRequests(first, "turn/start")).toBe(1);
+        expect(manager.hasInFlightRun(agent.id)).toBe(true);
+      } finally {
+        kill.mockRestore();
+        vi.useRealTimers();
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
 
   test("second Stop terminates hung app-server with SIGTERM then SIGKILL and resumes in fresh process", async () => {
     const first = createFakeCodexAppServer();

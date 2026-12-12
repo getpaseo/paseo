@@ -11,6 +11,8 @@ import {
 } from "./codex/skill-mentions.js";
 import {
   AgentTurnStartCanceledError,
+  AgentMessageDeliveryUnconfirmedError,
+  AgentReplacementNotSubmittedError,
   getAgentStreamEventTurnId,
   type AgentCreateConfigUnattendedInput,
   type AgentPermissionAction,
@@ -3865,6 +3867,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   // Codex writes a new thread's rollout at its first turn. Until then the thread exists only
   // in this app-server, so no other app-server can resume it and it is not reported.
   private savedThreadId: string | null = null;
+  // After a lost start reply, a later send must not reuse the same unidentified turn.
+  private unconfirmedStart: {
+    client: CodexAppServerClient;
+    foregroundTurnId: string;
+    nativeTurnId: string | null;
+  } | null = null;
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
   private pendingForegroundTurnIdentification: {
@@ -4266,20 +4274,23 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (this.closed || this.client !== client) return;
     if (settlingInterrupt) {
-      this.retireDisconnectedClientState();
-      this.settleInterruptedTurn();
+      this.finishInterruptedClientRetirement();
       return;
     }
     this.handleUnexpectedTermination(error);
   }
 
-  private retireDisconnectedClientState(): void {
+  private finishInterruptedClientRetirement(): void {
     this.client = null;
     this.connectionState = "disconnected";
     this.background.stop();
     this.runningShellTurnIds.clear();
     this.terminalProcessIdsByTurnId.clear();
     this.currentThreadId = this.savedCurrentThreadId();
+    if (this.activeForegroundTurnId !== null || this.currentTurnId !== null) {
+      this.settleInterruptedTurn();
+    }
+    this.unconfirmedStart = null;
   }
 
   private handleUnexpectedTermination(error: Error): void {
@@ -4302,6 +4313,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.currentTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
+    this.unconfirmedStart = null;
   }
 
   private async loadCollaborationModes(): Promise<void> {
@@ -5065,8 +5077,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     this.dismissPendingPlanApprovals("Dismissed by a new prompt");
 
+    let dispatched = false;
     try {
       await this.pendingNotifications;
+      await this.retireUnconfirmedStartBeforeSend();
       await this.connect();
       if (!this.client) {
         throw new Error("Codex client not initialized");
@@ -5125,12 +5139,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (pendingStart.cancelRequested) {
         throw new AgentTurnStartCanceledError();
       }
-      const turnStartResponse = await this.client.request(
-        "turn/start",
-        turnStart.params,
-        TURN_START_TIMEOUT_MS,
-      );
-      this.recordAcceptedTurnResponse(turnId, turnStartResponse);
+      dispatched = true;
+      await this.submitForegroundTurn(this.client, turnId, turnStart.params);
       return { turnId };
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5138,7 +5148,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.activeForegroundTurnId = null;
       this.activeClientMessageId = null;
       this.acceptedTurnId = null;
-      if (pendingStart.cancelRequested && !(error instanceof AgentTurnStartCanceledError)) {
+      if (pendingStart.cancelRequested && !dispatched) {
         throw new AgentTurnStartCanceledError();
       }
       throw error;
@@ -5147,6 +5157,45 @@ export class CodexAppServerAgentSession implements AgentSession {
         this.pendingForegroundStart = null;
       }
       pendingStart.resolve();
+    }
+  }
+
+  private async submitForegroundTurn(
+    client: CodexAppServerClient,
+    turnId: string,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const response = await client.request("turn/start", params, TURN_START_TIMEOUT_MS);
+      this.recordAcceptedTurnResponse(turnId, response);
+    } catch (error) {
+      if (
+        error instanceof AgentMessageDeliveryUnconfirmedError &&
+        this.client === client &&
+        this.activeForegroundTurnId === turnId
+      ) {
+        this.unconfirmedStart = {
+          client,
+          foregroundTurnId: turnId,
+          nativeTurnId: this.currentTurnId,
+        };
+      }
+      throw error;
+    }
+  }
+
+  private async retireUnconfirmedStartBeforeSend(): Promise<void> {
+    const previous = this.unconfirmedStart;
+    if (!previous || previous.client !== this.client) return;
+    if (this.currentTurnId && this.currentTurnId !== previous.nativeTurnId) {
+      throw new AgentReplacementNotSubmittedError();
+    }
+    // The previous start timed out before this send arrived. Its process may
+    // still be running that prompt, even though its local start waiter is gone.
+    try {
+      await this.retireClientAndSettleInterruptedTurn(previous.client);
+    } catch (error) {
+      throw new AgentReplacementNotSubmittedError(error);
     }
   }
 
@@ -5238,7 +5287,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       const turn = record ? toObjectRecord(record.turn) : null;
       const acknowledgedTurnId = nonEmptyString(record?.turnId) ?? nonEmptyString(turn?.id);
       if (acknowledgedTurnId !== admission.nativeTurnId) {
-        throw new Error("Codex returned an invalid steer acknowledgement");
+        throw new AgentMessageDeliveryUnconfirmedError(
+          "Codex returned an invalid steer acknowledgement. Check the conversation before sending the message again.",
+        );
       }
       if (options.clearPendingPermissions) {
         await this.clearPendingPermissionsForSteer();
@@ -5951,9 +6002,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.closed || this.client !== client) return;
     await client.dispose();
     if (this.closed || this.client !== client) return;
-    const cancelTurn = this.activeForegroundTurnId !== null || this.currentTurnId !== null;
-    this.retireDisconnectedClientState();
-    if (cancelTurn) this.settleInterruptedTurn();
+    this.finishInterruptedClientRetirement();
   }
 
   private async requestForegroundInterrupt({
@@ -6626,8 +6675,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.notifySubscribers(event);
   }
 
+  private foregroundEventTurnId(): string | undefined {
+    if (this.activeForegroundTurnId) return this.activeForegroundTurnId;
+    const previous = this.unconfirmedStart;
+    if (this.currentTurnId && previous?.nativeTurnId === this.currentTurnId) {
+      return previous.foregroundTurnId;
+    }
+    return undefined;
+  }
+
   private notifySubscribers(event: AgentStreamEvent): void {
-    let turnId = getAgentStreamEventTurnId(event) ?? this.activeForegroundTurnId;
+    let turnId = getAgentStreamEventTurnId(event) ?? this.foregroundEventTurnId();
     if (
       event.type === "timeline" &&
       event.item.type === "tool_call" &&
@@ -7458,6 +7516,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.markCurrentThreadSaved(parsed.threadId);
     this.acceptedTurnId = null;
     this.currentTurnId = parsed.turnId;
+    // The first root start can identify the submitted turn even after its RPC timed out.
+    // Keep that identity if a later autonomous turn starts on the same process.
+    const previous = this.unconfirmedStart;
+    if (previous?.nativeTurnId === null && previous.client === this.client) {
+      previous.nativeTurnId = parsed.turnId;
+    }
     if (this.resolveForegroundSettlement !== null) {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
@@ -7527,7 +7591,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private finishInterruptedTurn(): void {
-    const turnId = this.activeForegroundTurnId ?? undefined;
+    const turnId = this.foregroundEventTurnId();
     const resolveSettlement = this.resolveForegroundSettlement;
     this.settleStreamRetry({ status: "canceled" });
     this.dismissInterruptedAsyncQuestions();

@@ -609,6 +609,29 @@ export class AgentTurnStartCanceledError extends Error {
   }
 }
 
+/** The previous run could not be retired before the replacement was dispatched. */
+export class AgentReplacementNotSubmittedError extends Error {
+  readonly deliveryOutcome = "not_submitted";
+
+  constructor(cause?: unknown) {
+    super(
+      "Paseo could not confirm the agent stopped. Your replacement message was not sent. Try Stop, then send it again.",
+      { cause },
+    );
+    this.name = "AgentReplacementNotSubmittedError";
+  }
+}
+
+/** A message was dispatched, but the provider acknowledgement was lost. */
+export class AgentMessageDeliveryUnconfirmedError extends Error {
+  readonly deliveryOutcome = "unknown";
+
+  constructor(message: string, cause?: Error) {
+    super(message, { cause });
+    this.name = "AgentMessageDeliveryUnconfirmedError";
+  }
+}
+
 export interface AgentRunResult {
   sessionId: string;
   finalText: string;

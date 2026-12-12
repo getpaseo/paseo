@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 
+import { AgentMessageDeliveryUnconfirmedError } from "../../agent-sdk-types.js";
 import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-decoder.js";
 
 // A measured long-thread resume was 19.75 MB; preserve the existing 32 MiB fixture
@@ -329,11 +330,28 @@ export class CodexAppServerClient {
     const serialized = JSON.stringify(payload);
     this.child.stdin.write(`${serialized}\n`);
     return new Promise((resolve, reject) => {
+      const rejectRequest = (error: Error) => {
+        if (
+          (method === "turn/start" || method === "turn/steer") &&
+          !(error instanceof CodexAppServerRpcError)
+        ) {
+          reject(
+            new AgentMessageDeliveryUnconfirmedError(
+              error instanceof CodexAppServerExitError
+                ? `${error.message}\n\nDelivery of this message is unconfirmed.`
+                : "Codex did not confirm receipt of your message. Check the conversation before sending it again.",
+              error,
+            ),
+          );
+        } else {
+          reject(error);
+        }
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Codex app-server request timed out for ${method}`));
+        rejectRequest(new Error(`Codex app-server request timed out for ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { method, resolve, reject, timer });
+      this.pending.set(id, { method, resolve, reject: rejectRequest, timer });
     });
   }
 
