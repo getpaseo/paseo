@@ -335,12 +335,21 @@ export interface AgentChatComposer {
   placeholder?: string;
 }
 
+export interface AgentChatFacts {
+  model: string;
+  thinking: string | null;
+  mode: string | null;
+  context: { usedTokens: number; maxTokens: number } | null;
+}
+
 export interface AgentChatProps {
   agentId: string;
   /** The agent's host ID. Defaults to the current plugin installation's host. */
   hostId?: string;
   /** The agent tab's composer when omitted. `false` shows the conversation without a composer. */
   composer?: false | AgentChatComposer;
+  /** With composer={false}, replaces the facts line once the model is known. */
+  renderPreviewHeader?: (facts: AgentChatFacts) => ReactNode;
   testID?: string;
 }
 

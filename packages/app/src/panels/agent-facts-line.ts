@@ -1,3 +1,4 @@
+import type { AgentChatFacts } from "@getpaseo/plugin/client/ui";
 import type { AgentMode, AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import { useShallow } from "zustand/shallow";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
@@ -18,26 +19,39 @@ export interface AgentFactsInput {
   contextWindowMaxTokens: number | null | undefined;
 }
 
-/**
- * What the composer's controls and context meter show about a Paseo agent, as one line: model,
- * thinking, mode, and context usage, each resolved exactly as its control resolves it. Null until
- * the agent has a model at all.
- */
-export function buildAgentFactsLine(input: AgentFactsInput): string | null {
+/** Resolve the same values as the composer for both native and plugin previews. */
+export function buildAgentFacts(input: AgentFactsInput): AgentChatFacts | null {
   const hasModel = Boolean(input.runtimeModelId?.trim() || input.configuredModelId?.trim());
   if (!hasModel) return null;
   const selection = resolveAgentModelSelection(input);
-  const parts = [selection.displayModel];
-  if (selection.selectedThinkingId) parts.push(selection.displayThinking);
-  const mode = resolveModeLabel(input.availableModes, input.currentModeId);
+  return {
+    model: selection.displayModel,
+    thinking: selection.selectedThinkingId ? selection.displayThinking : null,
+    mode: resolveModeLabel(input.availableModes, input.currentModeId),
+    context: contextUsage(input.contextWindowUsedTokens, input.contextWindowMaxTokens),
+  };
+}
+
+export function formatAgentFacts({ model, thinking, mode, context }: AgentChatFacts): string {
+  const parts = [model];
+  if (thinking) parts.push(thinking);
   if (mode) parts.push(mode);
-  const context = formatContextUsage(input.contextWindowUsedTokens, input.contextWindowMaxTokens);
-  if (context) parts.push(context);
+  if (context) {
+    const { usedTokens, maxTokens } = context;
+    const percentage = Math.round(Math.min(100, (usedTokens / maxTokens) * 100));
+    parts.push(
+      `${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens (${percentage}%)`,
+    );
+  }
   return parts.join(" · ");
 }
 
-/** The facts line for a Paseo agent in the session store, kept current as the agent reports. */
 export function useAgentFactsLine(serverId: string, agentId: string): string | null {
+  const facts = useAgentFacts(serverId, agentId);
+  return facts ? formatAgentFacts(facts) : null;
+}
+
+export function useAgentFacts(serverId: string, agentId: string): AgentChatFacts | null {
   const agent = useSessionStore(
     useShallow((state) => {
       const current = state.sessions[serverId]?.agents.get(agentId);
@@ -59,7 +73,7 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
   );
   const { entries } = useProvidersSnapshot(serverId, { cwd: agent?.cwd });
   const models = entries?.find((entry) => entry.provider === agent?.provider)?.models ?? null;
-  return agent ? buildAgentFactsLine({ ...agent, models }) : null;
+  return agent ? buildAgentFacts({ ...agent, models }) : null;
 }
 
 /** The mode control shows the current mode, or the provider's first one until the agent reports. */
@@ -69,10 +83,10 @@ function resolveModeLabel(modes: AgentMode[], currentModeId: string | null | und
 }
 
 /** The context meter's numbers: used of max, with the share it draws as the ring. */
-function formatContextUsage(
+function contextUsage(
   usedTokens: number | null | undefined,
   maxTokens: number | null | undefined,
-): string | null {
+): AgentChatFacts["context"] {
   if (
     typeof usedTokens !== "number" ||
     typeof maxTokens !== "number" ||
@@ -83,6 +97,5 @@ function formatContextUsage(
   ) {
     return null;
   }
-  const percentage = Math.round(Math.min(100, (usedTokens / maxTokens) * 100));
-  return `${formatTokenCount(usedTokens)} / ${formatTokenCount(maxTokens)} tokens (${percentage}%)`;
+  return { usedTokens, maxTokens };
 }

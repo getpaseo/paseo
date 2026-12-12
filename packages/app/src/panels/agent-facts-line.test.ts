@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentFactsLine, type AgentFactsInput } from "./agent-facts-line";
+import { buildAgentFacts, formatAgentFacts, type AgentFactsInput } from "./agent-facts-line";
 
 const models = [
   {
@@ -30,7 +30,23 @@ const base: AgentFactsInput = {
   contextWindowMaxTokens: 200_000,
 };
 
-describe("buildAgentFactsLine", () => {
+function buildAgentFactsLine(input: AgentFactsInput) {
+  const facts = buildAgentFacts(input);
+  return facts ? formatAgentFacts(facts) : null;
+}
+
+describe("agent facts", () => {
+  it("passes the runtime selection and unrounded usage to preview headers", () => {
+    expect(
+      buildAgentFacts({ ...base, configuredModelId: "old", explicitThinkingOptionId: "medium" }),
+    ).toEqual({
+      model: "Fable 5.1",
+      thinking: "High",
+      mode: "Bypass permissions",
+      context: { usedTokens: 56200, maxTokens: 200000 },
+    });
+  });
+
   it("joins model, thinking, mode, and context usage as the controls show them", () => {
     expect(buildAgentFactsLine(base)).toBe(
       "Fable 5.1 · High · Bypass permissions · 56k / 200k tokens (28%)",
