@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { getParentAgentIdFromLabels, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getParentAgentIdFromLabels,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
@@ -8,6 +12,7 @@ import {
   cancelAgentRunCommand,
   detachAgentCommand,
   setAgentModeCommand,
+  setAgentParentCommand,
   updateAgentCommand,
   type LifecycleAgentSnapshot,
   type LifecycleAgentManager,
@@ -41,6 +46,12 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   readonly notifiedAgentIds: string[] = [];
   readonly modeUpdates: Array<{ agentId: string; modeId: string }> = [];
   readonly detachedAgentIds: string[] = [];
+  readonly setParentCalls: Array<{
+    agentId: string;
+    parentAgentId: string;
+    parentServerId?: string;
+    localServerId?: string;
+  }> = [];
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
   constructor(private readonly storage: FakeLifecycleAgentStorage) {}
@@ -111,6 +122,47 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
       record,
       live: this.liveAgents.has(agentId),
       previousParentAgentId,
+    };
+  }
+
+  async setAgentParent(
+    agentId: string,
+    input: {
+      parentAgentId: string;
+      parentServerId?: string;
+      localServerId?: string;
+    },
+  ): Promise<{
+    record: StoredAgentRecord;
+    live: boolean;
+    previousParentAgentId: string | null;
+    parentAgentId: string;
+    parentServerId: string | null;
+  }> {
+    this.setParentCalls.push({ agentId, ...input });
+    const existing = this.storage.records.get(agentId);
+    if (!existing) {
+      throw new Error(`Agent not found: ${agentId}`);
+    }
+    const previousParentAgentId = getParentAgentIdFromLabels(existing.labels);
+    const parentServerId = input.parentServerId ?? input.localServerId ?? null;
+    const labels = {
+      ...existing.labels,
+      [PARENT_AGENT_ID_LABEL]: input.parentAgentId,
+      ...(parentServerId ? { [PARENT_SERVER_ID_LABEL]: parentServerId } : {}),
+    };
+    const record = {
+      ...existing,
+      labels,
+      updatedAt: "2026-05-10T10:35:00.000Z",
+    };
+    this.storage.records.set(agentId, record);
+    return {
+      record,
+      live: this.liveAgents.has(agentId),
+      previousParentAgentId,
+      parentAgentId: input.parentAgentId,
+      parentServerId,
     };
   }
 
@@ -254,6 +306,49 @@ describe("agent lifecycle commands", () => {
       previousParentAgentId: null,
       record: storedAgent("agent-1"),
     });
+  });
+
+  test("sets an agent parent and forwards optional server ids", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    storage.records.set("agent-1", {
+      ...storedAgent("agent-1"),
+      labels: { team: "infra" },
+    });
+    const manager = new FakeLifecycleAgentManager(storage);
+
+    await expect(
+      setAgentParentCommand(
+        { agentManager: manager },
+        {
+          agentId: "agent-1",
+          parentAgentId: "parent-agent",
+          localServerId: "srv_local",
+        },
+      ),
+    ).resolves.toEqual({
+      agentId: "agent-1",
+      live: false,
+      previousParentAgentId: null,
+      parentAgentId: "parent-agent",
+      parentServerId: "srv_local",
+      record: {
+        ...storedAgent("agent-1"),
+        labels: {
+          team: "infra",
+          [PARENT_AGENT_ID_LABEL]: "parent-agent",
+          [PARENT_SERVER_ID_LABEL]: "srv_local",
+        },
+        updatedAt: "2026-05-10T10:35:00.000Z",
+      },
+    });
+
+    expect(manager.setParentCalls).toEqual([
+      {
+        agentId: "agent-1",
+        parentAgentId: "parent-agent",
+        localServerId: "srv_local",
+      },
+    ]);
   });
 
   test("sets an agent mode and returns the accepted mode", async () => {

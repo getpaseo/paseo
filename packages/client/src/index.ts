@@ -545,7 +545,17 @@ export interface PaseoAgentHandle {
   commands(options?: PaseoAgentCommandsOptions): Promise<PaseoAgentCommandsResult>;
   archive(): Promise<{ archivedAt: string }>;
   detach(): Promise<void>;
+  /**
+   * Attaches or reparents this agent under `parentAgentId` without stopping or moving it.
+   * Omit `parentServerId` when the parent lives on the same host.
+   */
+  /** Attach or reparent this agent under another agent. Needs a host with `agentSetParent`. */
+  setParent(parentAgentId: string, options?: PaseoAgentSetParentOptions): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
+}
+
+export interface PaseoAgentSetParentOptions {
+  parentServerId?: string;
 }
 
 export interface PaseoAgentActions {
@@ -1337,6 +1347,9 @@ function createAgentHandleFactory(
       },
       detach: async () => {
         await daemonClient.detachAgent(id);
+      },
+      setParent: async (parentAgentId, options) => {
+        await daemonClient.setAgentParent(id, parentAgentId, options);
       },
       subscribe: (handler) =>
         listen((update) => {

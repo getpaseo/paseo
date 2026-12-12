@@ -26,7 +26,7 @@ import {
   assertPullRequestAutoMergeDisableReady,
   assertPullRequestAutoMergeEnableReady,
 } from "../services/github-service.js";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { UsageReportEntry, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
@@ -1871,6 +1871,157 @@ describe("agent detach RPC", () => {
         agentId: "child-agent",
         accepted: true,
         error: null,
+      },
+    });
+  });
+
+  test("attaches a stored agent to a parent and emits the updated agent", async () => {
+    const messages: unknown[] = [];
+    const childBefore = createStoredAgentRecord({
+      id: "child-agent",
+      cwd: "/tmp/child",
+      workspaceId: "workspace-child",
+      title: "Child",
+      labels: { topic: "handoff" },
+    });
+    const childAfter = createStoredAgentRecord({
+      ...childBefore,
+      updatedAt: "2026-01-01T00:00:01.000Z",
+      labels: {
+        topic: "handoff",
+        [PARENT_AGENT_ID_LABEL]: "parent-agent",
+        [PARENT_SERVER_ID_LABEL]: "srv_local",
+      },
+    });
+    const workspace = {
+      workspaceId: "workspace-child",
+      projectId: "project-child",
+      cwd: "/tmp/child",
+      kind: "worktree" as const,
+      displayName: "Child workspace",
+      title: null,
+      branch: "child",
+      baseBranch: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      archivedAt: null,
+    };
+    const project = {
+      projectId: "project-child",
+      rootPath: "/tmp/child",
+      kind: "git" as const,
+      displayName: "Project",
+      customName: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      archivedAt: null,
+    };
+    const setAgentParent = vi.fn().mockResolvedValue({
+      record: childAfter,
+      live: false,
+      previousParentAgentId: null,
+      parentAgentId: "parent-agent",
+      parentServerId: "srv_local",
+    });
+    const getAgent = vi.fn(() => null);
+
+    const session = createSessionForTest({
+      messages,
+      serverId: "srv_local",
+      agentManager: {
+        getAgent,
+        setAgentParent,
+      },
+      agentStorage: {
+        list: vi.fn().mockResolvedValue([]),
+        get: vi.fn().mockResolvedValue(null),
+      },
+      workspaceRegistry: {
+        get: vi.fn().mockResolvedValue(workspace),
+        list: vi.fn().mockResolvedValue([workspace]),
+      },
+      projectRegistry: {
+        get: vi.fn().mockResolvedValue(project),
+        list: vi.fn().mockResolvedValue([project]),
+      },
+    });
+
+    await session.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "subscribe-agents",
+      subscribe: { subscriptionId: "agents-sub" },
+    });
+    messages.splice(0);
+
+    await session.handleMessage({
+      type: "agent.parent.set.request",
+      agentId: childBefore.id,
+      parentAgentId: "parent-agent",
+      requestId: "set-parent-1",
+    });
+
+    expect(setAgentParent).toHaveBeenCalledWith("child-agent", {
+      parentAgentId: "parent-agent",
+      localServerId: "srv_local",
+    });
+    expect(messages).toContainEqual({
+      type: "agent_update",
+      payload: {
+        kind: "upsert",
+        agent: expect.objectContaining({
+          id: "child-agent",
+          labels: {
+            topic: "handoff",
+            [PARENT_AGENT_ID_LABEL]: "parent-agent",
+            [PARENT_SERVER_ID_LABEL]: "srv_local",
+          },
+          workspaceId: "workspace-child",
+        }),
+        project: expect.objectContaining({
+          projectKey: "project-child",
+          workspaceName: "Child workspace",
+        }),
+      },
+    });
+    expect(messages).toContainEqual({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: "set-parent-1",
+        agentId: "child-agent",
+        accepted: true,
+        error: null,
+      },
+    });
+  });
+
+  test("returns rejected response when setAgentParent fails", async () => {
+    const messages: unknown[] = [];
+    const setAgentParent = vi
+      .fn()
+      .mockRejectedValue(new Error("Cannot set agent parent: relationship would create a cycle"));
+
+    const session = createSessionForTest({
+      messages,
+      serverId: "srv_local",
+      agentManager: {
+        setAgentParent,
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.parent.set.request",
+      agentId: "parent-agent",
+      parentAgentId: "child-agent",
+      requestId: "set-parent-cycle",
+    });
+
+    expect(messages).toContainEqual({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: "set-parent-cycle",
+        agentId: "parent-agent",
+        accepted: false,
+        error: "Cannot set agent parent: relationship would create a cycle",
       },
     });
   });
