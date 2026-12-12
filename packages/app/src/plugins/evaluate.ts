@@ -4,6 +4,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import * as pluginUiRuntime from "./react-native/ui";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useSettings } from "./settings/use-settings";
+import { useSendShortcutFromAppCache } from "@/hooks/use-settings";
 import * as pluginSharedRuntime from "@getpaseo/plugin";
 import * as pluginClientRuntime from "@getpaseo/plugin/client";
 import * as React from "react";
@@ -977,6 +978,7 @@ export function runPluginClientBundle(
         useActionScope: shortcutRuntime.useActionScope,
         useActionHandler: shortcutRuntime.useActionHandler,
         openExternalUrl,
+        useSendShortcut: useSendShortcutFromAppCache,
         getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
         useHosts: () =>
           React.useSyncExternalStore(

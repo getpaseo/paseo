@@ -188,6 +188,29 @@ export function useAppSettings(): UseAppSettingsReturn {
   };
 }
 
+function selectSendShortcut(settings: AppSettings): SendShortcut {
+  return normalizeAppSettings(settings).sendShortcut;
+}
+
+/**
+ * The Send shortcut from the app's own query cache. For trees under another `QueryClientProvider`,
+ * such as plugin components, where `useAppSettings` would read that provider's separate cache.
+ * Selects the one setting, so other settings changes do not re-render the caller.
+ */
+export function useSendShortcutFromAppCache(): SendShortcut {
+  const { data } = useQuery(
+    {
+      queryKey: APP_SETTINGS_QUERY_KEY,
+      queryFn: () => loadAppSettingsFromStorage(),
+      staleTime: Infinity,
+      gcTime: Infinity,
+      select: selectSendShortcut,
+    },
+    appQueryClient,
+  );
+  return data ?? DEFAULT_CLIENT_SETTINGS.sendShortcut;
+}
+
 export function useSettings(): UseSettingsReturn;
 export function useSettings<TSelected>(selector: SettingsSelector<TSelected>): TSelected;
 export function useSettings<TSelected>(
