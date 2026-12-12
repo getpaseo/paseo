@@ -1231,6 +1231,31 @@ test("release attestation jobs require checkout to match the workflow commit", (
   }
 });
 
+test("android release jobs check out the explicit tag ref and verify it before running release scripts", () => {
+  const jobs = jobBlocks(
+    readFileSync(new URL(".github/workflows/android-apk-release.yml", repoRoot), "utf8"),
+  );
+  for (const name of ["ensure-release", "publish-android-apk"]) {
+    const job = jobs.get(name).join("\n");
+    assert.match(
+      job,
+      /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
+      name,
+    );
+  }
+
+  const ensureRelease = jobs.get("ensure-release").join("\n");
+  const verifyStep = ensureRelease.indexOf("Verify checkout is the release tag");
+  assert.ok(verifyStep >= 0, "ensure-release verifies the checkout");
+  const verifyScript = ensureRelease.slice(
+    verifyStep,
+    ensureRelease.indexOf("- name:", verifyStep + 1),
+  );
+  assert.match(verifyScript, /git rev-parse HEAD/);
+  assert.ok(verifyScript.includes('git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}"'));
+  assert.ok(verifyStep < ensureRelease.indexOf("emit-release-env.mjs"));
+});
+
 test("npm publication serializes releases and runs checksum tests in CI", () => {
   const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
   assert.match(workflow, /concurrency:\s*\n\s*group: npm-release\s*\n\s*queue: max/);
