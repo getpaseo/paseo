@@ -150,20 +150,13 @@ function useIsNewWorkspaceDraftHandoffActive(input: {
   selectedServerId: string;
 }): boolean {
   const normalizedDraftId = input.draftId?.trim() ?? "";
-  const isHandedOff = useCreateFlowStore((state) =>
+  return useCreateFlowStore((state) =>
     isActiveCreateFlowForDraft({
       draftId: normalizedDraftId,
       serverId: input.selectedServerId,
       pending: normalizedDraftId ? state.pendingByDraftId[normalizedDraftId] : null,
     }),
   );
-  const isSubmitting = useIsSlotSubmissionInFlight(
-    buildSubmissionSlot({
-      serverId: input.selectedServerId,
-      draftKey: buildNewWorkspaceDraftKey(input.draftId),
-    }),
-  );
-  return isHandedOff || isSubmitting;
 }
 
 function resolveVisibleDraftContextScopeKeys(input: {
@@ -997,6 +990,12 @@ export function NewWorkspaceScreen({
   const isolationPickerAnchorRef = useRef<View>(null);
   const hostPickerAnchorRef = useRef<View | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
+  const isSubmissionInFlight = useIsSlotSubmissionInFlight(
+    buildSubmissionSlot({
+      serverId: selectedServerId,
+      draftKey: buildNewWorkspaceDraftKey(draftId),
+    }),
+  );
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
   const isScreenFocused = useIsFocused();
 
@@ -1703,6 +1702,7 @@ export function NewWorkspaceScreen({
       submitButtonTestID="workspace-create-submit"
       submitIcon="return"
       isSubmitLoading={isPending}
+      isSubmitBlocked={isSubmissionInFlight}
       waitForForgeAutoAttachOnSubmit
       submitBehavior="preserve-and-lock"
       blurOnSubmit={true}
