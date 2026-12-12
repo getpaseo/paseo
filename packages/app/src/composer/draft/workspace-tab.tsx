@@ -1,3 +1,6 @@
+import { isWorkspaceAttachment } from "@/attachments/workspace-attachment-utils";
+import { DraftHydrationError } from "./hydration-error";
+import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ComposerOptionControls } from "@/agent-controls/option-controls";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -11,13 +14,20 @@ import { Composer } from "@/composer";
 import { type ComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
-import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
+import { retireHandedOffSource } from "@/screens/new-workspace/background-handoff";
+import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
+import { useClearSentAttachments } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
+import {
+  retireDraftCreation,
+  prepareDraftCreation,
+  claimDraftCreation,
+} from "@/stores/draft-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -30,10 +40,16 @@ import {
   validateDraftSubmission,
 } from "@/composer/draft/workspace-tab-core";
 import { DRAFT_CAPABILITIES } from "@/composer/draft/timeline";
-import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
+import type {
+  DaemonClient,
+  CreateAgentRequestOptions,
+} from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
 import {
+  buildWorkspaceAttachmentScopeKey,
+  buildDraftWorkspaceAttachmentScopeKey,
+  collectWorkspaceAttachmentsForScopes,
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
@@ -46,7 +62,12 @@ import {
 } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
-import { draftCreationKey } from "@/composer/draft/creation-key";
+import { draftCreations } from "@/composer/draft/creation-attempts";
+import {
+  splitComposerAttachmentsForSubmit,
+  resolveComposerAttachmentSubmitFormat,
+} from "@/composer/attachments/submit";
+import { useSessionStore } from "@/stores/session-store";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -136,9 +157,18 @@ function resolveDraftCreateConfig(input: {
   });
 }
 
+interface CompletedDraftStart {
+  agent: AgentSnapshotPayload;
+  creationId: string;
+  context: readonly WorkspaceComposerAttachment[];
+}
+
 async function submitDraftCreateRequest(input: {
+  draftStoreKey: string;
+  serverId: string;
   draftId: string;
-  attempt: { clientMessageId: string };
+  tabId: string;
+  attempt: { clientMessageId: string; workspaceContext?: readonly WorkspaceComposerAttachment[] };
   text: string;
   images?: AttachmentMetadata[];
   attachments?: unknown;
@@ -158,7 +188,7 @@ async function submitDraftCreateRequest(input: {
   };
   hostDisconnectedMessage: string;
   selectModelMessage: string;
-}): Promise<{ agentId: string | null; result: AgentSnapshotPayload }> {
+}): Promise<{ agentId: string | null; result: CompletedDraftStart }> {
   const {
     attempt,
     text,
@@ -189,27 +219,184 @@ async function submitDraftCreateRequest(input: {
     composerState,
   });
 
+  const metadata = { ...composerState.metadata };
+  const creationDraftId = await prepareDraftCreation({
+    serverId: input.serverId,
+    draftKey: input.draftStoreKey,
+    proposedId: input.draftId,
+  });
   const attachmentsArray = Array.isArray(attachments) ? attachments : [];
-  const imagePayload = await prepareImageAttachmentsForSend({ client, images });
+  const imagePayload = await prepareImageAttachmentsForSend({
+    client,
+    images,
+    reuseUpload: (image, upload) =>
+      draftCreations.imageUpload({
+        serverId: input.serverId,
+        draftId: creationDraftId,
+        image,
+        upload,
+      }),
+  });
   const mergedAttachments = [...attachmentsArray, ...(imagePayload.attachments ?? [])];
   const request = {
     config,
     workspaceId,
     initialPrompt: text,
     clientMessageId: attempt.clientMessageId,
-    ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
+    ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   };
-  const result = await client.createAgent({
-    ...request,
-    idempotencyKey: draftCreationKey(input.draftId, request),
+  let workspaceContext = attempt.workspaceContext;
+  const format = resolveComposerAttachmentSubmitFormat({
+    supportsForgeAttachments:
+      useSessionStore.getState().sessions[input.serverId]?.serverInfo?.features?.forgeSearch ===
+      true,
+  });
+  const result = await submitAgentWithWorkspaceReceipt({
+    rebuildRequest: () => {
+      if (!workspaceContext) return request;
+      const original = splitComposerAttachmentsForSubmit([...workspaceContext], {
+        format,
+      }).attachments.map((attachment) => JSON.stringify(attachment));
+      const current = collectWorkspaceAttachmentsForScopes({
+        attachmentsByScope: useWorkspaceAttachmentsStore.getState().attachmentsByScope,
+        scopeKeys: [
+          buildDraftWorkspaceAttachmentScopeKey(input.draftId),
+          buildWorkspaceAttachmentScopeKey({ serverId: input.serverId, workspaceId, cwd }),
+        ],
+      });
+      // Reconciliation can retire frozen review snapshots. Only the composer knows which
+      // pills were selected for this submission, including reviews hidden without deleting comments.
+      const currentKeys = new Set(current.map(getAttachmentKey));
+      workspaceContext = workspaceContext.filter(
+        (attachment) =>
+          attachment.kind !== "review" || currentKeys.has(getAttachmentKey(attachment)),
+      );
+      const preserved = mergedAttachments.filter((attachment) => {
+        const index = original.indexOf(JSON.stringify(attachment));
+        if (index === -1) return true;
+        original.splice(index, 1);
+        return false;
+      });
+      const corrected = [
+        ...preserved,
+        ...splitComposerAttachmentsForSubmit([...workspaceContext], { format }).attachments,
+      ];
+      return { ...request, attachments: corrected.length ? corrected : undefined };
+    },
+    persistConfig: async () => {
+      const workspaceKey = buildWorkspaceTabPersistenceKey({
+        serverId: input.serverId,
+        workspaceId,
+      });
+      if (!workspaceKey) throw new Error("Workspace identity is required");
+      await useWorkspaceLayoutStore
+        .getState()
+        .checkpointDraftSetup(workspaceKey, input.tabId, input.draftId, {
+          provider: config.provider,
+          cwd: config.cwd,
+          modeId: config.modeId ?? null,
+          model: config.model ?? null,
+          thinkingOptionId: config.thinkingOptionId ?? null,
+          providerOptions: config.providerOptions ?? {},
+          systemPrompt: config.systemPrompt ?? null,
+        });
+      if (workspaceContext) {
+        await useWorkspaceAttachmentsStore.checkpointDraftContext({
+          draftId: input.draftId,
+          attachments: workspaceContext,
+          workspaceScopeKey: buildWorkspaceAttachmentScopeKey({
+            serverId: input.serverId,
+            workspaceId,
+            cwd,
+          }),
+        });
+      } else {
+        await useWorkspaceAttachmentsStore.checkpoint();
+      }
+    },
+    serverId: input.serverId,
+    draftId: creationDraftId,
+    workspaceId,
+    request,
+    client,
+    draftStoreKey: input.draftStoreKey,
+    contextDraftId: input.draftId,
   });
 
   return {
     agentId: result.id,
-    result,
+    result: { agent: result, creationId: creationDraftId, context: workspaceContext ?? [] },
   };
+}
+
+async function submitAgentWithWorkspaceReceipt(input: {
+  draftStoreKey: string;
+  contextDraftId: string;
+  persistConfig: () => Promise<void>;
+  rebuildRequest: () => CreateAgentRequestOptions;
+  serverId: string;
+  draftId: string;
+  workspaceId: string;
+  request: CreateAgentRequestOptions;
+  client: DaemonClient;
+}): Promise<AgentSnapshotPayload> {
+  let allowsReviewEdits = false;
+  const allowReviewEdits = () => {
+    allowsReviewEdits = true;
+    useWorkspaceAttachmentsStore.getState().allowDraftReviewEdits({
+      draftId: input.contextDraftId,
+      workspaceScopeKey: buildWorkspaceAttachmentScopeKey({
+        serverId: input.serverId,
+        workspaceId: input.workspaceId,
+        cwd: "",
+      }),
+    });
+  };
+  const onSnapshot = (snapshot: CreationSnapshot) => {
+    if (snapshot.phase === "failed" && snapshot.outcomeUnknown === false) allowReviewEdits();
+  };
+  try {
+    const reconciled = await draftCreations.reconcileWorkspace({
+      serverId: input.serverId,
+      draftId: input.draftId,
+      workspaceId: input.workspaceId,
+      request: input.request,
+      onConclusiveFailure: allowReviewEdits,
+      observe: (kind, key, onEvent) =>
+        input.client.waitForCreation(kind, key, (snapshot) => {
+          if (onEvent(snapshot)) onSnapshot(snapshot);
+        }),
+    });
+    const request = allowsReviewEdits ? input.rebuildRequest() : input.request;
+    return (
+      reconciled ??
+      (await draftCreations.submit({
+        serverId: input.serverId,
+        draftId: input.draftId,
+        kind: "agent",
+        onEvent: onSnapshot,
+        onAdmitted: async () => {
+          await claimDraftCreation({
+            serverId: input.serverId,
+            draftKey: input.draftStoreKey,
+            expectedId: input.draftId,
+          });
+          await input.persistConfig();
+        },
+        request,
+        send: (options) => input.client.createAgent({ ...request, ...options }),
+      }))
+    );
+  } catch (error) {
+    if (allowsReviewEdits) {
+      await useWorkspaceAttachmentsStore.checkpoint().catch((storageError) => {
+        console.warn("[WorkspaceDraft] Could not save editable review feedback", storageError);
+      });
+    }
+    throw error;
+  }
 }
 
 function buildDraftAgentSnapshot(input: {
@@ -358,9 +545,6 @@ export function WorkspaceDraftComposer({
     throw new Error("Workspace draft composer state is required");
   }
 
-  const clearDraftInput = draftInput.clear;
-  const replaceDraftText = draftInput.replaceText;
-  const setDraftAttachments = draftInput.setAttachments;
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
     return pending?.serverId === serverId && pending.workspaceId === workspaceId ? pending : null;
@@ -407,6 +591,7 @@ export function WorkspaceDraftComposer({
     () => [draftAttachmentScopeKey, workspaceAttachmentScopeKey].filter(Boolean),
     [draftAttachmentScopeKey, workspaceAttachmentScopeKey],
   );
+  const clearSentAttachments = useClearSentAttachments(attachmentScopeKeys);
   const clearWorkspaceAttachments = useWorkspaceAttachmentsStore(
     (state) => state.clearWorkspaceAttachments,
   );
@@ -425,12 +610,13 @@ export function WorkspaceDraftComposer({
   );
 
   const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
-    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+    useDraftAgentCreateFlow<Agent, CompletedDraftStart>({
       draftId,
       getPendingServerId: () => serverId,
       initialAttempt: initialCreateAttempt,
       allowEmptyText: allowsEmptyAutoSubmit,
       validateBeforeSubmit: ({ text, attachments }) => {
+        if (!draftInput.isHydrated) return t("common.loading");
         const allowsEmptyDraftText = shouldAllowEmptyDraftText({
           allowsEmptyAutoSubmit,
           attachments,
@@ -464,9 +650,19 @@ export function WorkspaceDraftComposer({
       createRequest: async ({ attempt, text, images, attachments, cwd }) => {
         if (pendingAutoSubmit?.agentCreation) {
           const result = await pendingAutoSubmit.agentCreation.result;
-          return { agentId: result.id, result };
+          return {
+            agentId: result.id,
+            result: {
+              agent: result,
+              creationId: draftId,
+              context: pendingAutoSubmit.attachments.filter(isWorkspaceAttachment),
+            },
+          };
         }
         return submitDraftCreateRequest({
+          tabId,
+          draftStoreKey,
+          serverId,
           draftId,
           attempt,
           text,
@@ -482,11 +678,33 @@ export function WorkspaceDraftComposer({
           selectModelMessage: t("workspaceSetup.errors.selectModel"),
         });
       },
-      onCreateSuccess: ({ result }) => {
-        clearDraftInput("sent");
-        clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
-        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-        onCreated(result);
+      onCreateSuccess: async ({ result }) => {
+        const cleanUp = async () => {
+          await retireDraftCreation(
+            {
+              serverId,
+              draftKey: draftStoreKey,
+              expectedId: result.creationId,
+            },
+            (store) => {
+              store.clearDraftInput({ draftKey: draftStoreKey, lifecycle: "sent" });
+              store.clearDraftMetadata({ draftKey: draftStoreKey });
+              clearSentAttachments(result.context);
+              clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
+              useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+            },
+          );
+          await retireHandedOffSource(serverId, result.creationId);
+        };
+        try {
+          await cleanUp();
+        } catch (error) {
+          console.warn("[WorkspaceDraft] Could not retire completed creation", error);
+          void cleanUp().catch((retryError) =>
+            console.warn("[WorkspaceDraft] Cleanup retry failed", retryError),
+          );
+        }
+        onCreated(result.agent);
       },
     });
   const isReadyForPendingAutoSubmit = Boolean(
@@ -510,8 +728,6 @@ export function WorkspaceDraftComposer({
       return;
     }
     autoSubmitKeyRef.current = submitKey;
-    replaceDraftText("");
-    setDraftAttachments([]);
     const preparedAttempt =
       initialCreateAttempt?.clientMessageId === submission.clientMessageId
         ? initialCreateAttempt
@@ -527,8 +743,6 @@ export function WorkspaceDraftComposer({
           cwd: submission.cwd,
         });
     void createPromise.catch(() => {
-      replaceDraftText(submission.text);
-      setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
       autoSubmitKeyRef.current = null;
     });
   }, [
@@ -539,8 +753,6 @@ export function WorkspaceDraftComposer({
     initialCreateAttempt,
     isReadyForPendingAutoSubmit,
     serverId,
-    setDraftAttachments,
-    replaceDraftText,
     workspaceId,
   ]);
 
@@ -577,13 +789,15 @@ export function WorkspaceDraftComposer({
           </View>
         </View>
       ) : null}
+      <DraftHydrationError draft={draftInput} />
       <Composer
         agentId={tabId}
         serverId={serverId}
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
+        submitBehavior="preserve-and-lock"
         onSubmitMessage={handleCreateFromInput}
-        isSubmitLoading={isSubmitting}
+        isSubmitLoading={isSubmitting || !draftInput.isHydrated}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
         onChangeText={draftInput.editText}

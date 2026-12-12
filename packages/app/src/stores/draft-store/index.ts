@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -45,6 +46,11 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { applyMetadataPatch } from "@/composer/draft/metadata";
 import { hasDraftContent } from "@/composer/draft/input-draft-core";
+import { generateDraftId } from "@/stores/draft-keys";
+import {
+  withCreationAdmissionLock,
+  withDraftPersistenceLock,
+} from "@/composer/draft/creation-admission-lock";
 
 export type { DraftInput, DraftLifecycleState } from "./state";
 
@@ -75,6 +81,17 @@ interface DraftStoreActions {
   /** Plugin metadata the draft will create its agent with; see `composer/draft/metadata`. */
   patchDraftMetadata: (input: { draftKey: string; patch: Record<string, JsonValue> }) => void;
   clearDraftMetadata: (input: { draftKey: string }) => void;
+  getDraftCreationId: (input: { serverId: string; draftKey: string }) => string | undefined;
+  ensureDraftCreationId: (input: {
+    serverId: string;
+    draftKey: string;
+    proposedId: string;
+  }) => string;
+  clearDraftCreationId: (input: {
+    serverId: string;
+    draftKey: string;
+    expectedId?: string;
+  }) => Promise<boolean>;
   attachWorkspaceFile: (input: {
     draftKey: string;
     attachment: WorkspaceFileComposerAttachment;
@@ -89,10 +106,13 @@ interface DraftStoreRuntimeState {
   /** Counts `replaceDraftText`, so a mounted input knows to show text it did not type. */
   textReplacementRequestByDraftKey: Record<string, number>;
   /**
-   * Kept beside the prompt so a composer that remounts finds it. Not persisted, and not cleared
+   * Kept beside the prompt so a composer that remounts finds it. Persisted, and not cleared
    * with an emptied prompt: a plugin's choice outlives the text until the draft is sent.
    */
   metadataByDraftKey: Record<string, Record<string, JsonValue>>;
+  metadataVersionByDraftKey: Record<string, number>;
+  creationIdByDraftKey: Record<string, string | null>;
+  creationVersionByDraftKey: Record<string, number>;
 }
 
 type DraftStore = DraftStoreState & DraftStoreRuntimeState & DraftStoreActions;
@@ -112,9 +132,202 @@ function cancelStagedDraftText(draftKey: string): void {
 const DRAFT_STORE_STORAGE_KEY = "paseo-drafts";
 
 let gcScheduled = false;
-const draftPersistStorage = createDraftPersistStorage(
-  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema),
+const validatedDraftStorage = createValidatedPersistStorage(
+  AsyncStorage,
+  PersistedDraftStoreSchema,
 );
+const draftPersistStorage = createDraftPersistStorage({
+  ...validatedDraftStorage,
+  setItem: (name, value) =>
+    withDraftPersistenceLock(DRAFT_STORE_STORAGE_KEY, async () => {
+      const saved = await validatedDraftStorage.getItem(name);
+      const current = DraftStoreStateSchema.safeParse(value.state);
+      const previous = DraftStoreStateSchema.safeParse(saved?.state);
+      // Initial migration still owns legacy shapes. Canonical writes retain peer owners
+      // even when their storage events have not reached this window yet.
+      await validatedDraftStorage.setItem(name, {
+        ...value,
+        state:
+          current.success && previous.success
+            ? mergeDraftStoreStates(previous.data, current.data)
+            : value.state,
+      });
+    }),
+});
+
+let finishInitialHydration: () => void;
+let hydrationError: unknown;
+const initialHydration = new Promise<void>((resolve) => {
+  finishInitialHydration = resolve;
+});
+
+async function withSharedDraftOwner<T>(
+  input: { serverId: string; draftKey: string },
+  update: (store: DraftStore) => Promise<T>,
+): Promise<T> {
+  await initialHydration;
+  if (hydrationError !== undefined) {
+    await useDraftStore.persist.rehydrate();
+    if (hydrationError !== undefined) throw hydrationError;
+  }
+  return withCreationAdmissionLock(
+    `draft-owner:${JSON.stringify([input.serverId, input.draftKey])}`,
+    async () => {
+      await draftPersistStorage.flush();
+      applyPersistedDraftStorageUpdate(await AsyncStorage.getItem(DRAFT_STORE_STORAGE_KEY));
+      return update(useDraftStore.getState());
+    },
+  );
+}
+
+async function checkpointDraftState() {
+  const value = {
+    state: persistedDraftState(useDraftStore.getState()),
+    version: DRAFT_STORE_VERSION,
+  };
+  try {
+    await draftPersistStorage.checkpoint(DRAFT_STORE_STORAGE_KEY, value);
+  } catch (error) {
+    // A rejected checkpoint consumed the queued write. Queue current state for the next flush.
+    void draftPersistStorage.setItem(DRAFT_STORE_STORAGE_KEY, {
+      ...value,
+      state: persistedDraftState(useDraftStore.getState()),
+    });
+    throw error;
+  }
+}
+
+export function handoffDraftRevision(draftKey: string) {
+  useDraftStore.getState().flushDraftText(draftKey);
+  const state = useDraftStore.getState();
+  return {
+    version: state.drafts[draftKey]?.version,
+    updatedAt: state.drafts[draftKey]?.updatedAt,
+    metadataVersion: state.metadataVersionByDraftKey[draftKey],
+  };
+}
+
+export function checkpointHandedOffDraft(input: {
+  serverId: string;
+  draftKey: string;
+  draftId: string;
+  draft: DraftInput;
+  metadata: Record<string, JsonValue>;
+  retryRevision?: ReturnType<typeof handoffDraftRevision>;
+}): Promise<boolean> {
+  return withSharedDraftOwner(input, async (store) => {
+    const owner = store.getDraftCreationId(input);
+    if (
+      store.creationIdByDraftKey[JSON.stringify([input.serverId, input.draftKey])] === null ||
+      (owner && owner !== input.draftId)
+    )
+      return false;
+    // A corrected submission replaces the previous checkpoint only while the destination
+    // still contains the revision seen by the submitter. A replay keeps its saved input.
+    const expected = input.retryRevision;
+    if (expected && !equal(expected, handoffDraftRevision(input.draftKey))) return false;
+    if (!owner || expected) {
+      if (!owner) store.ensureDraftCreationId({ ...input, proposedId: input.draftId });
+      store.saveDraftInput({ draftKey: input.draftKey, draft: input.draft });
+      if (expected) store.clearDraftMetadata({ draftKey: input.draftKey });
+      store.patchDraftMetadata({ draftKey: input.draftKey, patch: input.metadata });
+    }
+    await checkpointDraftState();
+    return true;
+  });
+}
+
+export async function prepareDraftCreation(input: {
+  serverId: string;
+  draftKey: string;
+  proposedId: string;
+  reclaimRetired?: boolean;
+}): Promise<string> {
+  return withSharedDraftOwner(input, async (store) => {
+    const retired =
+      store.creationIdByDraftKey[JSON.stringify([input.serverId, input.draftKey])] === null;
+    const proposedId = retired && !input.reclaimRetired ? generateDraftId() : input.proposedId;
+    const id = store.ensureDraftCreationId({ ...input, proposedId });
+    await checkpointDraftState();
+    return id;
+  });
+}
+
+/** Called under the creation admission lock, so a late terminal cannot detach this start. */
+export async function claimDraftCreation(input: {
+  serverId: string;
+  draftKey: string;
+  expectedId: string;
+}): Promise<void> {
+  const actual = await prepareDraftCreation({
+    serverId: input.serverId,
+    draftKey: input.draftKey,
+    proposedId: input.expectedId,
+    reclaimRetired: true,
+  });
+  if (actual !== input.expectedId)
+    throw new Error(
+      "The draft now belongs to another start. Submit it again from the current draft.",
+    );
+}
+
+/** Check shared ownership and persist cleanup before releasing the owner lock. */
+export async function withOwnedDraft(
+  input: {
+    serverId: string;
+    draftKey: string;
+    expectedId?: string;
+  },
+  update: (state: DraftStore) => void | Promise<void>,
+): Promise<boolean> {
+  if (!input.expectedId) return false;
+  return withSharedDraftOwner(input, async (state) => {
+    if (state.getDraftCreationId(input) !== input.expectedId) return false;
+    await update(state);
+    await checkpointDraftState();
+    return true;
+  });
+}
+
+export function retireDraftCreation(
+  input: {
+    serverId: string;
+    draftKey: string;
+    expectedId?: string;
+  },
+  consume?: (state: DraftStore) => void | Promise<void>,
+): Promise<boolean> {
+  return withOwnedDraft(input, (state) => {
+    const consumed = consume?.(state);
+    const key = JSON.stringify([input.serverId, input.draftKey]);
+    useDraftStore.setState({
+      creationIdByDraftKey: { ...state.creationIdByDraftKey, [key]: null },
+      creationVersionByDraftKey: {
+        ...state.creationVersionByDraftKey,
+        [key]: Math.max(Date.now(), (state.creationVersionByDraftKey[key] ?? 0) + 1),
+      },
+    });
+    return consumed;
+  });
+}
+
+function persistedDraftState({
+  drafts,
+  createModalDraft,
+  metadataByDraftKey,
+  metadataVersionByDraftKey,
+  creationIdByDraftKey,
+  creationVersionByDraftKey,
+}: DraftStore) {
+  return {
+    drafts,
+    createModalDraft,
+    metadataByDraftKey,
+    metadataVersionByDraftKey,
+    creationIdByDraftKey,
+    creationVersionByDraftKey,
+  };
+}
 
 export function flushDraftPersistStorage(): Promise<void> {
   return draftPersistStorage?.flush() ?? Promise.resolve();
@@ -177,6 +390,12 @@ const migrateLegacyImages: MigrateLegacyImages = async (images) => {
 
 async function runAttachmentGc(): Promise<void> {
   gcScheduled = false;
+  // Persisted context may retain browser-element screenshots after a reload.
+  try {
+    await useWorkspaceAttachmentsStore.hydrate();
+  } catch {
+    return;
+  }
   const nowMs = Date.now();
 
   useDraftStore.setState((state) => {
@@ -293,6 +512,41 @@ export const useDraftStore = create<DraftStore>()(
       attachmentFocusRequestByDraftKey: {},
       textReplacementRequestByDraftKey: {},
       metadataByDraftKey: {},
+      metadataVersionByDraftKey: {},
+      creationIdByDraftKey: {},
+      creationVersionByDraftKey: {},
+
+      getDraftCreationId: (input) => {
+        const ids = get().creationIdByDraftKey;
+        const scoped = ids[JSON.stringify([input.serverId, input.draftKey])];
+        // COMPAT(hostScopedDraftCreationIds): added in v0.17.3, remove after 2027-05-27.
+        // Missing host entries inherit older shared IDs; null retires one host's claim only.
+        return scoped === null ? undefined : (scoped ?? ids[input.draftKey] ?? undefined);
+      },
+      ensureDraftCreationId: (input) => {
+        const scopeKey = JSON.stringify([input.serverId, input.draftKey]);
+        const id = get().getDraftCreationId(input) ?? input.proposedId;
+        if (
+          get().creationIdByDraftKey[scopeKey] !== id ||
+          get().creationVersionByDraftKey[scopeKey] === undefined
+        ) {
+          set((state) => ({
+            creationIdByDraftKey: { ...state.creationIdByDraftKey, [scopeKey]: id },
+            creationVersionByDraftKey: {
+              ...state.creationVersionByDraftKey,
+              [scopeKey]: Math.max(
+                Date.now(),
+                (state.creationVersionByDraftKey[scopeKey] ?? 0) + 1,
+              ),
+            },
+          }));
+        }
+        return id;
+      },
+      clearDraftCreationId: (input) => {
+        const expectedId = input.expectedId ?? get().getDraftCreationId(input);
+        return retireDraftCreation({ ...input, expectedId });
+      },
 
       getDraftRevision: (draftKey) => {
         get().flushDraftText(draftKey);
@@ -481,8 +735,16 @@ export const useDraftStore = create<DraftStore>()(
       patchDraftMetadata: ({ draftKey, patch }) => {
         set((state) => {
           const next = applyMetadataPatch(state.metadataByDraftKey[draftKey] ?? {}, patch);
+          if (equal(state.metadataByDraftKey[draftKey] ?? {}, next)) return state;
           const { [draftKey]: _previous, ...others } = state.metadataByDraftKey;
           return {
+            metadataVersionByDraftKey: {
+              ...state.metadataVersionByDraftKey,
+              [draftKey]: Math.max(
+                Date.now(),
+                (state.metadataVersionByDraftKey[draftKey] ?? 0) + 1,
+              ),
+            },
             metadataByDraftKey:
               Object.keys(next).length > 0 ? { ...others, [draftKey]: next } : others,
           };
@@ -493,7 +755,16 @@ export const useDraftStore = create<DraftStore>()(
         set((state) => {
           if (!(draftKey in state.metadataByDraftKey)) return state;
           const { [draftKey]: _removed, ...others } = state.metadataByDraftKey;
-          return { metadataByDraftKey: others };
+          return {
+            metadataByDraftKey: others,
+            metadataVersionByDraftKey: {
+              ...state.metadataVersionByDraftKey,
+              [draftKey]: Math.max(
+                Date.now(),
+                (state.metadataVersionByDraftKey[draftKey] ?? 0) + 1,
+              ),
+            },
+          };
         });
       },
 
@@ -552,14 +823,16 @@ export const useDraftStore = create<DraftStore>()(
       name: DRAFT_STORE_STORAGE_KEY,
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
-      partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
+      partialize: persistedDraftState,
       migrate: (state) =>
         migratePersistedState(state, {
           migrateLegacyImages,
           nowMs: Date.now(),
         }),
       onRehydrateStorage: () => {
-        return () => {
+        return (_state, error) => {
+          hydrationError = error;
+          finishInitialHydration();
           void migrateAllLegacyDrafts().finally(() => {
             scheduleAttachmentGc();
           });
@@ -615,6 +888,10 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
   const current: DraftStoreState = {
     drafts: state.drafts,
     createModalDraft: state.createModalDraft,
+    metadataByDraftKey: state.metadataByDraftKey,
+    metadataVersionByDraftKey: state.metadataVersionByDraftKey,
+    creationIdByDraftKey: state.creationIdByDraftKey,
+    creationVersionByDraftKey: state.creationVersionByDraftKey,
   };
   const merged = mergeDraftStoreStates(current, incoming);
   if (merged === current) {
@@ -643,6 +920,10 @@ export function applyPersistedDraftStorageUpdate(rawValue: string | null): boole
   useDraftStore.setState({
     drafts: merged.drafts,
     createModalDraft: merged.createModalDraft,
+    metadataByDraftKey: merged.metadataByDraftKey ?? state.metadataByDraftKey,
+    metadataVersionByDraftKey: merged.metadataVersionByDraftKey ?? state.metadataVersionByDraftKey,
+    creationIdByDraftKey: merged.creationIdByDraftKey ?? state.creationIdByDraftKey,
+    creationVersionByDraftKey: merged.creationVersionByDraftKey ?? state.creationVersionByDraftKey,
     ...(textReplacementChanged
       ? { textReplacementRequestByDraftKey: nextTextReplacementRequests }
       : {}),

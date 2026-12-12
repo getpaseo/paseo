@@ -20,7 +20,10 @@ import {
 } from "./workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
 
+const EMPTY_SCOPE_KEYS: readonly string[] = [];
+
 interface WorkspaceAttachmentBindingInput {
+  scopeKeys?: readonly string[];
   normalAttachments: UserComposerAttachment[];
   workspaceAttachments: readonly WorkspaceComposerAttachment[];
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
@@ -100,12 +103,27 @@ function renderPill(args: RenderWorkspaceAttachmentPillArgs): ReactElement {
   );
 }
 
+export function useClearSentAttachments(scopeKeys: readonly string[]) {
+  const clearReviewDraft = useClearReviewDraft();
+  return useCallback(
+    (attachments: readonly ComposerAttachment[]) => {
+      for (const attachment of attachments) {
+        if (attachment.kind === "review") {
+          clearReviewDraft({ key: attachment.reviewDraftKey });
+        }
+      }
+      removeSentContextAttachments({ attachments, scopeKeys });
+    },
+    [clearReviewDraft, scopeKeys],
+  );
+}
+
 function useWorkspaceAttachmentBinding({
+  scopeKeys = EMPTY_SCOPE_KEYS,
   normalAttachments,
   workspaceAttachments,
   onOpenWorkspaceAttachment,
 }: WorkspaceAttachmentBindingInput): ComposerWorkspaceAttachmentBinding {
-  const clearReviewDraft = useClearReviewDraft();
   const [suppressedKeys, setSuppressedKeys] = useState<readonly string[]>([]);
   const workspaceAttachmentKeys = useMemo(
     () => workspaceAttachments.map(getAttachmentKey),
@@ -149,17 +167,7 @@ function useWorkspaceAttachmentBinding({
     setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
   }, []);
 
-  const clearSentAttachments = useCallback(
-    (attachments: readonly ComposerAttachment[]) => {
-      for (const attachment of attachments) {
-        if (attachment.kind === "review") {
-          clearReviewDraft({ key: attachment.reviewDraftKey });
-        }
-      }
-      removeSentContextAttachments(attachments);
-    },
-    [clearReviewDraft],
-  );
+  const clearSentAttachments = useClearSentAttachments(scopeKeys);
 
   const removeAttachment = useCallback(
     ({ selectedAttachments: current, index }: RemoveWorkspaceAttachmentInput) => {
@@ -171,7 +179,7 @@ function useWorkspaceAttachmentBinding({
           isPullRequestContextAttachment(selected)
         ) {
           const selectedKey = getAttachmentKey(selected);
-          removeWorkspaceAttachmentsMatching(selectedKey);
+          removeWorkspaceAttachmentsMatching({ selectedKey, scopeKeys });
           return true;
         }
         suppressWorkspaceAttachment(selected);
@@ -179,7 +187,7 @@ function useWorkspaceAttachmentBinding({
       }
       return false;
     },
-    [suppressWorkspaceAttachment],
+    [suppressWorkspaceAttachment, scopeKeys],
   );
 
   const openAttachment = useCallback(

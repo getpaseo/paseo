@@ -353,6 +353,7 @@ export class UnknownBranchError extends Error {
 }
 
 export class InvalidGitBranchNameError extends Error {
+  readonly code = "invalid_branch_name";
   readonly branchName: string;
 
   constructor(branchName: string) {

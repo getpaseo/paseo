@@ -690,6 +690,70 @@ test.each(["create_agent_request", "agent.create.request", "directory", "worktre
   60000,
 );
 
+test.each(["directory", "worktree"] as const)(
+  "%s workspace image rejection has a conclusive receipt and allows corrected creation",
+  async (kind) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-image-limit-"));
+    const daemon = await createCreationDaemon();
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    const peer = await connectCreationPeer(daemon.port);
+    const header = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header);
+    header.writeUInt32BE(13, 8);
+    header.write("IHDR", 12, "ascii");
+    header.writeUInt32BE(60_000, 16);
+    header.writeUInt32BE(60_000, 20);
+    const agent = {
+      config: { provider: "codex", cwd: directory },
+      initialPrompt: "Describe this image.",
+      images: [{ data: header.toString("base64"), mimeType: "image/png" }],
+    };
+    try {
+      await initializeSetupRepository(directory);
+      await client.connect();
+      const response = await peer.request({
+        type: "workspace.create.request",
+        requestId: "rejected-image",
+        source:
+          kind === "directory"
+            ? { kind: "directory", path: directory }
+            : { kind: "worktree", cwd: directory, worktreeSlug: "rejected-image" },
+        agent,
+      });
+      expect(response).toMatchObject({
+        payload: { error: expect.stringContaining("pixel decode ceiling") },
+      });
+      expect((await client.fetchAgents()).entries).toEqual([]);
+      expect((await client.fetchWorkspaces()).entries).toEqual([]);
+      expect((await client.getPaseoWorktreeList({ cwd: directory })).worktrees).toEqual([]);
+      expect(response).toMatchObject({
+        payload: {
+          creation: {
+            phase: "failed",
+            outcomeUnknown: false,
+            failedStage: "workspace",
+          },
+        },
+      });
+      const receipt = await client.waitForCreation("workspace", "rejected-image", () => {});
+      expect(response).toMatchObject({ payload: { creation: receipt } });
+      const corrected = await client.createWorkspace({
+        idempotencyKey: "corrected-image",
+        source: { kind: "directory", path: directory },
+        agent: { provider: "codex", cwd: directory, initialPrompt: "Without image" },
+      });
+      expect(corrected.creation).toMatchObject({ phase: "completed", error: null });
+      expect((await client.fetchAgents()).entries).toHaveLength(1);
+    } finally {
+      peer.close();
+      await client.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);
+
 async function initializeSetupRepository(directory: string): Promise<void> {
   execFileSync("git", ["init", "-b", "main", directory], { stdio: "pipe" });
   await writeFile(
@@ -783,6 +847,97 @@ test("Hub-shaped keyed agent worktree creation uses workspace setup and preserve
   }
 }, 60000);
 
+test("modern checkout validation remains retryable after selecting a valid branch and reconnecting", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "creation-branch-validation-"));
+  execFileSync("git", ["init", "-b", "main", directory], { stdio: "pipe" });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ],
+    { cwd: directory, stdio: "pipe" },
+  );
+  execFileSync("git", ["branch", "selected-then-deleted"], { cwd: directory, stdio: "pipe" });
+  execFileSync("git", ["branch", "-D", "selected-then-deleted"], { cwd: directory, stdio: "pipe" });
+  let starts = 0;
+  const daemon = await createCreationDaemon({
+    agentClients: createTestAgentClients({
+      beforeCreateSession: async (config) => {
+        if (!config.internal) starts += 1;
+      },
+    }),
+  });
+  let client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    reconnect: { enabled: false },
+  });
+  try {
+    await client.connect();
+    const before = new Set((await client.fetchWorkspaces()).entries.map((entry) => entry.id));
+    const input = {
+      idempotencyKey: "deleted-checkout-branch",
+      source: {
+        kind: "worktree" as const,
+        cwd: directory,
+        worktreeSlug: "branch-retry",
+        action: "checkout" as const,
+        refName: "selected-then-deleted",
+      },
+      agent: { config: { provider: "codex", cwd: directory } },
+    };
+    const failed = await client.createWorkspace(input);
+    expect(failed.creation).toMatchObject({
+      phase: "failed",
+      failedStage: "workspace",
+      errorCode: "unknown_branch",
+      outcomeUnknown: false,
+    });
+    expect(
+      (await client.fetchWorkspaces()).entries.filter((entry) => !before.has(entry.id)),
+    ).toHaveLength(0);
+    expect(starts).toBe(0);
+    expect(
+      execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: directory, encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ")),
+    ).toHaveLength(1);
+    await client.close();
+    client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      reconnect: { enabled: false },
+    });
+    await client.connect();
+    expect(await client.waitForCreation("workspace", input.idempotencyKey, () => {})).toEqual(
+      failed.creation,
+    );
+    const corrected = {
+      ...input,
+      idempotencyKey: "corrected-checkout-branch",
+      source: { ...input.source, refName: "main" },
+    };
+    const created = await client.createWorkspace(corrected);
+    expect(created.error).toBeNull();
+    expect(created.creation?.phase).toBe("completed");
+    const replay = await client.createWorkspace(corrected);
+    expect(replay.workspace?.id).toBe(created.workspace?.id);
+    expect(replay.agent?.id).toBe(created.agent?.id);
+    expect(starts).toBe(1);
+    expect(
+      (await client.fetchWorkspaces()).entries.filter((entry) => !before.has(entry.id)),
+    ).toHaveLength(1);
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);
 type AgentCreationRpc = "create_agent_request" | "agent.create.request";
 
 const agentCreationRpcs = [

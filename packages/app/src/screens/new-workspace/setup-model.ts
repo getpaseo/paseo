@@ -1,3 +1,4 @@
+import type { WorkspacePlacement } from "./setup-storage";
 import { useSyncExternalStore } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { CheckoutWorktree } from "@getpaseo/protocol/messages";
@@ -153,6 +154,7 @@ const LOCKED_MESSAGE = "The New workspace screen is locked while the workspace i
 export function createNewWorkspaceSetup(
   initial: SetupInputs,
   effects: SetupEffects,
+  placement?: WorkspacePlacement,
 ): NewWorkspaceSetup {
   let state: SetupState = {
     pickerSelection: initialPickerSelectionState,
@@ -162,8 +164,14 @@ export function createNewWorkspaceSetup(
     existingWorktreePath: null,
     refActions: {},
   };
+  const restoresPlacement =
+    placement?.target.serverId === initial.serverId &&
+    (!initial.project || placement.target.projectId === initial.project.id);
+  if (restoresPlacement) state = placement.state;
   let inputs = initial;
   let screenTarget = initial.project ? `${initial.serverId}\n${initial.project.id}` : null;
+  if (restoresPlacement)
+    screenTarget = `${placement.target.serverId}\n${placement.target.projectId}`;
   const listeners = new Set<() => void>();
   const update = (patch: Partial<SetupState>) => {
     state = { ...state, ...patch };
@@ -278,7 +286,18 @@ export function createNewWorkspaceSetup(
       if (!next.project) return;
       const nextTarget = `${next.serverId}\n${next.project.id}`;
       if (screenTarget && screenTarget !== nextTarget) {
-        update({ branch: null, metadata: {}, existingWorktreePath: null });
+        update({
+          branch: null,
+          metadata: {},
+          existingWorktreePath: null,
+          ...(restoresPlacement
+            ? {
+                pickerSelection: initialPickerSelectionState,
+                refActions: {},
+                manualIsolation: null,
+              }
+            : {}),
+        });
       }
       screenTarget = nextTarget;
     },
