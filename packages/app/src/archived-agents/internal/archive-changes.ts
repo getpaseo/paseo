@@ -30,16 +30,17 @@ function refreshArchivedAgents(serverId: string): void {
   void queryClient.invalidateQueries({ queryKey });
 }
 
+/** What the watcher reads from a host: its agent updates and its connection. */
+export type ArchiveChangesClient = Pick<DaemonClient, "on" | "subscribeConnectionStatus">;
+
 /**
  * Refreshes when the host's archived agents change: an agent left the active directory, which is
  * how the host reports one archived (or deleted), one arrived archived, or one we list as
- * archived came back. A new agent changes nothing, so the archive stays warm.
+ * archived came back. A new agent changes nothing, so the archive stays warm. When the host
+ * comes back after a disconnect, the updates sent while away are gone, so it refreshes too.
  */
-export function watchArchivedAgents(
-  serverId: string,
-  client: Pick<DaemonClient, "on">,
-): () => void {
-  return client.on("agent_update", ({ payload }) => {
+export function watchArchivedAgents(serverId: string, client: ArchiveChangesClient): () => void {
+  const offUpdates = client.on("agent_update", ({ payload }) => {
     if (
       payload.kind === "remove" ||
       payload.agent.archivedAt ||
@@ -48,4 +49,14 @@ export function watchArchivedAgents(
       refreshArchivedAgents(serverId);
     }
   });
+  let connected: boolean | null = null;
+  const offConnection = client.subscribeConnectionStatus(({ status }) => {
+    const reconnected = connected === false && status === "connected";
+    connected = status === "connected";
+    if (reconnected) refreshArchivedAgents(serverId);
+  });
+  return () => {
+    offUpdates();
+    offConnection();
+  };
 }
