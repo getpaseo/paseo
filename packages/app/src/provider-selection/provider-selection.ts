@@ -7,7 +7,7 @@ import type {
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type { DraftCommandTarget } from "@/agent-commands";
 import { i18n } from "@/i18n/i18next";
-import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { type MatchScore, tokenizeQuery } from "@getpaseo/protocol/search/text-match";
 import { filterSelectableModels } from "./model-catalog";
 
 export interface ProviderSelectionModelRow {
@@ -247,6 +247,372 @@ export function buildProviderQualifiedDescription(row: ProviderSelectionModelRow
   return row.description ? `${row.providerLabel} · ${row.description}` : row.providerLabel;
 }
 
+const TIER_EXACT = 0;
+const TIER_WHOLE_WORD = 1;
+const TIER_PREFIX = 2;
+const TIER_WORD_START = 3;
+const TIER_SUBSTRING = 4;
+const TIER_SUBSEQUENCE = 5;
+const UNICODE_WHITESPACE = /\s/u;
+
+interface PreparedModelEntry {
+  row: ProviderSelectionModelRow;
+  f0: string;
+  f1: string;
+  f2: string;
+  f3: string;
+}
+
+const MAX_CACHED_QUERY_RESULTS = 32;
+
+interface ModelSearchCache {
+  length: number;
+  entries: PreparedModelEntry[];
+  lastKey: string;
+  lastMatches: PreparedModelEntry[];
+  resultsByKey: Map<string, ProviderSelectionModelRow[]>;
+}
+
+interface ScoredModelRow {
+  row: ProviderSelectionModelRow;
+  tier: number;
+  offset: number;
+  spread: number;
+}
+
+const modelSearchCacheByRows = new WeakMap<
+  readonly ProviderSelectionModelRow[],
+  ModelSearchCache
+>();
+
+function getModelSearchCache(
+  rows: readonly ProviderSelectionModelRow[],
+): ModelSearchCache | undefined {
+  const cached = modelSearchCacheByRows.get(rows);
+  return cached && cached.length === rows.length ? cached : undefined;
+}
+
+function rememberCachedResult<T>(map: Map<string, T[]>, key: string, value: T[]): void {
+  if (map.size >= MAX_CACHED_QUERY_RESULTS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function isWordBoundaryCode(code: number): boolean {
+  return !((code >= 97 && code <= 122) || (code >= 48 && code <= 57));
+}
+
+function isWhitespaceAt(text: string, index: number, code: number): boolean {
+  if (code < 128) {
+    return code === 32 || (code >= 9 && code <= 13);
+  }
+  return UNICODE_WHITESPACE.test(text[index]);
+}
+
+// Reusable scratch slots to avoid per-field and per-token MatchScore allocations.
+let matchTier = 0;
+let matchOffset = 0;
+let matchSpread = 0;
+
+/** Reusable scratch score populated by `scorePreparedTwoFields` when it returns true. */
+export const preparedSearchScore = { tier: 0, offset: 0, spread: 0 };
+
+function scoreSubstringInField(token: string, text: string, firstFound: number): boolean {
+  const textLen = text.length;
+  const tokenLen = token.length;
+  const maxPos = textLen - tokenLen;
+  let found = firstFound;
+  let bestTier = TIER_SUBSEQUENCE;
+  let bestOffset = -1;
+  while (found !== -1) {
+    const startsAtBoundary = found === 0 || isWordBoundaryCode(text.charCodeAt(found - 1));
+    const endPos = found + tokenLen;
+    if (startsAtBoundary && (endPos === textLen || isWordBoundaryCode(text.charCodeAt(endPos)))) {
+      matchTier = TIER_WHOLE_WORD;
+      matchOffset = found;
+      matchSpread = tokenLen;
+      return true;
+    }
+    let tier = TIER_SUBSTRING;
+    if (found === 0) tier = TIER_PREFIX;
+    else if (startsAtBoundary) tier = TIER_WORD_START;
+    if (tier < bestTier) {
+      bestTier = tier;
+      bestOffset = found;
+    }
+    if (found >= maxPos) break;
+    found = text.indexOf(token, found + 1);
+  }
+  matchTier = bestTier;
+  matchOffset = bestOffset;
+  matchSpread = tokenLen;
+  return true;
+}
+
+function scoreSubsequenceInField(
+  token: string,
+  firstChar: string,
+  lastChar: string,
+  text: string,
+): boolean {
+  const tokenLen = token.length;
+  if (tokenLen <= 1) return false;
+  let start = text.indexOf(firstChar, 0);
+  if (start === -1) return false;
+  const end = text.lastIndexOf(lastChar);
+  const latestStart = end - tokenLen + 1;
+  if (start > latestStart) return false;
+
+  while (start !== -1 && start <= latestStart) {
+    let queryIndex = 1;
+    let index = start + 1;
+    let targetCode = token.charCodeAt(1);
+    while (queryIndex < tokenLen && index <= end) {
+      const code = text.charCodeAt(index);
+      index += 1;
+      if (isWhitespaceAt(text, index - 1, code)) break;
+      if (code === targetCode) {
+        queryIndex += 1;
+        if (queryIndex < tokenLen) targetCode = token.charCodeAt(queryIndex);
+      }
+    }
+    if (queryIndex === tokenLen) {
+      matchTier = TIER_SUBSEQUENCE;
+      matchOffset = start;
+      matchSpread = index - start;
+      return true;
+    }
+    start = text.indexOf(firstChar, index);
+  }
+  return false;
+}
+
+function scoreTokenInField(
+  token: string,
+  firstChar: string,
+  lastChar: string,
+  text: string,
+): boolean {
+  const textLen = text.length;
+  const tokenLen = token.length;
+  if (textLen < tokenLen) return false;
+  if (textLen === tokenLen) {
+    if (text === token) {
+      matchTier = TIER_EXACT;
+      matchOffset = 0;
+      matchSpread = tokenLen;
+      return true;
+    }
+    return false;
+  }
+
+  const found = text.indexOf(token, 0);
+  if (found !== -1) {
+    return scoreSubstringInField(token, text, found);
+  }
+  return scoreSubsequenceInField(token, firstChar, lastChar, text);
+}
+
+function isBetterCandidateScore(
+  matched: boolean,
+  bestTier: number,
+  bestOffset: number,
+  bestSpread: number,
+): boolean {
+  if (!matched || matchTier === TIER_EXACT || matchTier < bestTier) return true;
+  if (matchTier > bestTier) return false;
+  if (matchOffset !== bestOffset) return matchOffset < bestOffset;
+  return matchSpread < bestSpread;
+}
+
+function bestTokenScoreInModelFields(
+  token: string,
+  firstChar: string,
+  lastChar: string,
+  f0: string,
+  f1: string,
+  f2: string,
+  f3: string,
+): boolean {
+  let bestTier = 7;
+  let bestOffset = 0;
+  let bestSpread = 0;
+  let matched = false;
+
+  if (scoreTokenInField(token, firstChar, lastChar, f0)) {
+    bestTier = matchTier;
+    bestOffset = matchOffset;
+    bestSpread = matchSpread;
+    matched = true;
+    if (bestTier === TIER_EXACT) return true;
+  }
+
+  if (
+    scoreTokenInField(token, firstChar, lastChar, f1) &&
+    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
+  ) {
+    bestTier = matchTier;
+    bestOffset = matchOffset;
+    bestSpread = matchSpread;
+    matched = true;
+    if (bestTier === TIER_EXACT) return true;
+  }
+
+  if (
+    scoreTokenInField(token, firstChar, lastChar, f2) &&
+    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
+  ) {
+    bestTier = matchTier;
+    bestOffset = matchOffset;
+    bestSpread = matchSpread;
+    matched = true;
+    if (bestTier === TIER_EXACT) return true;
+  }
+
+  if (
+    f3.length > 0 &&
+    scoreTokenInField(token, firstChar, lastChar, f3) &&
+    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
+  ) {
+    bestTier = matchTier;
+    bestOffset = matchOffset;
+    bestSpread = matchSpread;
+    matched = true;
+  }
+
+  if (!matched) return false;
+  matchTier = bestTier;
+  matchOffset = bestOffset;
+  matchSpread = bestSpread;
+  return true;
+}
+
+function scoreModelFields(
+  tokens: readonly string[],
+  firstChars: readonly string[],
+  lastChars: readonly string[],
+  f0: string,
+  f1: string,
+  f2: string,
+  f3: string,
+): boolean {
+  let totalTier = TIER_EXACT;
+  let totalOffset = 0;
+  let totalSpread = 0;
+  const tokenCount = tokens.length;
+
+  for (let t = 0; t < tokenCount; t += 1) {
+    if (!bestTokenScoreInModelFields(tokens[t], firstChars[t], lastChars[t], f0, f1, f2, f3)) {
+      return false;
+    }
+    totalTier += matchTier;
+    totalOffset += matchOffset;
+    totalSpread += matchSpread;
+  }
+
+  matchTier = totalTier;
+  matchOffset = totalOffset;
+  matchSpread = totalSpread;
+  return true;
+}
+
+/**
+ * Score two pre-lowercased fields against pre-tokenized query tokens.
+ * On match, writes the accumulated score into `preparedSearchScore` and returns true.
+ */
+export function scorePreparedTwoFields(
+  tokens: readonly string[],
+  firstChars: readonly string[],
+  lastChars: readonly string[],
+  f0: string,
+  f1: string,
+): boolean {
+  let totalTier = TIER_EXACT;
+  let totalOffset = 0;
+  let totalSpread = 0;
+  const tokenCount = tokens.length;
+
+  for (let t = 0; t < tokenCount; t += 1) {
+    const token = tokens[t];
+    const firstChar = firstChars[t];
+    const lastChar = lastChars[t];
+    let bestTier = 7;
+    let bestOffset = 0;
+    let bestSpread = 0;
+    let matched = false;
+
+    if (scoreTokenInField(token, firstChar, lastChar, f0)) {
+      bestTier = matchTier;
+      bestOffset = matchOffset;
+      bestSpread = matchSpread;
+      matched = true;
+    }
+
+    if (
+      bestTier !== TIER_EXACT &&
+      scoreTokenInField(token, firstChar, lastChar, f1) &&
+      isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
+    ) {
+      bestTier = matchTier;
+      bestOffset = matchOffset;
+      bestSpread = matchSpread;
+      matched = true;
+    }
+
+    if (!matched) return false;
+    totalTier += bestTier;
+    totalOffset += bestOffset;
+    totalSpread += bestSpread;
+  }
+
+  preparedSearchScore.tier = totalTier;
+  preparedSearchScore.offset = totalOffset;
+  preparedSearchScore.spread = totalSpread;
+  return true;
+}
+
+const defaultCollator = typeof Intl !== "undefined" ? new Intl.Collator() : null;
+
+/** Fast locale comparison matching `a.localeCompare(b)` without per-call Collator lookup. */
+export function compareLocaleStrings(a: string, b: string): number {
+  if (a === b) return 0;
+  return defaultCollator ? defaultCollator.compare(a, b) : a.localeCompare(b);
+}
+
+function compareScoredModelRows(a: ScoredModelRow, b: ScoredModelRow): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.offset !== b.offset) return a.offset - b.offset;
+  if (a.spread !== b.spread) return a.spread - b.spread;
+  return compareLocaleStrings(a.row.modelLabel, b.row.modelLabel);
+}
+
+function buildTokenBoundaryChars(tokens: readonly string[]): {
+  firstChars: string[];
+  lastChars: string[];
+} {
+  const firstChars: string[] = [];
+  const lastChars: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    firstChars.push(token[0]);
+    lastChars.push(token[token.length - 1]);
+  }
+  return { firstChars, lastChars };
+}
+
+function finalizeRankedModelRows(scored: ScoredModelRow[]): ProviderSelectionModelRow[] {
+  if (scored.length === 0) return [];
+  if (scored.length === 1) return [scored[0].row];
+  scored.sort(compareScoredModelRows);
+  const ranked: ProviderSelectionModelRow[] = [];
+  for (let i = 0; i < scored.length; i += 1) {
+    ranked.push(scored[i].row);
+  }
+  return ranked;
+}
+
 export function matchesModelSearch(
   row: ProviderSelectionModelRow,
   normalizedQuery: string,
@@ -254,12 +620,24 @@ export function matchesModelSearch(
   return scoreModelRow(row, normalizedQuery) !== null;
 }
 
-function getModelRowSearchFields(row: ProviderSelectionModelRow): string[] {
-  return [row.modelLabel, row.modelId, row.providerLabel, row.description ?? ""];
-}
-
-export function scoreModelRow(row: ProviderSelectionModelRow, normalizedQuery: string) {
-  return scoreTextFields(normalizedQuery, getModelRowSearchFields(row));
+export function scoreModelRow(
+  row: ProviderSelectionModelRow,
+  normalizedQuery: string,
+): MatchScore | null {
+  const tokens = tokenizeQuery(normalizedQuery);
+  if (tokens.length === 0) {
+    return { tier: TIER_EXACT, offset: 0, spread: 0 };
+  }
+  const { firstChars, lastChars } = buildTokenBoundaryChars(tokens);
+  const f0 = row.modelLabel.toLowerCase();
+  const f1 = row.modelId.toLowerCase();
+  const f2 = row.providerLabel.toLowerCase();
+  const f3 =
+    row.description && row.description !== row.modelId ? row.description.toLowerCase() : "";
+  if (!scoreModelFields(tokens, firstChars, lastChars, f0, f1, f2, f3)) {
+    return null;
+  }
+  return { tier: matchTier, offset: matchOffset, spread: matchSpread };
 }
 
 export function filterAndRankModelRows(
@@ -267,22 +645,82 @@ export function filterAndRankModelRows(
   normalizedQuery: string,
 ): ProviderSelectionModelRow[] {
   if (!normalizedQuery) return rows;
-  const scored = rows
-    .map((row) => ({ row, score: scoreModelRow(row, normalizedQuery) }))
-    .filter(
-      (
-        entry,
-      ): entry is { row: ProviderSelectionModelRow; score: NonNullable<typeof entry.score> } =>
-        Boolean(entry.score),
-    );
+  if (rows.length === 0) return [];
+  const tokens = tokenizeQuery(normalizedQuery);
+  if (tokens.length === 0) {
+    return [...rows].sort((a, b) => compareLocaleStrings(a.modelLabel, b.modelLabel));
+  }
 
-  scored.sort((a, b) => {
-    const cmp = compareMatchScores(a.score, b.score);
-    if (cmp !== 0) return cmp;
-    return a.row.modelLabel.localeCompare(b.row.modelLabel);
-  });
+  const key = tokens.length === 1 ? tokens[0] : tokens.join(" ");
+  const existing = getModelSearchCache(rows);
+  const cachedRanked = existing?.resultsByKey.get(key);
+  if (cachedRanked) return cachedRanked;
 
-  return scored.map((entry) => entry.row);
+  const { firstChars, lastChars } = buildTokenBoundaryChars(tokens);
+  const scored: ScoredModelRow[] = [];
+  const matches: PreparedModelEntry[] = [];
+  let entries: PreparedModelEntry[];
+
+  if (existing) {
+    entries = existing.entries;
+    const source =
+      existing.lastKey.length > 0 && key.startsWith(existing.lastKey)
+        ? existing.lastMatches
+        : entries;
+    for (let i = 0; i < source.length; i += 1) {
+      const entry = source[i];
+      if (scoreModelFields(tokens, firstChars, lastChars, entry.f0, entry.f1, entry.f2, entry.f3)) {
+        scored.push({
+          row: entry.row,
+          tier: matchTier,
+          offset: matchOffset,
+          spread: matchSpread,
+        });
+        matches.push(entry);
+      }
+    }
+  } else {
+    entries = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      const f0 = row.modelLabel.toLowerCase();
+      const f1 = row.modelId.toLowerCase();
+      const f2 = row.providerLabel.toLowerCase();
+      const f3 =
+        row.description && row.description !== row.modelId ? row.description.toLowerCase() : "";
+      const entry: PreparedModelEntry = { row, f0, f1, f2, f3 };
+      entries.push(entry);
+      if (scoreModelFields(tokens, firstChars, lastChars, f0, f1, f2, f3)) {
+        scored.push({
+          row,
+          tier: matchTier,
+          offset: matchOffset,
+          spread: matchSpread,
+        });
+        matches.push(entry);
+      }
+    }
+  }
+
+  const ranked = finalizeRankedModelRows(scored);
+
+  if (existing) {
+    existing.lastKey = key;
+    existing.lastMatches = matches;
+    rememberCachedResult(existing.resultsByKey, key, ranked);
+  } else {
+    const resultsByKey = new Map<string, ProviderSelectionModelRow[]>();
+    resultsByKey.set(key, ranked);
+    modelSearchCacheByRows.set(rows, {
+      length: rows.length,
+      entries,
+      lastKey: key,
+      lastMatches: matches,
+      resultsByKey,
+    });
+  }
+
+  return ranked;
 }
 
 export function resolveEffectiveComposerModelId(selection: ProviderSelectionState): string {
