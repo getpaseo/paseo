@@ -27,7 +27,10 @@ import {
   type WorkspaceGitRuntimeSnapshot,
   workspaceFolderExists,
 } from "./workspace-git-service.js";
-import { FileObservationLimitError } from "./file-observer/index.js";
+import {
+  FileObservationDirectoryLimitError,
+  FileObservationLimitError,
+} from "./file-observer/index.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -2253,6 +2256,31 @@ describe("WorkspaceGitServiceImpl", () => {
 
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test("a working tree over the directory watch limit stays on polling without retrying the watcher", async () => {
+    const subscribe = vi.fn(async () => {
+      throw new FileObservationDirectoryLimitError(REPO_CWD, 5_000);
+    });
+    const service = createService({ subscribe });
+    const first = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+    try {
+      // Only the degraded-poll timer; no watcher recovery is scheduled
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+    } finally {
+      first.unsubscribe();
+    }
+
+    const second = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+    try {
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      second.unsubscribe();
+      await service.dispose();
+    }
   });
 
   test("non-git directories fall back to watching cwd with polling", async () => {

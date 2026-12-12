@@ -8,3 +8,14 @@ export class FileObservationLimitError extends Error {
     this.name = "FileObservationLimitError";
   }
 }
+
+/** A per-directory watch backend refused a tree with more directories than it will watch. */
+export class FileObservationDirectoryLimitError extends Error {
+  constructor(
+    readonly root: string,
+    readonly limit: number,
+  ) {
+    super(`Recursive file observation exceeded ${limit} directories under ${root}`);
+    this.name = "FileObservationDirectoryLimitError";
+  }
+}
