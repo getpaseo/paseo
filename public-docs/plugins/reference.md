@@ -3786,13 +3786,14 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 ```
 
 `useHosts(): readonly PluginHostSummary[]` includes offline hosts and updates when hosts,
-labels, or statuses change.
+labels, statuses, or active connections change.
 
-| Summary field | Type or values                                               | Meaning                                                      |
-| ------------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `serverId`    | `string`                                                     | ID to pass to `getPaseoClient`.                              |
-| `label`       | `string`                                                     | Host's display name.                                         |
-| `status`      | `"idle"`, `"connecting"`, `"online"`, `"offline"`, `"error"` | Current app connection status. SDK calls require `"online"`. |
+| Summary field      | Type or values                                               | Meaning                                                                                                                     |
+| ------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `serverId`         | `string`                                                     | ID to pass to `getPaseoClient`.                                                                                             |
+| `label`            | `string`                                                     | Host's display name.                                                                                                        |
+| `status`           | `"idle"`, `"connecting"`, `"online"`, `"offline"`, `"error"` | Current app connection status. SDK calls require `"online"`.                                                                |
+| `activeConnection` | `PluginHostConnection \| null`                               | The active transport type and address for display. Routed hosts have no direct address. Older app versions omit this field. |
 
 `getPaseoClient(serverId: string): PaseoApi` borrows the host's authenticated app connection.
 Call it in client entry code or callbacks; it opens no socket and does not require the plugin

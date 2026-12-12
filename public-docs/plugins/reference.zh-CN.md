@@ -3136,13 +3136,14 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 }
 ```
 
-`useHosts(): readonly PluginHostSummary[]` 包括离线的主机，并在主机、标签或状态变化时更新。
+`useHosts(): readonly PluginHostSummary[]` 包括离线的主机，并在主机、标签、状态或当前连接变化时更新。
 
-| 摘要字段   | 类型或取值                                                   | 含义                                          |
-| ---------- | ------------------------------------------------------------ | --------------------------------------------- |
-| `serverId` | `string`                                                     | 传给 `getPaseoClient` 的 ID。                 |
-| `label`    | `string`                                                     | 主机的显示名称。                              |
-| `status`   | `"idle"`、`"connecting"`、`"online"`、`"offline"`、`"error"` | 当前应用的连接状态。SDK 调用需要 `"online"`。 |
+| 摘要字段           | 类型或取值                                                   | 含义                                                                                       |
+| ------------------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `serverId`         | `string`                                                     | 传给 `getPaseoClient` 的 ID。                                                              |
+| `label`            | `string`                                                     | 主机的显示名称。                                                                           |
+| `status`           | `"idle"`、`"connecting"`、`"online"`、`"offline"`、`"error"` | 当前应用的连接状态。SDK 调用需要 `"online"`。                                              |
+| `activeConnection` | `PluginHostConnection \| null`                               | 当前连接的类型和用于显示的地址。经主机转发的连接没有直连地址。较旧的应用版本省略这个字段。 |
 
 `getPaseoClient(serverId: string): PaseoApi` 借用该主机已认证的应用连接。请在客户端入口代码或回调中
 调用它；它不会打开 socket，也不要求目标 daemon 上安装了该插件。在执行操作时再获取 API，以便使用当前的
