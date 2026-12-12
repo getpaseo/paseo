@@ -281,12 +281,11 @@ function wordRangeAt(text: string, offset: number): MatchRange {
  */
 export function matchRanges(query: string, text: string, score: MatchScore): MatchRange[] {
   if (!query) return [];
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
-
   if (score.tier === TIER_EXACT) return [{ start: 0, length: text.length }];
-  if (score.tier === TIER_FUZZY) return [wordRangeAt(t, score.offset)];
+  if (score.tier === TIER_FUZZY) return [wordRangeAt(text.toLowerCase(), score.offset)];
+  const q = query.toLowerCase();
   if (score.tier === TIER_SUBSEQUENCE) {
+    const t = text.toLowerCase();
     const indices: number[] = [];
     let queryIndex = 0;
     for (
