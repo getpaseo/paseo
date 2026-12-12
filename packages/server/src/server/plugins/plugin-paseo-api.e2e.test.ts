@@ -268,7 +268,6 @@ test("password-protected config reload preserves startup auth and session constr
       listen: "127.0.0.1:0",
       mcpEnabled: false,
       agentClients: createTestAgentClients(),
-      workDir: home,
     },
     pino({ level: "silent" }),
     {

@@ -500,7 +500,6 @@ describe("paseo daemon bootstrap", () => {
   test("reload applies live HTTP, MCP, Git, provider, relay, and app policies", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-config-reload-runtime-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-config-reload-agent-"));
     await mkdir(paseoHome, { recursive: true });
     const configPath = path.join(paseoHome, "config.json");
@@ -525,7 +524,6 @@ describe("paseo daemon bootstrap", () => {
     };
     await writeFile(configPath, `${JSON.stringify(initialPersisted, null, 2)}\n`, "utf-8");
     const config = loadConfig(paseoHome, { env: {} });
-    config.workDir = workDir;
     config.agentClients = createTestAgentClients();
     config.agentStoragePath = path.join(paseoHome, "agents");
     config.isDev = true;
@@ -664,7 +662,6 @@ describe("paseo daemon bootstrap", () => {
       await daemon.stop().catch(() => undefined);
       await Promise.all([
         rm(paseoHomeRoot, { recursive: true, force: true }),
-        rm(workDir, { recursive: true, force: true }),
         rm(agentCwd, { recursive: true, force: true }),
       ]);
     }
@@ -699,7 +696,6 @@ describe("paseo daemon bootstrap", () => {
   test("logs a startup deprecation warning when daemon.serviceProxy is configured and boots cleanly", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-service-proxy-deprecated-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     await mkdir(paseoHome, { recursive: true });
     await writeFile(
       path.join(paseoHome, "config.json"),
@@ -728,7 +724,6 @@ describe("paseo daemon bootstrap", () => {
       },
     );
     const config = loadConfig(paseoHome, { env: {} });
-    config.workDir = workDir;
     config.agentClients = createTestAgentClients();
     config.agentStoragePath = path.join(paseoHome, "agents");
     config.speech = {
@@ -757,7 +752,6 @@ describe("paseo daemon bootstrap", () => {
     } finally {
       await daemon.stop().catch(() => undefined);
       await rm(paseoHomeRoot, { recursive: true, force: true });
-      await rm(workDir, { recursive: true, force: true });
     }
   });
 
@@ -1041,7 +1035,6 @@ describe("paseo daemon bootstrap", () => {
   test("relay config changes during Hub enrollment reach the live runtime", async () => {
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-relay-startup-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     await mkdir(paseoHome, { recursive: true });
     await writeFile(
       path.join(paseoHome, "hub-relationship.json"),
@@ -1094,7 +1087,6 @@ describe("paseo daemon bootstrap", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: false,
-      workDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -1136,7 +1128,6 @@ describe("paseo daemon bootstrap", () => {
       await client?.close().catch(() => undefined);
       await daemon.stop().catch(() => undefined);
       await rm(paseoHomeRoot, { recursive: true, force: true });
-      await rm(workDir, { recursive: true, force: true });
     }
   });
 
@@ -1160,7 +1151,6 @@ describe("paseo daemon bootstrap", () => {
 
     const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-main-rollback-"));
     const paseoHome = path.join(paseoHomeRoot, ".paseo");
-    const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const pluginDirectory = path.join(paseoHomeRoot, "plugin");
     const pluginPidPath = path.join(pluginDirectory, "plugin.pid");
     await mkdir(paseoHome, { recursive: true });
@@ -1188,7 +1178,6 @@ export default function contribute(plugin: unknown) {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: false,
-      workDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -1215,7 +1204,6 @@ export default function contribute(plugin: unknown) {
       await daemon.stop().catch(() => undefined);
       await new Promise<void>((resolve) => occupiedMain.close(() => resolve()));
       await rm(paseoHomeRoot, { recursive: true, force: true });
-      await rm(workDir, { recursive: true, force: true });
     }
   });
 
@@ -1448,7 +1436,6 @@ export default function contribute(plugin: unknown) {
     async () => {
       const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-socket-relay-"));
       const paseoHome = path.join(paseoHomeRoot, ".paseo");
-      const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
       const socketPath = path.join(paseoHomeRoot, "run", "paseo.sock,127.0.0.1:12345");
       await mkdir(path.dirname(socketPath), { recursive: true });
       await mkdir(paseoHome, { recursive: true });
@@ -1460,7 +1447,6 @@ export default function contribute(plugin: unknown) {
         corsAllowedOrigins: [],
         hostnames: true,
         mcpEnabled: false,
-        workDir,
         mcpDebug: false,
         agentClients: createTestAgentClients(),
         agentStoragePath: path.join(paseoHome, "agents"),
@@ -1494,7 +1480,6 @@ export default function contribute(plugin: unknown) {
         await daemon.stop().catch(() => undefined);
         await daemon.agentManager.flush().catch(() => undefined);
         await rm(paseoHomeRoot, { recursive: true, force: true });
-        await rm(workDir, { recursive: true, force: true });
       }
     },
   );
