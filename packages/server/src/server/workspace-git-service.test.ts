@@ -8,7 +8,7 @@ import os from "node:os";
 import path, { join } from "node:path";
 import type pino from "pino";
 import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forge-cli-command.js";
-import type { ForgeService } from "../services/forge-service.js";
+import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
   CheckoutSnapshotFacts,
@@ -273,7 +273,7 @@ interface CreateServiceTestOptions {
   getCheckoutShortstat?: ReturnType<typeof vi.fn>;
   getCheckoutWorktreeState?: ReturnType<typeof vi.fn>;
   getPullRequestStatus?: ReturnType<typeof vi.fn>;
-  github?: ForgeService;
+  forgeOverrides?: Record<string, ForgeService>;
   resolveAbsoluteGitDir?: ReturnType<typeof vi.fn>;
   hasOriginRemote?: ReturnType<typeof vi.fn>;
   runGitFetch?: ReturnType<typeof vi.fn>;
@@ -851,6 +851,732 @@ describe("WorkspaceGitServiceImpl", () => {
     } finally {
       retiredRead.resolve(createPullRequestStatusResult());
       await oldRefresh;
+      await service.dispose();
+    }
+  });
+
+  test("cached PR reads start no work and coalesced refreshes keep the previous status visible", async () => {
+    const started = createDeferred<void>();
+    const next = createDeferred<PullRequestStatusResult>();
+    const getPullRequestStatus = vi
+      .fn(async () => createPullRequestStatusResult())
+      .mockImplementationOnce(async () => createPullRequestStatusResult())
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return next.promise;
+      });
+    const service = createService({ getPullRequestStatus, now: () => new Date() });
+    try {
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "pending",
+        status: null,
+        refreshing: false,
+        updatedAt: null,
+      });
+      expect(getPullRequestStatus).not.toHaveBeenCalled();
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+      await service.getSnapshot(REPO_CWD);
+      const original = service.readPrStatus(REPO_CWD);
+      expect(original).toMatchObject({
+        state: "ready",
+        stale: false,
+        status: { state: "open" },
+        updatedAt: expect.any(String),
+      });
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(service.readPrStatus(REPO_CWD)).toEqual({ ...original, stale: true });
+
+      const first = service.refreshPrStatus(REPO_CWD);
+      await started.promise;
+      const second = service.refreshPrStatus(REPO_CWD);
+      expect(service.readPrStatus(REPO_CWD)).toEqual({
+        ...original,
+        refreshing: true,
+        stale: true,
+      });
+      next.resolve(createPullRequestStatusResult({ status: null }));
+      await expect(Promise.all([first, second])).resolves.toEqual([
+        { outcome: "completed", error: null },
+        { outcome: "completed", error: null },
+      ]);
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+      expect(getPullRequestStatus).toHaveBeenLastCalledWith(
+        REPO_CWD,
+        expect.anything(),
+        expect.objectContaining({ force: true }),
+        expect.anything(),
+      );
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "ready",
+        status: null,
+        refreshing: false,
+        stale: false,
+        updatedAt: new Date().toISOString(),
+      });
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toMatchObject({
+        outcome: "throttled",
+        retryAfterMs: 5_000,
+      });
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+    } finally {
+      next.resolve(createPullRequestStatusResult());
+      await service.dispose();
+    }
+  });
+
+  test.each(["on-demand refresh", "workspace observation"])(
+    "keeps successful PR metadata after releasing a target created by %s",
+    async (source) => {
+      const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+      const service = createService({ getPullRequestStatus, now: () => new Date() });
+      try {
+        if (source === "on-demand refresh") {
+          await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+            outcome: "completed",
+            error: null,
+          });
+        } else {
+          const observation = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+          await service.getSnapshot(REPO_CWD);
+          await waitForObservationToSettle(service, 1);
+          observation.unsubscribe();
+        }
+        const original = service.readPrStatus(REPO_CWD);
+        expect(original).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+          forge: "github",
+          authState: "authenticated",
+          updatedAt: new Date().toISOString(),
+          stale: false,
+        });
+
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        const lookups = getPullRequestStatus.mock.calls.length;
+        expect(service.readPrStatus(REPO_CWD)).toEqual(original);
+        await vi.advanceTimersByTimeAsync(150_000);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({ ...original, stale: true });
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(lookups);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test.each(["merged PR", "no PR"])(
+    "an older forge fallback keeps the newer %s observation after target release",
+    async (observation) => {
+      const initialTime = new Date();
+      const initial = createPullRequestStatusResult({ checkedAtMs: initialTime.getTime() });
+      const fallbackError = "Forge revalidation failed";
+      const retainPoll = vi.fn<NonNullable<ForgeService["retainCurrentPullRequestStatusPoll"]>>(
+        () => ({ unsubscribe: vi.fn() }),
+      );
+      const getPullRequestStatus = vi.fn(async () => initial);
+      const service = new WorkspaceGitServiceImpl({
+        logger: createLogger() as unknown as pino.Logger,
+        paseoHome: "/tmp/paseo-test",
+        deps: {
+          ...buildDefaultTestServiceDeps(),
+          getPullRequestStatus,
+          forgeOverrides: {
+            github: {
+              ...createGitHubServiceStub(),
+              retainCurrentPullRequestStatusPoll: retainPoll,
+            },
+          },
+          now: () => new Date(),
+        },
+      });
+
+      try {
+        const first = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await service.getSnapshot(REPO_CWD);
+        await waitForObservationToSettle(service, 1);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          status: { state: "open" },
+          updatedAt: initialTime.toISOString(),
+        });
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        const merged: CurrentPullRequestStatus = {
+          ...initial.status!,
+          state: "merged",
+          isMerged: true,
+          mergeable: "MERGEABLE",
+          checks: [],
+          checksStatus: "success",
+          reviewDecision: "approved",
+        };
+        const [poll] = retainPoll.mock.lastCall!;
+        poll.onStatus(observation === "merged PR" ? merged : null);
+        const observed = service.readPrStatus(REPO_CWD);
+        expect(observed).toMatchObject({
+          status: observation === "merged PR" ? { state: "merged", checksStatus: "success" } : null,
+          updatedAt: new Date().toISOString(),
+        });
+
+        first.unsubscribe();
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        getPullRequestStatus.mockResolvedValue({ ...initial, fallbackError });
+
+        expect(service.readPrStatus(REPO_CWD)).toEqual(observed);
+
+        // A snapshot read reuses the retained result and revalidates it in the background.
+        const revalidation = service.getSnapshot(REPO_CWD);
+        service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await revalidation;
+        await waitForObservationToSettle(service, 1);
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(2);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({
+          ...observed,
+          state: "error",
+          stale: true,
+          error: fallbackError,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test("a failed PR refresh preserves the previous status and authentication is explicit", async () => {
+    const getPullRequestStatus = vi
+      .fn(async () => createPullRequestStatusResult())
+      .mockImplementationOnce(async () => createPullRequestStatusResult())
+      .mockRejectedValueOnce(new Error("Forge lookup failed"))
+      .mockResolvedValueOnce(
+        createPullRequestStatusResult({
+          status: null,
+          authState: "unauthenticated",
+        }),
+      );
+    const service = createService({ getPullRequestStatus, now: () => new Date() });
+    try {
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toMatchObject({
+        outcome: "completed",
+      });
+      const original = service.readPrStatus(REPO_CWD);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+        outcome: "failed",
+        error: "Forge lookup failed",
+      });
+      expect(service.readPrStatus(REPO_CWD)).toEqual({
+        ...original,
+        state: "error",
+        stale: true,
+        error: "Forge lookup failed",
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toMatchObject({ outcome: "failed" });
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "error",
+        authState: "unauthenticated",
+        status: original.status,
+        updatedAt: original.updatedAt,
+        stale: true,
+      });
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  test.each([
+    ["forge command failure", "Forge lookup failed"],
+    ["authentication failure", "Forge authentication is unavailable."],
+  ] as const)(
+    "reports %s after a queued Git-only refresh changes PR identity",
+    async (kind, error) => {
+      let branch = "main";
+      const forgeStarted = createDeferred<void>();
+      const forgeResult = createDeferred<PullRequestStatusResult>();
+      const getPullRequestStatus = vi.fn(() => {
+        forgeStarted.resolve();
+        return forgeResult.promise;
+      });
+      const service = createService({
+        getCheckoutStatus: vi.fn(async (cwd: string) =>
+          createCheckoutStatus(cwd, { currentBranch: branch }),
+        ),
+        getPullRequestStatus,
+      });
+      try {
+        const refresh = service.refreshPrStatus(REPO_CWD);
+        await forgeStarted.promise;
+
+        branch = "feature/next";
+        const queued = service.getSnapshot(REPO_CWD, {
+          force: true,
+          includeForge: false,
+          afterInFlight: true,
+          reason: "test-git-only-identity-change",
+        });
+        expect(service.getMetrics().workspaceRefreshQueuedCount).toBe(1);
+
+        if (kind === "authentication failure") {
+          forgeResult.resolve(
+            createPullRequestStatusResult({ status: null, authState: "unauthenticated" }),
+          );
+        } else {
+          forgeResult.reject(new Error(error));
+        }
+        await expect(queued).resolves.toMatchObject({ git: { currentBranch: branch } });
+        await expect(refresh).resolves.toEqual({ outcome: "failed", error });
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "pending",
+          status: null,
+          error: null,
+          refreshing: false,
+        });
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+      } finally {
+        forgeResult.resolve(createPullRequestStatusResult());
+        await service.dispose();
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "retains explicit PR refresh errors after releasing the target (prior observation: %s)",
+    async (hasObservation) => {
+      let checkoutError: Error | null = null;
+      const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+      const service = createService({
+        getPullRequestStatus,
+        getCheckoutStatus: vi.fn(async (cwd: string) => {
+          if (checkoutError) throw checkoutError;
+          return createCheckoutStatus(cwd);
+        }),
+        now: () => new Date(),
+      });
+      try {
+        if (hasObservation) {
+          await service.refreshPrStatus(REPO_CWD);
+          await vi.advanceTimersByTimeAsync(90_000);
+        }
+        const before = service.readPrStatus(REPO_CWD);
+        const forgeLookups = getPullRequestStatus.mock.calls.length;
+        expect(before.state).toBe(hasObservation ? "ready" : "pending");
+        checkoutError = new Error("Unable to read checkout");
+        await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+          outcome: "failed",
+          error: checkoutError.message,
+        });
+
+        const failed = {
+          ...before,
+          state: "error",
+          stale: hasObservation,
+          error: checkoutError.message,
+        };
+        expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeLookups);
+
+        checkoutError = null;
+        const retry = service.refreshPrStatus(REPO_CWD);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({ ...failed, refreshing: true });
+        await expect(retry).resolves.toEqual({ outcome: "completed", error: null });
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "ready",
+          updatedAt: new Date().toISOString(),
+          stale: false,
+          error: null,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "publishes observer-started checkout failures to the PR cache (prior observation: %s)",
+    async (hasObservation) => {
+      const checkoutError = new Error("Git index could not be read");
+      const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+      const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+      const service = createService({
+        getCheckoutStatus,
+        getPullRequestStatus,
+        now: () => new Date(),
+      });
+      try {
+        const successfulAt = new Date().toISOString();
+        if (hasObservation) {
+          await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+            outcome: "completed",
+            error: null,
+          });
+          await vi.advanceTimersByTimeAsync(90_000);
+          expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        }
+        const before = service.readPrStatus(REPO_CWD);
+        expect(before).toMatchObject(
+          hasObservation
+            ? { state: "ready", status: { state: "open" }, updatedAt: successfulAt }
+            : { state: "pending", status: null, updatedAt: null },
+        );
+        const gitReads = getCheckoutStatus.mock.calls.length;
+        const forgeReads = getPullRequestStatus.mock.calls.length;
+        getCheckoutStatus.mockRejectedValue(checkoutError);
+        const observation = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await settle(() => {
+          expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(gitReads);
+          expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
+        });
+
+        const failed = {
+          ...before,
+          state: "error",
+          error: checkoutError.message,
+          stale: hasObservation,
+        };
+        expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeReads);
+
+        observation.unsubscribe();
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        expect(service.readPrStatus(REPO_CWD)).toEqual(failed);
+
+        getCheckoutStatus.mockImplementation(async (cwd) => createCheckoutStatus(cwd));
+        await expect(service.refreshPrStatus(REPO_CWD)).resolves.toEqual({
+          outcome: "completed",
+          error: null,
+        });
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+          stale: false,
+          error: null,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test("Git-only refresh publishes unavailable PR status when a checkout loses its branch", async () => {
+    let branch: string | null = "main";
+    const unsubscribePoll = vi.fn();
+    const retainPoll = vi.fn<NonNullable<ForgeService["retainCurrentPullRequestStatusPoll"]>>(
+      () => ({ unsubscribe: unsubscribePoll }),
+    );
+    const getPullRequestStatus = vi.fn(async () => createPullRequestStatusResult());
+    const service = new WorkspaceGitServiceImpl({
+      logger: createLogger() as unknown as pino.Logger,
+      paseoHome: "/tmp/paseo-test",
+      deps: {
+        ...buildDefaultTestServiceDeps(),
+        getCheckoutStatus: async (cwd) => createCheckoutStatus(cwd, { currentBranch: branch }),
+        getPullRequestStatus,
+        now: () => new Date(),
+        forgeOverrides: {
+          github: { ...createGitHubServiceStub(), retainCurrentPullRequestStatusPoll: retainPoll },
+        },
+      },
+    });
+
+    try {
+      await service.getSnapshot(REPO_CWD);
+      service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await waitForObservationToSettle(service, 1);
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "ready",
+        status: { state: "open" },
+      });
+      const [oldPoll] = retainPoll.mock.lastCall!;
+      const forgeLookups = getPullRequestStatus.mock.calls.length;
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      branch = null;
+      const refreshGitOnly = () =>
+        service.getSnapshot(REPO_CWD, {
+          force: true,
+          includeForge: false,
+          reason: "test-git-only",
+        });
+      await refreshGitOnly();
+      const detached = {
+        state: "unavailable",
+        status: null,
+        forge: null,
+        authState: "no_remote",
+        updatedAt: new Date().toISOString(),
+        stale: false,
+        refreshing: false,
+        error: null,
+      };
+      expect(service.readPrStatus(REPO_CWD)).toEqual(detached);
+      expect(unsubscribePoll).toHaveBeenCalledOnce();
+      oldPoll.onStatus(null);
+      await refreshGitOnly();
+      expect(service.readPrStatus(REPO_CWD)).toEqual(detached);
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(forgeLookups);
+
+      branch = "feature/reattached";
+      await refreshGitOnly();
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({ state: "pending", updatedAt: null });
+      const [newPoll] = retainPoll.mock.lastCall!;
+      expect(newPoll.headRef).toBe(branch);
+      newPoll.onStatus(null);
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "ready",
+        status: null,
+        authState: "authenticated",
+      });
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  test.each([false, true])(
+    "last observer release preserves shared PR refresh work (timed out: %s)",
+    async (timedOut) => {
+      const forgeStarted = createDeferred<void>();
+      const forgeResult = createDeferred<PullRequestStatusResult>();
+      const watcher = createDeferred<ReturnType<typeof createAsyncSubscription>>();
+      const getPullRequestStatus = vi.fn(() => {
+        forgeStarted.resolve();
+        return forgeResult.promise;
+      });
+      const service = createService({
+        subscribe: vi.fn(() => watcher.promise),
+        getPullRequestStatus,
+        now: () => new Date(),
+      });
+      try {
+        const observer = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        const first = service.refreshPrStatus(REPO_CWD);
+        await forgeStarted.promise;
+        if (timedOut) {
+          await vi.advanceTimersByTimeAsync(15_000);
+          await expect(first).resolves.toMatchObject({ outcome: "timed_out" });
+        }
+
+        observer.unsubscribe();
+        expect(service.getMetrics().workspaceTargetCount).toBe(1);
+        const second = service.refreshPrStatus(REPO_CWD);
+        forgeResult.resolve(createPullRequestStatusResult());
+        const outcome = timedOut ? "timed_out" : "completed";
+        await expect(Promise.all([first, second])).resolves.toEqual([
+          expect.objectContaining({ outcome }),
+          expect.objectContaining({ outcome }),
+        ]);
+        await waitForRefreshesToSettle(service);
+        await flushPromises();
+        expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "ready",
+          refreshing: false,
+          status: { state: "open" },
+        });
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        expect(service.readPrStatus(REPO_CWD).state).toBe("ready");
+      } finally {
+        forgeResult.resolve(createPullRequestStatusResult());
+        watcher.resolve(createAsyncSubscription());
+        await service.dispose();
+      }
+    },
+  );
+
+  test("a background forge link update preserves cached PR status during a refresh", async () => {
+    let headSha = "first";
+    const referenceStarted = createDeferred<void>();
+    const reference = createDeferred<string | null>();
+    const forgeStarted = createDeferred<void>();
+    const forgeResult = createDeferred<PullRequestStatusResult>();
+    const linkPublished = createDeferred<WorkspaceGitRuntimeSnapshot>();
+    const github = createGitHubServiceStub();
+    github.getReferenceRepository = () => {
+      referenceStarted.resolve();
+      return reference.promise;
+    };
+    const getPullRequestStatus = vi
+      .fn(async () => createPullRequestStatusResult())
+      .mockImplementationOnce(async () => createPullRequestStatusResult())
+      .mockImplementationOnce(() => {
+        forgeStarted.resolve();
+        return forgeResult.promise;
+      });
+    const service = new WorkspaceGitServiceImpl({
+      logger: createLogger() as unknown as pino.Logger,
+      paseoHome: "/tmp/paseo-test",
+      deps: {
+        ...buildDefaultTestServiceDeps(),
+        getCheckoutSnapshotFacts: async (cwd) => ({
+          ...createCheckoutSnapshotFacts(cwd),
+          pullRequestLookupTarget: { headRef: "main", headSha },
+        }),
+        getPullRequestStatus,
+        forgeOverrides: { github },
+        now: () => new Date(),
+      },
+    });
+    service.onSnapshotUpdated((snapshot) => {
+      if (snapshot.forgeWeb?.referenceRepository) linkPublished.resolve(snapshot);
+    });
+    try {
+      const first = await service.getSnapshot(REPO_CWD);
+      const previous = service.readPrStatus(REPO_CWD);
+      await referenceStarted.promise;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      headSha = "second";
+      const refresh = service.refreshPrStatus(REPO_CWD);
+      await forgeStarted.promise;
+      reference.resolve("upstream/repo");
+      await expect(linkPublished.promise).resolves.toMatchObject({
+        git: { headSha: "first" },
+        forge: first.forge,
+        forgeWeb: { referenceRepository: "upstream/repo" },
+      });
+      expect(service.readPrStatus(REPO_CWD)).toEqual({ ...previous, refreshing: true });
+
+      forgeResult.reject(new Error("Forge unavailable"));
+      await expect(refresh).resolves.toEqual({ outcome: "failed", error: "Forge unavailable" });
+      expect(service.readPrStatus(REPO_CWD)).toEqual({
+        ...previous,
+        state: "error",
+        stale: true,
+        error: "Forge unavailable",
+      });
+    } finally {
+      reference.resolve(null);
+      forgeResult.resolve(createPullRequestStatusResult());
+      await service.dispose();
+    }
+  });
+
+  test.each([
+    [new Error("Forge poll failed"), null],
+    [
+      new ForgeAuthenticationError("GitHub authentication failed", { stderr: "401 Unauthorized" }),
+      "unauthenticated",
+    ],
+    [new ForgeCliMissingError("gh CLI is not installed"), "cli_missing"],
+  ] as const)(
+    "cached PR status reports the poll error %s across a Git-only identity change",
+    async (pollError, authState) => {
+      let branch = "main";
+      const retainPoll = vi.fn<NonNullable<ForgeService["retainCurrentPullRequestStatusPoll"]>>(
+        () => ({ unsubscribe: vi.fn() }),
+      );
+      const service = new WorkspaceGitServiceImpl({
+        logger: createLogger() as unknown as pino.Logger,
+        paseoHome: "/tmp/paseo-test",
+        deps: {
+          ...buildDefaultTestServiceDeps(),
+          getCheckoutStatus: async (cwd) => createCheckoutStatus(cwd, { currentBranch: branch }),
+          forgeOverrides: {
+            github: {
+              ...createGitHubServiceStub(),
+              retainCurrentPullRequestStatusPoll: retainPoll,
+            },
+          },
+        },
+      });
+
+      try {
+        await service.getSnapshot(REPO_CWD);
+        service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+        await waitForObservationToSettle(service, 1);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+        });
+        const [oldPoll] = retainPoll.mock.lastCall!;
+        const previous = service.readPrStatus(REPO_CWD);
+        oldPoll.onError!(pollError);
+        expect(service.readPrStatus(REPO_CWD)).toEqual({
+          ...previous,
+          state: "error",
+          authState: authState ?? "authenticated",
+          error: pollError.message,
+          stale: true,
+        });
+
+        branch = "feature/next";
+        const refreshGitOnly = () =>
+          service.getSnapshot(REPO_CWD, {
+            force: true,
+            includeForge: false,
+            reason: "test-git-only",
+          });
+        await refreshGitOnly();
+        const [nextPoll] = retainPoll.mock.lastCall!;
+        expect(nextPoll.headRef).toBe(branch);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "pending",
+          status: null,
+          updatedAt: null,
+          error: null,
+        });
+
+        oldPoll.onError!(new Error("Obsolete poll failed"));
+        expect(service.readPrStatus(REPO_CWD).error).toBeNull();
+
+        nextPoll.onError!(pollError);
+        const failed = {
+          state: "error",
+          status: null,
+          updatedAt: null,
+          stale: false,
+          forge: "github",
+          authState,
+          error: pollError.message,
+        };
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject(failed);
+        await refreshGitOnly();
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject(failed);
+
+        nextPoll.onStatus(null);
+        expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+          state: "ready",
+          status: null,
+          updatedAt: expect.any(String),
+          error: null,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test("a timed-out PR refresh stays coalesced until its work settles", async () => {
+    const next = createDeferred<PullRequestStatusResult>();
+    const getPullRequestStatus = vi.fn(() => next.promise);
+    const service = createService({ getPullRequestStatus, now: () => new Date() });
+    try {
+      const request = service.refreshPrStatus(REPO_CWD);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(request).resolves.toMatchObject({ outcome: "timed_out" });
+      await expect(service.refreshPrStatus(REPO_CWD)).resolves.toMatchObject({
+        outcome: "timed_out",
+      });
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({ state: "error", refreshing: true });
+      next.resolve(createPullRequestStatusResult());
+      await service.getSnapshot(REPO_CWD);
+      await flushPromises();
+      expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+        state: "ready",
+        refreshing: false,
+        error: null,
+      });
+    } finally {
+      next.resolve(createPullRequestStatusResult());
       await service.dispose();
     }
   });
@@ -2519,6 +3245,121 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
 
     subscription.unsubscribe();
     await service.dispose();
+  });
+
+  test.each([
+    { name: "cold", cached: false, delayMs: 0 },
+    { name: "warm", cached: true, delayMs: 5_000 },
+    { name: "retained", cached: true, delayMs: 90_000 },
+  ])(
+    "an observerless PR refresh detects a missing directory with a $name cache",
+    async ({ cached, delayMs }) => {
+      const workspace = await createTemporaryFolder();
+      const git = createFolderBackedGit();
+      const service = createService(git.deps);
+      try {
+        if (cached) {
+          await service.refreshPrStatus(workspace);
+          await vi.advanceTimersByTimeAsync(delayMs);
+        }
+        const before = service.readPrStatus(workspace);
+        expect(before.state).toBe(cached ? "ready" : "pending");
+
+        await rm(workspace, { recursive: true, force: true });
+        const commandsBefore = git.gitCommandsIn(workspace);
+        const error = "Workspace directory is unavailable.";
+        await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+          outcome: "failed",
+          error,
+        });
+        expect(service.readPrStatus(workspace)).toEqual({
+          ...before,
+          state: "error",
+          stale: cached,
+          error,
+        });
+        expect(git.gitCommandsIn(workspace)).toBe(commandsBefore);
+
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(service.getMetrics().workspaceTargetCount).toBe(0);
+        expect(service.readPrStatus(workspace)).toEqual({
+          ...before,
+          state: "error",
+          stale: cached,
+          error,
+        });
+
+        await mkdir(workspace);
+        await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+          outcome: "completed",
+          error: null,
+        });
+        expect(service.readPrStatus(workspace)).toMatchObject({
+          state: "ready",
+          status: { state: "open" },
+          error: null,
+        });
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
+
+  test("directory-unavailability stays cached after target release and clears when the folder returns", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const service = createService({
+      ...git.deps,
+      forgeOverrides: {
+        github: {
+          ...createGitHubServiceStub(),
+          getCurrentPullRequestStatus: async () => createPullRequestStatusResult().status,
+        },
+      },
+    });
+    try {
+      const observation = service.registerWorkspace({ cwd: workspace }, vi.fn());
+      await waitForObservationToSettle(service, 1);
+      const previous = service.readPrStatus(workspace);
+      expect(previous).toMatchObject({ state: "ready", status: { state: "open" } });
+
+      await rm(workspace, { recursive: true, force: true });
+      await advanceThroughDegradedPolls(service);
+      const unavailable = {
+        ...previous,
+        state: "error",
+        stale: true,
+        error: "Workspace directory is unavailable.",
+      };
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+
+      observation.unsubscribe();
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      const commandsWhileMissing = git.gitCommandsIn(workspace);
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+      await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+        outcome: "failed",
+        error: unavailable.error,
+      });
+      expect(git.gitCommandsIn(workspace)).toBe(commandsWhileMissing);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+      expect(service.readPrStatus(workspace)).toEqual(unavailable);
+
+      await mkdir(workspace);
+      const restored = service.registerWorkspace({ cwd: workspace }, vi.fn());
+      await waitForObservationToSettle(service, 1);
+      expect(service.readPrStatus(workspace)).toMatchObject({
+        state: "ready",
+        status: { state: "open" },
+        stale: false,
+        error: null,
+      });
+      restored.unsubscribe();
+    } finally {
+      await service.dispose();
+    }
   });
 
   test.each([0, 250])(
@@ -4191,6 +5032,13 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       });
     });
 
+    for (const cwd of [directWs, sshAliasWs]) {
+      expect(service.readPrStatus(cwd)).toMatchObject({
+        state: "unavailable",
+        status: null,
+        error: null,
+      });
+    }
     directSub.unsubscribe();
     aliasSub.unsubscribe();
     await service.dispose();

@@ -1375,6 +1375,48 @@ test("a fork checked out at a detached HEAD still publishes its parent", async (
   });
 });
 
+test("a detached managed worktree stays unavailable after a full PR refresh", async () => {
+  const repo = createCheckoutWithOrigin("https://github.com/acme/repo.git");
+  const paseoHome = path.join(path.dirname(repo), "home");
+  const worktree = path.join(paseoHome, "worktrees", "repo", "detached-worktree");
+  mkdirSync(path.dirname(worktree), { recursive: true });
+  execFileSync("git", ["worktree", "add", "--detach", worktree, "HEAD"], {
+    cwd: repo,
+    stdio: "pipe",
+  });
+
+  const github = createGitHubWithRepositoryView({ owner: { login: "acme" }, name: "repo" });
+  const lookup = vi.spyOn(github, "getCurrentPullRequestStatus");
+  const auth = vi.spyOn(github, "isAuthenticated");
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome,
+    deps: { forgeOverrides: { github } },
+  });
+  cleanup.push(() => service.dispose());
+
+  const checkout = await service.getSnapshot(worktree, {
+    force: true,
+    includeForge: false,
+    reason: "test-detached-managed-worktree",
+  });
+  expect(checkout.git).toMatchObject({ isPaseoOwnedWorktree: true, currentBranch: null });
+  expect(service.readPrStatus(worktree)).toMatchObject({ state: "unavailable", status: null });
+
+  await expect(service.refreshPrStatus(worktree)).resolves.toEqual({
+    outcome: "completed",
+    error: null,
+  });
+  expect(service.readPrStatus(worktree)).toMatchObject({
+    state: "unavailable",
+    status: null,
+    authState: "no_remote",
+    error: null,
+  });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(auth).not.toHaveBeenCalled();
+});
+
 test("a parent lookup that finishes during a refresh keeps its answer", async () => {
   const repo = createCheckoutWithOrigin("git@github.com:fork-owner/repo.git");
   const lookupStarted = Promise.withResolvers<void>();
