@@ -77,7 +77,8 @@ import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import type { PaneHost } from "@/panels/panel-manifest";
-import { useAgentFactsLine } from "@/panels/agent-facts-line";
+import type { AgentChatProps } from "@getpaseo/plugin/client/ui";
+import { formatAgentFacts, useAgentFacts } from "@/panels/agent-facts-line";
 import { PaneSubtitle } from "@/panels/pane-subtitle";
 import { definePanel } from "@/panels/panel-registry";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -366,6 +367,7 @@ export type ConversationSurface =
       kind: "embed";
       id: string;
       composer: EmbeddedComposer | null;
+      renderPreviewHeader?: AgentChatProps["renderPreviewHeader"];
       /** The pane or screen around the embed is the one in front. */
       isActive: boolean;
       /** Makes this embed the one that owns the composer's keys. */
@@ -1355,7 +1357,13 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       pointerEvents="box-none"
       onStartShouldSetResponderCapture={handleAttentionInteraction}
     >
-      {showsComposer ? null : <SheetAgentFacts serverId={serverId} agentId={agentId} />}
+      {showsComposer ? null : (
+        <PreviewHeader
+          serverId={serverId}
+          agentId={agentId}
+          render={surface.kind === "embed" ? surface.renderPreviewHeader : undefined}
+        />
+      )}
       <RenderProfile id={`AgentStreamSection:${agentId}`}>
         <AgentStreamSection
           streamViewRef={streamViewRef}
@@ -1585,13 +1593,19 @@ function TimelineSyncErrorCallout({
   );
 }
 
-/**
- * What the composer's controls and context meter would show, as one line, for an agent shown
- * without its composer.
- */
-function SheetAgentFacts({ serverId, agentId }: { serverId: string; agentId: string }) {
-  const text = useAgentFactsLine(serverId, agentId);
-  return text ? <PaneSubtitle text={text} testID="agent-pane-subtitle" /> : null;
+function PreviewHeader({
+  serverId,
+  agentId,
+  render,
+}: {
+  serverId: string;
+  agentId: string;
+  render?: AgentChatProps["renderPreviewHeader"];
+}) {
+  const facts = useAgentFacts(serverId, agentId);
+  if (!facts) return null;
+  if (render) return render(facts);
+  return <PaneSubtitle text={formatAgentFacts(facts)} testID="agent-pane-subtitle" />;
 }
 
 const AgentStreamSection = memo(function AgentStreamSection({

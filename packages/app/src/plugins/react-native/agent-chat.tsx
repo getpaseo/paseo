@@ -13,7 +13,13 @@ const AgentEmbed = lazy(async () => ({ default: (await import("@/agent-embed")).
 
 const LOADING = <FilePanelLoading />;
 
-export function AgentChat({ agentId, hostId, composer, testID }: AgentChatProps) {
+export function AgentChat({
+  agentId,
+  hostId,
+  composer,
+  renderPreviewHeader,
+  testID,
+}: AgentChatProps) {
   const installationServerId = usePluginInstallationServerId();
   const serverId = hostId ?? installationServerId;
   const hasComposer = composer !== false;
@@ -29,7 +35,13 @@ export function AgentChat({ agentId, hostId, composer, testID }: AgentChatProps)
 
   return (
     <Suspense fallback={LOADING}>
-      <AgentEmbed serverId={serverId} agentId={agentId} composer={embedComposer} testID={testID} />
+      <AgentEmbed
+        serverId={serverId}
+        agentId={agentId}
+        composer={embedComposer}
+        renderPreviewHeader={renderPreviewHeader}
+        testID={testID}
+      />
     </Suspense>
   );
 }
