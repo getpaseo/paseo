@@ -3102,6 +3102,90 @@ describe("HostRuntimeStore", () => {
     },
   );
 
+  it.each([
+    {
+      reachedDirectly: true,
+      title: "discovers hosts through a host reached directly that also has a Via connection",
+    },
+    {
+      reachedDirectly: false,
+      title: "does not discover hosts through a host reached only through another host",
+    },
+  ])("$title", async ({ reachedDirectly }) => {
+    const origin = new FakeDaemonClient();
+    origin.setConnectionState({ status: "connected" });
+    origin.connectedHosts = true;
+    origin.hostDirectory = Promise.resolve({
+      self: { serverId: "srv_a", label: "A" },
+      hosts: [
+        {
+          registrationId: "reg_b",
+          serverId: "srv_b",
+          label: "B",
+          source: { id: "user", key: "b" },
+          metadata: {},
+          enabled: true,
+          status: "online" as const,
+          targetDescription: "b:6767",
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        },
+      ],
+    });
+    const hosts = [
+      makeHost({
+        serverId: "srv_a",
+        connections: [
+          ...(reachedDirectly
+            ? [{ id: "direct:a:6767", type: "directTcp" as const, endpoint: "a:6767" }]
+            : []),
+          { id: "via:srv_b", type: "routed" as const, originServerId: "srv_b" },
+        ],
+      }),
+      makeHost({
+        serverId: "srv_b",
+        connections: [{ id: "direct:b:6767", type: "directTcp", endpoint: "b:6767" }],
+      }),
+    ];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage({
+        "@paseo:e2e": "1",
+        "@paseo:daemon-registry": JSON.stringify(hosts),
+      }),
+      deps: {
+        getClientId: async () => "cid_via_and_direct",
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: (host.serverId === "srv_a"
+            ? origin
+            : makeConnectedProbeClient(5)) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label,
+        }),
+      },
+    });
+    try {
+      await store.boot();
+      await waitForHostOnline(store, "srv_a");
+      expect(store.getSnapshot("srv_a")?.activeConnection?.type).toBe(
+        reachedDirectly ? "directTcp" : "routed",
+      );
+      const viaA = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+      const connectionsOfB = () =>
+        store.getHosts().find((host) => host.serverId === "srv_b")?.connections;
+      if (reachedDirectly) {
+        await vi.waitFor(() => expect(connectionsOfB()).toContainEqual(viaA));
+      } else {
+        await origin.hostDirectory;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(connectionsOfB()).not.toContainEqual(viaA);
+      }
+    } finally {
+      store.syncHosts([]);
+    }
+  });
+
   it.each(["active", "inactive", "background"] as const)(
     "keeps reconnect enabled through inactive/background and resumes immediately (mounted %s)",
     async (currentState) => {
