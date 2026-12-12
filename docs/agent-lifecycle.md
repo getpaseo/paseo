@@ -122,10 +122,12 @@ Accepting new work after an ambiguous interruption would create a split-brain se
 
 ## Relationships
 
-Agents can launch other agents via the agent-scoped `create_agent` MCP tool. Agent-scoped creation is always asynchronous and always stamps `paseo.parent-agent-id`, pointing back at the caller. Omit `workspaceId` to use the caller's workspace, or pass an existing workspace ID returned by `create_workspace`. Placement never changes parentage.
+An agent delegates work through the agent-scoped `create_agent` MCP tool. The daemon starts the child asynchronously and records the caller in `paseo.parent-agent-id`. Choosing a different provider changes who runs the task. Choosing a checkout changes which files that worker sees.
 
-- **Subagents** — exist as part of the creating agent's work, appear in that agent's subagent track, and are archived with it.
-- **Detached agents** — stand on their own after an explicit detach transition, do not appear in the former parent's subagent track, and are not archived with it.
+- To share the caller’s files, omit both `worktree` and `workspaceId`.
+- To edit independently on the same host, pass `worktree: {}`. Paseo creates a new branch and directory under the same project. The workspace stays in the background. The child appears in the caller’s Subagents track unless the child itself is a background agent.
+- To use an existing checkout, pass its `workspaceId` alone. This lets a reviewer see a worker’s uncommitted edits.
+- To manage a separate workspace, use `create_workspace`. Starting a child there still links it to its parent until it detaches.
 
 Parent archive detaches a subagent instead of archiving it when either condition holds:
 
@@ -140,10 +142,10 @@ open. Detach clears the parent and every open-tab label. The surviving child the
 normal root agent immediately, and closing its still-open tab archives it.
 
 Agent-scoped workspace creation records the caller's workspace as `parentWorkspaceId`.
-This is informational ancestry for future workspace grouping. It does not change placement,
-visibility, status, or archive behavior. Archiving a parent workspace preserves its children's
-records and parentage. Unscoped creation and existing workspaces have no parent; ancestry is
-never inferred from directories, projects, or Git branches.
+This field records ancestry. The separate `isolatedForAgentId` field identifies a managed
+worker checkout and its original caller. The workspace descriptor carries an `isolatedWorktree` flag for recovery.
+Archiving the parent workspace preserves its children’s workspace records and ancestry.
+Paseo records this link at creation and never infers it from paths or Git branches.
 
 Runtime ownership is resolved from explicit workspace ID and caller context, never from `cwd`. Workspace creation is a separate operation with `local | worktree` isolation; agent creation reuses that workspace unless a new workspace is explicitly requested.
 
@@ -274,7 +276,7 @@ An agent is effectively background when it or its workspace is background:
 `agent.background || workspace.background`. Background controls discovery only. Background agents
 and the agents in background workspaces are ordinary durable agents: provider history, plugin
 hooks, parentage, finish notifications to a caller, archive, and restart recovery keep their
-normal behavior. Both flags are fixed at creation.
+normal behavior. Detaching a worker can make its managed workspace visible. The agent’s own background setting stays the same.
 
 - **Agent.** `create_agent_request.background` marks the agent. Use it for helpers the user does
   not watch, such as a plugin's classifier in the user's open workspace. A background agent never
@@ -282,11 +284,11 @@ normal behavior. Both flags are fixed at creation.
   out of tabs, the parent's subagent track and agent lists in the app. A tab opened by id still
   works.
 - **Workspace.** `workspace.background` hides the workspace from the sidebar unless **Show
-  background** is on.
+  background** is on. The **Background worktrees** control also lets users reveal retained worker checkouts after their parent or last worker is archived.
 - **Inheritance.** When `background` is omitted, an agent created by a caller agent takes the
   caller's own `background`. A new workspace takes the caller's effective background. A request
-  that creates its workspace applies `background` to both the agent and the workspace. Explicit
-  true or false always wins.
+  that creates its workspace normally applies `background` to both. For `create_agent` with
+  `worktree`, Paseo always creates a background workspace and applies the agent setting separately.
 
 `AgentDirectory` (`packages/server/src/server/agent/directory.ts`) owns visibility for lists.
 Default workspace and agent lists, including History requests, exclude background work;
@@ -403,9 +405,15 @@ These are two distinct concepts that used to be conflated:
 
 Closing a tab on a **root agent** still archives — the tab is the agent's home, so closing it means "I'm done with this agent." A confirm dialog protects against archiving a running agent by accident.
 
-Closing a tab on a **subagent** (any agent with `parentAgentId`) is **layout-only**. The app clears the current client's open-tab label before removing the tab. Another client's open tab remains protected. The agent stays unarchived and stays in its parent's track, so a later parent archive cascades to it when no client still has it open. The user can re-open the tab from the track at any time. Single and bulk tab close apply the same policy.
+Closing a **subagent** tab only changes the current client’s layout. The app clears that client’s open-tab label. The child remains in the parent’s track and can be reopened there. Closing several tabs applies the same rule to each one. The archive rules in [Relationships](#relationships) still apply.
 
-The asymmetry is intentional: a subagent's persistent relationship lives in the parent's track. Same-workspace subagents are not auto-opened as tabs; the user opens one from that track when needed. A worker created with `create_agent` and `worktree: {}` keeps its checkout in a background workspace under the same project. Its branch appears in the track. The server records the original caller on the workspace so that a retry or reviewer from that parent keeps the same placement. Explicit Detach reveals the workspace before clearing parentage. If the registry write fails, the parent still links to the worker. Archiving a parent detaches surviving workers in the background. The sidebar groups retained checkouts under **Background worktrees** until the user expands them. An ordinary cross-workspace subagent is also auto-opened as a tab in its own workspace so opening that workspace does not appear empty. It remains in the parent's track until it is actually detached.
+### Where workers appear
+
+Children sharing the parent’s checkout and children launched with `worktree: {}` open on demand from Subagents. For an isolated worker, the track shows the branch when space permits. A child sent to an ordinary separate workspace also opens a tab in that workspace.
+
+Paseo remembers which parent requested the worktree. A retry or reviewer from that parent can reuse the workspace ID. **Detach** makes the whole checkout visible before clearing the selected child’s parent link. If saving the workspace fails, the child stays attached. Other agents sharing that checkout become discoverable with it and keep their own parent links.
+
+Archiving the parent leaves surviving workers in their background workspaces. Expand **Background worktrees** to find retained checkouts. This control excludes unrelated hidden workspaces. Finishing a turn alone leaves the checkout, branch and edits intact.
 
 ## Workspace activity
 

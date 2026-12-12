@@ -10,13 +10,21 @@ category: Orchestration
 
 [Enable Paseo tools](/docs/orchestration#get-started), then ask your main agent for one of these workflows. Adapt the tasks to your project. [Agent profiles](/docs/agent-profiles) let you save settings and describe which agent to use for each kind of work.
 
+## Choose which files a worker sees
+
+Tell the parent what the worker needs to do. The tool descriptions explain how to request a checkout. Switching models or providers alone keeps the worker in the current workspace.
+
+- To review your uncommitted changes, ask the reviewer to use your current files.
+- To let workers edit independently, ask for a separate Git worktree per worker. Each starts from your current commit.
+- To follow a task as its own sidebar workspace, ask for a standalone workspace.
+
 ## Send work to a different model
 
 Keep planning in your main chat and delegate implementation:
 
-> Use Paseo to check my agent profiles and their notes. Choose one for implementation and call `create_agent` with `worktree: {}` to implement the parser change. Have it run the focused tests and report back.
+> Use Paseo to check my agent profiles and their notes. Choose another model to implement the parser change in its own Git worktree. Keep it in Subagents. Have it run the focused tests and report back.
 
-The worker makes the change in its own worktree. If no profile fits, the agent can discover your configured providers and models and tell you what it chose.
+The parent calls `create_agent` with `worktree: {}`. Paseo picks the branch name and creates the directory. If no profile fits, the agent can discover your configured providers and models and tell you what it chose.
 
 ## Fan out research
 
@@ -30,17 +38,17 @@ The workers share your files and appear in the Subagents track. Your main agent 
 
 Give each independent change its own worktree:
 
-> Split these two issues between two Paseo subagents. Call `create_agent` with `worktree: { baseBranch: "main" }` for each issue. Check my profiles for suitable implementation settings, and have each agent run the focused checks for its change. Summarize both diffs when done.
+> Split these two issues between two Paseo subagents. Give each worker its own Git worktree starting from local main. Keep both in Subagents. Check my profiles for suitable implementation settings, and have each agent run the focused checks for its change. Summarize both diffs when done.
 
-Each worker edits a separate checkout. You get two changes to inspect, with their check results.
+The parent calls `create_agent` twice with `worktree: { baseBranch: "refs/heads/main" }`. If both edit `parser.ts`, each sees its own copy. Compare the results before combining changes.
 
 ## Implement, then review
 
 Choose different agents for making and judging a change:
 
-> Check my Paseo profiles and their notes for implementation and review. Launch the implementation worker with `create_agent` and `worktree: {}`. When it finishes, launch an independent reviewer in that workspace to check correctness, missing tests, and unnecessary complexity. Bring the review back here.
+> Check my Paseo profiles and their notes for implementation and review. Give the implementation worker a new worktree. When it finishes, launch a reviewer in that same worktree to check correctness, missing tests, and unnecessary complexity. Bring the review back here.
 
-The reviewer sees the worker's files in a fresh conversation. Use profiles from different providers when you want another model's judgment.
+The parent passes the worker’s `workspaceId` to `create_agent` and omits `worktree`. The reviewer sees even the worker’s uncommitted edits in a fresh conversation. Use profiles from different providers when you want another model's judgment.
 
 ## Send a prompt to another agent
 
@@ -94,10 +102,10 @@ Open the **Subagents track** near the composer to inspect delegated work.
 |              | Paseo subagents                                | Native provider subagents                      |
 | ------------ | ---------------------------------------------- | ---------------------------------------------- |
 | Provider     | Any configured provider                        | Chosen within the parent provider's own system |
-| Workspace    | Current or explicitly selected workspace       | Managed by the provider                        |
+| Workspace    | Shared, new worktree or existing workspace     | Managed by the provider                        |
 | Conversation | Full agent session you can talk to             | Read-only timeline                             |
 | Controls     | Follow up, change settings, archive, or detach | Lifecycle managed by the provider              |
 
-A Paseo subagent in another workspace still belongs to its parent's track. It also opens as a tab in its own workspace. To make it a top-level agent, detach it in the app or with [`paseo agent detach`](/docs/cli#agent-modes).
+A worker launched with `worktree: {}` stays in Subagents without opening a tab or adding a sidebar row. A worker sent to an ordinary separate workspace also opens a tab there. To make it a top-level agent, detach it in the app or with [`paseo agent detach`](/docs/cli#agent-modes).
 
 See the [MCP reference](/docs/mcp#mental-model) for workspace and parentage rules.

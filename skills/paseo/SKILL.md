@@ -42,6 +42,8 @@ For a local daemon, `project create` defaults to the current directory and resol
 
 ## Workspaces
 
+For a subagent that needs a fresh branch on this host, call `create_agent` with `worktree: {}` directly.
+
 **`create_workspace`** — create a workspace independently of any agent. Required: `isolation` (`local` or `worktree`). Worktree isolation supports `mode: "branch-off" | "checkout-branch" | "checkout-pr"`: use `branchName`/`baseBranch` for a new branch, `branch` for an existing branch, or `prNumber` plus optional `forge` for a change request. Use `path` for a local directory or source checkout and `projectId` for the owning project; when no path is supplied, a worktree may resolve its source from `projectId`. `worktreeSlug` controls the managed path, and `metadata` attaches initial structured JSON metadata. Returns the workspace descriptor centered on `workspaceId` (including `metadata`).
 
 `background` hides the workspace from the UI. It inherits your visibility when omitted. Omit it unless the user asks for a specific value.
@@ -82,9 +84,16 @@ paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
 
 Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, and provider-specific `features`. Agent profiles are the preferred source for these values. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }` when creating the agent.
 
-Agent-scoped creation always creates your subagent. Switching providers needs no new workspace. On your own host, omit both placement options to share your current files, including uncommitted edits.
+When delegating on this host, choose the files the worker needs. Use the same rule for every provider.
 
-For independent edits, call `create_agent` with `worktree: {}` for each worker. The new branch starts at your current commit and excludes uncommitted edits. To change the base or choose a fresh name, pass `worktree: { branchName: "parser-fix", baseBranch: "refs/heads/main" }`. The worker gets a managed checkout in your project and appears in Subagents. Skip `git worktree add` and `create_workspace` for this flow. Use `workspaceId` alone to target an existing workspace. If setup fails after provisioning, follow the returned recovery instructions. Reuse the checkout for a retry or a second reviewer. Check an existing agent ID before launching another worker.
+- **Share your current files**, including uncommitted edits. Call `create_agent` without `workspaceId` or `worktree`.
+- **Give each worker a new branch and directory** for independent edits. Call `create_agent` with `worktree: {}` once per worker. Skip `git worktree add` and `create_workspace`. Leave the agent’s `background` unset so a visible parent can see the worker in Subagents.
+- **Review another worker’s changes** or reuse an existing checkout. Pass its `workspaceId` alone to `create_agent`.
+- **Create a workspace the user wants to manage separately**, check out an existing branch or open a pull request. Use `create_workspace`. Pass its ID to `create_agent` if a worker is needed there.
+
+With `worktree: {}`, Paseo chooses a fresh name and starts from your current commit. Uncommitted source edits stay in your checkout. Paseo may copy a missing local `paseo.json`. You can choose a new branch name or starting point with `worktree: { branchName: "parser-fix", baseBranch: "refs/heads/main" }`. This requires workspace creation access and the parent’s own checkout.
+
+If a launch fails after workspace creation, inspect any returned agent ID before retrying. Reuse the returned `workspaceId` without `worktree`. Check the Setup panel for errors from workspace setup commands.
 
 On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
 
