@@ -28,6 +28,7 @@ export const ACP_PROVIDER_ICON_NAMES = [
   "dirac",
   "factory-droid",
   "fast-agent",
+  "freehand",
   "fx",
   "gemini",
   "gjc",
