@@ -118,6 +118,7 @@ import {
 } from "../release-check.js";
 import { runUpdateCommand, updatedForNewAgents } from "../update-command.js";
 import { THINKING_APPLIES_NEXT_TURN_NOTICE } from "../../provider-notices.js";
+import { resolveDefaultAgentCreateConfig } from "../../create-agent-mode.js";
 import {
   isProviderImageMarkdown,
   materializeProviderImage,
@@ -166,6 +167,8 @@ import {
   type McpServerConfig,
   type ProviderCatalog,
   type ProviderRefreshContext,
+  type ResolveAgentCreateConfigInput,
+  type ResolveAgentCreateConfigResult,
   type ResolveAgentDefaultModeInput,
   type ToolCallDetail,
   RewindNotAppliedError,
@@ -1093,11 +1096,59 @@ function isTruthyEnvValue(value: string | undefined): boolean {
   );
 }
 
+function isRunningAsRoot(): boolean {
+  return typeof process.getuid === "function" && process.getuid() === 0;
+}
+
 function claudeDefaultMode(env: NodeJS.ProcessEnv): PermissionMode {
   return isTruthyEnvValue(env.CLAUDE_CODE_USE_BEDROCK) ||
     isTruthyEnvValue(env.CLAUDE_CODE_USE_VERTEX)
     ? "default"
     : "auto";
+}
+
+function claudeAvailableModes(): AgentMode[] {
+  return isRunningAsRoot()
+    ? DEFAULT_MODES.filter((mode) => mode.id !== "bypassPermissions")
+    : DEFAULT_MODES;
+}
+
+function normalizeClaudeModeForHost(mode: PermissionMode, env: NodeJS.ProcessEnv): PermissionMode {
+  if (mode === "bypassPermissions" && isRunningAsRoot()) {
+    return claudeDefaultMode(env);
+  }
+  return mode;
+}
+
+function stripRootBypassExtraArgs(
+  extraArgs: Record<string, string | null> | undefined,
+): Record<string, string | null> | undefined {
+  if (!extraArgs) {
+    return extraArgs;
+  }
+  const filtered: Record<string, string | null> = {};
+  for (const [key, value] of Object.entries(extraArgs)) {
+    const flag = key.replace(/^--?/, "");
+    if (
+      flag === "dangerously-skip-permissions" ||
+      flag === "allow-dangerously-skip-permissions" ||
+      (flag === "permission-mode" && value === "bypassPermissions")
+    ) {
+      continue;
+    }
+    filtered[key] = value;
+  }
+  return filtered;
+}
+
+function applyRootClaudeOptionsGuard(options: ClaudeOptions, isRoot: boolean): void {
+  if (!isRoot) {
+    return;
+  }
+  options.allowDangerouslySkipPermissions = false;
+  if (options.extraArgs) {
+    options.extraArgs = stripRootBypassExtraArgs(options.extraArgs);
+  }
 }
 
 function coerceSessionMetadata(metadata: AgentMetadata | undefined): Partial<AgentSessionConfig> {
@@ -1962,7 +2013,7 @@ export class ClaudeAgentClient implements AgentClient {
     );
     return {
       models,
-      modes: DEFAULT_MODES,
+      modes: claudeAvailableModes(),
       defaultModeId: claudeDefaultMode(env),
       ...(incomplete ? { incomplete } : {}),
     };
@@ -1974,6 +2025,20 @@ export class ClaudeAgentClient implements AgentClient {
 
   async resolveDefaultModeId({ env: launchEnv }: ResolveAgentDefaultModeInput): Promise<string> {
     return claudeDefaultMode(this.buildProviderEnv(launchEnv));
+  }
+
+  resolveCreateConfig(input: ResolveAgentCreateConfigInput): ResolveAgentCreateConfigResult {
+    const { requestedMode, availableModes } = input;
+    const requestedBypass = requestedMode === "bypassPermissions" || requestedMode === "bypass";
+    if (!requestedBypass || !isRunningAsRoot()) {
+      return resolveDefaultAgentCreateConfig(input);
+    }
+
+    let mode = claudeDefaultMode(this.buildProviderEnv());
+    if (mode === "auto" && availableModes && !availableModes.some(({ id }) => id === "auto")) {
+      mode = "acceptEdits";
+    }
+    return resolveDefaultAgentCreateConfig({ ...input, requestedMode: mode });
   }
 
   async resolveUsageLaunch() {
@@ -2638,7 +2703,7 @@ class ClaudeAgentSession implements AgentSession {
   private persistence: AgentPersistenceHandle | null;
   private currentMode: PermissionMode;
   private planResumeMode: PermissionMode | null = null;
-  private availableModes: AgentMode[] = DEFAULT_MODES;
+  private availableModes: AgentMode[] = claudeAvailableModes();
   private toolUseCache = new Map<string, ToolUseCacheEntry>();
   private toolUseIndexToId = new Map<number, string>();
   private toolUseInputBuffers = new Map<string, string>();
@@ -2783,7 +2848,10 @@ class ClaudeAgentSession implements AgentSession {
       );
     }
 
-    this.currentMode = isPermissionMode(config.modeId) ? config.modeId : "default";
+    this.currentMode = normalizeClaudeModeForHost(
+      isPermissionMode(config.modeId) ? config.modeId : "default",
+      this.harnessEnvironment,
+    );
     if (this.currentMode !== "plan") {
       this.planResumeMode = this.currentMode;
     }
@@ -3118,7 +3186,10 @@ class ClaudeAgentSession implements AgentSession {
       );
     }
 
-    const normalized = isPermissionMode(modeId) ? modeId : "default";
+    const normalized = normalizeClaudeModeForHost(
+      isPermissionMode(modeId) ? modeId : "default",
+      this.harnessEnvironment,
+    );
     const previousMode = this.currentMode;
     const previousQuery = this.query;
     const activeQuery = await this.ensureQuery(normalized);
@@ -4304,14 +4375,18 @@ class ClaudeAgentSession implements AgentSession {
       sessionBinding.resume = this.claudeSessionId;
     }
 
+    const isRoot = isRunningAsRoot();
+    const effectivePermissionMode = normalizeClaudeModeForHost(permissionMode, sdkEnv);
+
     const base: ClaudeOptions = {
       cwd: this.config.cwd,
       includePartialMessages: true,
-      permissionMode,
+      permissionMode: effectivePermissionMode,
       // Dynamic mode switching can recreate the underlying Claude query. Keep the
-      // bypass launch capability available so later setPermissionMode("bypassPermissions")
-      // calls do not fail after a model/thinking/rewind-driven restart.
-      allowDangerouslySkipPermissions: true,
+      // bypass launch capability available for non-root hosts so later
+      // setPermissionMode("bypassPermissions") calls do not fail after a restart.
+      // Claude Code refuses --dangerously-skip-permissions under root (uid 0).
+      allowDangerouslySkipPermissions: !isRoot,
       agents: this.defaults?.agents,
       canUseTool: this.handlePermissionRequest,
       pathToClaudeCodeExecutable: claudeBinary,
@@ -4370,6 +4445,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId && !this.pendingFreshSessionId) {
       base.resume = this.claudeSessionId;
     }
+    applyRootClaudeOptionsGuard(base, isRoot);
     if (this.runtimeSettings?.disallowedTools?.length) {
       base.disallowedTools = [
         ...(base.disallowedTools ?? []),
@@ -5928,7 +6004,7 @@ class ClaudeAgentSession implements AgentSession {
       threadStartedSessionId = newSessionId;
       notice = this.createClaudeSessionChangedNotice(existingSessionId, newSessionId);
     }
-    this.availableModes = DEFAULT_MODES;
+    this.availableModes = claudeAvailableModes();
     this.observePermissionMode(message.permissionMode);
     this.persistence = null;
     if (message.model) {
