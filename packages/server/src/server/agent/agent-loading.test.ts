@@ -340,6 +340,59 @@ test("reads stored history without starting or requiring the provider, and impor
   }
 });
 
+test("reading cold archived history imports a timeline without starting a live session", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-cold-history-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const baseClient = createTestAgentClient("codex");
+  const source = new AgentManager({ clients: { codex: baseClient }, registry: storage, logger });
+  const readSessionHistory = vi.fn(baseClient.readSessionHistory.bind(baseClient));
+  const resumeSession = vi.fn(baseClient.resumeSession.bind(baseClient));
+  const reader = new AgentManager({
+    clients: {
+      codex: {
+        provider: baseClient.provider,
+        capabilities: baseClient.capabilities,
+        createSession: baseClient.createSession.bind(baseClient),
+        fetchCatalog: baseClient.fetchCatalog.bind(baseClient),
+        isAvailable: baseClient.isAvailable.bind(baseClient),
+        readSessionHistory,
+        resumeSession,
+      },
+    },
+    registry: storage,
+    logger,
+  });
+  const agentId = "00000000-0000-4000-8000-000000000603";
+  try {
+    await source.createAgent({ provider: "codex", cwd: root }, agentId, {});
+    await source.runAgent(agentId, "hello");
+    await source.archiveAgent(agentId);
+
+    const deps = { agentManager: reader, agentStorage: storage, logger };
+    const reads = await Promise.all([
+      loadAgentHistory(agentId, deps),
+      loadAgentHistory(agentId, deps),
+    ]);
+    expect(reads).toEqual([
+      { kind: "stored", record: await storage.get(agentId) },
+      { kind: "stored", record: await storage.get(agentId) },
+    ]);
+    expect(readSessionHistory).toHaveBeenCalledTimes(1);
+    expect(resumeSession).not.toHaveBeenCalled();
+    expect(reader.getAgent(agentId)).toBeNull();
+    expect((await reader.getTimeline(agentId)).map((item) => item.type)).toContain(
+      "assistant_message",
+    );
+  } finally {
+    await source.closeAgent(agentId);
+    await source.flush();
+    await reader.flush();
+    await storage.flush();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test.each([false, true])(
   "loads history after its working directory is removed (archived: %s)",
   async (archived) => {
