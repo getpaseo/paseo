@@ -1237,7 +1237,11 @@ test("android release jobs check out the explicit tag ref and verify it before r
   );
   for (const name of ["ensure-release", "publish-android-apk"]) {
     const job = jobs.get(name).join("\n");
-    assert.match(job, /^\s+ref: refs\/tags\/\$\{\{ env\.SOURCE_TAG \}\}$/m, name);
+    assert.match(
+      job,
+      /^\s+ref: \$\{\{ startsWith\(env\.SOURCE_TAG, 'refs\/tags\/'\) && env\.SOURCE_TAG \|\| format\('refs\/tags\/\{0\}', env\.SOURCE_TAG\) \}\}$/m,
+      name,
+    );
   }
 
   const ensureRelease = jobs.get("ensure-release").join("\n");
@@ -1248,7 +1252,7 @@ test("android release jobs check out the explicit tag ref and verify it before r
     ensureRelease.indexOf("- name:", verifyStep + 1),
   );
   assert.match(verifyScript, /git rev-parse HEAD/);
-  assert.ok(verifyScript.includes('git rev-parse "refs/tags/${SOURCE_TAG}^{commit}"'));
+  assert.ok(verifyScript.includes('git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}"'));
   assert.ok(verifyStep < ensureRelease.indexOf("emit-release-env.mjs"));
 });
 
