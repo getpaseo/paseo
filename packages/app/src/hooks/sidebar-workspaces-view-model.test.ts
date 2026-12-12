@@ -1224,3 +1224,16 @@ it("prepends newly discovered manual workspaces without dropping filtered saved 
     computeSidebarOrderUpdates({ projects, persistedProjectOrder: ["p"] }).workspaceOrders,
   ).toEqual([]);
 });
+
+it("only offers recovery for worktrees created for isolated workers", () => {
+  const hidden = {
+    ...workspaceWithForge(undefined, ""),
+    background: true,
+    parentWorkspaceId: "parent",
+  };
+  const entry = (isolatedWorktree?: boolean) =>
+    createSidebarWorkspaceEntry({ serverId: "srv", workspace: { ...hidden, isolatedWorktree } });
+  expect(entry().recoverableWorktree).toBeUndefined();
+  expect(entry(false).recoverableWorktree).toBeUndefined();
+  expect(entry(true).recoverableWorktree).toBe(true);
+});

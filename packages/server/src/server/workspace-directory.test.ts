@@ -81,7 +81,7 @@ class WorkspaceStatus {
   }> = [];
   private outstanding = 0;
   peakReads = 0;
-  gitReads = 0;
+  gitProjections = 0;
   private readonly directory = new WorkspaceDirectory({
     getArchivingAt: () => null,
     logger: createTestLogger(),
@@ -107,7 +107,7 @@ class WorkspaceStatus {
     resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
     buildWorkspaceDescriptor: async ({ workspace, includeGitData }) => {
       this.peakReads = Math.max(this.peakReads, ++this.outstanding);
-      if (includeGitData) this.gitReads++;
+      if (includeGitData) this.gitProjections++;
       await Promise.resolve();
       this.outstanding--;
       return {
@@ -202,9 +202,11 @@ class WorkspaceStatus {
       isolatedForAgentId: "parent-agent",
     });
   }
-  async isWorkerDormant(): Promise<boolean> {
-    await this.directory.listDescriptors();
-    return this.directory.isDormantCheckout(this.worktreeWorkspace.workspaceId);
+  async countGitProjections(direct = false): Promise<number> {
+    this.gitProjections = 0;
+    if (direct) await this.directory.getWorkspace(this.worktreeWorkspace.workspaceId);
+    else await this.directory.listDescriptors();
+    return this.gitProjections;
   }
 
   hasWorktreeWorkspace(): void {
@@ -1146,12 +1148,13 @@ describe("WorkspaceDirectory empty projects", () => {
   });
 });
 
-test("an empty isolated checkout can sleep and resumes observation on retry", async () => {
+test("bulk and direct reads retain cached Git details even without a worker", async () => {
   const workspace = new WorkspaceStatus();
   workspace.hasIsolatedWorkspace();
-  expect(await workspace.isWorkerDormant()).toBe(true);
+  expect(await workspace.countGitProjections()).toBe(2);
+  expect(await workspace.countGitProjections(true)).toBe(1);
   workspace.hasDelegatedAgentInWorktree({ id: "worker", status: "idle" });
-  expect(await workspace.isWorkerDormant()).toBe(false);
+  expect(await workspace.countGitProjections()).toBe(2);
 });
 
 test("Git observation targets exclude archived records without hydrating app descriptors", async () => {
@@ -2046,11 +2049,11 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
   });
 });
 
-test("bounds descriptor reads and skips dormant Git data across 10,000 retained worktrees", async () => {
+test("bounds descriptor reads and preserves cached Git data across 10,000 retained worktrees", async () => {
   const workspace = new WorkspaceStatus();
   const descriptors = await workspace.listRetainedWorktrees(10_000);
   expect(descriptors).toHaveLength(10_001);
   expect(descriptors.at(-1)?.id).toBe("worker-9999");
   expect(workspace.peakReads).toBeLessThanOrEqual(32);
-  expect(workspace.gitReads).toBe(1);
+  expect(workspace.gitProjections).toBe(10_001);
 });

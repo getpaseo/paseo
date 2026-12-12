@@ -159,7 +159,7 @@ export function createSidebarWorkspaceEntry(input: {
     workspaceKind: input.workspace.workspaceKind,
     background: input.workspace.background,
     ...(input.workspace.background &&
-    input.workspace.parentWorkspaceId &&
+    input.workspace.isolatedWorktree &&
     input.workspace.workspaceKind === "worktree" &&
     !input.workspaceAgentActivity?.get(input.workspace.id)?.inParentTrack
       ? { recoverableWorktree: true }

@@ -404,13 +404,6 @@ export function matchesWorkspaceFilterFields(input: {
 }
 
 export class WorkspaceDirectory {
-  // Empty worker checkouts stay discoverable for recovery. They do not need
-  // continuous Git/config observation once their last agent has been archived.
-  private readonly dormantCheckouts = new Set<string>();
-  isDormantCheckout(id: string): boolean {
-    return this.dormantCheckouts.has(id);
-  }
-
   /**
    * Per-workspace last-seen winning bucket + entered-at. Persists across
    * `buildDescriptorMap` calls inside the daemon process; reset on cold start.
@@ -528,11 +521,6 @@ export class WorkspaceDirectory {
     }
 
     const activeWorkspaceIds = new Set(activeRecords.map((workspace) => workspace.workspaceId));
-    if (!requestedIds) {
-      for (const id of this.dormantCheckouts) {
-        if (!activeWorkspaceIds.has(id)) this.dormantCheckouts.delete(id);
-      }
-    }
     const [aggregation, lastUserMessageTimes] = await Promise.all([
       this.computeStatusAggregation({
         records: includedWorkspaces,
@@ -549,18 +537,7 @@ export class WorkspaceDirectory {
         .map((project) => [project.projectId, project] as const),
     );
     const descriptorsByWorkspaceId = new Map<string, WorkspaceDescriptorPayload>();
-    for (const workspace of includedWorkspaces) {
-      const id = workspace.workspaceId;
-      if (
-        workspace.isolatedForAgentId &&
-        workspace.background &&
-        !aggregation.occupied.has(id) &&
-        aggregation.statusHolders.get(id)?.status === "done"
-      )
-        this.dormantCheckouts.add(id);
-      else this.dormantCheckouts.delete(id);
-    }
-    // Descriptor construction can touch Git and the filesystem. Pull from the
+    // Building a descriptor can read files and resolve project details. Pull from the
     // same cursor to bound outstanding work without queuing a promise per checkout.
     const workspaceDescriptors: WorkspaceDescriptorPayload[] = [];
     let next = 0;
@@ -571,7 +548,7 @@ export class WorkspaceDirectory {
         workspaceDescriptors[index] = await this.deps.buildWorkspaceDescriptor({
           workspace,
           projectRecord: activeProjects.get(workspace.projectId) ?? null,
-          includeGitData: includeGitData && !this.dormantCheckouts.has(workspace.workspaceId),
+          includeGitData,
         });
       }
     };
@@ -621,7 +598,6 @@ export class WorkspaceDirectory {
     records: PersistedWorkspaceRecord[];
     activeWorkspaceIds: ReadonlySet<string>;
   }): Promise<{
-    occupied: Set<string>;
     statusHolders: Map<string, { status: WorkspaceStateBucket }>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
@@ -633,12 +609,9 @@ export class WorkspaceDirectory {
       this.deps.listTerminalActivityContributions(),
     ]);
 
-    // Background agents occupy the checkout but never move the workspace status.
-    const occupied = new Set<string>();
     const activeAgents: AgentSnapshotPayload[] = [];
     for (const agent of agents) {
       if (agent.archivedAt) continue;
-      if (agent.workspaceId) occupied.add(agent.workspaceId);
       if (!agent.background && this.deps.isProviderVisibleToClient(agent.provider))
         activeAgents.push(agent);
     }
@@ -662,7 +635,6 @@ export class WorkspaceDirectory {
       activityEntriesByWorkspaceId,
     });
     return {
-      occupied,
       statusHolders,
       activityEntriesByWorkspaceId,
       contributingAgentsByWorkspaceId: groupAgentsByWorkspaceId(
@@ -1597,6 +1569,7 @@ export function projectWorkspaceDescriptorRecord(input: {
     metadata: workspace.metadata,
     background: workspace.background,
     parentWorkspaceId: workspace.parentWorkspaceId,
+    ...(workspace.isolatedForAgentId ? { isolatedWorktree: true } : {}),
     archivingAt: null,
     status: "done",
     statusEnteredAt: null,

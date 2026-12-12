@@ -124,6 +124,7 @@ export type AgentOverlay = (agent: Agent) => Agent;
 
 export interface WorkspaceDescriptor {
   parentWorkspaceId?: string;
+  isolatedWorktree?: boolean;
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
@@ -188,6 +189,7 @@ export function normalizeWorkspaceDescriptor(
     workspaceKind: payload.workspaceKind,
     background: payload.background ?? false,
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
+    isolatedWorktree: payload.isolatedWorktree,
     name: payload.name,
     title: payload.title ?? null,
     pinnedAt: payload.pinnedAt ?? null,
