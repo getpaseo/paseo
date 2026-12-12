@@ -475,9 +475,11 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     expect(view.queryByTestId("command-center-empty")).toBeNull();
 
     // Inverted list: active row sits closest to the bottom bar, warm above it, footer at far end above warm.
+    // The warm row's section appearing grows the label under it, and the list moves the row to its
+    // final place a frame after mounting it, so read the baseline only once the gap is the metrics'.
     await waitFor(() => {
-      expect(activeRow.getBoundingClientRect().top).toBeGreaterThan(
-        warmRow.getBoundingClientRect().top,
+      expect(activeRow.getBoundingClientRect().top - warmRow.getBoundingClientRect().top).toBe(
+        LIST_METRICS.twoLineRow + LIST_METRICS.sectionTitle + LIST_METRICS.sectionDivider,
       );
       expect(footer.getBoundingClientRect().top).toBeLessThan(warmRow.getBoundingClientRect().top);
     });
