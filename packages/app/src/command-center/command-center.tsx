@@ -112,6 +112,7 @@ import {
 import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider";
 import { createWorkspaceRanker } from "./workspace-search";
 import {
+  findArchivedAgentsEndOffset,
   joinSubtitleParts,
   moveForArrowKey,
   projectCommandCenterRows,
@@ -1816,11 +1817,26 @@ export function CommandCenter({
     },
     [interaction],
   );
+  const loadMoreAgents = state.loadMore;
+  const archivedAgentsEndOffset = useMemo(
+    () => findArchivedAgentsEndOffset(state.rows, state.offsets),
+    [state.offsets, state.rows],
+  );
   const handleListScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      interaction.scrolled(event.nativeEvent.contentOffset.y);
+      const offset = event.nativeEvent.contentOffset.y;
+      interaction.scrolled(offset);
+      const viewport = event.nativeEvent.layoutMeasurement.height;
+      if (
+        loadMoreAgents &&
+        archivedAgentsEndOffset !== null &&
+        viewport > 0 &&
+        offset + viewport >= archivedAgentsEndOffset - viewport * 0.5
+      ) {
+        loadMoreAgents();
+      }
     },
-    [interaction],
+    [archivedAgentsEndOffset, interaction, loadMoreAgents],
   );
   const showUnarchiveAction = state.tab === "archived" && !state.activeSublist;
   const renderRow = useCallback(

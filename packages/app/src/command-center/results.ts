@@ -522,3 +522,27 @@ export function moveActiveResultId(
   const next = (start + delta + results.length) % results.length;
   return results[next].id;
 }
+
+/**
+ * Bottom offset of the Archived agents section when trailing sections (such as Archived
+ * workspaces) sit below it, so scrolling near the end of archived agents loads older pages
+ * immediately rather than waiting to cross 200+ archived workspaces.
+ */
+export function findArchivedAgentsEndOffset(
+  rows: readonly CommandCenterListRow[],
+  offsets: readonly number[],
+): number | null {
+  let lastAgentIndex = -1;
+  let hasFollowingResult = false;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.kind !== "result") continue;
+    if (row.result.kind === "archived-agent") {
+      lastAgentIndex = index;
+      break;
+    }
+    hasFollowingResult = true;
+  }
+  if (lastAgentIndex < 0 || !hasFollowingResult) return null;
+  return offsets[lastAgentIndex] + rows[lastAgentIndex].height;
+}
