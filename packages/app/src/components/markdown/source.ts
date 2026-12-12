@@ -169,6 +169,10 @@ function collectInlineCodePaths(
 
 type LinkSourceType = "markdown" | "text" | "inline-code";
 
+// Same spelling as the <br> branch in ./html.ts (layoutBoundary): the cell-scoped parser turns it into a LineBreak.
+const CELL_LINE_BREAK = " \u2028 ";
+const EOL = /^[\r\n]$/;
+
 export function markdownLinkSource(
   url: string,
   sourceType?: LinkSourceType,
@@ -373,19 +377,28 @@ export function prepareMarkdownSource(
       edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
     }
   }
-  function adaptTextNode(start: number, end: number) {
+  function adaptTextNode(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
-      /(?<!\\)(?:(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
-      (match, entity: string | undefined, _bars: string | undefined, offset: number) => {
+      /(?<!\\)(?:(&(?:#0{0,5}13|#[xX]0{0,5}[dD]);&(?:#0{0,5}10|#[xX]0{0,5}[aA]|NewLine);)|(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
+      (
+        match,
+        crlf: string | undefined,
+        entity: string | undefined,
+        _bars: string | undefined,
+        offset: number,
+      ) => {
         if (isOffsetInRanges(start + offset, mathRanges)) return match;
-        if (entity) return decodeString(entity).replace(/[!-/:-@[-`{-~]/g, "\\$&");
+        if (crlf && inTableCell && decodeString(crlf) === "\r\n") return CELL_LINE_BREAK;
+        if (entity && inTableCell && EOL.test(decodeString(entity))) return CELL_LINE_BREAK;
+        // oxfmt-ignore
+        if (crlf || entity) return decodeString(crlf ?? entity ?? "").replace(/[!-/:-@[-`{-~]/g, "\\$&");
         return "\\|\\|";
       },
     );
     if (text !== slice) edits.push({ start, end, text });
   }
-  function visit(node: Nodes, previous?: Nodes) {
+  function visit(node: Nodes, previous?: Nodes, inTableCell = false) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
@@ -406,10 +419,12 @@ export function prepareMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptTextNode(start, end);
+      if (node.type === "text") adaptTextNode(start, end, inTableCell);
     }
     if ("children" in node)
-      node.children.forEach((child, index) => visit(child, node.children[index - 1]));
+      node.children.forEach((child, index) =>
+        visit(child, node.children[index - 1], inTableCell || node.type === "tableCell"),
+      );
   }
   visit(getTree());
   return {
