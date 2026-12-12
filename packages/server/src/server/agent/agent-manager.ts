@@ -4052,6 +4052,14 @@ export class AgentManager {
     }
   }
 
+  // Changing a workspace's visibility changes discovery for every occupant,
+  // even when the agent's own state and activity timestamp are unchanged.
+  republishAgentState(record: StoredAgentRecord): void {
+    const live = this.agents.get(record.id);
+    if (live) this.emitState(live, { persist: false });
+    else this.dispatchStoredAgentState(record);
+  }
+
   private dispatchStoredAgentState(record: StoredAgentRecord): void {
     const updatedAt = new Date(record.updatedAt);
     const attention = extractAttention(record);
@@ -6979,6 +6987,9 @@ export class AgentManager {
         buildInitialRegisterPersistOptions(initialPersistedTitle, options?.previousSessions),
       );
       this.assertAgentRegistrationActive(managed);
+      if (managed.metadata?.["paseo.isolatedWorkspaceId"]) {
+        await this.reconcileWorkerParent(managed, options?.restoring);
+      }
       if (!options?.publishWhenReady) {
         this.emitState(managed, { persist: false });
       }
@@ -7009,6 +7020,25 @@ export class AgentManager {
         await this.closeUnregisteredSession(session);
       }
       throw error;
+    }
+  }
+
+  private async reconcileWorkerParent(
+    managed: ActiveManagedAgent,
+    restoring?: boolean,
+  ): Promise<void> {
+    // The parent's archive can finish while Git or the provider starts. Once
+    // this record is durable, a later archive sees it in its child scan. For
+    // an earlier archive, detach here while still in the child's lifecycle lane.
+    const parentId = getParentAgentIdFromLabels(managed.labels);
+    if (
+      parentId &&
+      managed.workspaceId &&
+      !restoring &&
+      managed.metadata?.["paseo.isolatedWorkspaceId"] === managed.workspaceId &&
+      (this.getRetiredInternalAgent(parentId) || (await this.registry?.get(parentId))?.archivedAt)
+    ) {
+      await this.detachAgentUnlocked(managed.id, "parent-archive");
     }
   }
 

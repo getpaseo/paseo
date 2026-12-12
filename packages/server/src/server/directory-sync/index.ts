@@ -129,6 +129,10 @@ export class DirectorySyncService {
     );
   }
 
+  agentVisibilityChanged(id: string): void {
+    this.agents.touch(id);
+  }
+
   sequenceAgentUpdate<T extends object>(
     payload: T,
     value: AgentDirectoryEntry | null,

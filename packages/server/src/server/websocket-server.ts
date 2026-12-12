@@ -1365,6 +1365,13 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  public async publishWorkspaceAgentVisibility(workspaceId: string): Promise<void> {
+    for (const record of await this.agentStorage.listByWorkspaces([workspaceId])) {
+      this.directorySync.agentVisibilityChanged(record.id);
+      this.agentManager.republishAgentState(record);
+    }
+  }
+
   public async publishWorkspaceUpdates(workspaceIds: Iterable<string>): Promise<void> {
     const ids = Array.from(workspaceIds);
     await Promise.all(

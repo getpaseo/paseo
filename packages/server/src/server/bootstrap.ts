@@ -1112,13 +1112,18 @@ async function assemblePaseoDaemon({
       resolvePaseoToolPolicy(provider, daemonConfigStore.get().providers),
     revealIsolatedWorkspace: async (workspaceId) => {
       const updated = await workspaceRegistry.update(workspaceId, (workspace) => {
-        if (workspace.archivedAt || !workspace.isPaseoOwnedWorktree || !workspace.parentWorkspaceId)
+        if (
+          workspace.archivedAt ||
+          !workspace.isPaseoOwnedWorktree ||
+          !workspace.isolatedForAgentId
+        )
           throw new Error("Isolated workspace is no longer available");
         return workspace.background
           ? { ...workspace, background: false, updatedAt: new Date().toISOString() }
           : workspace;
       });
       if (!updated) throw new Error("Isolated workspace no longer exists");
+      await wsServer?.publishWorkspaceAgentVisibility(workspaceId);
     },
     resolveWorkspaceProjectResourceApproval: async (workspaceId, cwd) => {
       const workspace = await workspaceRegistry.get(workspaceId);

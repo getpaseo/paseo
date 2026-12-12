@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { experimental_createMCPClient } from "ai";
@@ -1390,7 +1390,24 @@ describe("Suite E: Workspace Tools", () => {
       ).toBe(first.id);
       await writeFile(path.join(first.cwd, "README.md"), "worker change");
       expect(await readFile(path.join(second.cwd, "README.md"), "utf8")).toBe("# repo\n");
+      const beforeDetach = await client.fetchAgents({ scope: "active", subscribe: {}, sync: {} });
+      const reviewerId = str(reviewer.agentId);
+      expect(beforeDetach.entries.some((entry) => entry.agent.id === reviewerId)).toBe(false);
+      let reviewerVisible = false;
+      const stop = client.on("agent_update", ({ payload }) => {
+        if (payload.kind === "upsert" && payload.agent.id === reviewerId) reviewerVisible = true;
+      });
       await client.detachAgent(first.agentId);
+      await expect.poll(() => reviewerVisible).toBe(true);
+      stop();
+      const changes = await client.fetchAgents({
+        scope: "active",
+        sync: {
+          generation: beforeDetach.sync!.generation,
+          afterSeq: beforeDetach.sync!.headSeq,
+        },
+      });
+      expect(changes.entries.some((entry) => entry.agent.id === reviewerId)).toBe(true);
       const promoted = await visible();
       expect(promoted).toContain(first.id);
       expect(promoted).not.toContain(second.id);
@@ -1412,45 +1429,54 @@ describe("Suite E: Workspace Tools", () => {
     }
   }, 60_000);
 
-  test("rejects a worker checkout from a parent running in a different repository", async () => {
-    const owner = await callToolStructured(topLevelClient, "create_workspace", {
-      isolation: "local",
-      path: worktreeRepoCwd,
-    });
-    const other = await makeCwd("other-repository");
-    execSync("git init -b main", { cwd: other });
-    let scoped: McpClient | undefined;
-    try {
-      const parent = await callToolStructured(topLevelClient, "create_agent", {
-        relationship: { kind: "detached" },
-        workspace: { kind: "existing", workspaceId: owner.workspaceId, cwd: other },
-        title: "Parent",
-        provider: "claude/claude-test-model",
-        initialPrompt: "Say done.",
+  test.each(["different repository", "linked checkout"])(
+    "rejects a worker source in a %s",
+    async (kind) => {
+      const owner = await callToolStructured(topLevelClient, "create_workspace", {
+        isolation: "local",
+        path: worktreeRepoCwd,
       });
-      scoped = await createMcpClient(
-        `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
-        readLocalCredential(daemonHandle.paseoHome)!,
-      );
-      await expectToolError(
-        scoped,
-        "create_agent",
-        {
-          title: "Worker",
+      const other = await makeCwd("other-repository");
+      if (kind === "linked checkout") {
+        execFileSync("git", ["worktree", "add", "--detach", other, "HEAD"], {
+          cwd: worktreeRepoCwd,
+        });
+      } else execSync("git init -b main", { cwd: other });
+      let scoped: McpClient | undefined;
+      try {
+        const parent = await callToolStructured(topLevelClient, "create_agent", {
+          relationship: { kind: "detached" },
+          workspace: { kind: "existing", workspaceId: owner.workspaceId, cwd: other },
+          title: "Parent",
           provider: "claude/claude-test-model",
           initialPrompt: "Say done.",
-          worktree: {},
-        },
-        /parent workspace repository/,
-      );
-    } finally {
-      await scoped?.close();
-      await topLevelClient.callTool({
-        name: "archive_workspace",
-        args: { workspaceId: owner.workspaceId },
-      });
-    }
-  });
+        });
+        scoped = await createMcpClient(
+          `http://127.0.0.1:${daemonHandle.port}/mcp/agents?callerAgentId=${str(parent.agentId)}`,
+          readLocalCredential(daemonHandle.paseoHome)!,
+        );
+        await expectToolError(
+          scoped,
+          "create_agent",
+          {
+            title: "Worker",
+            provider: "claude/claude-test-model",
+            initialPrompt: "Say done.",
+            worktree: {},
+          },
+          /parent workspace checkout/,
+        );
+      } finally {
+        await scoped?.close();
+        if (kind === "linked checkout")
+          execFileSync("git", ["worktree", "remove", other], { cwd: worktreeRepoCwd });
+        await topLevelClient.callTool({
+          name: "archive_workspace",
+          args: { workspaceId: owner.workspaceId },
+        });
+      }
+    },
+  );
   test("agent-scoped workspace creation inherits visibility and permits an explicit false override", async () => {
     const parentWorkspace = await callToolStructured(topLevelClient, "create_workspace", {
       isolation: "local",

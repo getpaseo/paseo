@@ -1487,7 +1487,7 @@ function createToolCatalog(
       .strict()
       .optional()
       .describe(
-        "For independent edits on this host, pass {} or a branchName and baseBranch. Starts from your current commit (uncommitted edits excluded) unless baseBranch is given. Creates a managed worktree under your project and keeps the child in your Subagents track. Mutually exclusive with workspaceId.",
+        "Pass {} for a new branch and directory at your current commit. Uncommitted source edits stay in your checkout. Paseo may copy a missing paseo.json. By default only the worker appears in Subagents, with no extra sidebar row. Optionally set branchName or baseBranch. Requires workspace creation access on this host. Omit workspaceId.",
       ),
     notifyOnFinish: z
       .boolean()
@@ -1664,7 +1664,7 @@ function createToolCatalog(
       description:
         "Create a standalone workspace using an existing local checkout or a new Paseo-managed worktree." +
         (scope === "agent"
-          ? " For isolated subagents on this host, use create_agent with worktree instead."
+          ? " Use this for a separate workspace the user wants to manage, an existing branch or a pull request. For a subagent that needs its own new branch on this host, skip this tool and call create_agent with worktree: {}. Changing providers alone needs no workspace."
           : ""),
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
@@ -2077,7 +2077,7 @@ function createToolCatalog(
       title: "Create agent",
       description:
         (scope === "agent"
-          ? "Create a subagent in your workspace across providers by default. For parallel edits on this host use worktree: {} to start from your current commit in Subagents."
+          ? "Delegate to a subagent. Changing providers alone needs no new workspace. For parallel edits on this host call create_agent with worktree: {} per worker. Skip git worktree add and create_workspace for this flow. To share your files or review your uncommitted edits, omit worktree and workspaceId. To review another worker’s edits, pass its workspaceId alone."
           : "Create an agent. Without workspaceId this creates a new local workspace.") +
         " Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
@@ -2195,18 +2195,14 @@ function createToolCatalog(
         "An active parent workspace is required for worktree isolation",
       );
     }
-    // A custom runtime cwd can point outside the workspace. Linked checkouts of
-    // the same repository share a common directory, including in subdirectories.
+    // A linked checkout may have a different automation policy even in the
+    // same repository. Allow subdirectories, but require the same Git checkout.
     if (!areEquivalentPaths(caller.cwd, parent.cwd)) {
-      const common = async (cwd: string) =>
-        (
-          await runGitCommand(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd })
-        ).stdout.trim();
-      const [source, owner] = await Promise.all([common(caller.cwd), common(parent.cwd)]);
+      const checkout = async (cwd: string) =>
+        (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout.trim();
+      const [source, owner] = await Promise.all([checkout(caller.cwd), checkout(parent.cwd)]);
       if (!source || !areEquivalentPaths(source, owner))
-        throw new PaseoToolInputError(
-          "Worktree source must belong to the parent workspace repository",
-        );
+        throw new PaseoToolInputError("Worktree source must use the parent workspace checkout");
     }
     return {
       action: "branch-off" as const,

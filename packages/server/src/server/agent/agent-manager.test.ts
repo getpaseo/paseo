@@ -7533,6 +7533,32 @@ test("reopening a closed agent keeps metadata saved while the loader was reading
   expect((await storage.get(agentId))?.metadata).toEqual({ first: 1, second: 2 });
 });
 
+test("an isolated worker registered after its parent archive survives without a stale link", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "late-worker-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const registry = new AgentStorage(join(cwd, "agents"), logger);
+  const reveal = vi.fn();
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry,
+    logger,
+    revealIsolatedWorkspace: reveal,
+  });
+  const config = { provider: "codex", cwd, title: "Parent" };
+  const parent = await manager.createAgent(config, undefined, { workspaceId: "main" });
+  const labels = { [PARENT_AGENT_ID_LABEL]: parent.id };
+  await manager.archiveAgent(parent.id);
+  const worker = await manager.createAgent({ ...config, title: "Worker" }, undefined, {
+    workspaceId: "worker",
+    labels,
+    metadata: { "paseo.isolatedWorkspaceId": "worker" },
+  });
+  expect(worker.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+  await manager.flush();
+  expect((await registry.get(worker.id))?.labels[PARENT_AGENT_ID_LABEL]).toBeUndefined();
+  expect(reveal).not.toHaveBeenCalled();
+});
+
 test("failed promotion keeps an isolated child attached and supports retry", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "detach-retry-"));
   onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));

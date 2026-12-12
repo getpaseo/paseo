@@ -64,6 +64,12 @@ export class VersionedCollection<T> {
     return this.valuesById.get(id)?.seq ?? this.tombstonesById.get(id) ?? null;
   }
 
+  /** Republish an unchanged value when a dependency of its visibility changes. */
+  touch(id: string): void {
+    const entry = this.valuesById.get(id);
+    if (entry) this.valuesById.set(id, { ...entry, seq: this.advance() });
+  }
+
   replace(value: T): Extract<PublishedChange<T>, { kind: "upsert" }> | null {
     const id = this.getId(value);
     const fingerprint = this.fingerprint(value);

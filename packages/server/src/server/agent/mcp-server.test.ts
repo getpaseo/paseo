@@ -961,6 +961,34 @@ async function createAgentMcpServer(
 }
 
 describe("bundled Paseo skill", () => {
+  it("explains checkout choices on both tools when a parent lists them", async () => {
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake() as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      callerAgentId: "agent-1",
+      logger: createTestLogger(),
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const { tools } = await client.listTools();
+      const agent = tools.find((tool) => tool.name === "create_agent")!;
+      const workspace = tools.find((tool) => tool.name === "create_workspace")!;
+      expect(agent.description).toContain("worktree: {}");
+      expect(agent.description).toContain("omit worktree and workspaceId");
+      expect(agent.description).toContain("workspaceId alone");
+      expect(agent.inputSchema.properties!.worktree).toMatchObject({
+        description: expect.stringContaining("current commit"),
+      });
+      expect(workspace.description).toContain("create_agent with worktree: {}");
+      expect(workspace.description).toContain("existing branch");
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("documents only advertised create_workspace input names", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
