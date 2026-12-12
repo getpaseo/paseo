@@ -16,6 +16,7 @@ import {
   type Virtualizer,
 } from "@tanstack/react-virtual";
 import { flushSync } from "react-dom";
+import { Animated, type View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -42,6 +43,11 @@ import {
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "@/chat-rail/gutters";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
+import {
+  createTimelineScrollListeners,
+  locateInDomScrollContent,
+  TimelineStickyScrollContext,
+} from "./timeline-scroll";
 
 interface CreateWebStreamStrategyInput {
   isMobileBreakpoint: boolean;
@@ -492,9 +498,29 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const isActiveRef = useRef(isActive);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
-  const handleScrollContainerRef = useCallback((node: HTMLElement | null) => {
-    scrollContainerRef.current = node;
-  }, []);
+  const [stickyScrollY] = useState(() => new Animated.Value(0));
+  const [stickyScrollListeners] = useState(createTimelineScrollListeners);
+  const handleScrollContainerRef = useCallback(
+    (node: HTMLElement | null) => {
+      scrollContainerRef.current = node;
+      if (node) {
+        stickyScrollY.setValue(node.scrollTop);
+        stickyScrollListeners.notify();
+      }
+    },
+    [stickyScrollListeners, stickyScrollY],
+  );
+  const timelineStickyScroll = useMemo(
+    () => ({
+      scrollY: stickyScrollY,
+      topInset: 0,
+      locate: (node: View, done: (top: number) => void) => {
+        locateInDomScrollContent(scrollContainerRef.current, node, done);
+      },
+      subscribe: stickyScrollListeners.subscribe,
+    }),
+    [stickyScrollListeners, stickyScrollY],
+  );
   const handleContentRef = useCallback((node: HTMLElement | null) => {
     contentRef.current = node;
   }, []);
@@ -1188,6 +1214,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
 
     const currentScrollTop = scrollContainer.scrollTop;
+    stickyScrollY.setValue(currentScrollTop);
     const isAtBottom = isScrollContainerAtBottom(scrollContainer);
     const scrolledUp = currentScrollTop < lastKnownScrollTopRef.current - USER_SCROLL_DELTA_EPSILON;
     const scrolledDown =
@@ -1217,6 +1244,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isJumpSettling,
     readingAnchor,
     rearmHistoryStartFromUserIntent,
+    stickyScrollY,
     stopFollowingOutputFromUserIntent,
     updateScrollMetrics,
   ]);
@@ -1365,6 +1393,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       flushSync(() => {
         measureVirtualizedRows();
       });
+      stickyScrollY.setValue(scrollContainer.scrollTop);
+      stickyScrollListeners.notify();
       const nextGeometry = getObservedViewportGeometry(scrollContainer);
       if (pendingResumeGeometryCheckRef.current) {
         pendingResumeGeometryCheckRef.current = false;
@@ -1416,6 +1446,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scheduleHistoryStartPrependSettle,
     isHistoryStartSettling,
     forceStickToBottom,
+    stickyScrollListeners,
+    stickyScrollY,
     updateScrollMetrics,
     measureVirtualizedRows,
   ]);
@@ -1747,60 +1779,62 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     !liveAuxiliary;
 
   return (
-    <div style={viewportStyle}>
-      <div
-        ref={handleScrollContainerRef}
-        // Let clicks focus the feed for browser keyboard scrolling without adding a Tab stop.
-        tabIndex={-1}
-        data-testid="agent-chat-scroll"
-        data-overlay-scrollbar={scrollEnabled && !isMobileBreakpoint ? "true" : undefined}
-        id={`agent-chat-scroll-${shouldUseVirtualizer ? "web-dom-virtualized" : "web-dom-scroll"}`}
-        style={scrollContainerStyle}
-      >
-        <div ref={handleContentRef} style={contentContainerStyle}>
-          {historyStartSlot}
-          <div ref={rowsHostRef} style={streamRowsHostStyle}>
-            <div ref={virtualSpacerRef} style={virtualRowsContainerStyle} />
-            {[
-              ...virtualRows.map((virtualRow) => {
-                const item = segments.historyVirtualized[virtualRow.index];
-                if (!item) return null;
-                return (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    data-history-row-id={item.id}
-                    data-message-id={getStreamItemMessageId(item)}
-                    data-plugin-row={item.kind === "plugin" ? "true" : undefined}
-                    ref={measureVirtualizedRowElement}
-                    style={renderVirtualRowStyle(virtualRow.start)}
-                  >
-                    <StreamRowContent
-                      item={item}
-                      index={virtualRow.index}
-                      items={segments.historyVirtualized}
-                      render={renderHistoryVirtualizedRow}
-                    />
-                  </div>
-                );
-              }),
-              ...mountedRows,
-            ]}
-          </div>
-          {shouldRenderEmpty ? listEmptyComponent : null}
-          <div ref={auxiliaryRef} style={streamRowStyle}>
-            {pluginFooters}
-            {liveAuxiliary}
+    <TimelineStickyScrollContext.Provider value={timelineStickyScroll}>
+      <div style={viewportStyle}>
+        <div
+          ref={handleScrollContainerRef}
+          // Let clicks focus the feed for browser keyboard scrolling without adding a Tab stop.
+          tabIndex={-1}
+          data-testid="agent-chat-scroll"
+          data-overlay-scrollbar={scrollEnabled && !isMobileBreakpoint ? "true" : undefined}
+          id={`agent-chat-scroll-${shouldUseVirtualizer ? "web-dom-virtualized" : "web-dom-scroll"}`}
+          style={scrollContainerStyle}
+        >
+          <div ref={handleContentRef} style={contentContainerStyle}>
+            {historyStartSlot}
+            <div ref={rowsHostRef} style={streamRowsHostStyle}>
+              <div ref={virtualSpacerRef} style={virtualRowsContainerStyle} />
+              {[
+                ...virtualRows.map((virtualRow) => {
+                  const item = segments.historyVirtualized[virtualRow.index];
+                  if (!item) return null;
+                  return (
+                    <div
+                      key={virtualRow.key}
+                      data-index={virtualRow.index}
+                      data-history-row-id={item.id}
+                      data-message-id={getStreamItemMessageId(item)}
+                      data-plugin-row={item.kind === "plugin" ? "true" : undefined}
+                      ref={measureVirtualizedRowElement}
+                      style={renderVirtualRowStyle(virtualRow.start)}
+                    >
+                      <StreamRowContent
+                        item={item}
+                        index={virtualRow.index}
+                        items={segments.historyVirtualized}
+                        render={renderHistoryVirtualizedRow}
+                      />
+                    </div>
+                  );
+                }),
+                ...mountedRows,
+              ]}
+            </div>
+            {shouldRenderEmpty ? listEmptyComponent : null}
+            <div ref={auxiliaryRef} style={streamRowStyle}>
+              {pluginFooters}
+              {liveAuxiliary}
+            </div>
           </div>
         </div>
+        {scrollEnabled && !isMobileBreakpoint ? (
+          <DomOverlayScrollbar
+            scrollContainerRef={scrollContainerRef}
+            onUserScrollUp={stopFollowingOutputFromUserIntent}
+          />
+        ) : null}
       </div>
-      {scrollEnabled && !isMobileBreakpoint ? (
-        <DomOverlayScrollbar
-          scrollContainerRef={scrollContainerRef}
-          onUserScrollUp={stopFollowingOutputFromUserIntent}
-        />
-      ) : null}
-    </div>
+    </TimelineStickyScrollContext.Provider>
   );
 }
 

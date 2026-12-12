@@ -1995,6 +1995,15 @@ the source row, so updates to one streaming item do not remount its renderer. Re
 `Text` props (including `style`) and supplies assistant typography and foreground color by default.
 Completion displays the full text immediately; the host owns pacing while streaming. Requires Paseo 0.13 or later.
 
+Inside a timeline renderer, `useTimelineScroll()` from `@getpaseo/plugin/client/ui` returns the
+enclosing timeline's vertical scroll state (`{ scrollY, topInset, locate, subscribe }`), or `null`
+outside an agent timeline. On iOS and Android, `scrollY` is an `Animated.Value` driven on the
+native UI thread so a sticky control inside a tall row can translate with the scroll in the same
+frame, staying below `topInset` (such as a floating mobile header). Use `locate(node, done)` to
+read a view's top offset in the scroll content and `subscribe(listener)` to re-measure after
+layout shifts. Older apps do not export `useTimelineScroll`; check
+`typeof useTimelineScroll === "function"` before calling it.
+
 Chat find (Ctrl or Cmd+F) finds and highlights text in replacement rows when the query also
 matches the original message. The host searches the original prompt text or the assistant reply
 with Markdown syntax removed, then the app counts matches in the text your renderer draws.
