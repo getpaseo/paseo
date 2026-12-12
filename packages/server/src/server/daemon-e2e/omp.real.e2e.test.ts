@@ -34,7 +34,7 @@ interface Harness {
   client: DaemonClient;
   cwd: string;
   paseoHomeRoot: string;
-  staticDir: string;
+  workDir: string;
 }
 
 async function preflight(): Promise<void> {
@@ -97,8 +97,8 @@ function createOfflineOmpHome(
 async function createHarness(options: { ompHome?: string } = {}): Promise<Harness> {
   const cwd = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-"));
   const paseoHomeRoot = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-home-"));
-  const staticDir = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-static-"));
-  for (const root of [cwd, paseoHomeRoot, staticDir]) roots.add(root);
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-static-"));
+  for (const root of [cwd, paseoHomeRoot, workDir]) roots.add(root);
   const logger = pino({ level: process.env.OMP_E2E_LOG_LEVEL ?? "silent" });
   const daemon = await createTestPaseoDaemon({
     agentClients: options.ompHome
@@ -114,7 +114,7 @@ async function createHarness(options: { ompHome?: string } = {}): Promise<Harnes
     providerOverrides: { omp: { enabled: true } },
     logger,
     paseoHomeRoot,
-    staticDir,
+    workDir,
     cleanup: false,
   });
   const client = new DaemonClient({
@@ -125,7 +125,7 @@ async function createHarness(options: { ompHome?: string } = {}): Promise<Harnes
   await client.fetchAgents({
     subscribe: {},
   });
-  return { daemon, client, cwd, paseoHomeRoot, staticDir };
+  return { daemon, client, cwd, paseoHomeRoot, workDir };
 }
 
 async function installedOmpVersion(): Promise<string | null> {
@@ -243,7 +243,7 @@ async function askWithForm(harness: Harness) {
 async function closeHarness(harness: Harness): Promise<void> {
   await harness.client.close().catch(() => undefined);
   await harness.daemon.close().catch(() => undefined);
-  for (const root of [harness.cwd, harness.paseoHomeRoot, harness.staticDir]) {
+  for (const root of [harness.cwd, harness.paseoHomeRoot, harness.workDir]) {
     rmSync(root, { recursive: true, force: true });
     roots.delete(root);
   }
@@ -919,7 +919,7 @@ describe("daemon E2E (real OMP)", () => {
           providerOverrides: { omp: { enabled: true } },
           logger: pino({ level: "silent" }),
           paseoHomeRoot: harness.paseoHomeRoot,
-          staticDir: harness.staticDir,
+          workDir: harness.workDir,
           cleanup: false,
         });
         restartedClient = new DaemonClient({ url: `ws://127.0.0.1:${restarted.port}/ws` });

@@ -1025,7 +1025,7 @@ test("a clean daemon shutdown leaves a completed plugin-provider agent without a
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     pluginsEnabled: true,
     plugins: {
@@ -1069,7 +1069,7 @@ test("reloading a plugin leaves a completed plugin-provider agent without an err
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     plugins: {
       "shutdown-provider-plugin": { source: "directory", path: pluginDirectory, enabled: true },
@@ -1124,7 +1124,7 @@ test("a timed-out catalogue refresh cancels its plugin request and keeps the pro
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     pluginsEnabled: true,
     providerCatalogRefreshTimeoutMs: 1_000,
     plugins: {
@@ -1165,7 +1165,7 @@ test("a provider that never acknowledges session.close does not hold the daemon 
 
   const daemon = await createTestPaseoDaemon({
     paseoHomeRoot: path.join(root, "daemon"),
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     pluginsEnabled: true,
     plugins: {

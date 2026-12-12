@@ -15,7 +15,7 @@ if (!fixture.holdResume) resumeReleased.resolve();
 const daemon = await createTestPaseoDaemon({
   paseoHomeRoot: root,
   ...JSON.parse(process.argv[3] ?? "{}"),
-  staticDir: join(root, "static"),
+  workDir: join(root, "static"),
   logger: pino({ level: "warn" }, pino.destination(join(root, "fixture.log"))),
   cleanup: false,
   mcpEnabled: true,
@@ -31,7 +31,7 @@ const daemon = await createTestPaseoDaemon({
       String(prompt).includes("HOLD_CHILD") ? held.promise : Promise.resolve(),
   }),
 });
-process.send({ port: daemon.port, paseoHome: daemon.paseoHome, cwd: daemon.staticDir });
+process.send({ port: daemon.port, paseoHome: daemon.paseoHome, cwd: daemon.workDir });
 process.on("message", (message) => {
   if (message === "finish") held.resolve();
   if (message === "release-resume") resumeReleased.resolve();
