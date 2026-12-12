@@ -117,13 +117,14 @@ describe("workspace registries", () => {
   });
 
   test("batches isolated worker inserts and publishes each only after durable commit", async () => {
+    const count = 10_000;
     const file = path.join(tmpDir, "workers.json");
     const sizes: number[] = [];
     const notifications: string[] = [];
     const registry = new FileBackedWorkspaceRegistry(file, logger, {
       writeRecords: async (target, records) => {
         sizes.push(records.length);
-        if (records.length > 20) throw new Error("storage full");
+        if (records.length > count) throw new Error("storage full");
         await writeJsonFileAtomic(target, records);
       },
     });
@@ -146,16 +147,15 @@ describe("workspace registries", () => {
         }),
         { expectsInitialAgent: true },
       );
-    await Promise.all(Array.from({ length: 20 }, (_, i) => create(i)));
-    expect(sizes).toEqual([20]);
-    expect(new Set(notifications).size).toBe(20);
-    expect((await Promise.allSettled([create(20), create(21)])).map((r) => r.status)).toEqual([
-      "rejected",
-      "rejected",
-    ]);
-    expect(notifications).toHaveLength(20);
-    expect(await registry.listActive()).toHaveLength(20);
-    expect(await new FileBackedWorkspaceRegistry(file, logger).listActive()).toHaveLength(20);
+    await Promise.all(Array.from({ length: count }, (_, i) => create(i)));
+    expect(sizes).toEqual([count]);
+    expect(new Set(notifications).size).toBe(count);
+    expect(
+      (await Promise.allSettled([create(count), create(count + 1)])).map((r) => r.status),
+    ).toEqual(["rejected", "rejected"]);
+    expect(notifications).toHaveLength(count);
+    expect(await registry.listActive()).toHaveLength(count);
+    expect(await new FileBackedWorkspaceRegistry(file, logger).listActive()).toHaveLength(count);
   });
 
   test("writes once per mutation and skips missing-record mutations", async () => {

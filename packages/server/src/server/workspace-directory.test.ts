@@ -79,6 +79,9 @@ class WorkspaceStatus {
     workspaceId?: string;
     activity: TerminalActivity | null;
   }> = [];
+  private outstanding = 0;
+  peakReads = 0;
+  gitReads = 0;
   private readonly directory = new WorkspaceDirectory({
     getArchivingAt: () => null,
     logger: createTestLogger(),
@@ -102,26 +105,45 @@ class WorkspaceStatus {
     listTerminalActivityContributions: async () => this.terminals,
     isProviderVisibleToClient: () => true,
     resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
-    buildWorkspaceDescriptor: async ({ workspace }) => ({
-      id: workspace.workspaceId,
-      projectId: workspace.projectId,
-      projectDisplayName: "project",
-      projectCustomName: null,
-      projectRootPath: this.project.rootPath,
-      workspaceDirectory: workspace.cwd,
-      projectKind: "git",
-      workspaceKind: workspace.kind,
-      background: workspace.background,
-      name: workspace.displayName,
-      archivingAt: null,
-      status: "done",
-      activityAt: null,
-      diffStat: null,
-      scripts: [],
-      gitRuntime: null,
-      githubRuntime: null,
-    }),
+    buildWorkspaceDescriptor: async ({ workspace, includeGitData }) => {
+      this.peakReads = Math.max(this.peakReads, ++this.outstanding);
+      if (includeGitData) this.gitReads++;
+      await Promise.resolve();
+      this.outstanding--;
+      return {
+        id: workspace.workspaceId,
+        projectId: workspace.projectId,
+        projectDisplayName: "project",
+        projectCustomName: null,
+        projectRootPath: this.project.rootPath,
+        workspaceDirectory: workspace.cwd,
+        projectKind: "git",
+        workspaceKind: workspace.kind,
+        background: workspace.background,
+        name: workspace.displayName,
+        archivingAt: null,
+        status: "done",
+        activityAt: null,
+        diffStat: null,
+        scripts: [],
+        gitRuntime: null,
+        githubRuntime: null,
+      };
+    },
   });
+
+  async listRetainedWorktrees(count: number) {
+    for (let i = 0; i < count; i++) {
+      this.workspaces.push({
+        ...this.worktreeWorkspace,
+        workspaceId: "worker-" + i,
+        cwd: this.worktreeWorkspace.cwd + i,
+        background: true,
+        isolatedForAgentId: "parent-agent",
+      });
+    }
+    return this.directory.listDescriptors();
+  }
 
   hasRootAgent(input: AgentState): void {
     this.agents.push(
@@ -2022,4 +2044,13 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_running"]);
   });
+});
+
+test("bounds descriptor reads and skips dormant Git data across 10,000 retained worktrees", async () => {
+  const workspace = new WorkspaceStatus();
+  const descriptors = await workspace.listRetainedWorktrees(10_000);
+  expect(descriptors).toHaveLength(10_001);
+  expect(descriptors.at(-1)?.id).toBe("worker-9999");
+  expect(workspace.peakReads).toBeLessThanOrEqual(32);
+  expect(workspace.gitReads).toBe(1);
 });

@@ -560,15 +560,29 @@ export class WorkspaceDirectory {
         this.dormantCheckouts.add(id);
       else this.dormantCheckouts.delete(id);
     }
-    const workspaceDescriptors = await Promise.all(
-      includedWorkspaces.map((workspace) =>
-        this.deps.buildWorkspaceDescriptor({
+    // Descriptor construction can touch Git and the filesystem. Pull from the
+    // same cursor to bound outstanding work without queuing a promise per checkout.
+    const workspaceDescriptors: WorkspaceDescriptorPayload[] = [];
+    let next = 0;
+    const readDescriptors = async () => {
+      while (next < includedWorkspaces.length) {
+        const index = next++;
+        const workspace = includedWorkspaces[index];
+        workspaceDescriptors[index] = await this.deps.buildWorkspaceDescriptor({
           workspace,
           projectRecord: activeProjects.get(workspace.projectId) ?? null,
           includeGitData: includeGitData && !this.dormantCheckouts.has(workspace.workspaceId),
-        }),
-      ),
-    );
+        });
+      }
+    };
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(32, includedWorkspaces.length) }, readDescriptors),
+      );
+    } finally {
+      // On failure stop scheduling work in the remaining readers.
+      next = includedWorkspaces.length;
+    }
     for (let i = 0; i < includedWorkspaces.length; i += 1) {
       const workspaceId = includedWorkspaces[i].workspaceId;
       descriptorsByWorkspaceId.set(workspaceId, {
@@ -631,8 +645,10 @@ export class WorkspaceDirectory {
     const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
       input.records.map((workspace) => [workspace.workspaceId, { status: "done" }]),
     );
+    const activeAgentsById = new Map<string, AgentSnapshotPayload>();
+    for (const agent of activeAgents) activeAgentsById.set(agent.id, agent);
     this.applyAgentBucketContributions({
-      activeAgents,
+      activeAgentsById,
       descriptorsByWorkspaceId: statusHolders,
     });
     const activityEntriesByWorkspaceId = this.applyTerminalContributions(
@@ -640,7 +656,7 @@ export class WorkspaceDirectory {
       statusHolders,
     );
     this.applyProviderSubagentContributions({
-      activeAgents,
+      activeAgentsById,
       providerSubagentActivity,
       descriptorsByWorkspaceId: statusHolders,
       activityEntriesByWorkspaceId,
@@ -687,18 +703,17 @@ export class WorkspaceDirectory {
   }
 
   private applyProviderSubagentContributions(params: {
-    activeAgents: AgentSnapshotPayload[];
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>;
     providerSubagentActivity: ProviderSubagentWorkspaceActivity[];
     descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
   }): void {
     const {
-      activeAgents,
+      activeAgentsById,
       providerSubagentActivity,
       descriptorsByWorkspaceId,
       activityEntriesByWorkspaceId,
     } = params;
-    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
 
     for (const subagent of providerSubagentActivity) {
       if (subagent.status !== "running") {
@@ -735,13 +750,12 @@ export class WorkspaceDirectory {
   // is a root for that workspace. Same-workspace descendants contribute only
   // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
-    activeAgents: AgentSnapshotPayload[];
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>;
     descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
   }): void {
-    const { activeAgents, descriptorsByWorkspaceId } = params;
-    const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
+    const { activeAgentsById, descriptorsByWorkspaceId } = params;
 
-    for (const agent of activeAgents) {
+    for (const agent of activeAgentsById.values()) {
       const workspaceAgent = resolveWorkspaceRootAgent(agent, activeAgentsById);
       if (!workspaceAgent) {
         continue;
