@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
+import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
-import { SIDEBAR_UNLABELLED_LABEL_KEY } from "@/stores/sidebar-view-store";
+import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
 import { filterWorkspacesByLabels } from "./sidebar-labels";
 
 function workspace(
@@ -40,6 +41,19 @@ function workspace(
   };
 }
 
+function baselineFilterWorkspacesByLabels(
+  input: { workspaces: readonly SidebarWorkspaceEntry[] } & SidebarLabelFilter,
+): SidebarWorkspaceEntry[] {
+  const { workspaces, labels } = input;
+  if (labels.length === 0) return [...workspaces];
+  return workspaces.filter((entry) => {
+    const keys = new Set((entry.labels ?? []).map(workspaceLabelKey).filter(Boolean));
+    const matches = (key: string) =>
+      key === SIDEBAR_UNLABELLED_LABEL_KEY ? keys.size === 0 : keys.has(key);
+    return labels.some(matches);
+  });
+}
+
 describe("sidebar label filtering", () => {
   const workspaces = [
     workspace("one", ["Backend", "Urgent"], "2026-01-01"),
@@ -52,22 +66,143 @@ describe("sidebar label filtering", () => {
   }
 
   test("includes a workspace carrying any selected label", () => {
-    expect(filtered([])).toEqual(["one", "two", "three"]);
+    const all = filterWorkspacesByLabels({ workspaces, labels: [] });
+    expect(all).not.toBe(workspaces);
+    expect(all.map((entry) => entry.workspaceId)).toEqual(["one", "two", "three"]);
     expect(filtered(["backend"])).toEqual(["one", "two"]);
     expect(filtered(["backend", "urgent"])).toEqual(["one", "two"]);
+    expect(filtered(["urgent"])).toEqual(["one"]);
   });
 
   test("models Unlabelled as a row in the same list", () => {
     expect(filtered([SIDEBAR_UNLABELLED_LABEL_KEY])).toEqual(["three"]);
     expect(filtered(["backend", SIDEBAR_UNLABELLED_LABEL_KEY])).toEqual(["one", "two", "three"]);
+    expect(filtered(["urgent", SIDEBAR_UNLABELLED_LABEL_KEY])).toEqual(["one", "three"]);
   });
 
   test("reads whitespace-only label names as no label rather than as the Unlabelled key", () => {
+    const entries = [
+      workspace("blank", ["   "]),
+      workspace("tabs-newlines", ["\t\n\r", ""]),
+      workspace("nbsp", ["\u00a0\u2003"]),
+      workspace("nul-control", ["\0"]),
+      workspace("mixed-blank-and-real", ["   ", "Backend"]),
+    ];
+
     expect(
       filterWorkspacesByLabels({
-        workspaces: [workspace("blank", ["   "])],
+        workspaces: entries,
         labels: [SIDEBAR_UNLABELLED_LABEL_KEY],
       }).map((entry) => entry.workspaceId),
-    ).toEqual(["blank"]);
+    ).toEqual(["blank", "tabs-newlines", "nbsp"]);
+
+    expect(
+      filterWorkspacesByLabels({
+        workspaces: entries,
+        labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "backend"],
+      }).map((entry) => entry.workspaceId),
+    ).toEqual(["blank", "tabs-newlines", "nbsp", "mixed-blank-and-real"]);
+  });
+
+  test("handles normalization, duplicates, case sensitivity, Unicode, and missing labels", () => {
+    const entries = [
+      workspace("multi-space", ["  Needs   Review  ", "needs review"]),
+      workspace("unicode", ["Café", "  NAÏVE  "]),
+      workspace("upper-only", ["Backend"]),
+      { ...workspace("undefined-labels", []), labels: undefined as unknown as string[] },
+    ];
+
+    expect(
+      filterWorkspacesByLabels({ workspaces: entries, labels: ["needs review"] }).map(
+        (entry) => entry.workspaceId,
+      ),
+    ).toEqual(["multi-space"]);
+
+    expect(
+      filterWorkspacesByLabels({ workspaces: entries, labels: ["café", "café"] }).map(
+        (entry) => entry.workspaceId,
+      ),
+    ).toEqual(["unicode"]);
+
+    // Filter keys are matched case-sensitively against lowercased workspaceLabelKey output.
+    expect(
+      filterWorkspacesByLabels({ workspaces: entries, labels: ["Backend"] }).map(
+        (entry) => entry.workspaceId,
+      ),
+    ).toEqual([]);
+
+    expect(
+      filterWorkspacesByLabels({
+        workspaces: entries,
+        labels: ["Backend", SIDEBAR_UNLABELLED_LABEL_KEY],
+      }).map((entry) => entry.workspaceId),
+    ).toEqual(["undefined-labels"]);
+
+    expect(
+      filterWorkspacesByLabels({
+        workspaces: entries,
+        labels: [SIDEBAR_UNLABELLED_LABEL_KEY, SIDEBAR_UNLABELLED_LABEL_KEY],
+      }).map((entry) => entry.workspaceId),
+    ).toEqual(["undefined-labels"]);
+  });
+
+  test("matches baseline exactly across small and cached large workspace lists", () => {
+    const labelPool = [
+      "Backend",
+      "frontend",
+      "  Needs   Review  ",
+      "Urgent",
+      "Café",
+      "   ",
+      "\t\n",
+      "\u00a0",
+      "Infra",
+      "Docs",
+    ];
+    const largeWorkspaces: SidebarWorkspaceEntry[] = [];
+    for (let i = 0; i < 1200; i++) {
+      const labels: string[] = [];
+      if (i % 7 === 0) {
+        // empty
+      } else if (i % 7 === 1) {
+        labels.push("   ", "\t");
+      } else if (i % 19 === 0) {
+        // Unique labels to exercise cache capacity limit (> 1024 entries)
+        labels.push(`Unique-Label-${i}`);
+      } else {
+        labels.push(labelPool[i % labelPool.length]);
+        if (i % 3 === 0) labels.push(labelPool[(i * 5 + 1) % labelPool.length]);
+        if (i % 5 === 0) labels.push("   ");
+      }
+      largeWorkspaces.push(workspace(`ws-${i}`, labels));
+    }
+
+    const filterCases: string[][] = [
+      [],
+      [SIDEBAR_UNLABELLED_LABEL_KEY],
+      ["backend"],
+      ["backend", "backend"],
+      ["Backend"],
+      ["needs review"],
+      ["café"],
+      ["backend", "urgent", "infra"],
+      [SIDEBAR_UNLABELLED_LABEL_KEY, "backend"],
+      [SIDEBAR_UNLABELLED_LABEL_KEY, "needs review", "café", "docs"],
+      ["unique-label-19", "unique-label-1197"],
+      ["nonexistent"],
+    ];
+
+    for (const labels of filterCases) {
+      // Small list (< cache threshold)
+      const smallSlice = largeWorkspaces.slice(0, 20);
+      expect(filterWorkspacesByLabels({ workspaces: smallSlice, labels })).toEqual(
+        baselineFilterWorkspacesByLabels({ workspaces: smallSlice, labels }),
+      );
+
+      // Large list (>= cache threshold and exceeding cache cap)
+      expect(filterWorkspacesByLabels({ workspaces: largeWorkspaces, labels })).toEqual(
+        baselineFilterWorkspacesByLabels({ workspaces: largeWorkspaces, labels }),
+      );
+    }
   });
 });
