@@ -2865,6 +2865,156 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
 }
 
 describe("HostRuntimeStore", () => {
+  it("switches a saved host manually, restores the selection, and resumes automatic failover", async () => {
+    const host = makeHost({ connections: [directA, directB, relayAlternate] });
+    const storage = createMemoryHostRuntimeStorage({
+      [REGISTRY_KEY]: JSON.stringify([host]),
+      "@paseo:e2e": "1",
+    });
+    const probes: string[] = [];
+    const unreachable = new Set([directB.id, relayAlternate.id]);
+    const replacement = new FakeDaemonClient();
+    const opened = createDeferred<void>();
+    const admission = createDeferred<void>();
+    vi.spyOn(replacement, "connect").mockImplementationOnce(async () => {
+      opened.resolve();
+      await admission.promise;
+      replacement.setConnectionState({ status: "connected" });
+    });
+    const makeStore = () =>
+      new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: ({ connection }) => {
+            if (connection.id === directB.id) return replacement as unknown as DaemonClient;
+            return new FakeDaemonClient() as unknown as DaemonClient;
+          },
+          connectToDaemon: async ({ connection }) => {
+            probes.push(connection.id);
+            if (unreachable.has(connection.id)) throw new Error("Route unavailable");
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          },
+          getClientId: async () => "cid_test_runtime",
+        },
+      });
+    const store = makeStore();
+    const restored = makeStore();
+    try {
+      await store.boot();
+      await store.runProbeCycleNow(host.serverId);
+      const automaticProfile = store.getHosts()[0];
+      expect(automaticProfile?.manualConnectionId).toBeUndefined();
+      const oldClient = store.getClient(host.serverId);
+      expect(store.getSnapshot(host.serverId)?.activeConnectionId).toBe(directA.id);
+
+      const selecting = store.setHostConnectionSelection(host.serverId, directB.id);
+      await opened.promise;
+      expect(store.getClient(host.serverId)).toBe(oldClient);
+      expect(store.getHosts()[0]?.manualConnectionId).toBeUndefined();
+      admission.resolve();
+      await selecting;
+      expect(store.getSnapshot(host.serverId)).toMatchObject({
+        activeConnectionId: directB.id,
+        connectionStatus: "online",
+        client: replacement,
+      });
+      expect(store.getHosts()[0]?.manualConnectionId).toBe(directB.id);
+      await store.renameHost(host.serverId, "Renamed host");
+      expect(await readRegistry(storage)).toEqual([
+        { ...automaticProfile, label: "Renamed host", updatedAt: expect.any(String) },
+      ]);
+      store.syncHosts([]);
+
+      probes.length = 0;
+      await restored.boot();
+      await restored.runProbeCycleNow(host.serverId);
+      expect(restored.getHosts()[0]?.manualConnectionId).toBe(directB.id);
+      expect(restored.getSnapshot(host.serverId)?.connectionStatus).not.toBe("online");
+      expect(probes).toEqual([directB.id]);
+
+      await restored.setHostConnectionSelection(host.serverId, null);
+      await restored.runProbeCycleNow(host.serverId);
+      expect(restored.getHosts()[0]?.manualConnectionId).toBeUndefined();
+      expect(restored.getSnapshot(host.serverId)?.activeConnectionId).toBe(directA.id);
+
+      await restored.setHostConnectionSelection(host.serverId, directA.id);
+      unreachable.delete(relayAlternate.id);
+      await restored.removeConnection(host.serverId, directA.id);
+      expect(restored.getHosts()[0]?.manualConnectionId).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(restored.getSnapshot(host.serverId)?.activeConnectionId).toBe(relayAlternate.id),
+      );
+    } finally {
+      admission.resolve();
+      store.syncHosts([]);
+      restored.syncHosts([]);
+    }
+  });
+
+  it.each(["network", "identity", "storage"] as const)(
+    "keeps the active connection if a manual selection fails at %s",
+    async (failure) => {
+      const host = makeHost({ connections: [directA, directB] });
+      const storage = createMemoryHostRuntimeStorage({
+        [REGISTRY_KEY]: JSON.stringify([host]),
+        "@paseo:e2e": "1",
+      });
+      const replacement = new FakeDaemonClient();
+      const close = vi.spyOn(replacement, "close");
+      const message = {
+        network: "Route unavailable",
+        identity: "This connection did not reach the saved host.",
+        storage: "Failed to save selection",
+      }[failure];
+      if (failure === "network") {
+        vi.spyOn(replacement, "connect").mockRejectedValueOnce(new Error(message));
+      }
+      if (failure === "identity") {
+        const info = replacement.getLastServerInfoMessage()!;
+        vi.spyOn(replacement, "getLastServerInfoMessage").mockReturnValueOnce({
+          ...info,
+          serverId: "srv_other",
+        });
+      }
+      if (failure === "storage") {
+        vi.spyOn(storage, "setItem").mockRejectedValueOnce(new Error(message));
+      }
+      const store = new HostRuntimeStore({
+        storage,
+        deps: {
+          createClient: () => replacement as unknown as DaemonClient,
+          connectToDaemon: async ({ connection }) => {
+            if (connection.id === directB.id) throw new Error("Route unavailable");
+            return {
+              client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: host.label,
+            };
+          },
+          getClientId: async () => "cid_test_runtime",
+        },
+      });
+      try {
+        await store.boot();
+        await store.runProbeCycleNow(host.serverId);
+        const oldClient = store.getClient(host.serverId);
+        await expect(store.setHostConnectionSelection(host.serverId, directB.id)).rejects.toThrow(
+          message,
+        );
+        expect(close).toHaveBeenCalledOnce();
+        expect(store.getClient(host.serverId)).toBe(oldClient);
+        expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("online");
+        expect(store.getHosts()[0]?.manualConnectionId).toBeUndefined();
+      } finally {
+        store.syncHosts([]);
+      }
+    },
+  );
+
   function gatewayRecoveryFixture() {
     const parent = new FakeDaemonClient();
     parent.connectedHosts = true;

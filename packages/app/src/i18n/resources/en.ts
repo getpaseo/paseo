@@ -2747,8 +2747,11 @@ export const en = {
       info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
       backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
-      routesInfo:
-        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+      routesInfo: "Saved routes this device can use to reach this host.",
+      routeSelection: "Connection",
+      automaticRoute: "Automatic",
+      switchingRoute: "Switching connection…",
+      switchRouteError: "Could not switch connection. {{error}}",
       addRoute: "Add route",
       activeRoute: "Active",
     },
