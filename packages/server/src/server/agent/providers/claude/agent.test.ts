@@ -1628,6 +1628,35 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test.each([
+    ["a manifest model", "claude-opus-5-5", { type: "adaptive", display: "summarized" }],
+    ["a custom model", "openrouter/anthropic/claude-opus-4-8", undefined],
+    ["the provider default model", undefined, undefined],
+  ])(
+    "asks for summarized thinking without a thinking option on %s",
+    async (_label, model, thinking) => {
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        ...(model ? { model } : {}),
+      });
+
+      await session.startTurn("hello");
+
+      const options = queryFactory.mock.calls[0]?.[0].options;
+      expect(options?.thinking).toEqual(thinking);
+      expect(options?.effort).toBeUndefined();
+
+      await session.close();
+    },
+  );
+
   test("keeps turn identities distinct across resumed session objects", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

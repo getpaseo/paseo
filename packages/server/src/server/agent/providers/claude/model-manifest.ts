@@ -427,6 +427,16 @@ export function claudeManifestModelSupportsFastMode(modelId: string | null | und
   );
 }
 
+export function claudeManifestModelSupportsAdaptiveThinking(
+  modelId: string | null | undefined,
+): boolean {
+  const normalizedModelId = normalizeClaudeManifestModelId(modelId);
+  const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
+    (candidate) => candidate.id === normalizedModelId,
+  );
+  return model?.effortLevels !== undefined;
+}
+
 export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
   const normalized = normalizeClaudeRuntimeModelId(modelId);
   const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
