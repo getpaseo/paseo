@@ -527,7 +527,7 @@ test("background workspaces keep durable agents addressable through restart and 
     (await ctx.client.fetchAgentTimeline(hidden.id, { limit: 20 })).entries.length,
   ).toBeGreaterThan(0);
   const homeRoot = path.dirname(ctx.daemon.paseoHome);
-  tempRoots.push(ctx.daemon.staticDir);
+  tempRoots.push(ctx.daemon.workDir);
   await ctx.client.close();
   await ctx.daemon.daemon.stop();
   await ctx.daemon.daemon.agentManager.flush();
@@ -657,7 +657,7 @@ test("a background agent in a visible workspace is hidden from default discovery
   });
 
   const homeRoot = path.dirname(ctx.daemon.paseoHome);
-  tempRoots.push(ctx.daemon.staticDir);
+  tempRoots.push(ctx.daemon.workDir);
   await ctx.client.close();
   await ctx.daemon.daemon.stop();
   await ctx.daemon.daemon.agentManager.flush();

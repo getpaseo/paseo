@@ -497,7 +497,7 @@ test.each(["workspace.create", "agent.create"] as const)(
     try {
       const daemon = await createCreationDaemon({
         paseoHomeRoot: root,
-        staticDir: cwd,
+        workDir: cwd,
         cleanup: false,
         isDev: true,
         agentClients: { mock: new MockLoadTestAgentClient() },
