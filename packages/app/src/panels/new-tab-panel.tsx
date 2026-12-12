@@ -179,46 +179,49 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     if (!(container instanceof HTMLElement)) return;
     const webContainer = container as HTMLElement;
 
-    function rows() {
-      return Array.from(webContainer.querySelectorAll(ROW_SELECTOR)) as HTMLElement[];
-    }
+    let focusFrame: number | undefined;
     function focusFirstRow() {
-      rows()[0]?.focus({ preventScroll: true });
+      focusFrame = undefined;
+      const first = webContainer.querySelector<HTMLElement>(ROW_SELECTOR);
+      if (first && document.activeElement !== first) first.focus({ preventScroll: true });
     }
     function handlePointerDown(event: PointerEvent) {
       focusPane();
-      if (!(event.target instanceof Element) || !event.target.closest(ROW_SELECTOR)) {
-        requestAnimationFrame(focusFirstRow);
+      if (
+        focusFrame === undefined &&
+        (!(event.target instanceof Element) || !event.target.closest(ROW_SELECTOR))
+      ) {
+        focusFrame = requestAnimationFrame(focusFirstRow);
       }
     }
     function handleKeyDown(event: KeyboardEvent) {
-      const availableRows = rows();
-      const currentIndex = availableRows.findIndex((row) => row === document.activeElement);
-      let direction = 0;
-      if (event.key === "ArrowDown") {
-        direction = 1;
-      } else if (event.key === "ArrowUp") {
-        direction = -1;
-      }
-      if (direction !== 0 && availableRows.length > 0) {
-        event.preventDefault();
-        let start = currentIndex;
-        if (currentIndex < 0) {
-          start = direction > 0 ? -1 : 0;
+      const active = document.activeElement;
+      if (event.key === "Enter") {
+        if (
+          active instanceof HTMLElement &&
+          webContainer.contains(active) &&
+          active.matches(ROW_SELECTOR)
+        ) {
+          event.preventDefault();
+          active.click();
         }
-        const nextIndex = (start + direction + availableRows.length) % availableRows.length;
-        availableRows[nextIndex]?.focus();
+        return;
       }
-      if (event.key === "Enter" && currentIndex >= 0) {
-        event.preventDefault();
-        availableRows[currentIndex]?.click();
-      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      const rows = webContainer.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+      if (rows.length === 0) return;
+      event.preventDefault();
+      const currentIndex = Array.prototype.indexOf.call(rows, active);
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const start = currentIndex < 0 && direction < 0 ? 0 : currentIndex;
+      rows[(start + direction + rows.length) % rows.length]?.focus();
     }
 
     webContainer.addEventListener("pointerdown", handlePointerDown, true);
     webContainer.addEventListener("keydown", handleKeyDown);
     focusFirstRow();
     return () => {
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
       webContainer.removeEventListener("pointerdown", handlePointerDown, true);
       webContainer.removeEventListener("keydown", handleKeyDown);
     };
