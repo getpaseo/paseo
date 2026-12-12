@@ -3207,6 +3207,12 @@ export const ko: TranslationResources = {
         description: "프롬프트 사이를 이동하기 위한 개요 표시",
       },
       sidebar: {
+        archive: {
+          title: "보관 후",
+          label: "인접한 워크스페이스 열기",
+          description:
+            "바로 위의 워크스페이스를 엽니다. 첫 번째 항목을 보관하면 바로 아래 항목을 엽니다",
+        },
         view: {
           title: "사이드바 보기",
           label: "보기",

@@ -3194,6 +3194,12 @@ export const es: TranslationResources = {
         description: "Muestra un esquema para saltar entre instrucciones",
       },
       sidebar: {
+        archive: {
+          title: "Después de archivar",
+          label: "Abrir un espacio de trabajo cercano",
+          description:
+            "Abre el espacio de trabajo de arriba o el de abajo si archivaste el primero",
+        },
         view: {
           title: "Vista de la barra lateral",
           label: "Vista",

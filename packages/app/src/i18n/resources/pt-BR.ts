@@ -3176,6 +3176,11 @@ export const ptBR: TranslationResources = {
         description: "Mostrar uma estrutura para navegar entre prompts",
       },
       sidebar: {
+        archive: {
+          title: "Após arquivar",
+          label: "Abrir um workspace próximo",
+          description: "Abre o workspace acima ou o de baixo se você arquivou o primeiro",
+        },
         view: {
           title: "Visualização da barra lateral",
           label: "Visualização",

@@ -3,6 +3,9 @@ import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
+import { leaveSettings, openSidebarNavSettings } from "../support/helpers/sidebar-nav-settings";
+import { getServerId } from "../support/helpers/server-id";
+import { expectWorkspaceHeader } from "../support/helpers/workspace-ui";
 import {
   createGatedTeardown,
   pressArchiveShortcut,
@@ -62,6 +65,48 @@ async function expectArchived(page: Page, workspace: SeededWorkspace, workspaceU
 }
 
 test.describe("Archive workspace shortcut", () => {
+  test("opens the workspace above after opting in through Sidebar settings", async ({ page }) => {
+    const project = await seedWorkspace({ repoPrefix: "archive-neighbor-", title: "Planning" });
+    try {
+      const ids = [project.workspaceId];
+      for (const title of ["Implementation", "Review"]) {
+        const { workspace, error } = await project.client.createWorkspace({
+          source: { kind: "directory", path: project.repoPath, projectId: project.projectId },
+          title,
+        });
+        if (!workspace) throw new Error(error ?? "Failed to seed a workspace");
+        ids.push(workspace.id);
+      }
+
+      await gotoAppShell(page);
+      await openWorkspace(page, project.workspaceId);
+      await openSidebarNavSettings(page);
+      const toggle = page.getByRole("switch", { name: "Open a nearby workspace" });
+      await expect(toggle).not.toBeChecked();
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      await leaveSettings(page);
+      await page.reload();
+
+      const prefix = `sidebar-workspace-row-${getServerId()}:`;
+      const rows = page.locator(ids.map((id) => `[data-testid="${prefix}${id}"]`).join(", "));
+      await expect(rows).toHaveCount(3);
+      const above = (await rows.first().getAttribute("data-testid"))?.slice(prefix.length);
+      const middle = (await rows.nth(1).getAttribute("data-testid"))?.slice(prefix.length);
+      if (!above || !middle) throw new Error("Missing workspace rows");
+      const title = await page
+        .getByTestId(`sidebar-workspace-title-${getServerId()}:${above}`)
+        .innerText();
+      await openWorkspace(page, middle);
+      await pressArchiveShortcut(page);
+      await expect(page).toHaveURL((url) => url.pathname.endsWith(`/workspace/${above}`));
+      await expect(workspaceRow(page, middle)).toHaveCount(0);
+      await expectWorkspaceHeader(page, { title, subtitle: project.projectDisplayName });
+    } finally {
+      await project.cleanup();
+    }
+  });
+
   test("archives the active workspace while its row is rendered without removing its local checkout", async ({
     page,
   }) => {
@@ -74,6 +119,7 @@ test.describe("Archive workspace shortcut", () => {
       await pressArchiveShortcut(page);
 
       await expectArchived(page, workspace, workspaceUrl);
+      await expect(page).toHaveURL((url) => url.pathname === "/new");
       expect(existsSync(workspace.repoPath)).toBe(true);
     } finally {
       await workspace.cleanup();

@@ -3092,6 +3092,11 @@ export const zhCN: TranslationResources = {
         description: "显示用于在提示词之间跳转的大纲",
       },
       sidebar: {
+        archive: {
+          title: "归档后",
+          label: "打开相邻工作区",
+          description: "打开上方的工作区。如果归档的是第一个工作区，则打开下方的工作区",
+        },
         view: {
           title: "侧边栏视图",
           label: "视图",

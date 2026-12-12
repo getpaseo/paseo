@@ -11,7 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Switch } from "@/components/ui/switch";
 import { useShortcutKeys } from "@/keyboard";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
+import { useAppSettings } from "@/hooks/use-settings";
 import {
   builtinSidebarNavIcon,
   builtinSidebarNavLabelKey,
@@ -154,10 +155,27 @@ function SidebarPlaceCard({
  * what the user can switch and order there.
  */
 export function SidebarNavSection(): ReactElement {
+  const { t } = useTranslation();
+  const { settings, updateSettings } = useAppSettings();
+  const changeArchiveFocus = useCallback(
+    (openAdjacentWorkspaceOnArchive: boolean) =>
+      void updateSettings({ openAdjacentWorkspaceOnArchive }),
+    [updateSettings],
+  );
   const { arrangement, setVisible, move } = useSidebarArrangement(useSidebarLayout());
   return (
     <>
       <SidebarViewPicker />
+      <SettingsSection title={t("settings.appearance.sidebar.archive.title")}>
+        <SettingsCard>
+          <SettingsSwitch
+            label={t("settings.appearance.sidebar.archive.label")}
+            hint={t("settings.appearance.sidebar.archive.description")}
+            value={settings.openAdjacentWorkspaceOnArchive}
+            onValueChange={changeArchiveFocus}
+          />
+        </SettingsCard>
+      </SettingsSection>
       {sidebarPlaces(arrangement).map((place) => (
         <SidebarPlaceCard key={place.id} place={place} onMove={move} onSetVisible={setVisible} />
       ))}

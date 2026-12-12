@@ -3154,6 +3154,11 @@ export const ja: TranslationResources = {
         description: "プロンプト間を移動するためのアウトラインを表示します",
       },
       sidebar: {
+        archive: {
+          title: "アーカイブ後",
+          label: "隣のワークスペースを開く",
+          description: "1つ上のワークスペースを開きます。先頭をアーカイブした場合は1つ下を開きます",
+        },
         view: {
           title: "サイドバーのビュー",
           label: "ビュー",

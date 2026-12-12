@@ -3289,6 +3289,11 @@ export const en = {
         description: "Show an outline for jumping between prompts",
       },
       sidebar: {
+        archive: {
+          title: "After archiving",
+          label: "Open a nearby workspace",
+          description: "Open the workspace above, or the one below if you archived the first row",
+        },
         view: {
           title: "Sidebar view",
           label: "View",

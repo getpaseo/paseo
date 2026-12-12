@@ -3180,6 +3180,11 @@ export const ar: TranslationResources = {
         description: "عرض مخطط للتنقل بين المطالبات",
       },
       sidebar: {
+        archive: {
+          title: "بعد الأرشفة",
+          label: "فتح مساحة عمل مجاورة",
+          description: "يفتح مساحة العمل أعلاه، أو التي تليها إذا أرشفت مساحة العمل الأولى",
+        },
         view: {
           title: "عرض الشريط الجانبي",
           label: "العرض",

@@ -1,4 +1,5 @@
 import type { Href } from "expo-router";
+import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { describe, expect, it } from "vitest";
 import { buildWorkspaceArchiveRedirectRoute } from "@/utils/workspace-archive-navigation";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
@@ -84,14 +85,24 @@ describe("buildWorkspaceArchiveRedirectRoute", () => {
   });
 });
 
-function createFakeRouter(workspaces: WorkspaceDescriptor[]): {
+function createFakeRouter(
+  workspaces: WorkspaceDescriptor[],
+  sidebar: ActiveWorkspaceSelection[] = [],
+): {
   deps: RedirectIfArchivingActiveWorkspaceDeps;
   routes: Href[];
+  opened: ActiveWorkspaceSelection[];
 } {
   const routes: Href[] = [];
+  const opened: ActiveWorkspaceSelection[] = [];
   return {
     routes,
+    opened,
     deps: {
+      readSidebarTargets: () => sidebar,
+      navigateToWorkspace: (target) => {
+        opened.push(target);
+      },
       navigateToRoute: (route) => {
         routes.push(route);
       },
@@ -101,6 +112,47 @@ function createFakeRouter(workspaces: WorkspaceDescriptor[]): {
 }
 
 describe("redirectIfArchivingActiveWorkspace", () => {
+  const above = { serverId: "server-2", workspaceId: "feature" };
+  const active = { serverId: "server-1", workspaceId: "feature" };
+  const below = { serverId: "server-1", workspaceId: "other" };
+
+  it.each([
+    {
+      name: "prefers the row above across hosts",
+      sidebar: [above, active, below],
+      expected: above,
+    },
+    {
+      name: "uses the row below at the top without wrapping",
+      sidebar: [active, below, above],
+      expected: below,
+    },
+    {
+      name: "skips rows in the same archive batch",
+      sidebar: [below, above, active],
+      batch: [above, active],
+      expected: below,
+    },
+  ])("$name", ({ sidebar, batch, expected }) => {
+    const { deps, opened, routes } = createFakeRouter([], sidebar);
+    redirectIfArchivingActiveWorkspace(
+      { ...active, activeWorkspaceSelection: active, archivingWorkspaces: batch },
+      deps,
+    );
+    expect(opened).toEqual([expected]);
+    expect(routes).toEqual([]);
+  });
+
+  it.each([
+    { name: "only row", sidebar: [active] },
+    { name: "hidden row", sidebar: [above, below] },
+  ])("keeps the project fallback for a $name", ({ sidebar }) => {
+    const { deps, opened, routes } = createFakeRouter([workspace({ id: "feature" })], sidebar);
+    redirectIfArchivingActiveWorkspace({ ...active, activeWorkspaceSelection: active }, deps);
+    expect(opened).toEqual([]);
+    expect(routes).toEqual(["/new?serverId=server-1&dir=%2Frepo&name=Project&projectId=project-1"]);
+  });
+
   it("does not replace the route when archiving an inactive workspace", () => {
     const { deps, routes } = createFakeRouter([
       workspace({ id: "main", workspaceKind: "local_checkout" }),

@@ -3196,6 +3196,12 @@ export const fr: TranslationResources = {
         description: "Afficher un plan pour naviguer entre les prompts",
       },
       sidebar: {
+        archive: {
+          title: "Après l’archivage",
+          label: "Ouvrir un espace de travail voisin",
+          description:
+            "Ouvre l’espace de travail du dessus ou celui du dessous si vous avez archivé le premier",
+        },
         view: {
           title: "Vue de la barre latérale",
           label: "Vue",

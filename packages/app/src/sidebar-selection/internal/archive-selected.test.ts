@@ -89,7 +89,8 @@ describe("archiveSelectedWorkspaces", () => {
       archiveWithoutUndo: async () => "archived",
       hasActiveUndo: () => false,
       purgeWorkspaceState: vi.fn(),
-      redirectActiveWorkspace: (workspace) => {
+      redirectActiveWorkspace: (workspace, batch) => {
+        expect(batch.map((entry) => entry.workspaceId)).toEqual(["w1", "w2"]);
         order.push(`redirect:${workspace.workspaceId}`);
       },
     };
