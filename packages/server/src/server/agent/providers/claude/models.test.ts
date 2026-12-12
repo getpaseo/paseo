@@ -8,6 +8,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
+  claudeManifestModelSupportsAdaptiveThinking,
   claudeManifestModelSupportsFastMode,
   normalizeClaudeManifestModelId,
   parseClaudeCodeVersion,
@@ -1011,6 +1012,29 @@ describe("claudeManifestModelSupportsFastMode", () => {
     expect(claudeManifestModelSupportsFastMode("claude-sonnet-5")).toBe(false);
     expect(claudeManifestModelSupportsFastMode("claude-fable-5")).toBe(false);
     expect(claudeManifestModelSupportsFastMode("claude-fable-5-1")).toBe(false);
+  });
+});
+
+describe("claudeManifestModelSupportsAdaptiveThinking", () => {
+  it("recognizes first-party manifest models with effort levels and rejects others", () => {
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-opus-5-5")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-sonnet-5-5")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-haiku-5-5")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-opus-4-6")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-sonnet-4-6")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-opus-5-5-20261201")).toBe(true);
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-fable-5[1m]")).toBe(true);
+
+    expect(claudeManifestModelSupportsAdaptiveThinking("claude-haiku-4-5")).toBe(false);
+    expect(
+      claudeManifestModelSupportsAdaptiveThinking("openrouter/anthropic/claude-opus-4-8"),
+    ).toBe(false);
+    expect(claudeManifestModelSupportsAdaptiveThinking("us.anthropic.claude-opus-5-5-v1:0")).toBe(
+      false,
+    );
+    expect(claudeManifestModelSupportsAdaptiveThinking("glm-5.2")).toBe(false);
+    expect(claudeManifestModelSupportsAdaptiveThinking(null)).toBe(false);
+    expect(claudeManifestModelSupportsAdaptiveThinking(undefined)).toBe(false);
   });
 });
 

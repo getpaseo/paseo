@@ -1944,6 +1944,119 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test.each([
+    ["omitted thinking option on Opus 5.5", "claude-opus-5-5", undefined],
+    ["explicit default thinking option on Opus 5.5", "claude-opus-5-5", "default"],
+    ["omitted thinking option on Sonnet 5.5", "claude-sonnet-5-5", undefined],
+    ["dated alias for Opus 5.5", "claude-opus-5-5-20261201", undefined],
+    ["1M alias for Fable 5", "claude-fable-5[1m]", undefined],
+  ])(
+    "defaults to summarized adaptive thinking without setting effort for %s",
+    async (_label, model, thinkingOptionId) => {
+      const { queryFactory, launches } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => "2.1.337",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model,
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      });
+
+      await session.startTurn("hello");
+
+      expect(launches[0]?.options.thinking).toEqual({ type: "adaptive", display: "summarized" });
+      expect(launches[0]?.options).not.toHaveProperty("effort");
+
+      await session.close();
+    },
+  );
+
+  test.each([
+    ["non-adaptive manifest model", "claude-haiku-4-5"],
+    ["custom gateway model", "openrouter/anthropic/claude-opus-4-8"],
+    ["provider default model", undefined],
+  ])("leaves thinking unset on default thinking option for %s", async (_label, model) => {
+    const { queryFactory, launches } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+      resolveVersion: async () => "2.1.337",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      ...(model ? { model } : {}),
+    });
+
+    await session.startTurn("hello");
+
+    expect(launches[0]?.options).not.toHaveProperty("thinking");
+    expect(launches[0]?.options).not.toHaveProperty("effort");
+
+    await session.close();
+  });
+
+  test.each([
+    [
+      "non-adaptive to adaptive model",
+      "claude-haiku-4-5",
+      "claude-opus-5-5",
+      2,
+      undefined,
+      { type: "adaptive", display: "summarized" },
+    ],
+    [
+      "adaptive to adaptive model without restarting",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      1,
+      { type: "adaptive", display: "summarized" },
+      { type: "adaptive", display: "summarized" },
+    ],
+    [
+      "adaptive to non-adaptive model",
+      "claude-opus-5-5",
+      "claude-haiku-4-5",
+      2,
+      { type: "adaptive", display: "summarized" },
+      undefined,
+    ],
+  ])(
+    "reconciles default-thinking query launch when setModel switches from %s",
+    async (_label, initialModel, nextModel, expectedLaunches, firstThinking, finalThinking) => {
+      const { queryFactory, launches } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => "2.1.337",
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        model: initialModel,
+      });
+
+      try {
+        await session.setModel?.(nextModel);
+        await session.startTurn("hello");
+
+        expect(launches).toHaveLength(expectedLaunches);
+        expect(launches[0]?.options.thinking).toEqual(firstThinking);
+        expect(launches.at(-1)?.options.thinking).toEqual(finalThinking);
+        expect(launches.at(-1)?.options).not.toHaveProperty("effort");
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("rejects disabled thinking when the active model does not support it", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({
