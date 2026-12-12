@@ -1387,6 +1387,9 @@ export const zhCN: TranslationResources = {
     pinned: {
       title: "已置顶",
     },
+    recents: {
+      title: "最近",
+    },
     plugins: {
       title: "插件",
     },

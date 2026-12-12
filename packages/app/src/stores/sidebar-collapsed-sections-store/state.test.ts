@@ -10,6 +10,7 @@ import {
   toggleArchivedExpanded,
   togglePinnedCollapsed,
   toggleProjectCollapsed,
+  toggleRecentsCollapsed,
   toggleWorkspaceGroupCollapsed,
   toggleWorkspacesCollapsed,
 } from "@/stores/sidebar-collapsed-sections-store/state";
@@ -20,6 +21,7 @@ function emptyState(): CollapsedProjectsState {
     collapsedWorkspaceGroupKeys: new Set(),
     collapsedPinned: false,
     collapsedWorkspaces: false,
+    collapsedRecents: false,
     collapsedPlugins: false,
     expandedArchived: false,
   };
@@ -44,6 +46,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedWorkspaceGroupKeys: new Set(["running"]),
       collapsedPinned: true,
       collapsedWorkspaces: true,
+      collapsedRecents: false,
       collapsedPlugins: false,
       expandedArchived: true,
     };
@@ -53,6 +56,7 @@ describe("sidebar collapsed projects transitions", () => {
       collapsedWorkspaceGroupKeys: ["running"],
       collapsedPinned: true,
       collapsedWorkspaces: true,
+      collapsedRecents: false,
       collapsedPlugins: false,
       expandedArchived: true,
     });
@@ -71,6 +75,13 @@ describe("sidebar collapsed projects transitions", () => {
 
     const restored = mergePersistedCollapsedProjects({ collapsedWorkspaces: true }, emptyState());
     expect(restored.collapsedWorkspaces).toBe(true);
+  });
+
+  it("toggles and restores the Recents section collapse flag", () => {
+    expect(toggleRecentsCollapsed(emptyState()).collapsedRecents).toBe(true);
+
+    const restored = mergePersistedCollapsedProjects({ collapsedRecents: true }, emptyState());
+    expect(restored.collapsedRecents).toBe(true);
   });
 
   it("starts with the archived group closed and remembers that it was opened", () => {

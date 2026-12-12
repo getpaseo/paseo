@@ -1423,6 +1423,9 @@ export const ptBR: TranslationResources = {
     pinned: {
       title: "Fixados",
     },
+    recents: {
+      title: "Recentes",
+    },
     plugins: {
       title: "Plugins",
     },

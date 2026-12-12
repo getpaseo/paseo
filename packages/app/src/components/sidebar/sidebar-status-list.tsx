@@ -132,6 +132,7 @@ function statusWorkspaceKeyExtractor(workspace: SidebarWorkspaceEntry): string {
 
 interface StatusWorkspaceListProps {
   groups: SidebarWorkspaceGroup[];
+  recentGroups: SidebarWorkspaceGroup[];
   pinnedWorkspaces: SidebarWorkspaceEntry[];
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
@@ -151,6 +152,7 @@ interface StatusWorkspaceListProps {
 
 export function SidebarStatusWorkspaceList({
   groups,
+  recentGroups,
   pinnedWorkspaces,
   projectIconByProjectViewKey,
   shortcutIndexByWorkspaceKey,
@@ -176,6 +178,10 @@ export function SidebarStatusWorkspaceList({
   );
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaces,
+  );
+  const recentsCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecents);
+  const toggleRecentsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleRecentsCollapsed,
   );
   const [pinnedWorkspacesExpanded, setPinnedWorkspacesExpanded] = useState(false);
   const togglePinnedWorkspacesExpanded = useCallback(
@@ -342,6 +348,11 @@ export function SidebarStatusWorkspaceList({
       {renderPinnedWorkspaceRow(workspacesPeek)}
     </SidebarSectionBody>
   ) : null;
+  const recentWorkspaces = useMemo(
+    () => recentGroups.flatMap((group) => group.rows),
+    [recentGroups],
+  );
+  const showRecents = !sidebarFilterEmpty && recentWorkspaces.length > 0;
   const content = (
     <>
       {pinnedWorkspaces.length > 0 ? (
@@ -393,6 +404,22 @@ export function SidebarStatusWorkspaceList({
           {groupList}
         </SidebarSectionBody>
       )}
+      {showRecents ? (
+        <View testID="sidebar-recents-section">
+          <SidebarSectionHeader
+            title={t("sidebar.recents.title")}
+            collapsed={recentsCollapsed}
+            onToggle={toggleRecentsCollapsed}
+            ruled
+            testID="sidebar-recents-section-header"
+          />
+          {recentsCollapsed ? null : (
+            <SidebarSectionBody first="row" last="row">
+              {recentWorkspaces.map((workspace) => renderPinnedWorkspaceRow(workspace))}
+            </SidebarSectionBody>
+          )}
+        </View>
+      ) : null}
     </>
   );
 

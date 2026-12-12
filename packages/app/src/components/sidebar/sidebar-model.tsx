@@ -26,12 +26,14 @@ import {
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 import {
+  buildSidebarRecentGroups,
   buildSidebarShortcutModel,
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
 } from "./sidebar-projection";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import { haveSameRecentKeys } from "./sidebar-recents";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
 import {
   hasAuthoritativeWorkspaceLabelCatalog,
@@ -141,6 +143,7 @@ export interface SidebarListModel extends SidebarWorkspacesListResult {
   hasProjectsBeforeFilter: boolean;
   groupMode: SidebarGroupMode;
   workspaceGroups: SidebarWorkspaceGroup[];
+  recentGroups: SidebarWorkspaceGroup[];
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
   collapsedProjectKeys: ReadonlySet<string>;
@@ -303,6 +306,20 @@ export function SidebarModelProvider({
       workspaceSort,
     ],
   );
+  const recentGroups = useMemo(
+    () =>
+      buildSidebarRecentGroups({
+        pinnedKeys,
+        workspaceEntriesByKey: filteredWorkspaceEntriesByKey,
+        t,
+      }),
+    [filteredWorkspaceEntriesByKey, pinnedKeys, t],
+  );
+  const stableRecentGroupsRef = useRef(recentGroups);
+  if (!haveSameRecentKeys(stableRecentGroupsRef.current, recentGroups)) {
+    stableRecentGroupsRef.current = recentGroups;
+  }
+  const recentGroupsStable = stableRecentGroupsRef.current;
   const shortcutModel = useMemo(
     () =>
       buildSidebarShortcutModel({
@@ -352,6 +369,7 @@ export function SidebarModelProvider({
       hasProjectsBeforeFilter: list.projects.length > 0,
       groupMode,
       workspaceGroups,
+      recentGroups: recentGroupsStable,
       projectIconTargets: structuralProjection.projectIconTargets,
       pinnedGroups: structuralProjection.pinnedGroups,
       collapsedProjectKeys,
@@ -365,6 +383,7 @@ export function SidebarModelProvider({
       filteredProjects,
       groupMode,
       list,
+      recentGroupsStable,
       resolvedProjectFilters,
       shortcutModel,
       structuralProjection,

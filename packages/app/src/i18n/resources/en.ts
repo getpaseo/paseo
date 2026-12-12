@@ -1408,6 +1408,9 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    recents: {
+      title: "Recents",
+    },
     plugins: {
       title: "Plugins",
     },

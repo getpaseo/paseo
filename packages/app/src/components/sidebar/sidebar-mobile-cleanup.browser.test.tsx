@@ -151,6 +151,7 @@ function SidebarListHarness() {
   return (
     <SidebarWorkspaceList
       workspaceGroups={model.workspaceGroups}
+      recentGroups={model.recentGroups}
       projectIconTargets={model.projectIconTargets}
       pinnedGroups={model.pinnedGroups}
       projects={model.projects}

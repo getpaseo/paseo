@@ -1410,6 +1410,9 @@ export const ja: TranslationResources = {
     pinned: {
       title: "固定済み",
     },
+    recents: {
+      title: "最近",
+    },
     plugins: {
       title: "プラグイン",
     },

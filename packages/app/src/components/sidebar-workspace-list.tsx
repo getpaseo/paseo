@@ -234,6 +234,7 @@ function selectionForSelectedWorkspace(
 
 interface SidebarWorkspaceListProps {
   workspaceGroups: SidebarWorkspaceGroup[];
+  recentGroups: SidebarWorkspaceGroup[];
   /** What `useProjectIcons` is asked for, straight from the projection. See `SidebarProjection`. */
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
@@ -1931,6 +1932,7 @@ const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 
 export function SidebarWorkspaceList({
   workspaceGroups,
+  recentGroups,
   projectIconTargets,
   pinnedGroups,
   projects,
@@ -2012,6 +2014,7 @@ export function SidebarWorkspaceList({
     groupMode !== "project" ? (
       <SidebarGroupedModeList
         workspaceGroups={workspaceGroups}
+        recentGroups={recentGroups}
         pinnedGroups={pinnedGroups}
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
@@ -2030,6 +2033,7 @@ export function SidebarWorkspaceList({
       <ProjectModeList
         projects={projects}
         pinnedGroups={pinnedGroups}
+        recentGroups={recentGroups}
         entriesStore={entriesStore}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         collapsedProjectKeys={collapsedProjectKeys}
@@ -2072,6 +2076,7 @@ export function SidebarWorkspaceList({
  */
 function SidebarGroupedModeList({
   workspaceGroups,
+  recentGroups,
   pinnedGroups,
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
@@ -2087,6 +2092,7 @@ function SidebarGroupedModeList({
   leading,
 }: {
   workspaceGroups: SidebarWorkspaceGroup[];
+  recentGroups: SidebarWorkspaceGroup[];
   pinnedGroups: PinnedSidebarGroups;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
@@ -2114,6 +2120,7 @@ function SidebarGroupedModeList({
   return (
     <SidebarStatusWorkspaceList
       groups={workspaceGroups}
+      recentGroups={recentGroups}
       pinnedWorkspaces={pinnedWorkspaces}
       projectIconByProjectViewKey={projectIconByProjectViewKey}
       shortcutIndexByWorkspaceKey={_projectShortcutIndex}
@@ -2158,6 +2165,7 @@ function resolveWorkspacesSectionLayout({
 function ProjectModeList({
   projects,
   pinnedGroups,
+  recentGroups,
   entriesStore,
   projectIconByProjectViewKey,
   collapsedProjectKeys,
@@ -2210,6 +2218,10 @@ function ProjectModeList({
   );
   const workspacesCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaces,
+  );
+  const recentsCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedRecents);
+  const toggleRecentsCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleRecentsCollapsed,
   );
 
   const manualSort = useSidebarViewStore((state) => state.workspaceSort === "manual");
@@ -2617,6 +2629,11 @@ function ProjectModeList({
   ) : (
     <SidebarSectionBody first={workspacesFirstItem}>{workspacesBody}</SidebarSectionBody>
   );
+  const recentWorkspaces = useMemo(
+    () => recentGroups.flatMap((group) => group.rows),
+    [recentGroups],
+  );
+  const showRecents = !sidebarFilterEmpty && recentWorkspaces.length > 0;
   const content = (
     <>
       {pinnedChats.length > 0 ? (
@@ -2664,6 +2681,22 @@ function ProjectModeList({
         <WorkspacesSectionHeader ruled={pinnedChats.length > 0} peek={workspacesPeek !== null} />
       ) : null}
       {showWorkspacesHeader ? workspacesSectionBody : workspacesBody}
+      {showRecents ? (
+        <View testID="sidebar-recents-section">
+          <SidebarSectionHeader
+            title={t("sidebar.recents.title")}
+            collapsed={recentsCollapsed}
+            onToggle={toggleRecentsCollapsed}
+            ruled
+            testID="sidebar-recents-section-header"
+          />
+          {recentsCollapsed ? null : (
+            <SidebarSectionBody first="row" last="row">
+              {recentWorkspaces.map((workspace) => renderLabelledRow(workspace))}
+            </SidebarSectionBody>
+          )}
+        </View>
+      ) : null}
     </>
   );
 

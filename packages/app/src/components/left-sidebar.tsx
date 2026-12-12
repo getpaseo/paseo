@@ -542,6 +542,7 @@ function SidebarWorkspaceBody({
     isRevalidating,
     refreshAll,
     workspaceGroups,
+    recentGroups,
     projectIconTargets,
     pinnedGroups,
     collapsedProjectKeys,
@@ -582,6 +583,7 @@ function SidebarWorkspaceBody({
             shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
             groupMode={groupMode}
             workspaceGroups={workspaceGroups}
+            recentGroups={recentGroups}
             projectIconTargets={projectIconTargets}
             pinnedGroups={pinnedGroups}
             projects={projects}

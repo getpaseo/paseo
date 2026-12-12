@@ -21,6 +21,7 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import { buildRecentGroups } from "./sidebar-recents";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
@@ -34,6 +35,8 @@ export interface SidebarStructuralProjection {
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
   workspaceGroups: SidebarWorkspaceGroup[];
+  /** Cross-project recent rows for the bottom Recents section. Never in shortcuts. */
+  recentGroups: SidebarWorkspaceGroup[];
   /**
    * The project icons this projection needs fetched, keyed by `projectViewKey` — one per project,
    * whatever the mode groups by. It sits here rather than beside `useProjectIcons` in the list
@@ -101,6 +104,19 @@ export function buildSidebarWorkspaceGroups(input: {
   return buildWorkspaceGroups(input, unpinnedWorkspaces);
 }
 
+export function buildSidebarRecentGroups(input: {
+  pinnedKeys: PinnedSidebarKeys;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  t: TFunction;
+}): SidebarWorkspaceGroup[] {
+  const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
+  const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
+    (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
+  );
+
+  return buildRecentGroups(unpinnedWorkspaces, input.t("sidebar.recents.title"));
+}
+
 export function buildSidebarShortcutModel(input: {
   groupMode: SidebarGroupMode;
   pinnedGroups: PinnedSidebarGroups;
@@ -128,6 +144,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
   });
   const workspaceGroups = buildSidebarWorkspaceGroups(input);
+  const recentGroups = buildSidebarRecentGroups(input);
   const shortcutModel = buildSidebarShortcutModel({
     groupMode: input.groupMode,
     pinnedGroups: structural.pinnedGroups,
@@ -141,6 +158,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   return {
     pinnedGroups: structural.pinnedGroups,
     workspaceGroups,
+    recentGroups,
     projectIconTargets: structural.projectIconTargets,
     shortcutModel,
   };

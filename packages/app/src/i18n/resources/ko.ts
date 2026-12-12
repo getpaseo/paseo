@@ -1404,6 +1404,9 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    recents: {
+      title: "최근",
+    },
     plugins: {
       title: "플러그인",
     },

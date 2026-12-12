@@ -1416,6 +1416,9 @@ export const ru: TranslationResources = {
     pinned: {
       title: "Закреплённые",
     },
+    recents: {
+      title: "Недавние",
+    },
     plugins: {
       title: "Плагины",
     },

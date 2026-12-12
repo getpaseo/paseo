@@ -355,4 +355,46 @@ describe("buildSidebarProjection", () => {
       expect(structural.projectIconTargets[0]?.projectViewKey).toBe("project");
     });
   });
+
+  describe("recents", () => {
+    it("orders unpinned workspaces by recent activity across projects", () => {
+      const pinned = makeWorkspace("pinned", "running");
+      const old = makeWorkspace("old", "done", [], "project");
+      const fresh = makeWorkspace("fresh", "done", [], "other-project");
+      old.entry.createdAt = new Date("2026-01-01T00:00:00Z");
+      fresh.entry.lastUserMessageAt = new Date("2026-03-02T00:00:00Z");
+      fresh.entry.createdAt = new Date("2026-01-01T00:00:00Z");
+
+      const projection = buildSidebarProjection({
+        ...projectionInput({ groupMode: "project" }),
+        projects: [makeProject([pinned.placement, old.placement], "project")],
+        pinnedKeys: {
+          pinnedWorkspaceKeys: [pinned.placement.workspaceKey],
+          pinnedAtByKey: { [pinned.placement.workspaceKey]: "2026-07-12T12:00:00.000Z" },
+        },
+        workspaceEntriesByKey: new Map([
+          [pinned.entry.workspaceKey, pinned.entry],
+          [old.entry.workspaceKey, old.entry],
+          [fresh.entry.workspaceKey, fresh.entry],
+        ]),
+        projectNamesByViewKey: new Map([
+          ["project", "Project"],
+          ["other-project", "Other project"],
+        ]),
+      });
+
+      expect(rowIds(projection.recentGroups[0]?.rows)).toEqual(["fresh", "old"]);
+      expect(projection.recentGroups[0]?.label).toBe("Recents");
+    });
+
+    it("keeps recents out of the shortcut walk", () => {
+      const projection = buildSidebarProjection(projectionInput({ groupMode: "status" }));
+
+      expect(projection.recentGroups.length).toBeGreaterThan(0);
+      expect(projection.shortcutModel.shortcutTargets).toEqual([
+        { serverId: "srv", workspaceId: "pinned" },
+        { serverId: "srv", workspaceId: "unpinned" },
+      ]);
+    });
+  });
 });
