@@ -260,6 +260,13 @@ settled `finished`.
 
 Permission requests are notification checkpoints, not the end of that subscription. The caller is notified again after a permission response when the child finishes, errors, or requests another permission.
 The permission notification includes the normalized request plus the child and request IDs, so the caller can inspect it and respond without fetching agent status.
+
+A same-daemon parent can explicitly claim a direct child's pending tool request with
+`manage_child_permission` during an active turn. The claim changes who is expected to act;
+permission resolution still uses `respond_to_permission`. Clients can read the claimed request
+IDs in `parentHandledPermissionIds` on the child snapshot. A claim ends on response, release,
+parent turn end, detach, or after 60 seconds. Claims live in memory, so daemon restart does not
+restore them. Questions, plans, and mode changes cannot be claimed.
 A watched child that closes before its finish event also notifies the caller so delegated work cannot disappear silently during archive or workspace teardown.
 
 ## Provider-managed child agents

@@ -4278,11 +4278,11 @@ class HeldTurnAgentSession implements AgentSession {
 
   async setMode(): Promise<void> {}
 
-  requestPermission(id: string): void {
+  requestPermission(id: string, kind: AgentPermissionRequest["kind"] = "tool"): void {
     const request: AgentPermissionRequest = {
       id,
       name: "Write",
-      kind: "tool",
+      kind,
       input: { path: id },
     };
     this.permissions.set(id, request);
@@ -5773,10 +5773,10 @@ describe("finish notifications for a child that ends its turn with work pending"
   const logger = createTestLogger();
   const existingCwd = process.cwd();
 
-  async function setup() {
+  async function setup(holdParentTurns = false) {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-pending-work-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
-    const parentClient = new HeldTurnAgentClient("claude", false);
+    const parentClient = new HeldTurnAgentClient("claude", holdParentTurns);
     const childClient = new HeldTurnAgentClient("codex", true);
     const agentManager = new AgentManager({
       clients: { claude: parentClient, codex: childClient },
@@ -5817,6 +5817,7 @@ describe("finish notifications for a child that ends its turn with work pending"
       server,
       createChild,
       parentPrompts,
+      parentSession: () => parentClient.sessions[0]!,
     };
   }
 
@@ -5969,6 +5970,60 @@ describe("finish notifications for a child that ends its turn with work pending"
       expect(parentPrompts()[1]).toContain(`Agent ${helper.id} (Helper) finished.`);
       expect(parentPrompts()[1]).toContain("HELPER FINAL");
       expect(parentPrompts()[1]).not.toContain("It still has");
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
+  it("claims only one child tool request and releases it when the parent turn ends", async () => {
+    const { workdir, storage, agentManager, server, parent, parentSession, createChild } =
+      await setup(true);
+    try {
+      const child = await createChild(server, "Researcher");
+      child.session.requestPermission("bash");
+      await vi.waitFor(() => {
+        expect(agentManager.getAgent(parent.id)?.activeTurnId).toBeTruthy();
+        expect(agentManager.getAgent(child.id)?.pendingPermissions.has("bash")).toBe(true);
+      });
+      child.session.requestPermission("question", "question");
+      await vi.waitFor(() =>
+        expect(agentManager.getAgent(child.id)?.pendingPermissions.size).toBe(2),
+      );
+
+      const manage = (requestId: string, action: "claim" | "release") =>
+        invokeToolWithParsedInput(registeredTool(server, "manage_child_permission"), {
+          agentId: child.id,
+          requestId,
+          action,
+        });
+      const childState = () => agentManager.getAgent(child.id)!;
+      expect(childState().parentHandledPermissionIds).toBeUndefined();
+      await expect(manage("question", "claim")).rejects.toThrow(
+        "Only a pending tool request can be claimed",
+      );
+
+      await manage("bash", "claim");
+      expect(childState().parentHandledPermissionIds).toEqual(["bash"]);
+      expect([...childState().pendingPermissions.keys()]).toEqual(["bash", "question"]);
+      const claimedAt = childState().updatedAt.getTime();
+      await manage("bash", "release");
+      expect(childState().parentHandledPermissionIds).toEqual([]);
+      expect(childState().updatedAt.getTime()).toBeGreaterThan(claimedAt);
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await manage("bash", "claim");
+        vi.advanceTimersByTime(60_000);
+        expect(childState().parentHandledPermissionIds).toEqual([]);
+        expect(childState().pendingPermissions.has("bash")).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+
+      await manage("bash", "claim");
+      parentSession().finishTurn("The original request still needs a person");
+      await vi.waitFor(() => expect(childState().parentHandledPermissionIds).toEqual([]));
+      expect([...childState().pendingPermissions.keys()]).toEqual(["bash", "question"]);
     } finally {
       await removeAgentStateDir(agentManager, storage, workdir);
     }

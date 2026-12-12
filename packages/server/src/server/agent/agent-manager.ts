@@ -769,6 +769,7 @@ interface ManagedAgentBase {
   effectiveOptions?: ProviderOptions;
   currentModeId: string | null;
   pendingPermissions: Map<string, AgentPermissionRequest>;
+  parentHandledPermissionIds?: readonly string[];
   bufferedPermissionResolutions: Map<
     string,
     Extract<AgentStreamEvent, { type: "permission_resolved" }>
@@ -868,6 +869,16 @@ type ActiveManagedAgent =
   | ManagedAgentError;
 
 type LiveManagedAgent = ActiveManagedAgent;
+
+const PARENT_PERMISSION_CLAIM_MS = 60_000;
+
+interface ParentPermissionClaim {
+  child: LiveManagedAgent;
+  parent: LiveManagedAgent;
+  turnId: string;
+  requestId: string;
+  timer: NodeJS.Timeout;
+}
 type AgentLabelPatch = Record<string, string | null>;
 type AgentMetadata = Record<string, JsonValue>;
 
@@ -1313,6 +1324,7 @@ export class AgentManager {
   private readonly providerEnabled = new Map<AgentProvider, boolean>();
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
+  private readonly parentPermissionClaims = new Set<ParentPermissionClaim>();
   private readonly timeline: AgentTimeline;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
@@ -6005,6 +6017,83 @@ export class AgentManager {
     });
   }
 
+  setParentPermissionClaim(params: {
+    parentId: string;
+    childId: string;
+    requestId: string;
+    action: "claim" | "release";
+  }): void {
+    const { parentId, childId, requestId, action } = params;
+    const child = this.requireAgent(childId);
+    if (parentId === childId || getParentAgentIdFromLabels(child.labels) !== parentId) {
+      throw new Error("Only the direct parent can manage this permission claim");
+    }
+    const previous = [...this.parentPermissionClaims].find(
+      (claim) => claim.child === child && claim.requestId === requestId,
+    );
+    if (action === "release") {
+      if (previous) this.releaseParentPermissionClaim(previous);
+      return;
+    }
+
+    const parent = this.requireAgent(parentId);
+    const turnId = parent.activeTurnId;
+    if (!turnId || parent.lifecycle !== "running" || parent.pendingPermissions.size > 0) {
+      throw new Error("The parent must have an active turn that can handle the request");
+    }
+    if (
+      child.pendingPermissions.get(requestId)?.kind !== "tool" ||
+      child.inFlightPermissionResponses.has(requestId)
+    ) {
+      throw new Error("Only a pending tool request can be claimed");
+    }
+    if (previous) return;
+
+    const claim: ParentPermissionClaim = {
+      parent,
+      child,
+      turnId,
+      requestId,
+      timer: setTimeout(() => this.releaseParentPermissionClaim(claim), PARENT_PERMISSION_CLAIM_MS),
+    };
+    claim.timer.unref();
+    this.parentPermissionClaims.add(claim);
+    child.parentHandledPermissionIds = [...(child.parentHandledPermissionIds ?? []), requestId];
+    this.touchUpdatedAt(child);
+    this.emitState(child, { persist: false });
+  }
+
+  private releaseParentPermissionClaim(claim: ParentPermissionClaim, publish = true): void {
+    if (!this.parentPermissionClaims.delete(claim)) return;
+    clearTimeout(claim.timer);
+    const { child, requestId } = claim;
+    child.parentHandledPermissionIds = child.parentHandledPermissionIds?.filter(
+      (id) => id !== requestId,
+    );
+    if (publish && this.agents.get(child.id) === child && child.pendingPermissions.has(requestId)) {
+      this.touchUpdatedAt(child);
+      this.emitState(child, { persist: false });
+    }
+  }
+
+  private reconcileParentPermissionClaims(agent: ManagedAgent): void {
+    for (const claim of this.parentPermissionClaims) {
+      const { child, parent, requestId, turnId } = claim;
+      if (agent.id !== child.id && agent.id !== parent.id) continue;
+      if (
+        this.agents.get(child.id) !== child ||
+        this.agents.get(parent.id) !== parent ||
+        getParentAgentIdFromLabels(child.labels) !== parent.id ||
+        parent.activeTurnId !== turnId ||
+        parent.lifecycle !== "running" ||
+        parent.pendingPermissions.size > 0 ||
+        !child.pendingPermissions.has(requestId)
+      ) {
+        this.releaseParentPermissionClaim(claim, agent !== child);
+      }
+    }
+  }
+
   async respondToPermission(
     agentId: string,
     requestId: string,
@@ -6041,6 +6130,10 @@ export class AgentManager {
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
       agent.bufferedPermissionResolutions.delete(requestId);
+      for (const claim of this.parentPermissionClaims) {
+        if (claim.child === agent && claim.requestId === requestId)
+          this.releaseParentPermissionClaim(claim);
+      }
     }
   }
 
@@ -7268,6 +7361,7 @@ export class AgentManager {
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
     this.agents.delete(agent.id);
+    this.reconcileParentPermissionClaims(agent);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
@@ -8639,6 +8733,7 @@ export class AgentManager {
     agent: ManagedAgent,
     options?: { persist?: boolean; finishedTurnId?: string },
   ): void {
+    this.reconcileParentPermissionClaims(agent);
     // Keep attention as an edge-triggered unread signal, not a level signal.
     this.checkAndSetAttention(agent, options?.finishedTurnId);
     if (options?.persist !== false) {
