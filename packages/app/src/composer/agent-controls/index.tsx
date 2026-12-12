@@ -13,6 +13,8 @@ import { useShallow } from "zustand/shallow";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
+import { useInstalledPlugins } from "@/plugins/registry";
+import { filterComposerModelPicker } from "@/plugins/model-picker-filter";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import {
   buildProviderSelectorProviders,
@@ -621,7 +623,13 @@ function ControlledAgentControls({
     () => buildFallbackModelSelectorProviders(provider, modelOptions),
     [modelOptions, provider],
   );
-  const effectiveModelSelectorProviders = modelSelectorProviders ?? fallbackModelSelectorProviders;
+  const providers = modelSelectorProviders ?? fallbackModelSelectorProviders;
+  const plugins = useInstalledPlugins();
+  const picker = useMemo(
+    () =>
+      filterComposerModelPicker(plugins, modelSelectorServerId, providers, agentProfiles, provider),
+    [plugins, modelSelectorServerId, providers, agentProfiles, provider],
+  );
 
   const thinking = useMemo(
     () =>
@@ -714,11 +722,11 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
-            agentProfiles={agentProfiles}
+            agentProfiles={picker.profiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
             canSelectModel={canSelectModel}
-            modelSelectorProviders={effectiveModelSelectorProviders}
+            modelSelectorProviders={picker.providers}
             openSelector={openSelector}
             handleDesktopModelSelect={handleDesktopModelSelect}
             handleToolbarOpenChange={handleToolbarOpenChange}
@@ -747,11 +755,11 @@ function ControlledAgentControls({
             onModelSelectorOpen={onModelSelectorOpen}
             onRetryModelProvider={onRetryModelProvider}
             isRetryingModelProvider={isRetryingModelProvider}
-            agentProfiles={agentProfiles}
+            agentProfiles={picker.profiles}
             disabled={disabled}
             isModelLoading={isModelLoading}
             canSelectModel={canSelectModel}
-            modelSelectorProviders={effectiveModelSelectorProviders}
+            modelSelectorProviders={picker.providers}
             openSelector={openSelector}
             displayThinking={thinking ? displayThinking : null}
             handleSheetModelSelect={handleSheetModelSelect}

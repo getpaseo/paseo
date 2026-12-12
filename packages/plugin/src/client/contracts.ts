@@ -332,6 +332,14 @@ interface PluginClientContextAliases {
   addSidebarItem(contribution: PluginSidebarContribution<PluginText>): PluginCleanup;
 }
 
+/** Exact IDs omitted from this installation's host in the composer model picker. */
+export interface PluginModelPickerFilter {
+  readonly hiddenProviderIds: readonly string[];
+  readonly hiddenProfileIds: readonly string[];
+  /** A hidden provider that is currently selected keeps its models under this optional label. */
+  readonly selectedProviderLabel?: string;
+}
+
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
   readonly i18n: import("./translations.js").PluginI18n;
   /** Controller for this plugin's registered sidebar views and `"default"`. */
@@ -394,6 +402,7 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   ): PluginButtonRegistration<PluginText>;
   addComposerPillItem(contribution: PluginComposerPillItemContribution<PluginText>): PluginCleanup;
   addAttachmentSource(contribution: PluginAttachmentSourceContribution<PluginText>): PluginCleanup;
+  addModelPickerFilter(filter: PluginModelPickerFilter): PluginCleanup;
   addComposerItem(contribution: PluginComposerItemContribution): PluginCleanup;
   addNewWorkspaceItem(contribution: PluginNewWorkspaceItemContribution): PluginCleanup;
   addTheme(contribution: PluginThemeContribution<PluginText>): PluginCleanup;

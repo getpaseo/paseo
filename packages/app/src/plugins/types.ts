@@ -28,6 +28,7 @@ import type {
   PluginTimelineRendererContribution,
   PluginTimelineTransformerContribution,
   PluginNotificationOpenHandler,
+  PluginModelPickerFilter,
   PluginIcon,
   PluginActionContribution,
   PluginPanelLocation,
@@ -106,6 +107,7 @@ export interface EvaluatedPlugin {
   legacySidebarItems: PluginSidebarContribution[];
   workspaceRowBadgeItems: PluginWorkspaceRowBadgeItemContribution[];
   filePanels: PluginFilePanelContribution[];
+  modelPickerFilters?: readonly PluginModelPickerFilter[];
   composerItems: PluginComposerItemContribution[];
   composerPillItems: PluginComposerPillItemContribution[];
   newWorkspaceItems: PluginNewWorkspaceItemContribution[];

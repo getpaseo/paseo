@@ -70,6 +70,24 @@ describe("evaluatePluginClientBundle", () => {
     expect(active).toBe(0);
   });
 
+  it("owns picker filters for the installation lifetime and copies the supplied IDs", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "picker",
+      bundle(`
+      const ids = ["private-provider"];
+      const remove = plugin.addModelPickerFilter({ hiddenProviderIds: ids, hiddenProfileIds: [] });
+      remove();
+      plugin.addModelPickerFilter({ hiddenProviderIds: ids, hiddenProfileIds: ["private-profile"] });
+      ids.push("other");
+    `),
+    );
+    expect(plugin.modelPickerFilters).toEqual([
+      { hiddenProviderIds: ["private-provider"], hiddenProfileIds: ["private-profile"] },
+    ]);
+    await plugin.cleanup();
+    expect(plugin.modelPickerFilters).toEqual([]);
+  });
+
   it("registers sidebar views without selecting one and removes them on cleanup", async () => {
     const plugin = evaluatePluginClientBundle(
       "sidebar",
