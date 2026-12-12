@@ -61,7 +61,7 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
 ];
 
 /** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */
-export type SponsorSurface = "home" | "docs-toc" | "docs-footer" | "footer" | "sponsor-page";
+export type SponsorSurface = "home" | "docs-footer" | "footer" | "sponsor-page";
 
 /** A sponsor's URL, tagged with the channel (`utm_medium`) and, on the website, the surface. */
 export function sponsorHref(sponsor: Sponsor, medium: "website", surface: SponsorSurface): string;
