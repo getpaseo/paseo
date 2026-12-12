@@ -263,9 +263,18 @@ const ORDERED_ACTIVITY_DATA: PrPaneData = {
   activity: [comment("c1", "First comment"), comment("c2", "Second comment")],
 };
 
+/** The two comments in the order they render; empty until both have rendered. */
 function renderedCommentOrder(pane: HTMLElement): string[] {
   const text = pane.textContent ?? "";
-  return ["First comment", "Second comment"].sort((a, b) => text.indexOf(a) - text.indexOf(b));
+  const comments = ["First comment", "Second comment"];
+  if (!comments.every((body) => text.includes(body))) return [];
+  return comments.sort((a, b) => text.indexOf(a) - text.indexOf(b));
+}
+
+function activityOrderLabel(order: "oldest" | "newest"): string {
+  return `${i18n.t("settings.pullRequests.activityOrder.label")}: ${i18n.t(
+    `settings.pullRequests.activityOrder.options.${order}`,
+  )}`;
 }
 
 function activityOrderButton(pane: HTMLElement): HTMLElement {
@@ -288,16 +297,12 @@ describe("pull request pane activity order", () => {
     await expect
       .poll(() => renderedCommentOrder(pane))
       .toEqual(["First comment", "Second comment"]);
-    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(
-      i18n.t("workspace.git.pr.activity.showNewest"),
-    );
+    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(activityOrderLabel("oldest"));
 
     act(() => activityOrderButton(pane).click());
 
     expect(renderedCommentOrder(pane)).toEqual(["Second comment", "First comment"]);
-    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(
-      i18n.t("workspace.git.pr.activity.showOldest"),
-    );
+    expect(activityOrderButton(pane).getAttribute("aria-label")).toBe(activityOrderLabel("newest"));
     expect(activityHeader(pane).getAttribute("aria-expanded")).toBe("true");
     expect(
       settingsClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.pullRequestActivityOrder,
@@ -315,6 +320,21 @@ describe("pull request pane activity order", () => {
         pullRequestActivityOrder: "newest",
       }),
     );
+
+    await expect
+      .poll(() => renderedCommentOrder(pane))
+      .toEqual(["First comment", "Second comment"]);
+  });
+
+  it("shows another PR in the setting's order after a flip", async () => {
+    const pane = mountPane(ORDERED_ACTIVITY_DATA);
+    await expect
+      .poll(() => renderedCommentOrder(pane))
+      .toEqual(["First comment", "Second comment"]);
+    act(() => activityOrderButton(pane).click());
+    expect(renderedCommentOrder(pane)).toEqual(["Second comment", "First comment"]);
+
+    renderPane({ ...ORDERED_ACTIVITY_DATA, number: 43 });
 
     await expect
       .poll(() => renderedCommentOrder(pane))

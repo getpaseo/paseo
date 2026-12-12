@@ -1261,10 +1261,6 @@ export const fr: TranslationResources = {
           commented: "A commenté",
           approved: "A approuvé",
           requestedChanges: "A demandé des modifications",
-          orderOldest: "Plus anciens d'abord",
-          orderNewest: "Plus récents",
-          showOldest: "Afficher les plus anciens d'abord",
-          showNewest: "Afficher les plus récents d'abord",
           reviewed: "A relu",
         },
         time: {

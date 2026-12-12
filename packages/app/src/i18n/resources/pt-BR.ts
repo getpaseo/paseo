@@ -1258,10 +1258,6 @@ export const ptBR: TranslationResources = {
           commented: "Comentou",
           approved: "Aprovou",
           requestedChanges: "Solicitou alterações",
-          orderOldest: "Mais antigos primeiro",
-          orderNewest: "Mais recentes",
-          showOldest: "Mostrar mais antigos primeiro",
-          showNewest: "Mostrar mais recentes primeiro",
           reviewed: "Revisou",
         },
         time: {

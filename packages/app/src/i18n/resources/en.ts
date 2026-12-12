@@ -1246,10 +1246,6 @@ export const en = {
           commented: "Commented",
           approved: "Approved",
           requestedChanges: "Requested changes",
-          orderOldest: "Oldest first",
-          orderNewest: "Most recent",
-          showOldest: "Show oldest first",
-          showNewest: "Show most recent first",
           reviewed: "Reviewed",
         },
         time: {

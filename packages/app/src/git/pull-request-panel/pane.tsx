@@ -356,8 +356,9 @@ export function PullRequestPane({
     ],
   );
 
+  // Agents get the activity chronologically, whatever order the pane shows.
   const handleAddAllToChat = useCallback(() => {
-    for (const { entry } of visibleEntries) {
+    for (const entry of timelineEntries) {
       if (entry.kind === "single") {
         handleAddActivityToChat(entry.activity);
         continue;
@@ -373,7 +374,7 @@ export function PullRequestPane({
         handleAddThreadToChat(thread);
       }
     }
-  }, [handleAddActivityToChat, handleAddThreadToChat, visibleEntries]);
+  }, [handleAddActivityToChat, handleAddThreadToChat, timelineEntries]);
 
   const handleAddCheckLogsToChat = useCallback(
     async (check: PrPaneCheck) => {
@@ -659,25 +660,17 @@ function ActivityOrderButton({
   onPress: () => void;
 }) {
   const { t } = useTranslation();
-  const newest = order === "newest";
+  const label = t(`settings.pullRequests.activityOrder.options.${order}`);
   return (
     <Button
       variant="ghost"
       size="sm"
-      leftIcon={newest ? ArrowUp : ArrowDown}
+      leftIcon={order === "newest" ? ArrowUp : ArrowDown}
       onPress={onPress}
-      accessibilityLabel={t(
-        newest ? "workspace.git.pr.activity.showOldest" : "workspace.git.pr.activity.showNewest",
-      )}
+      accessibilityLabel={`${t("settings.pullRequests.activityOrder.label")}: ${label}`}
       testID="pr-pane-activity-order"
     >
-      {iconOnly
-        ? null
-        : t(
-            newest
-              ? "workspace.git.pr.activity.orderNewest"
-              : "workspace.git.pr.activity.orderOldest",
-          )}
+      {iconOnly ? null : label}
     </Button>
   );
 }

@@ -1268,10 +1268,6 @@ export const es: TranslationResources = {
           commented: "Comentó",
           approved: "Aprobó",
           requestedChanges: "Solicitó cambios",
-          orderOldest: "Más antiguos primero",
-          orderNewest: "Más recientes",
-          showOldest: "Mostrar los más antiguos primero",
-          showNewest: "Mostrar los más recientes primero",
           reviewed: "Revisó",
         },
         time: {

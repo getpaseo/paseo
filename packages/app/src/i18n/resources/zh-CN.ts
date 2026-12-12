@@ -1225,10 +1225,6 @@ export const zhCN: TranslationResources = {
           commented: "已评论",
           approved: "已批准",
           requestedChanges: "请求修改",
-          orderOldest: "最早优先",
-          orderNewest: "最新优先",
-          showOldest: "按最早优先显示",
-          showNewest: "按最新优先显示",
           reviewed: "已审查",
         },
         time: {

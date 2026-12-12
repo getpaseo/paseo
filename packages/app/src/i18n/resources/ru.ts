@@ -1252,10 +1252,6 @@ export const ru: TranslationResources = {
           commented: "Оставлен комментарий",
           approved: "Одобрено",
           requestedChanges: "Запрошены изменения",
-          orderOldest: "Сначала старые",
-          orderNewest: "Сначала новые",
-          showOldest: "Показать сначала старые",
-          showNewest: "Показать сначала новые",
           reviewed: "Проведено ревью",
         },
         time: {

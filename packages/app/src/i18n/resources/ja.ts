@@ -1248,10 +1248,6 @@ export const ja: TranslationResources = {
           commented: "コメント済み",
           approved: "承認済み",
           requestedChanges: "変更をリクエスト",
-          orderOldest: "古い順",
-          orderNewest: "新しい順",
-          showOldest: "古い順に表示",
-          showNewest: "新しい順に表示",
           reviewed: "レビュー済み",
         },
         time: {

@@ -1242,10 +1242,6 @@ export const ko: TranslationResources = {
           commented: "댓글 작성됨",
           approved: "승인됨",
           requestedChanges: "변경 요청됨",
-          orderOldest: "오래된 순",
-          orderNewest: "최신 순",
-          showOldest: "오래된 순으로 보기",
-          showNewest: "최신 순으로 보기",
           reviewed: "리뷰됨",
         },
         time: {

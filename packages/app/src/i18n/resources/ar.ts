@@ -1235,10 +1235,6 @@ export const ar: TranslationResources = {
           commented: "علق",
           approved: "موافقة",
           requestedChanges: "التغييرات المطلوبة",
-          orderOldest: "الأقدم أولاً",
-          orderNewest: "الأحدث أولاً",
-          showOldest: "عرض الأقدم أولاً",
-          showNewest: "عرض الأحدث أولاً",
           reviewed: "تمت المراجعة",
         },
         time: {
