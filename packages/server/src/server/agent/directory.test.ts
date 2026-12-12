@@ -2,7 +2,7 @@ import { resolveWorkspaceRootAgent } from "../workspace-directory.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { buildStoredAgentPayload } from "./agent-projections.js";
@@ -478,4 +478,18 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
   } finally {
     await rm(sortHome, { recursive: true, force: true });
   }
+});
+
+test("reuses workspace ID sets for scoped agents and prompt recency", async () => {
+  const scope = new Set(["open"]);
+  const list = vi.spyOn(storage, "listByWorkspaces");
+  const prompts = vi.spyOn(storage, "lastUserMessageAtByWorkspace");
+
+  expect((await directory.list({ workspaceIds: scope })).map((agent) => agent.id)).toEqual([
+    "visible",
+  ]);
+  expect(list.mock.calls[0]?.[0]).toBe(scope);
+
+  await directory.workspaceLastUserMessageTimes(scope);
+  expect(prompts.mock.calls[0]?.[0]).toBe(scope);
 });

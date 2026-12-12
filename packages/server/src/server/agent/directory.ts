@@ -355,11 +355,13 @@ export class AgentDirectory {
   async workspaceLastUserMessageTimes(
     workspaceIds?: Iterable<string>,
   ): Promise<Map<string, string>> {
-    const requested = workspaceIds ? new Set(workspaceIds) : undefined;
+    const requested =
+      workspaceIds instanceof Set ? workspaceIds : workspaceIds && new Set(workspaceIds);
     const live = this.deps.manager.listAgents();
     const times = new Map(
       await this.deps.storage.lastUserMessageAtByWorkspace(requested, {
         excludeAgentIds: live.map((agent) => agent.id),
+        workspaceOrder: "storage",
       }),
     );
     for (const agent of live) {
@@ -385,13 +387,14 @@ export class AgentDirectory {
     selectedLive: ManagedAgent[],
     records: StoredAgentRecord[],
   ): Promise<void> {
-    const selectedIds = new Set([...selectedLive, ...records].map((agent) => agent.id));
-    const liveById = new Map(live.map((agent) => [agent.id, agent]));
     const pending = [...selectedLive, ...records];
+    const selectedIds = new Set(pending.map((agent) => agent.id));
+    let liveById: Map<string, ManagedAgent> | undefined;
     for (const agent of pending) {
       const parentId = getParentAgentIdFromLabels(agent.labels);
       if (!parentId || selectedIds.has(parentId)) continue;
       selectedIds.add(parentId);
+      liveById ??= new Map(live.map((entry) => [entry.id, entry]));
       const liveParent = liveById.get(parentId);
       if (liveParent) {
         pending.push(liveParent);
@@ -407,7 +410,9 @@ export class AgentDirectory {
   }
 
   async list(filter?: {
+    /** An existing set is borrowed for the duration of the request. */
     workspaceIds?: Iterable<string>;
+    workspaceOrder?: "storage";
     /** Include parent chains by ID for workspace root classification. */
     includeAncestors?: boolean;
     labels?: Record<string, string>;
@@ -415,7 +420,8 @@ export class AgentDirectory {
     includeBackground?: BackgroundVisibility;
     includeUnavailablePersisted?: boolean;
   }): Promise<AgentSnapshotPayload[]> {
-    const requested = filter?.workspaceIds ? new Set(filter.workspaceIds) : null;
+    const scope = filter?.workspaceIds;
+    const requested = scope instanceof Set ? scope : scope && new Set(scope);
     const live = this.deps.manager.listAgents();
     const liveIds = new Set(live.map((agent) => agent.id));
     const labels = Object.entries(filter?.labels ?? {});

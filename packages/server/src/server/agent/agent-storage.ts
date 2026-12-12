@@ -256,11 +256,15 @@ export class AgentStorage {
 
   async listByWorkspaces(
     workspaceIds: Iterable<string>,
-    options?: { includeArchived?: boolean },
+    options?: { includeArchived?: boolean; workspaceOrder?: "storage" },
   ): Promise<StoredAgentRecord[]> {
     await this.load();
     const records: StoredAgentRecord[] = [];
-    for (const workspaceId of new Set(workspaceIds)) {
+    const requested = workspaceIds instanceof Set ? workspaceIds : new Set(workspaceIds);
+    const sparse =
+      options?.workspaceOrder === "storage" && requested.size > this.idsByWorkspace.size * 4;
+    for (const workspaceId of sparse ? this.idsByWorkspace.keys() : requested) {
+      if (sparse && !requested.has(workspaceId)) continue;
       for (const id of this.idsByWorkspace.get(workspaceId) ?? []) {
         const record = this.cache.get(id)!;
         if (options?.includeArchived || !record.archivedAt) records.push(record);
@@ -271,13 +275,19 @@ export class AgentStorage {
 
   async lastUserMessageAtByWorkspace(
     workspaceIds?: Iterable<string>,
-    options?: { excludeAgentIds?: Iterable<string> },
+    options?: { excludeAgentIds?: Iterable<string>; workspaceOrder?: "storage" },
   ): Promise<ReadonlyMap<string, string>> {
     await this.load();
     const times = new Map<string, string>();
     const excluded = new Set(options?.excludeAgentIds);
     const affected = new Set(Array.from(excluded, (id) => this.workspaceById.get(id)));
-    for (const id of workspaceIds ?? this.promptTimes.keys()) {
+    const sparse =
+      options?.workspaceOrder === "storage" &&
+      workspaceIds instanceof Set &&
+      workspaceIds.size > this.promptTimes.size * 4;
+    const ids = sparse ? this.promptTimes.keys() : (workspaceIds ?? this.promptTimes.keys());
+    for (const id of ids) {
+      if (sparse && !workspaceIds.has(id)) continue;
       let at = this.promptTimes.get(id);
       if (affected.has(id)) {
         at = undefined;
