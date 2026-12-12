@@ -1,3 +1,4 @@
+import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -183,5 +184,275 @@ describe("filterInlineSkillCommandEntries", () => {
     expect(filterInlineSkillCommandEntries(entries).map((entry) => entry.command.name)).toEqual([
       "taste",
     ]);
+  });
+});
+
+interface TestCommandEntry {
+  source: "provider" | "plugin" | "client";
+  command: {
+    name: string;
+    aliases?: readonly string[];
+    kind?: string;
+  };
+}
+
+const BASELINE_EMPTY_QUERY_SOURCE_ORDER = {
+  provider: 0,
+  plugin: 1,
+  client: 2,
+} as const;
+
+const BASELINE_INVALID_SLASH_CHARS = /[/\s\n\r\t"']/;
+
+function baselineFilterAndRank<TEntry extends TestCommandEntry>(
+  entries: readonly TEntry[],
+  query: string,
+): TEntry[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  if (normalizedQuery.length === 0) {
+    if (entries.every((entry) => entry.source === "client")) return [];
+    return [...entries].sort(
+      (a, b) =>
+        BASELINE_EMPTY_QUERY_SOURCE_ORDER[a.source] - BASELINE_EMPTY_QUERY_SOURCE_ORDER[b.source],
+    );
+  }
+  const scored = entries
+    .map((entry) => ({
+      entry,
+      score: scoreTextFields(normalizedQuery, [
+        entry.command.name,
+        ...(entry.command.aliases ?? []),
+      ]),
+    }))
+    .filter(
+      (item): item is { entry: TEntry; score: NonNullable<typeof item.score> } =>
+        item.score !== null,
+    );
+  scored.sort((a, b) => {
+    const cmp = compareMatchScores(a.score, b.score);
+    if (cmp !== 0) return cmp;
+    return a.entry.command.name.localeCompare(b.entry.command.name);
+  });
+  return scored.map((item) => item.entry);
+}
+
+function baselineFindActiveSlashCommand(input: { text: string; cursorIndex: number }) {
+  const clampedCursor = Math.max(0, Math.min(input.cursorIndex, input.text.length));
+  const beforeCursor = input.text.slice(0, clampedCursor);
+  for (
+    let slashIndex = beforeCursor.lastIndexOf("/");
+    slashIndex >= 0;
+    slashIndex = slashIndex === 0 ? -1 : beforeCursor.lastIndexOf("/", slashIndex - 1)
+  ) {
+    const previousCharacter = slashIndex > 0 ? input.text[slashIndex - 1] : "";
+    if (previousCharacter && !/\s/.test(previousCharacter)) {
+      continue;
+    }
+    const query = beforeCursor.slice(slashIndex + 1);
+    if (BASELINE_INVALID_SLASH_CHARS.test(query)) {
+      continue;
+    }
+    return {
+      start: slashIndex,
+      end: clampedCursor,
+      query,
+      position: slashIndex === 0 ? ("start" as const) : ("inline" as const),
+    };
+  }
+  return null;
+}
+
+describe("filterAndRankCommandAutocompleteEntries extended coverage", () => {
+  it("preserves exact 3-bucket relative order on empty and whitespace-only queries", () => {
+    const interleaved: TestCommandEntry[] = [
+      { source: "client", command: { name: "c-zeta" } },
+      { source: "plugin", command: { name: "pl-beta" } },
+      { source: "provider", command: { name: "pr-gamma" } },
+      { source: "client", command: { name: "c-alpha" } },
+      { source: "provider", command: { name: "pr-alpha" } },
+      { source: "plugin", command: { name: "pl-alpha" } },
+      { source: "provider", command: { name: "pr-beta" } },
+    ];
+
+    const expected = [
+      "pr-gamma",
+      "pr-alpha",
+      "pr-beta",
+      "pl-beta",
+      "pl-alpha",
+      "c-zeta",
+      "c-alpha",
+    ];
+    expect(
+      filterAndRankCommandAutocompleteEntries(interleaved, "").map((e) => e.command.name),
+    ).toEqual(expected);
+    expect(
+      filterAndRankCommandAutocompleteEntries(interleaved, "   \t\n  ").map((e) => e.command.name),
+    ).toEqual(expected);
+    expect(filterAndRankCommandAutocompleteEntries([], "")).toEqual([]);
+  });
+
+  it("ranks exact alias matches above name prefix matches and breaks ties with localeCompare", () => {
+    const entries: TestCommandEntry[] = [
+      { source: "provider", command: { name: "zebra-cmd" } },
+      { source: "provider", command: { name: "alpha-cmd" } },
+      { source: "client", command: { name: "status", aliases: ["st", "cmd"] } },
+      { source: "plugin", command: { name: "cmd-runner", aliases: [] } },
+      { source: "provider", command: { name: "cmd-alpha" } },
+    ];
+
+    const result = filterAndRankCommandAutocompleteEntries(entries, "cmd");
+    expect(result).toEqual(baselineFilterAndRank(entries, "cmd"));
+    expect(result.map((e) => e.command.name)).toEqual([
+      "status", // exact match on alias "cmd" (tier 0)
+      "cmd-alpha", // whole-word match at offset 0, localeCompare before cmd-runner
+      "cmd-runner", // whole-word match at offset 0
+      "alpha-cmd", // whole-word match at offset 6, localeCompare before zebra-cmd
+      "zebra-cmd", // whole-word match at offset 6
+    ]);
+  });
+
+  it("supports multi-token queries across command name and aliases", () => {
+    const entries: TestCommandEntry[] = [
+      { source: "provider", command: { name: "git-commit", aliases: ["gc", "save"] } },
+      { source: "provider", command: { name: "git-rebase", aliases: ["commit-amend"] } },
+      { source: "plugin", command: { name: "commit-lint" } },
+      { source: "client", command: { name: "git-status" } },
+    ];
+
+    expect(filterAndRankCommandAutocompleteEntries(entries, "git comm")).toEqual(
+      baselineFilterAndRank(entries, "git comm"),
+    );
+    expect(
+      filterAndRankCommandAutocompleteEntries(entries, "git comm").map((e) => e.command.name),
+    ).toEqual(["git-rebase", "git-commit"]);
+  });
+
+  it("matches baseline identically across randomized commands and queries", () => {
+    const sources: TestCommandEntry["source"][] = ["provider", "plugin", "client"];
+    const words = [
+      "paseo",
+      "commit",
+      "review",
+      "compact",
+      "clear",
+      "exit",
+      "handoff",
+      "taste",
+      "git",
+      "build",
+      "test",
+      "lint",
+      "deploy",
+      "search",
+      "panel",
+    ];
+    let state = 0x1234_5678;
+    const next = () => {
+      state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+      return state;
+    };
+
+    const entries: TestCommandEntry[] = [];
+    for (let index = 0; index < 300; index += 1) {
+      const w1 = words[next() % words.length]!;
+      const w2 = words[next() % words.length]!;
+      const aliasCount = next() % 4;
+      let aliases: string[] | undefined;
+      if (aliasCount > 0) {
+        aliases = [];
+        for (let a = 0; a < aliasCount; a += 1) {
+          aliases.push(`${words[next() % words.length]!}-${next() % 20}`);
+        }
+      }
+      entries.push({
+        source: sources[next() % sources.length]!,
+        command: {
+          name: `${w1}-${w2}-${index}`,
+          aliases,
+        },
+      });
+    }
+
+    const queries = [
+      "",
+      "   ",
+      "comm",
+      "COMM",
+      "paseo",
+      "git build",
+      "cm",
+      "panel 1",
+      "nonexistent-xyz",
+      "test-5",
+      "rev hand",
+    ];
+
+    for (const query of queries) {
+      expect(filterAndRankCommandAutocompleteEntries(entries, query)).toEqual(
+        baselineFilterAndRank(entries, query),
+      );
+    }
+  });
+});
+
+describe("findActiveSlashCommand extended coverage", () => {
+  it("handles newlines, tabs, unicode whitespace, quotes, mid-word slashes, start-of-text, and bounds", () => {
+    const cases: Array<{ text: string; cursorIndex: number }> = [
+      { text: "", cursorIndex: 0 },
+      { text: "/", cursorIndex: 1 },
+      { text: "/commit", cursorIndex: 0 },
+      { text: "/commit", cursorIndex: -5 },
+      { text: "/commit", cursorIndex: 999 },
+      { text: "line1\n/rev", cursorIndex: "line1\n/rev".length },
+      { text: "line1\r\n/rev", cursorIndex: "line1\r\n/rev".length },
+      { text: "prefix\t/tab", cursorIndex: "prefix\t/tab".length },
+      { text: "prefix\u00a0/nbsp", cursorIndex: "prefix\u00a0/nbsp".length },
+      { text: "hello /", cursorIndex: "hello /".length },
+      { text: 'say "/quoted', cursorIndex: 'say "/quoted'.length },
+      { text: "say '/quoted", cursorIndex: "say '/quoted".length },
+      { text: 'hello /foo"bar', cursorIndex: 'hello /foo"bar'.length },
+      { text: "hello /foo'bar", cursorIndex: "hello /foo'bar".length },
+      { text: "https://example.com/path", cursorIndex: "https://example.com/path".length },
+      { text: "foo/bar", cursorIndex: "foo/bar".length },
+      { text: "first /one second /two third", cursorIndex: "first /one".length },
+      { text: "first /one second /two third", cursorIndex: "first /one second /two".length },
+      { text: "first /one second /two third", cursorIndex: "first /one second /two ".length },
+      { text: "/a/b", cursorIndex: "/a/b".length },
+      { text: " /a/b", cursorIndex: " /a/b".length },
+    ];
+
+    for (const testCase of cases) {
+      expect(findActiveSlashCommand(testCase)).toEqual(baselineFindActiveSlashCommand(testCase));
+    }
+  });
+
+  it("handles 1MB prompts at tail with and without an active slash command", () => {
+    const chunk = "See /usr/local/bin/paseo and https://example.com/a/b/c for details.\n";
+    const body = chunk.repeat(Math.ceil((1024 * 1024) / chunk.length));
+
+    const withSlash = `${body}/commit`;
+    const expectedActive = {
+      start: body.length,
+      end: withSlash.length,
+      query: "commit",
+      position: "inline" as const,
+    };
+    expect(findActiveSlashCommand({ text: withSlash, cursorIndex: withSlash.length })).toEqual(
+      expectedActive,
+    );
+    expect(findActiveSlashCommand({ text: withSlash, cursorIndex: withSlash.length })).toEqual(
+      baselineFindActiveSlashCommand({ text: withSlash, cursorIndex: withSlash.length }),
+    );
+
+    const withoutSlash = `${body}plain-text-token`;
+    expect(
+      findActiveSlashCommand({ text: withoutSlash, cursorIndex: withoutSlash.length }),
+    ).toBeNull();
+    expect(
+      findActiveSlashCommand({ text: withoutSlash, cursorIndex: withoutSlash.length }),
+    ).toEqual(
+      baselineFindActiveSlashCommand({ text: withoutSlash, cursorIndex: withoutSlash.length }),
+    );
   });
 });
