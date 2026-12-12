@@ -29,8 +29,10 @@ import {
   type ImportSessionAgentManager,
   ImportSessionsRequestError,
   importProviderSession,
+  isMetadataGenerationSession,
   listImportableProviderSessions,
   normalizeImportAgentRequest,
+  selectTopImportableSessions,
 } from "./import-sessions.js";
 
 const directorySymlinkType = process.platform === "win32" ? "junction" : "dir";
@@ -1149,6 +1151,276 @@ test("importProviderSession requires cwd from the selected provider row", async 
   await expect(harness.import({ providerHandleId: "thread-imported" })).rejects.toThrow(
     "Import requires cwd from the selected provider session",
   );
+});
+
+function baselineSelectTopImportableSessions(
+  sessions: readonly ManagedImportableProviderSession[],
+  options: {
+    limit: number;
+    sinceTimestamp?: number | null;
+    matchesRequestCwd?: ((candidatePath: string) => boolean) | null;
+    importedHandles?: ReadonlySet<string>;
+  },
+) {
+  const sinceTimestamp = options.sinceTimestamp ?? null;
+  const matchesRequestCwd = options.matchesRequestCwd ?? null;
+  const importedHandles = options.importedHandles ?? new Set<string>();
+  let filteredAlreadyImportedCount = 0;
+  const candidates: ManagedImportableProviderSession[] = [];
+  for (const session of sessions) {
+    if (matchesRequestCwd && !matchesRequestCwd(session.cwd)) {
+      continue;
+    }
+    if (sinceTimestamp !== null && session.lastActivityAt.getTime() < sinceTimestamp) {
+      continue;
+    }
+    if (isMetadataGenerationSession(session)) {
+      continue;
+    }
+    if (importedHandles.has(`${session.provider}\0${session.providerHandleId}`)) {
+      filteredAlreadyImportedCount += 1;
+      continue;
+    }
+    candidates.push(session);
+  }
+  let maxItems = candidates.length;
+  if (Number.isNaN(options.limit) || options.limit <= 0) {
+    maxItems = 0;
+  } else if (Number.isFinite(options.limit)) {
+    maxItems = Math.trunc(options.limit);
+  }
+  return {
+    sessions: candidates
+      .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
+      .slice(0, maxItems),
+    filteredAlreadyImportedCount,
+  };
+}
+
+test("selectTopImportableSessions handles limit = 0, negative, NaN, 1, 20, >N, and Infinity", () => {
+  const baseMs = Date.parse("2026-04-30T12:00:00.000Z");
+  const sessions = Array.from({ length: 30 }, (_, index) =>
+    makeImportableSession({
+      sessionId: `session-${String(index).padStart(2, "0")}`,
+      lastActivityAt: new Date(baseMs + ((index * 17) % 30) * 1000).toISOString(),
+    }),
+  );
+  const importedHandles = new Set(["codex\0session-05", "codex\0session-12"]);
+
+  for (const limit of [0, -1, Number.NaN, 0.5, 1, 2, 20, 30, 50, Number.POSITIVE_INFINITY]) {
+    const actual = selectTopImportableSessions(sessions, { limit, importedHandles });
+    const expected = baselineSelectTopImportableSessions(sessions, { limit, importedHandles });
+    expect(actual.filteredAlreadyImportedCount).toBe(expected.filteredAlreadyImportedCount);
+    expect(actual.sessions.map((s) => s.providerHandleId)).toEqual(
+      expected.sessions.map((s) => s.providerHandleId),
+    );
+  }
+
+  expect(selectTopImportableSessions([], { limit: 20 })).toEqual({
+    sessions: [],
+    filteredAlreadyImportedCount: 0,
+  });
+  expect(selectTopImportableSessions(sessions, { limit: 0 })).toEqual({
+    sessions: [],
+    filteredAlreadyImportedCount: 0,
+  });
+});
+
+test("selectTopImportableSessions preserves stable tie-breaking for equal timestamps across all paths", () => {
+  const tied = "2026-04-30T12:00:00.000Z";
+  const newer = "2026-04-30T13:00:00.000Z";
+  const older = "2026-04-30T11:00:00.000Z";
+  const sessions = [
+    makeImportableSession({ sessionId: "tie-0", lastActivityAt: tied }),
+    makeImportableSession({ sessionId: "old-0", lastActivityAt: older }),
+    makeImportableSession({ sessionId: "tie-1", lastActivityAt: tied }),
+    makeImportableSession({ sessionId: "new-0", lastActivityAt: newer }),
+    makeImportableSession({ sessionId: "tie-2", lastActivityAt: tied }),
+    makeImportableSession({ sessionId: "new-1", lastActivityAt: newer }),
+    makeImportableSession({ sessionId: "tie-3", lastActivityAt: tied }),
+    makeImportableSession({ sessionId: "old-1", lastActivityAt: older }),
+  ];
+
+  // limit = 1 fast path
+  expect(
+    selectTopImportableSessions(sessions, { limit: 1 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["new-0"]);
+
+  // bounded heap path (1 < limit < N)
+  expect(
+    selectTopImportableSessions(sessions, { limit: 4 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["new-0", "new-1", "tie-0", "tie-1"]);
+
+  // fallback full-sort path (limit >= N)
+  expect(
+    selectTopImportableSessions(sessions, { limit: 20 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["new-0", "new-1", "tie-0", "tie-1", "tie-2", "tie-3", "old-0", "old-1"]);
+});
+
+test("selectTopImportableSessions orders invalid/NaN dates deterministically after valid dates", () => {
+  const sessions = [
+    makeImportableSession({ sessionId: "invalid-0", lastActivityAt: "not-a-date" }),
+    makeImportableSession({ sessionId: "older", lastActivityAt: "2026-04-30T10:00:00.000Z" }),
+    makeImportableSession({ sessionId: "invalid-1", lastActivityAt: "invalid-date" }),
+    makeImportableSession({ sessionId: "newer", lastActivityAt: "2026-04-30T12:00:00.000Z" }),
+    makeImportableSession({ sessionId: "invalid-2", lastActivityAt: "NaN" }),
+  ];
+
+  // limit = 1 picks valid newer over leading NaN
+  expect(
+    selectTopImportableSessions(sessions, { limit: 1 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["newer"]);
+
+  // bounded heap path: valid dates first, then NaN dates in original order
+  expect(
+    selectTopImportableSessions(sessions, { limit: 3 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["newer", "older", "invalid-0"]);
+
+  // fallback path: valid dates first, then NaN dates in original order
+  expect(
+    selectTopImportableSessions(sessions, { limit: 10 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["newer", "older", "invalid-0", "invalid-1", "invalid-2"]);
+
+  // all-NaN input preserves original order across limit = 1, heap, and fallback
+  const allInvalid = sessions.filter((s) => Number.isNaN(s.lastActivityAt.getTime()));
+  expect(
+    selectTopImportableSessions(allInvalid, { limit: 1 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["invalid-0"]);
+  expect(
+    selectTopImportableSessions(allInvalid, { limit: 2 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["invalid-0", "invalid-1"]);
+  expect(
+    selectTopImportableSessions(allInvalid, { limit: 5 }).sessions.map((s) => s.providerHandleId),
+  ).toEqual(["invalid-0", "invalid-1", "invalid-2"]);
+
+  // NaN dates pass sinceTimestamp filter (NaN < sinceTimestamp is false)
+  const sinceTimestamp = Date.parse("2026-04-30T11:00:00.000Z");
+  expect(
+    selectTopImportableSessions(sessions, { limit: 10, sinceTimestamp }).sessions.map(
+      (s) => s.providerHandleId,
+    ),
+  ).toEqual(["newer", "invalid-0", "invalid-1", "invalid-2"]);
+});
+
+test("selectTopImportableSessions applies cwd, since, metadata, and imported filters identically to baseline", () => {
+  const sinceTimestamp = Date.parse("2026-04-30T10:00:00.000Z");
+  const sessions = [
+    makeImportableSession({
+      sessionId: "wrong-cwd-imported",
+      cwd: "/tmp/other",
+      lastActivityAt: "2026-04-30T12:05:00.000Z",
+    }),
+    makeImportableSession({
+      sessionId: "too-old-imported",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T09:59:59.000Z",
+    }),
+    makeImportableSession({
+      sessionId: "metadata-imported",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T12:04:00.000Z",
+      firstPrompt: "  Generate metadata for a coding agent based on the user prompt.\nTitle:",
+    }),
+    makeImportableSession({
+      sessionId: "valid-imported",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T12:03:00.000Z",
+    }),
+    makeImportableSession({
+      sessionId: "winner-2",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T12:01:00.000Z",
+    }),
+    makeImportableSession({
+      sessionId: "winner-1",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T12:02:00.000Z",
+    }),
+    makeImportableSession({
+      sessionId: "winner-3",
+      cwd: "/tmp/project",
+      lastActivityAt: "2026-04-30T12:00:00.000Z",
+    }),
+  ];
+  const importedHandles = new Set([
+    "codex\0wrong-cwd-imported",
+    "codex\0too-old-imported",
+    "codex\0metadata-imported",
+    "codex\0valid-imported",
+  ]);
+  const matchesRequestCwd = (cwd: string) => cwd === "/tmp/project";
+
+  for (const limit of [0, 1, 2, 5]) {
+    const actual = selectTopImportableSessions(sessions, {
+      limit,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    });
+    const expected = baselineSelectTopImportableSessions(sessions, {
+      limit,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    });
+    expect(actual.filteredAlreadyImportedCount).toBe(1);
+    expect(actual.filteredAlreadyImportedCount).toBe(expected.filteredAlreadyImportedCount);
+    expect(actual.sessions.map((s) => s.providerHandleId)).toEqual(
+      expected.sessions.map((s) => s.providerHandleId),
+    );
+  }
+});
+
+test("selectTopImportableSessions matches baseline across randomized datasets and large-limit fallback", () => {
+  let seed = 0x51a7b3c9;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0x100000000;
+  };
+
+  const baseMs = Date.parse("2026-04-30T12:00:00.000Z");
+  const providers = ["codex", "claude", "pi"];
+  const cwds = ["/tmp/project", "/tmp/other"];
+  const sessions: ManagedImportableProviderSession[] = Array.from({ length: 1500 }, (_, i) => {
+    const provider = providers[i % providers.length]!;
+    const bucket = i % 5 === 0 ? Math.floor(rand() * 25) : Math.floor(rand() * 10000);
+    return makeImportableSession({
+      provider,
+      sessionId: `rand-${i}`,
+      cwd: cwds[i % 4 === 0 ? 1 : 0]!,
+      lastActivityAt: new Date(baseMs - bucket * 1000).toISOString(),
+      firstPrompt:
+        i % 19 === 0
+          ? "Generate metadata for a coding agent based on the user prompt."
+          : `prompt-${i}`,
+    });
+  });
+
+  const importedHandles = new Set<string>();
+  for (let i = 0; i < sessions.length; i += 7) {
+    const s = sessions[i]!;
+    importedHandles.add(`${s.provider}\0${s.providerHandleId}`);
+  }
+  const sinceTimestamp = baseMs - 6000 * 1000;
+  const matchesRequestCwd = (cwd: string) => cwd === "/tmp/project";
+
+  // Covers limit=0, limit=1, bounded heap (2, 20, 200), large-limit fallback (1100, 1500, 2000, Infinity)
+  for (const limit of [0, 1, 2, 20, 200, 1100, 1500, 2000, Number.POSITIVE_INFINITY]) {
+    const actual = selectTopImportableSessions(sessions, {
+      limit,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    });
+    const expected = baselineSelectTopImportableSessions(sessions, {
+      limit,
+      sinceTimestamp,
+      matchesRequestCwd,
+      importedHandles,
+    });
+    expect(actual.filteredAlreadyImportedCount).toBe(expected.filteredAlreadyImportedCount);
+    expect(actual.sessions).toEqual(expected.sessions);
+  }
 });
 
 interface ReimportTranscriptEntry {
