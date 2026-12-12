@@ -656,6 +656,8 @@ export const vendorFailures: AcpTransformer = {
 
 返回 `{ state: "failed", error }` 会让这个回合失败而不是完成。`error` 包含 `message`，还可以包含 `code` 和 `diagnostic`。Paseo 会对每一个未被取消的回复调用 `turnEnd`，包括对后续提示词的回复，所以它在一个回合中可能运行多次。如果某条后续提示词失败时后面还有排队的提示词，Paseo 会用通知显示这次失败，继续发送排队的提示词，并由最后一个回复决定回合的结果。[Antigravity 转换器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)用它处理执行器错误。
 
+如果 Agent 的 `/compact` 命令在 `usage_update` 中上报压缩前的摘要 token 数，或未上报压缩后的上下文占用，请设置 `acpOptions.clearStaleContextUsageAfterCompact`。该选项默认为 `false`；开启后会在 `/compact` 运行期间暂存 `usage_update`，若回合取消、失败或未消耗摘要 token 就结束则保留原有计数，仅当 `/compact` 未产生可见输出（助手回复、思考、工具调用或计划）且确认伴随摘要 token 消耗成功完成时，才清空 `contextWindowUsedTokens`（直到后续轮次上报新的占用量），若产生正常回复则保留其上报用量。
+
 ## 测试与发布 {#test-and-publish}
 
 用真实的 Agent 测试 Provider，而不只是模拟的数据帧：

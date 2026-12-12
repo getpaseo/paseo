@@ -594,6 +594,18 @@ interface DeferredTurnState {
 
 type DeferredReplyState = "idle" | "open" | "settled_with_open_tools" | "settled";
 
+interface BufferedUsageUpdate {
+  used: number;
+  size: number;
+  totalCostUsd: number | undefined;
+}
+
+interface CompactTurnState {
+  sawVisibleOutput: boolean;
+  preOutputUsage: BufferedUsageUpdate | null;
+  postOutputUsage: BufferedUsageUpdate | null;
+}
+
 interface ActivePrompt {
   turnId: string;
   settled: Promise<void>;
@@ -605,6 +617,7 @@ interface ActivePrompt {
   crossedEndTurn: boolean;
   replyState: DeferredReplyState;
   deferred: DeferredTurnState | null;
+  compactTurn: CompactTurnState | null;
   lastAssistantMessage?: string;
 }
 
@@ -691,6 +704,7 @@ class AcpRuntime {
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
+  private replayAwaitingPostCompactUsage = false;
 
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
@@ -867,7 +881,10 @@ class AcpRuntime {
         }),
       );
       await this.drainNotifications();
-      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) this.replayWindow = null;
+      if (!this.options.options.acpOptions?.loadReplayQuietPeriodMs) {
+        this.replayWindow = null;
+        this.replayAwaitingPostCompactUsage = false;
+      }
     } else {
       const newSession = await this.call(
         this.connection.newSession({
@@ -1004,6 +1021,7 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     this.replayWindow = null;
+    this.replayAwaitingPostCompactUsage = false;
     const turnId = `acp:${input.prompt.clientMessageId}`;
     this.fallbackChunkIds.clear();
     this.emit({
@@ -1042,7 +1060,9 @@ class AcpRuntime {
       crossedEndTurn: false,
       replyState: "idle",
       deferred: null,
+      compactTurn: this.createCompactTurnState(input.prompt, prompt),
     };
+    this.activePrompt = activePrompt;
     // The SDK dispatches notifications without awaiting them, so the prompt response can resolve
     // while earlier session updates are still queued. Apply them before the turn ends.
     const settled = this.call(
@@ -1051,15 +1071,22 @@ class AcpRuntime {
       async (response): Promise<void> => {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
-        if (activePrompt.retired) return undefined;
-        if (response.usage) this.recordTurnUsage(turnId, response.usage);
+        if (activePrompt.retired) {
+          activePrompt.compactTurn = null;
+          return undefined;
+        }
         const state = response.stopReason === "cancelled" ? "canceled" : "completed";
-        if (state === "completed") {
-          const turnFailure = this.evaluateTurnEnd(activePrompt, response.stopReason);
-          if (turnFailure) {
-            this.finishPromptTurn(turnId, "failed", turnFailure.error);
-            return undefined;
-          }
+        const turnFailure =
+          state === "completed" ? this.evaluateTurnEnd(activePrompt, response.stopReason) : null;
+        this.settlePromptTurnUsage({
+          active: activePrompt,
+          turnId,
+          usage: response.usage,
+          succeeded: state === "completed" && !turnFailure && !activePrompt.cancelling,
+        });
+        if (turnFailure) {
+          this.finishPromptTurn(turnId, "failed", turnFailure.error);
+          return undefined;
         }
         if (response.stopReason === "end_turn" && this.shouldDeferTurn(activePrompt)) {
           await this.settleDeferredPrompt(activePrompt);
@@ -1071,13 +1098,13 @@ class AcpRuntime {
       async (error): Promise<void> => {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
+        activePrompt.compactTurn = null;
         if (activePrompt.retired) return undefined;
         this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
         return undefined;
       },
     );
     activePrompt.settled = settled;
-    this.activePrompt = activePrompt;
     void settled.finally(() => {
       if (this.activePrompt?.turnId === turnId) this.activePrompt = null;
     });
@@ -1845,6 +1872,7 @@ class AcpRuntime {
     if (this.replayWindow && isReplayHistoryUpdate(notification.update)) {
       this.lastLoadHistoryAt = performance.now();
     }
+    this.observeCompactState(notification.update);
     if (this.replayWindow === "skip") {
       if (isSessionStateUpdate(notification.update)) {
         this.reduceStateUpdate(notification.update, wireSeq);
@@ -2006,23 +2034,18 @@ class AcpRuntime {
       return;
     }
     if (update.sessionUpdate === "usage_update") {
-      this.lastUsage = {
-        ...this.lastUsage,
-        contextWindowUsedTokens: update.used,
-        contextWindowMaxTokens: update.size,
-        totalCostUsd: update.cost?.currency === "USD" ? update.cost.amount : undefined,
-      };
-      this.emit({
-        type: "session.usage",
-        sessionId: this.options.boundarySessionId,
-        usage: this.lastUsage,
-      });
-      this.noteDeferredUsageUpdate(wireSeq);
+      this.reduceUsageUpdate(update, wireSeq);
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
-      if (update.status === "completed") this.pendingCompactions.delete(update.compactionId);
-      else this.pendingCompactions.add(update.compactionId);
+      if (update.status === "completed") {
+        this.pendingCompactions.delete(update.compactionId);
+        this.replayAwaitingPostCompactUsage = false;
+        if (this.activePrompt) this.activePrompt.compactTurn = null;
+        this.clearContextWindowUsage();
+      } else {
+        this.pendingCompactions.add(update.compactionId);
+      }
       this.emit({
         type: "timeline.item",
         sessionId: this.options.boundarySessionId,
@@ -2279,6 +2302,7 @@ class AcpRuntime {
     error?: ProviderError,
     options?: { preserveQualifyingOpenTools?: boolean; suppressTrailingToolEcho?: boolean },
   ): void {
+    if (this.activePrompt?.turnId === turnId) this.activePrompt.compactTurn = null;
     this.fallbackChunkIds.clear();
     this.terminalizeTransientItems(state, options);
     this.finishTurnPermissions(turnId);
@@ -2324,6 +2348,7 @@ class AcpRuntime {
     active.wirePromptsInFlight += 1;
     this.scheduleDeferredSettle();
     this.replayWindow = null;
+    this.replayAwaitingPostCompactUsage = false;
     this.fallbackChunkIds.clear();
     this.emit({
       type: "timeline.item",
@@ -2358,15 +2383,34 @@ class AcpRuntime {
         active.lastPromptResponseWireSeq = null;
         active.lastAssistantMessage = undefined;
         if (active.replyState === "settled_with_open_tools") active.replyState = "idle";
+        active.compactTurn = this.createCompactTurnState(input.prompt, prompt);
         const response = await this.call(
           this.connection.prompt({ sessionId: this.nativeSessionId, prompt }),
         );
         await this.drainNotifications();
-        if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
-        if (response.usage) this.recordTurnUsage(active.turnId, response.usage);
-        this.settleSteerResponse(active, input.prompt.clientMessageId, response.stopReason);
+        if (this.closing || this.activeRetirement || active.deferred !== deferred) {
+          active.compactTurn = null;
+          return;
+        }
+        const turnFailure =
+          response.stopReason === "cancelled"
+            ? null
+            : this.evaluateTurnEnd(active, response.stopReason);
+        this.settlePromptTurnUsage({
+          active,
+          turnId: active.turnId,
+          usage: response.usage,
+          succeeded: response.stopReason === "end_turn" && !turnFailure && !active.cancelling,
+        });
+        this.settleSteerResponse(
+          active,
+          input.prompt.clientMessageId,
+          response.stopReason,
+          turnFailure,
+        );
       } catch (error) {
         await this.drainNotifications();
+        active.compactTurn = null;
         if (this.closing || this.activeRetirement || active.deferred !== deferred) return;
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
@@ -2532,6 +2576,166 @@ class AcpRuntime {
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
   }
 
+  private reduceUsageUpdate(
+    update: Extract<SessionUpdate, { sessionUpdate: "usage_update" }>,
+    wireSeq: number,
+  ): void {
+    const totalCostUsd = update.cost?.currency === "USD" ? update.cost.amount : undefined;
+    const compactTurn = this.activePrompt?.compactTurn;
+    if (compactTurn) {
+      const buffered: BufferedUsageUpdate = {
+        used: update.used,
+        size: update.size,
+        totalCostUsd,
+      };
+      if (compactTurn.sawVisibleOutput) {
+        compactTurn.postOutputUsage = buffered;
+      } else {
+        compactTurn.preOutputUsage = buffered;
+      }
+      this.noteDeferredUsageUpdate(wireSeq);
+      return;
+    }
+    if (this.replayWindow !== null && this.replayAwaitingPostCompactUsage) {
+      const { contextWindowUsedTokens: _discard, ...baseUsage } = this.lastUsage;
+      this.lastUsage = {
+        ...baseUsage,
+        contextWindowMaxTokens: update.size,
+        totalCostUsd,
+      };
+    } else {
+      this.lastUsage = {
+        ...this.lastUsage,
+        contextWindowUsedTokens: update.used,
+        contextWindowMaxTokens: update.size,
+        totalCostUsd,
+      };
+    }
+    this.emit({
+      type: "session.usage",
+      sessionId: this.options.boundarySessionId,
+      usage: this.lastUsage,
+    });
+    this.noteDeferredUsageUpdate(wireSeq);
+  }
+
+  private createCompactTurnState(
+    prompt: Extract<ProviderInput, { type: "session.prompt" }>["prompt"],
+    blocks: readonly ContentBlock[],
+  ): CompactTurnState | null {
+    if (
+      !this.options.options.acpOptions?.clearStaleContextUsageAfterCompact ||
+      !isCompactPrompt(prompt, blocks)
+    ) {
+      return null;
+    }
+    return {
+      sawVisibleOutput: false,
+      preOutputUsage: null,
+      postOutputUsage: null,
+    };
+  }
+
+  private observeCompactState(update: SessionUpdate): void {
+    const replayClearsCompactUsage =
+      this.replayWindow !== null &&
+      Boolean(this.options.options.acpOptions?.clearStaleContextUsageAfterCompact);
+    if (
+      replayClearsCompactUsage &&
+      update.sessionUpdate === "user_message_chunk" &&
+      update.content.type === "text"
+    ) {
+      if (isCompactCommandText(update.content.text)) {
+        this.replayAwaitingPostCompactUsage = true;
+      } else if (!this.replayAwaitingPostCompactUsage || !/^\s/.test(update.content.text)) {
+        this.replayAwaitingPostCompactUsage = false;
+      }
+      return;
+    }
+    if (
+      update.sessionUpdate === "agent_message_chunk" ||
+      update.sessionUpdate === "agent_thought_chunk" ||
+      update.sessionUpdate === "tool_call" ||
+      update.sessionUpdate === "tool_call_update" ||
+      update.sessionUpdate === "plan"
+    ) {
+      this.replayAwaitingPostCompactUsage = false;
+      if (this.activePrompt?.compactTurn) {
+        this.activePrompt.compactTurn.sawVisibleOutput = true;
+      }
+    }
+  }
+
+  private dropContextWindowUsedTokens(): boolean {
+    if (this.lastUsage.contextWindowUsedTokens === undefined) return false;
+    const { contextWindowUsedTokens: _discard, ...rest } = this.lastUsage;
+    this.lastUsage = rest;
+    return true;
+  }
+
+  private clearContextWindowUsage(): void {
+    if (!this.dropContextWindowUsedTokens()) return;
+    this.emit({
+      type: "session.usage",
+      sessionId: this.options.boundarySessionId,
+      usage: this.lastUsage,
+    });
+  }
+
+  private settlePromptTurnUsage(options: {
+    active: ActivePrompt;
+    turnId: string;
+    usage:
+      | { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null }
+      | null
+      | undefined;
+    succeeded: boolean;
+  }): void {
+    const compactTurn = options.active.compactTurn;
+    options.active.compactTurn = null;
+    if (!compactTurn) {
+      if (options.usage) this.recordTurnUsage(options.turnId, options.usage);
+      return;
+    }
+    if (!options.succeeded) return;
+    if (compactTurn.sawVisibleOutput) {
+      const replyUsage = compactTurn.postOutputUsage ?? compactTurn.preOutputUsage;
+      if (replyUsage) {
+        this.lastUsage = {
+          ...this.lastUsage,
+          contextWindowUsedTokens: replyUsage.used,
+          contextWindowMaxTokens: replyUsage.size,
+          totalCostUsd: replyUsage.totalCostUsd,
+        };
+        this.emit({
+          type: "session.usage",
+          sessionId: this.options.boundarySessionId,
+          usage: this.lastUsage,
+        });
+      }
+      if (options.usage) this.recordTurnUsage(options.turnId, options.usage);
+      return;
+    }
+    if (!hasCompactSummarizationActivity(compactTurn.preOutputUsage, options.usage)) return;
+    if (compactTurn.preOutputUsage) {
+      const { contextWindowUsedTokens: _discard, ...baseUsage } = this.lastUsage;
+      this.lastUsage = {
+        ...baseUsage,
+        contextWindowMaxTokens: compactTurn.preOutputUsage.size,
+        totalCostUsd: compactTurn.preOutputUsage.totalCostUsd,
+      };
+      this.emit({
+        type: "session.usage",
+        sessionId: this.options.boundarySessionId,
+        usage: this.lastUsage,
+      });
+      if (options.usage) this.recordTurnUsage(options.turnId, options.usage);
+      return;
+    }
+    this.dropContextWindowUsedTokens();
+    if (options.usage) this.recordTurnUsage(options.turnId, options.usage);
+  }
+
   private recordTurnUsage(
     turnId: string,
     usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
@@ -2572,12 +2776,12 @@ class AcpRuntime {
     active: ActivePrompt,
     clientMessageId: string,
     stopReason: string,
+    turnFailure: { state: "failed"; error: ProviderError } | null,
   ): void {
     if (stopReason === "cancelled") {
       this.finishDeferredTurn(active, { type: "cancel" });
       return;
     }
-    const turnFailure = this.evaluateTurnEnd(active, stopReason);
     if (turnFailure) {
       // Steers Paseo already accepted are still queued behind this one. Report this reply and
       // let the last one settle the turn.
@@ -2883,6 +3087,31 @@ function toAcpMcpServers(config: ProviderSessionConfig) {
       headers: Object.entries(server.headers ?? {}).map(([key, value]) => ({ name: key, value })),
     };
   });
+}
+
+function hasCompactSummarizationActivity(
+  preOutputUsage: BufferedUsageUpdate | null,
+  usage:
+    | { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null }
+    | null
+    | undefined,
+): boolean {
+  if (usage?.outputTokens !== undefined) return usage.outputTokens > 0;
+  return preOutputUsage !== null;
+}
+
+function isCompactCommandText(text: string): boolean {
+  return /^\/compact(?:$|\s)/.test(text.trimStart());
+}
+
+function isCompactPrompt(
+  prompt: Extract<ProviderInput, { type: "session.prompt" }>["prompt"],
+  blocks: readonly ContentBlock[],
+): boolean {
+  if (prompt.input.type === "command") return prompt.input.name === "compact";
+  const first = blocks[0];
+  if (blocks.length !== 1 || !first || first.type !== "text") return false;
+  return isCompactCommandText(first.text);
 }
 
 function toAcpPrompt(
