@@ -86,13 +86,12 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
     expect(landscape.leading.footerInlineActions).toEqual([
       "add-project",
-      "usage",
       "hosts",
       "schedules",
-      "help",
+      "archived",
       "settings",
     ]);
-    expect(landscape.leading.footerOverflowActions).toEqual([]);
+    expect(landscape.leading.footerOverflowActions).toEqual(["usage", "help"]);
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -358,7 +357,12 @@ describe("solveShellLayout", () => {
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
     expect(narrowTouch.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(narrowTouch.leading.footerOverflowActions).toEqual(["usage", "schedules", "help"]);
+    expect(narrowTouch.leading.footerOverflowActions).toEqual([
+      "usage",
+      "schedules",
+      "archived",
+      "help",
+    ]);
 
     const withoutUsage = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),
@@ -369,7 +373,7 @@ describe("solveShellLayout", () => {
       }),
     );
     expect(withoutUsage.leading.footerInlineActions).toEqual(["add-project", "hosts", "settings"]);
-    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "help"]);
+    expect(withoutUsage.leading.footerOverflowActions).toEqual(["schedules", "archived", "help"]);
   });
 
   it("solves chromeCorners, sidebarToggleOwner, and trailing tabRailWidth with window controls", () => {

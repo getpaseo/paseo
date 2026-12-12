@@ -12,7 +12,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useProviderIcon } from "@/components/provider-icons";
 import { getCommandCenterIcon } from "@/command-center/icon";
-import { COMMAND_CENTER_ARCHIVED_AGENTS_SUBLIST_ID } from "@/command-center/sublist";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { formatCompactTimeAgo } from "@/utils/time";
 import type { ArchivedAgent } from "./fetch";
@@ -31,11 +30,9 @@ const TRIGGER_ICON = (
   <ThemedArchiveRestore size={16} uniProps={(theme) => ({ color: theme.colors.foregroundMuted })} />
 );
 
-/** Opens Command Center on the open workspace's archived agents. */
+/** Opens Command Center on the unified Archived tab. */
 export function showAllArchivedAgents(): void {
-  useKeyboardShortcutsStore
-    .getState()
-    .setCommandCenterOpen(true, { sublistId: COMMAND_CENTER_ARCHIVED_AGENTS_SUBLIST_ID });
+  useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" });
 }
 
 function ArchivedAgentRow({ agent }: { agent: ArchivedAgent }) {

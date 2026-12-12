@@ -5,12 +5,15 @@ import {
   type ArchiveTabAgent,
   type IdleAgentSeedClient,
 } from "./archive-tab";
-import { expectCommandCenterSublist, openCommandCenterWithShortcut } from "./command-center";
+import {
+  expectCommandCenterTab,
+  expectCommandCenterTabs,
+  openCommandCenterWithShortcut,
+} from "./command-center";
 import type { SeedDaemonClient } from "./seed-client";
 import { seedSubagent } from "./subagents";
 
 const LIST_TITLE = "Archived agents";
-const LIST_PLACEHOLDER = "Search archived agents...";
 
 interface ArchivingClient extends IdleAgentSeedClient {
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
@@ -94,17 +97,18 @@ export async function openArchivedAgentFromMenu(page: Page, title: string): Prom
 export async function showAllArchivedAgents(page: Page): Promise<Locator> {
   await menuItem(page, "Show all").click();
   const panel = page.getByTestId("command-center-panel");
-  await expectCommandCenterSublist(panel, LIST_TITLE, LIST_PLACEHOLDER);
+  await expect(panel).toBeVisible({ timeout: 30_000 });
+  await expectCommandCenterTab(panel, "Archived");
+  await expectCommandCenterTabs(panel, ["All", "Workspaces", "Archived", "Actions"]);
   return panel;
 }
 
-/** Opens the open workspace's archived agents from Command Center's actions. */
+/** Opens the open workspace's archived agents via Command Center's Archived tab. */
 export async function openArchivedAgentsFromCommandCenter(page: Page): Promise<Locator> {
   await openCommandCenterWithShortcut(page);
   const panel = page.getByTestId("command-center-panel");
-  await panel.getByTestId("command-center-input").fill(LIST_TITLE);
-  await panel.getByTestId("command-center-archived-agents").click();
-  await expectCommandCenterSublist(panel, LIST_TITLE, LIST_PLACEHOLDER);
+  await panel.getByTestId("command-center-tab-archived").click();
+  await expectCommandCenterTab(panel, "Archived");
   return panel;
 }
 

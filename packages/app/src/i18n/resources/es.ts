@@ -108,12 +108,14 @@ export const es: TranslationResources = {
       workspaces: "Espacios de trabajo",
       recentWorkspaces: "Espacios de trabajo recientes",
       archivedWorkspaces: "Espacios de trabajo archivados",
-      archivedPlaceholder: "Buscar espacios archivados...",
+      archivedPlaceholder: "Buscar archivados...",
+      noArchivedWorkspaces: "No hay espacios de trabajo archivados",
       archivedCut: "Se muestran los {{count}} más recientes. Escribe para buscar.",
       archivedMatchesCut: "{{count}} resultados más recientes. Escribe más.",
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",
+        archived: "Archivados",
         actions: "Acciones",
       },
       newAgent: "Nuevo agente",
@@ -347,7 +349,6 @@ export const es: TranslationResources = {
   },
   archivedAgents: {
     title: "Agentes archivados",
-    placeholder: "Buscar agentes archivados...",
     empty: "No hay agentes archivados",
     showAll: "Mostrar todos",
     loading: "Cargando...",

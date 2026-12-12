@@ -109,11 +109,13 @@ export const ru: TranslationResources = {
       recentWorkspaces: "Недавние рабочие пространства",
       archivedWorkspaces: "Архивные рабочие пространства",
       archivedPlaceholder: "Поиск в архиве...",
+      noArchivedWorkspaces: "Нет архивных рабочих пространств",
       archivedCut: "Показаны последние {{count}}. Введите запрос.",
       archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
+        archived: "Архив",
         actions: "Действия",
       },
       newAgent: "Новый агент",
@@ -346,7 +348,6 @@ export const ru: TranslationResources = {
   },
   archivedAgents: {
     title: "Архивные агенты",
-    placeholder: "Поиск архивных агентов...",
     empty: "Нет архивных агентов",
     showAll: "Показать все",
     loading: "Загрузка...",

@@ -95,9 +95,10 @@ test.describe("Workspace archived agents", () => {
       expect(await fetchAgentArchivedAt(client, pelican.id)).not.toBeNull();
     });
 
-    await test.step("Show all lists them in Command Center and searches by title", async () => {
+    await test.step("Show all opens the Archived tab, lists archived agents first, and searches by title", async () => {
       await openArchivedAgentsMenu(page);
       const panel = await showAllArchivedAgents(page);
+      await expect(panel.getByText("Archived agents", { exact: true })).toBeVisible();
       await expectArchivedAgentsList(panel, [marmot.title, quokka.title, pelican.title]);
       await searchArchivedAgents(panel, "Quokka");
       await expectArchivedAgentsList(panel, [quokka.title]);
