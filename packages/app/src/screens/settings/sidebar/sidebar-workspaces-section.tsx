@@ -1,10 +1,15 @@
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsSection, SettingsSelect } from "@/components/settings";
+import {
+  offeredSidebarSorts,
+  resolveProjectSort,
+  resolveSidebarSort,
+  sortNeedsHostSortTimes,
+} from "@/components/sidebar/sidebar-sort";
 import { useSidebarSettingsWorkspaceSortSupported } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
-const groupingModes = ["project", "status"] as const;
-const sortModes = ["manual", "created", "lastPrompt"] as const;
+const groupingModes = ["project", "status", "none"] as const;
 
 export function SidebarWorkspacesSection() {
   const { t } = useTranslation();
@@ -13,15 +18,14 @@ export function SidebarWorkspacesSection() {
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const setWorkspaceSort = useSidebarViewStore((state) => state.setWorkspaceSort);
   const workspaceSortSupported = useSidebarSettingsWorkspaceSortSupported();
-  const groupedByProject = grouping === "project";
-
-  const sortHint = groupedByProject
-    ? t("settings.appearance.sidebar.workspaces.manualHint")
-    : t("settings.appearance.sidebar.workspaces.projectHint");
-  const hint =
-    groupedByProject && !workspaceSortSupported
-      ? [sortHint, t("sidebar.display.sort.updateHost")].join("\n")
-      : sortHint;
+  const effectiveSort = resolveSidebarSort(grouping, workspaceSort);
+  const sortModes = offeredSidebarSorts(effectiveSort === null ? "project" : grouping);
+  const hints = [];
+  if (grouping === "project") hints.push(t("settings.appearance.sidebar.workspaces.manualHint"));
+  if (grouping === "status") hints.push(t("settings.appearance.sidebar.workspaces.statusHint"));
+  if (effectiveSort !== null && !workspaceSortSupported) {
+    hints.push(t("sidebar.display.sort.updateHost"));
+  }
 
   return (
     <SettingsSection title={t("settings.appearance.sidebar.workspaces.title")}>
@@ -37,13 +41,13 @@ export function SidebarWorkspacesSection() {
         />
         <SettingsSelect
           label={t("settings.appearance.sidebar.workspaces.sortLabel")}
-          hint={hint}
-          disabled={!groupedByProject}
-          value={workspaceSort}
+          hint={hints.join("\n") || undefined}
+          disabled={effectiveSort === null}
+          value={effectiveSort ?? resolveProjectSort(workspaceSort)}
           options={sortModes.map((value) => ({
             value,
             label: t(`sidebar.display.sort.${value}`),
-            disabled: value !== "manual" && !workspaceSortSupported,
+            disabled: sortNeedsHostSortTimes(value) && !workspaceSortSupported,
           }))}
           onValueChange={setWorkspaceSort}
         />

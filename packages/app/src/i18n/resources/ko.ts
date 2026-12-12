@@ -3195,7 +3195,7 @@ export const ko: TranslationResources = {
           sortLabel: "워크스페이스 정렬",
           manualHint:
             "수동을 선택하면 각 프로젝트 안에서 워크스페이스를 끌어 순서를 바꿀 수 있습니다.",
-          projectHint: "워크스페이스 정렬은 프로젝트별로 그룹화할 때 적용됩니다.",
+          statusHint: "상태별로 그룹화하면 워크스페이스 순서가 고정됩니다.",
         },
         view: {
           title: "사이드바 보기",

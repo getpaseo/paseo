@@ -32,6 +32,18 @@ test("published old daemon keeps workspace navigation and gates sorting", async 
       await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeDisabled();
       await expect(page.getByRole("menuitem", { name: "Manual", exact: true })).toBeEnabled();
       await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Grouping: Project" }).click();
+      await page.getByRole("menuitem", { name: "None", exact: true }).click();
+      await page.getByRole("button", { name: "Workspace sort: Last prompt" }).click();
+      await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeDisabled();
+      await expect(page.getByRole("menuitem", { name: "Status", exact: true })).toBeEnabled();
+      await expect(
+        page.getByRole("menuitem", { name: "Status change", exact: true }),
+      ).toBeEnabled();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Grouping: None" }).click();
+      await page.getByRole("menuitem", { name: "Project", exact: true }).click();
       await leaveSettings(page);
       await expectSortingRequiresHostUpdate(page);
       await selectSidebarStatusGrouping(page);

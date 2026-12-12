@@ -3142,8 +3142,7 @@ export const ja: TranslationResources = {
           sortLabel: "ワークスペースの並び順",
           manualHint:
             "「手動」を選ぶと、プロジェクト内でワークスペースをドラッグして並べ替えられます。",
-          projectHint:
-            "ワークスペースの並び順はプロジェクトごとにグループ化したときに適用されます。",
+          statusHint: "ステータスでグループ化すると、ワークスペースの並び順は固定されます。",
         },
         view: {
           title: "サイドバーのビュー",

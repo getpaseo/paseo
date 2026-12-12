@@ -3164,8 +3164,7 @@ export const ptBR: TranslationResources = {
           sortLabel: "Ordenação dos espaços de trabalho",
           manualHint:
             "Escolha Manual para arrastar e reordenar os espaços de trabalho dentro de cada projeto.",
-          projectHint:
-            "A ordenação dos espaços de trabalho se aplica quando eles são agrupados por projeto.",
+          statusHint: "A ordem dos espaços de trabalho é fixa ao agrupar por status.",
         },
         view: {
           title: "Visualização da barra lateral",

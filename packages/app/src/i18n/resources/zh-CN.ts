@@ -3080,7 +3080,7 @@ export const zhCN: TranslationResources = {
           title: "工作区",
           sortLabel: "工作区排序",
           manualHint: "选择「手动」后，可拖动工作区调整其在各项目内的顺序。",
-          projectHint: "工作区排序在按项目分组时生效。",
+          statusHint: "按状态分组时，工作区的顺序是固定的。",
         },
         view: {
           title: "侧边栏视图",

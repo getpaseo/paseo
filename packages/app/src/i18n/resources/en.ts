@@ -3276,7 +3276,7 @@ export const en = {
           title: "Workspaces",
           sortLabel: "Workspace sort",
           manualHint: "Choose Manual to drag workspaces into a custom order within each project.",
-          projectHint: "Workspace sort applies when grouping by project.",
+          statusHint: "Workspace order is fixed when grouped by status.",
         },
         view: {
           title: "Sidebar view",

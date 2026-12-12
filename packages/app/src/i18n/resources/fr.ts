@@ -3184,8 +3184,7 @@ export const fr: TranslationResources = {
           sortLabel: "Tri des espaces de travail",
           manualHint:
             "Choisissez Manuel pour réorganiser les espaces de travail par glisser-déposer dans chaque projet.",
-          projectHint:
-            "Le tri des espaces de travail s’applique lorsque le regroupement se fait par projet.",
+          statusHint: "L’ordre des espaces de travail est fixe avec le regroupement par statut.",
         },
         view: {
           title: "Vue de la barre latérale",
