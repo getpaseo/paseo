@@ -239,7 +239,7 @@ function LabelsItem({
  * inside it, so there is no second hover state machine to fight. Both icons are the same
  * size, so the swap can't move the target out from under the cursor.
  */
-function PullRequestItem({ hint }: { hint: PrHint }) {
+export function PullRequestItem({ hint }: { hint: PrHint }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const presentation = getForgePresentation(normalizeForge(hint.forge));
@@ -258,10 +258,10 @@ function PullRequestItem({ hint }: { hint: PrHint }) {
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={t("workspace.git.pr.accessibility.pullRequest", {
+      accessibilityLabel={`${t("workspace.git.pr.accessibility.pullRequest", {
         number: hint.number,
         context: presentation.changeRequestContext,
-      })}
+      })}${hint.state === "open" ? "" : `, ${t(PR_STATE_LABEL_KEYS[hint.state])}`}`}
       hitSlop={4}
       onPressIn={handlePressIn}
       onPress={handlePress}
@@ -354,7 +354,7 @@ function ServiceItem({ summary }: { summary: WorkspaceServiceSummary }) {
 
 const successMapping = (theme: Theme) => ({ color: theme.colors.statusSuccess });
 
-const PR_STATE_LABEL_KEYS = {
+export const PR_STATE_LABEL_KEYS = {
   draft: "workspace.git.pr.states.draft",
   merged: "workspace.git.pr.states.merged",
   closed: "workspace.git.pr.states.closed",

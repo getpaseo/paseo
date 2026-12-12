@@ -139,7 +139,10 @@ import {
   SidebarFilterEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
-import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
+import {
+  PR_STATE_LABEL_KEYS,
+  selectWorkspaceServiceSummary,
+} from "@/components/sidebar/workspace-meta-row";
 import {
   SidebarWorkspaceTrailingContent,
   useSidebarWorkspaceTrailing,
@@ -354,10 +357,10 @@ export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewS
   return (
     <Pressable
       accessibilityRole="link"
-      accessibilityLabel={t("workspace.git.pr.accessibility.pullRequest", {
+      accessibilityLabel={`${t("workspace.git.pr.accessibility.pullRequest", {
         number: hint.number,
         context: presentation.changeRequestContext,
-      })}
+      })}${hint.state === "open" ? "" : `, ${t(PR_STATE_LABEL_KEYS[hint.state])}`}`}
       hitSlop={4}
       onPressIn={handlePressIn}
       onPress={handlePress}
@@ -372,6 +375,7 @@ export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewS
       )}
       <Text style={textStyle} numberOfLines={1}>
         {hint.number}
+        {hint.state === "open" ? "" : ` ${t(PR_STATE_LABEL_KEYS[hint.state])}`}
       </Text>
     </Pressable>
   );
