@@ -9,6 +9,7 @@ import {
 } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import { randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import { resolve, dirname, basename, isAbsolute } from "path";
 import {
   open as openFile,
@@ -4850,7 +4851,10 @@ function approvedPushOperand(destination: string): string {
   // Git interprets a colon before the first slash as a transport, including
   // scp-style addresses and remote helpers. Prefix relative filesystem
   // paths to distinguish them from configured remote names.
-  if (isAbsolute(destination) || /^[^/:]+:/.test(destination)) return destination;
+  // Git expands home-relative paths itself. A tilde is not valid in a
+  // remote name, so these operands do not need the disambiguating prefix.
+  if (destination.startsWith("~") || isAbsolute(destination) || /^[^/:]+:/.test(destination))
+    return destination;
   if (destination.startsWith("./") || destination.startsWith("../")) return destination;
   return `./${destination}`;
 }
@@ -4945,7 +4949,6 @@ async function approvedPrePushHookConfig(
   await writeFile(
     path,
     "#!/bin/sh\n" +
-      '[ "$#" -eq 1 ] && [ "$1" = --paseo-verify ] && exit 0\n' +
       'export GIT_CONFIG_COUNT="${PASEO_APPROVED_HOOK_CONFIG_COUNT:?}"\n' +
       "unset PASEO_APPROVED_HOOK_CONFIG_COUNT\n" +
       'IFS= read -r remote < "${0%/*}/remote" || exit 1\n' +
@@ -4974,10 +4977,10 @@ async function verifyApprovedPrePushHook(
   if (!hookPath || !areEquivalentPaths(hookPath, hook.path)) {
     throw new Error("Unable to preserve the pre-push hook for the approved push");
   }
-  // Run only the forwarding script's probe, never the repository hook here.
-  // Git refuses a missing/non-executable hook, including on a noexec mount.
+  // Match Git's executable-access check, including noexec mounts, without
+  // depending on the newer standalone "git hook run" command.
   try {
-    await runGitCommand(["hook", "run", "pre-push", "--", "--paseo-verify"], options);
+    await access(hookPath, fsConstants.X_OK);
   } catch (error) {
     throw new Error("Unable to execute the approved pre-push forwarding hook", { cause: error });
   }

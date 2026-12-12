@@ -128,6 +128,45 @@ it.each(["publish", "destinations/publish"])(
   },
 );
 
+it("pushes the approved SHA to a home-relative destination, not a checkout-relative lookalike", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-home-push-"));
+  try {
+    const { repo, remote } = initializeRepo(root, "parent");
+    const lookalike = join(repo, "~", "parent.git");
+    git(repo, "init", "--bare", lookalike);
+    git(repo, "config", "remote.origin.pushurl", "~/parent.git");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Approved");
+    vi.stubEnv("HOME", root);
+    const approved = await capturePrCheckoutState(repo, "main");
+    expect(approved.pushUrls).toEqual(["~/parent.git"]);
+    git(repo, "commit", "--allow-empty", "-m", "Not approved");
+
+    await createPullRequest(
+      repo,
+      {
+        title: "Approved",
+        head: approved.head,
+        base: approved.base,
+        approvedHeadSha: approved.headSha,
+        approvedPushUrls: approved.pushUrls,
+        approvedOriginConfig: approved.originConfig,
+      },
+      {
+        ...createGitHubService(),
+        createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+      },
+    );
+    const featureAt = (path: string) =>
+      git(root, "--git-dir", path, "for-each-ref", "--format=%(objectname)", "refs/heads/feature");
+    expect(featureAt(remote)).toBe(approved.headSha);
+    expect(featureAt(lookalike)).toBe("");
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("rejects a push-only rewrite of an explicitly approved push URL without publishing", async () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-pr-push-rewrite-"));
   try {
