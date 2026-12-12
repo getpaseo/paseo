@@ -372,6 +372,7 @@ export type WorkspaceGitWorktreeInfo = PaseoWorktreeInfo;
 export type WorkspaceGitSnapshotOptions =
   | {
       force?: false;
+      refreshIfUnobserved?: boolean;
       includeForge?: boolean;
       reason?: string;
     }
@@ -1084,6 +1085,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (request.force) {
         this.resumeRepoFetchIfPausedOrErrored(target);
       }
+      if (this.shouldRefreshUnobservedSnapshot(target, options)) {
+        request.force = true;
+      }
       if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
         return target.latestSnapshot!;
       }
@@ -1105,6 +1109,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.scheduleOrphanWorkspaceRelease(target);
       }
     }
+  }
+
+  private shouldRefreshUnobservedSnapshot(
+    target: WorkspaceGitTarget,
+    options: WorkspaceGitSnapshotOptions | undefined,
+  ): boolean {
+    return (
+      options?.force !== true &&
+      options?.refreshIfUnobserved === true &&
+      target.listeners.size === 0 &&
+      (target.latestSnapshot !== null || this.retainedSnapshots.has(target.cwd))
+    );
   }
 
   private snapshotSatisfiesRequest(

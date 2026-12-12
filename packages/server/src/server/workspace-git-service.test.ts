@@ -666,6 +666,30 @@ describe("WorkspaceGitServiceImpl", () => {
     }
   });
 
+  test("a fresh unobserved read bypasses the retained workspace snapshot", async () => {
+    let remoteUrl = "https://github.com/acme/original.git";
+    const service = createService({
+      getCheckoutStatus: async (cwd) => createCheckoutStatus(cwd, { remoteUrl }),
+    });
+    try {
+      const subscription = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await expect(service.getSnapshot(REPO_CWD)).resolves.toMatchObject({
+        git: { remoteUrl },
+      });
+      await waitForObservationToSettle(service, 1);
+      subscription.unsubscribe();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+      remoteUrl = "https://github.com/acme/renamed.git";
+      await expect(
+        service.getSnapshot(REPO_CWD, { refreshIfUnobserved: true }),
+      ).resolves.toMatchObject({ git: { remoteUrl } });
+    } finally {
+      await service.dispose();
+    }
+  });
+
   test("reconnecting past the 90s release grace stays quiet on unchanged revalidation and emits when Git changed", async () => {
     let branch = "main";
     const getCheckoutStatus = vi.fn(async (cwd: string) =>
