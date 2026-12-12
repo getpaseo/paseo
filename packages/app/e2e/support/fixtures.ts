@@ -311,12 +311,14 @@ async function provideDevMetroOrigin(provide: (origin: string) => Promise<void>)
   }
 }
 
+const DEV_METRO_FIXTURE_TIMEOUT_MS = 180_000;
+
 const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
   devMetroOrigin: [
     async ({}, provide) => {
       await provideDevMetroOrigin(provide);
     },
-    { scope: "worker" },
+    { scope: "worker", timeout: DEV_METRO_FIXTURE_TIMEOUT_MS },
   ],
   e2eDaemonEnvironment: [
     async ({ devMetroOrigin }, provide) => {
@@ -336,7 +338,7 @@ const devBundleMetroTest = metroTest.extend<object, { devMetroOrigin: string }>(
     async ({}, provide) => {
       await provideDevMetroOrigin(provide);
     },
-    { scope: "worker" },
+    { scope: "worker", timeout: DEV_METRO_FIXTURE_TIMEOUT_MS },
   ],
   baseURL: async ({ devMetroOrigin }, provide) => {
     await provide(devMetroOrigin);
