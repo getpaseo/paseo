@@ -196,13 +196,80 @@ function installPluginSidebarView() {
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
           const React = require("react");
-          const { Text } = require("react-native");
+          const { Pressable, ScrollView, Text, View } = require("react-native");
           return { default: function(client) {
             client.addSidebarView({
               id: "custom",
               title: "Custom View",
               Component: function CustomView() {
                 return React.createElement(Text, { testID: "phone-custom-plugin-view" }, "Plugin view");
+              },
+            });
+            client.addSidebarView({
+              id: "scrolling-list",
+              title: "Scrolling List",
+              Component: function ScrollingListView() {
+                const [tapped, setTapped] = React.useState(0);
+                const rows = Array.from({ length: 24 }, (_, idx) => {
+                  const isLast = idx === 23;
+                  return React.createElement(
+                    Pressable,
+                    {
+                      key: idx,
+                      testID: isLast ? "plugin-scroll-last-row" : "plugin-scroll-row-" + idx,
+                      onPress: isLast ? function() { setTapped(function(n) { return n + 1; }); } : undefined,
+                      style: { height: 44, justifyContent: "center", paddingHorizontal: 16 },
+                    },
+                    React.createElement(Text, null, isLast ? "Last row (" + tapped + ")" : "Row " + idx),
+                  );
+                });
+                return React.createElement(
+                  ScrollView,
+                  { testID: "plugin-scroll-view" },
+                  rows,
+                );
+              },
+            });
+            client.addSidebarView({
+              id: "pinned-bar",
+              title: "Pinned Bar",
+              Component: function PinnedBarView() {
+                const [archived, setArchived] = React.useState(0);
+                const rows = Array.from({ length: 18 }, (_, idx) =>
+                  React.createElement(
+                    View,
+                    { key: idx, style: { height: 44, justifyContent: "center", paddingHorizontal: 16 } },
+                    React.createElement(Text, null, "Item " + idx),
+                  ),
+                );
+                return React.createElement(
+                  View,
+                  { style: { flex: 1, minHeight: 0 } },
+                  React.createElement(ScrollView, { style: { flex: 1 } }, rows),
+                  React.createElement(
+                    View,
+                    {
+                      testID: "plugin-pinned-bar",
+                      style: {
+                        height: 52,
+                        paddingHorizontal: 16,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                      },
+                    },
+                    React.createElement(Text, null, "Selected: 2"),
+                    React.createElement(
+                      Pressable,
+                      {
+                        testID: "plugin-pinned-cta",
+                        onPress: function() { setArchived(function(n) { return n + 1; }); },
+                        style: { paddingHorizontal: 12, paddingVertical: 8 },
+                      },
+                      React.createElement(Text, null, "Archive (" + archived + ")"),
+                    ),
+                  ),
+                );
               },
             });
             return function() {};
@@ -487,5 +554,207 @@ describe("Phone sidebar top line", () => {
     expect(capsuleRect.right).toBeLessThanOrEqual(180);
     expect(capsuleRect.right).toBeCloseTo(180 - 16, 1);
     expect(logoRect.right).toBeLessThanOrEqual(capsuleRect.left);
+  });
+});
+
+const DESKTOP_FILL = { flex: 1, width: 1280, height: 800 } as const;
+
+const DESKTOP_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: true,
+  trailingWantedOpen: false,
+  activeOverlay: "none",
+  leadingPreferredWidth: 320,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 360,
+  hasTopLeftWindowControls: false,
+  floatingHeaderEligible: false,
+};
+
+function DesktopShellProviders({ children }: { children: ReactNode }) {
+  return (
+    <AddHostProvider>
+      <SidebarCalloutProvider>
+        <PortalProvider>
+          <ViewportProvider>
+            <WindowChromeProvider>
+              <ShellLayoutProvider intent={DESKTOP_INTENT}>
+                <MobilePanelsProvider>{children}</MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </WindowChromeProvider>
+          </ViewportProvider>
+        </PortalProvider>
+      </SidebarCalloutProvider>
+    </AddHostProvider>
+  );
+}
+
+async function mountDesktopSidebar(): Promise<HTMLDivElement> {
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  await expect.poll(() => Dimensions.get("window").height).toBe(800);
+  useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+  useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  container.style.cssText = "width:1280px;height:800px;position:relative";
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
+        <DesktopShellProviders>
+          <View style={DESKTOP_FILL}>
+            <SidebarModelProvider active keyboardNavigationActive={false}>
+              <LeftSidebar active />
+            </SidebarModelProvider>
+          </View>
+        </DesktopShellProviders>
+      </AppProviders>,
+    );
+  });
+  mounted.push({ root, container });
+  await expect
+    .poll(
+      () => container.querySelector('[data-testid="sidebar-workspaces-section-header"]') !== null,
+    )
+    .toBe(true);
+  return container;
+}
+
+describe("Phone sidebar plugin view bottom inset", () => {
+  it("constrains scrolling plugin lists above floating controls and keeps the last row tappable", async () => {
+    pointerControl.setPointerMode("touch");
+    await act(async () => {
+      installPluginSidebarView();
+    });
+    const container = await mountCompactSidebar();
+
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/scrolling-list`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-scroll-last-row"]'))
+      .not.toBeNull();
+
+    const scrollView = container.querySelector<HTMLElement>('[data-testid="plugin-scroll-view"]')!;
+    const lastRow = container.querySelector<HTMLElement>('[data-testid="plugin-scroll-last-row"]')!;
+    const searchBtn = container.querySelector<HTMLElement>('[data-testid="sidebar-search"]')!;
+    const plusBtn = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-global-new-workspace"]',
+    )!;
+
+    await act(async () => {
+      scrollView.scrollTop = scrollView.scrollHeight;
+    });
+
+    await expect
+      .poll(() => {
+        const lastRect = lastRow.getBoundingClientRect();
+        const controlsTop = Math.min(
+          searchBtn.getBoundingClientRect().top,
+          plusBtn.getBoundingClientRect().top,
+        );
+        return lastRect.bottom <= controlsTop + 0.5;
+      })
+      .toBe(true);
+
+    const lastRect = lastRow.getBoundingClientRect();
+    const controlsTop = Math.min(
+      searchBtn.getBoundingClientRect().top,
+      plusBtn.getBoundingClientRect().top,
+    );
+    expect(lastRect.bottom).toBeLessThanOrEqual(controlsTop + 0.5);
+
+    const hit = document.elementFromPoint(lastRect.left + 40, lastRect.top + lastRect.height / 2);
+    expect(lastRow.contains(hit)).toBe(true);
+    await act(async () => {
+      lastRow.click();
+    });
+    expect(lastRow.textContent).toContain("Last row (1)");
+  });
+
+  it("constrains bottom-pinned plugin bars above floating controls, disables phantom scrim overhang, and preserves stock Workspaces clearance", async () => {
+    pointerControl.setPointerMode("touch");
+    await act(async () => {
+      installPluginSidebarView();
+    });
+    const container = await mountCompactSidebar();
+
+    // Stock Workspaces keeps the 108px floating bar (60px bar + 48px scrim overhang).
+    const stockBar = container.querySelector<HTMLElement>('[data-testid="sidebar-floating-bar"]')!;
+    expect(Math.round(stockBar.getBoundingClientRect().height)).toBe(108);
+
+    // Switch to plugin view with a bottom-pinned bar.
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/pinned-bar`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-pinned-bar"]'))
+      .not.toBeNull();
+
+    const pinnedBar = container.querySelector<HTMLElement>('[data-testid="plugin-pinned-bar"]')!;
+    const pinnedCta = container.querySelector<HTMLElement>('[data-testid="plugin-pinned-cta"]')!;
+    const searchBtn = container.querySelector<HTMLElement>('[data-testid="sidebar-search"]')!;
+    const plusBtn = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-global-new-workspace"]',
+    )!;
+    const pluginBar = container.querySelector<HTMLElement>('[data-testid="sidebar-floating-bar"]')!;
+
+    const pinnedRect = pinnedBar.getBoundingClientRect();
+    const ctaRect = pinnedCta.getBoundingClientRect();
+    const controlsTop = Math.min(
+      searchBtn.getBoundingClientRect().top,
+      plusBtn.getBoundingClientRect().top,
+    );
+    expect(pinnedRect.bottom).toBeLessThanOrEqual(controlsTop + 0.5);
+
+    // Scrim overhang collapses to 0 so the floating bar stops at the controls' top edge (60px).
+    const pluginBarRect = pluginBar.getBoundingClientRect();
+    expect(Math.round(pluginBarRect.height)).toBe(60);
+    expect(pluginBarRect.top).toBeCloseTo(controlsTop, 0.5);
+
+    const hit = document.elementFromPoint(
+      ctaRect.left + ctaRect.width / 2,
+      ctaRect.top + ctaRect.height / 2,
+    );
+    expect(pinnedCta.contains(hit)).toBe(true);
+    await act(async () => {
+      pinnedCta.click();
+    });
+    expect(pinnedCta.textContent).toContain("Archive (1)");
+
+    // Restoring default Workspaces restores the 48px scrim overhang (108px total).
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection("default");
+    });
+    await expect
+      .poll(() =>
+        Math.round(
+          container
+            .querySelector<HTMLElement>('[data-testid="sidebar-floating-bar"]')!
+            .getBoundingClientRect().height,
+        ),
+      )
+      .toBe(108);
+  });
+
+  it("leaves desktop plugin sidebar views unconstrained with paddingBottom 0", async () => {
+    await act(async () => {
+      installPluginSidebarView();
+    });
+    const container = await mountDesktopSidebar();
+    await act(async () => {
+      await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/pinned-bar`);
+    });
+    await expect
+      .poll(() => container.querySelector('[data-testid="plugin-sidebar-view"]'))
+      .not.toBeNull();
+
+    expect(container.querySelector('[data-testid="sidebar-floating-controls"]')).toBeNull();
+    const slot = container.querySelector<HTMLElement>('[data-testid="plugin-sidebar-view"]')!;
+    expect(parseFloat(getComputedStyle(slot).paddingBottom)).toBe(0);
   });
 });
