@@ -5,7 +5,7 @@ import { readDesktopFileBase64 } from "@/desktop/attachments/desktop-preview-url
 export interface SelectedFile {
   fileName: string;
   mimeType: string;
-  readBytes(): Promise<Uint8Array>;
+  readBytes(maxBytes?: number): Promise<Uint8Array>;
 }
 
 export function selectedFileFromWebFile(file: File): SelectedFile {

@@ -1,8 +1,9 @@
 import { useCallback, useRef } from "react";
 import * as DocumentPicker from "expo-document-picker";
-import { File } from "expo-file-system";
+import { File, FileMode } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
+import { readFileHandleBytes } from "@/attachments/file-handle-bytes";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
 import {
   readDesktopFileBytes,
@@ -86,7 +87,8 @@ async function pickFilesWithDocumentPicker(): Promise<SelectedFile[] | null> {
   return result.assets.map((asset) => ({
     fileName: asset.name,
     mimeType: asset.mimeType ?? getMimeTypeFromPath(asset.name),
-    readBytes: () => new File(asset.uri).bytes(),
+    readBytes: (maxBytes) =>
+      readFileHandleBytes(new File(asset.uri).open(FileMode.ReadOnly), maxBytes),
   }));
 }
 
