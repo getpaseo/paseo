@@ -475,6 +475,15 @@ describe("OpenCodeBridge", () => {
     try {
       const plugin = readPluginOptions(bridge.decorateServerEnv({}));
       expect(plugin.pluginUrl).toMatch(/^file:/);
+      expect(bridge.isPaseoPlugin(plugin.pluginUrl)).toBe(true);
+      expect(bridge.isPaseoPlugin(`${plugin.pluginUrl}.custom`)).toBe(false);
+      expect(bridge.isPaseoPlugin("file:///custom/paseo-bridge.mjs")).toBe(false);
+      expect(bridge.isPaseoV2Plugin("file:///custom/paseo-v2-exact")).toBe(false);
+      const v2Url = await bridge.materializeV2Plugin();
+      expect(bridge.isPaseoV2Plugin(v2Url)).toBe(true);
+      expect(bridge.isPaseoV2Plugin(fileURLToPath(v2Url))).toBe(true);
+      expect(bridge.isPaseoV2Plugin(`${v2Url}-custom`)).toBe(false);
+      expect(bridge.isPaseoV2Plugin(`file:///custom/${path.basename(v2Url)}`)).toBe(false);
 
       const unauthorized = await fetch(
         `${plugin.baseUrl}/_internal/opencode/sessions/ses_one/context`,
