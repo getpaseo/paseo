@@ -4367,6 +4367,9 @@ describe("PiRpcAgentClient", () => {
       paseo: {
         url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
         headers: { Authorization: "Bearer token" },
+        // Pi keeps MCP tools out of the model's tool list by default, but the voice prompt tells
+        // the agent to call `speak` directly.
+        toolExposure: { speak: "direct" },
       },
       local: { command: "node", args: ["server.js"], env: { KEY: "`${x}`" } },
     });
@@ -4395,7 +4398,10 @@ describe("PiRpcAgentClient", () => {
     expect(actualLaunch.session).toBe(persistence.nativeHandle);
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({
-      paseo: { url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2" },
+      paseo: {
+        url: "http://127.0.0.1:7777/mcp/agents?callerAgentId=agent-2",
+        toolExposure: { speak: "direct" },
+      },
     });
   });
 
