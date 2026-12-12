@@ -140,6 +140,16 @@ test("gated checks are statically named jobs with real job-level gating", () => 
   }
 });
 
+test("CI injects OpenRouter as its only provider inference secret", () => {
+  const source = readFileSync(ciWorkflowPath, "utf8");
+  const providerSecrets = new Set(
+    [...source.matchAll(/secrets\.([A-Z0-9_]+)/g)]
+      .map((match) => match[1])
+      .filter((name) => /ANTHROPIC|CLAUDE|OPENAI|OPENROUTER|CODEX|GEMINI/.test(name)),
+  );
+  assert.deepEqual([...providerSecrets], ["OPENROUTER_API_KEY"]);
+});
+
 test("pull-request checks run for every base branch, including stacked PRs", () => {
   for (const workflowPath of [ciWorkflowPath, nixWorkflowPath, desktopPackagesWorkflowPath]) {
     const trigger = readFileSync(workflowPath, "utf8").split("jobs:", 1)[0];
