@@ -608,6 +608,56 @@ describe("agent MCP end-to-end (offline)", () => {
     }
   }, 30_000);
 
+  test("update_agent and set_agent_mode change settings on a closed agent (#12952)", async () => {
+    const daemon = await createTestPaseoDaemon();
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-closed-"));
+    const client = await createMcpClient(
+      `http://127.0.0.1:${daemon.port}/mcp/agents`,
+      readLocalCredential(daemon.paseoHome)!,
+    );
+    try {
+      const created = await client.callTool({
+        name: "create_agent",
+        args: {
+          cwd: agentCwd,
+          title: "Closed agent settings",
+          provider: "claude/claude-test-model",
+          mode: "bypassPermissions",
+          initialPrompt: "reply with done and stop",
+        },
+      });
+      const agentId = String(getStructuredContent(created)?.agentId);
+      await waitForAgentFinish({ client, agentId });
+
+      const live = await client.callTool({
+        name: "update_agent",
+        args: { agentId, settings: { modeId: "default" } },
+      });
+      expect(live.isError).not.toBe(true);
+
+      await client.callTool({ name: "kill_agent", args: { agentId } });
+      expect(daemon.daemon.agentManager.getAgent(agentId)).toBeNull();
+
+      const updated = await client.callTool({
+        name: "update_agent",
+        args: { agentId, settings: { modeId: "default" } },
+      });
+      expect(updated.isError).not.toBe(true);
+      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("default");
+
+      const modeSet = await client.callTool({
+        name: "set_agent_mode",
+        args: { agentId, modeId: "bypassPermissions" },
+      });
+      expect(modeSet.isError).not.toBe(true);
+      expect(daemon.daemon.agentManager.getAgent(agentId)?.currentModeId).toBe("bypassPermissions");
+    } finally {
+      await client.close();
+      await daemon.close();
+      await rm(agentCwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("tool settings saved by a client change the agent's MCP catalog without a restart", async () => {
     const daemon = await createTestPaseoDaemon();
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-tools-"));

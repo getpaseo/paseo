@@ -57,7 +57,11 @@ import {
 } from "../discovery-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
+import {
+  AgentNotFoundError,
+  ensureUnarchivedAgentLoaded,
+  loadAgentHistory,
+} from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
@@ -768,6 +772,14 @@ function createToolCatalog(
   function finishSubscriptions(): FinishSubscriptions {
     if (!options.finishSubscriptions) throw new Error("Finish subscriptions are not configured");
     return options.finishSubscriptions();
+  }
+  /** Settings apply to a running session, so a stored agent is resumed first, as the app does. */
+  async function loadAgentForSettings(agentId: string): Promise<void> {
+    await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager,
+      agentStorage,
+      logger: childLogger,
+    });
   }
   async function resolveToolAgentId(requestedId: string): Promise<string> {
     const trimmed = requestedId.trim();
@@ -2781,6 +2793,14 @@ function createToolCatalog(
         modeId: settings?.modeId,
         featurePatch: settings?.features,
       });
+      if (
+        settings?.modeId !== undefined ||
+        settings?.model !== undefined ||
+        settings?.thinkingOptionId !== undefined ||
+        settings?.features
+      ) {
+        await loadAgentForSettings(agentId);
+      }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
       }
@@ -3894,6 +3914,7 @@ function createToolCatalog(
     async ({ agentId: requestedAgentId, modeId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       await callerPolicy.assertSelfWithinCeiling({ agentId, modeId });
+      await loadAgentForSettings(agentId);
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
       return {
         content: [],
