@@ -7604,10 +7604,14 @@ test("external workspace updates emit one deduplicated batch", async () => {
     createdAt: "2026-07-15T00:00:00.000Z",
     updatedAt: "2026-07-15T00:00:00.000Z",
   });
-  const snapshotReads = { projects: 0, workspaces: 0 };
+  const snapshotReads = { projects: 0, workspaces: 0, projectIds: [] as string[] };
   session.projectRegistry.list = async () => {
     snapshotReads.projects += 1;
     return [project];
+  };
+  session.projectRegistry.get = async (id) => {
+    snapshotReads.projectIds.push(id);
+    return id === project.projectId ? project : null;
   };
   session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () => {
     snapshotReads.workspaces += 1;
@@ -7624,6 +7628,7 @@ test("external workspace updates emit one deduplicated batch", async () => {
   feature.displayName = "Updated feature";
   snapshotReads.projects = 0;
   snapshotReads.workspaces = 0;
+  snapshotReads.projectIds.length = 0;
   session.onMessage = (message) => {
     if (isSessionOutboundMessage(message)) emitted.push(message);
   };
@@ -7661,7 +7666,7 @@ test("external workspace updates emit one deduplicated batch", async () => {
     },
   ]);
   // Scoped projection reads each of the two requested workspace IDs once.
-  expect(snapshotReads).toEqual({ projects: 1, workspaces: 2 });
+  expect(snapshotReads).toEqual({ projects: 0, workspaces: 2, projectIds: [project.projectId] });
 });
 
 test("fetch_workspaces_response reads runtime fields from passive workspace git service snapshots", async () => {
@@ -11151,7 +11156,7 @@ test("overlapping rapid workspace updates coalesce instead of rebuilding descrip
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   workspaceRuntimeStore.set(createWorkspaceRuntimeSnapshot(cwd, { git: { currentBranch: "v0" } }));
 
-  let projectListCalls = 0;
+  let projectLookupCalls = 0;
   let releaseFirstBuild: (() => void) | null = null;
   let holdFirstBuild = false;
   let firstBuildStartedResolve: (() => void) | null = null;
@@ -11164,8 +11169,9 @@ test("overlapping rapid workspace updates coalesce instead of rebuilding descrip
     workspaceRuntimeStore,
     projectRegistry: {
       initialize: async () => {},
-      list: async () => {
-        projectListCalls += 1;
+      list: async () => [],
+      get: async () => {
+        projectLookupCalls += 1;
         if (holdFirstBuild) {
           holdFirstBuild = false;
           firstBuildStartedResolve?.();
@@ -11173,9 +11179,8 @@ test("overlapping rapid workspace updates coalesce instead of rebuilding descrip
             releaseFirstBuild = resolve;
           });
         }
-        return [];
+        return null;
       },
-      get: async () => null,
       upsert: async () => {},
       update: async () => null,
       remove: async () => {},
@@ -11202,7 +11207,7 @@ test("overlapping rapid workspace updates coalesce instead of rebuilding descrip
       subscribe: { subscriptionId: "sub-coal" },
     });
     emitted.length = 0;
-    projectListCalls = 0;
+    projectLookupCalls = 0;
     const ids = records.map((record) => record.workspaceId);
 
     // Hold the first in-flight build while 5 overlapping update bursts arrive.
@@ -11234,7 +11239,7 @@ test("overlapping rapid workspace updates coalesce instead of rebuilding descrip
     await Promise.all([trigger1, trigger2, trigger3, trigger4, trigger5]);
 
     // 1 in-flight build + 1 coalesced follow-up build = 2 (not 5).
-    expect(projectListCalls).toBe(2);
+    expect(projectLookupCalls).toBe(2);
     await vi.waitFor(() => {
       const updates = filterByType(emitted, "workspace_update");
       const lastForWs0 = updates.findLast(

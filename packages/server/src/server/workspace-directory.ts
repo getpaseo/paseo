@@ -107,6 +107,7 @@ export interface WorkspaceDirectoryDeps {
   logger: pino.Logger;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
+    get?(id: string): Promise<PersistedProjectRecord | null>;
   };
   workspaceRegistry: {
     listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -479,15 +480,12 @@ export class WorkspaceDirectory {
     if (requestedIds && requestedIds.size === 0) {
       return new Map();
     }
-    const [persistedWorkspaces, persistedProjects] = await Promise.all([
-      requestedIds
-        ? Promise.all(Array.from(requestedIds, (id) => this.deps.workspaceRegistry.get(id))).then(
-            (records) =>
-              records.filter((record): record is PersistedWorkspaceRecord => record !== null),
-          )
-        : this.deps.workspaceRegistry.listActive(),
-      this.deps.projectRegistry.list(),
-    ]);
+    const [persistedWorkspaces, persistedProjects] = requestedIds
+      ? await this.readRequestedRecords(requestedIds)
+      : await Promise.all([
+          this.deps.workspaceRegistry.listActive(),
+          this.deps.projectRegistry.list(),
+        ]);
     const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
@@ -497,6 +495,22 @@ export class WorkspaceDirectory {
       includeGitData: options.includeGitData,
       requestedIds,
     });
+  }
+
+  private async readRequestedRecords(ids: ReadonlySet<string>) {
+    const { workspaceRegistry, projectRegistry } = this.deps;
+    const workspaces = (
+      await Promise.all(Array.from(ids, (id) => workspaceRegistry.get(id)))
+    ).filter((record): record is PersistedWorkspaceRecord => record !== null);
+    const getProject = projectRegistry.get?.bind(projectRegistry);
+    if (!getProject) return [workspaces, await projectRegistry.list()] as const;
+    const projects = await Promise.all(
+      Array.from(new Set(workspaces.map((record) => record.projectId)), getProject),
+    );
+    return [
+      workspaces,
+      projects.filter((record): record is PersistedProjectRecord => record !== null),
+    ] as const;
   }
 
   private async buildDescriptorsForRecords(options: {
