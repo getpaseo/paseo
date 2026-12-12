@@ -2852,6 +2852,7 @@ export const es: TranslationResources = {
       sendFailedTitle: "No se pudo enviar la notificación de prueba",
     },
     hostSections: {
+      storage: "Almacenamiento",
       projects: "Proyectos",
       connections: "Conexiones",
       agents: "Agents",

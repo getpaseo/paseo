@@ -2763,6 +2763,7 @@ export const zhCN: TranslationResources = {
       sendFailedTitle: "无法发送测试通知",
     },
     hostSections: {
+      storage: "存储",
       projects: "项目",
       connections: "连接",
       agents: "Agents",
