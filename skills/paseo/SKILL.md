@@ -46,7 +46,7 @@ For a local daemon, `project create` defaults to the current directory and resol
 
 `background` hides the workspace from the UI. It inherits your visibility when omitted. Omit it unless the user asks for a specific value.
 
-Choose `baseBranch` explicitly: `origin/main` selects the remote-tracking branch; `refs/heads/main` selects local main. Bare `main` prefers local main when it exists, otherwise origin/main. Paseo retains the resolved ref for workspace comparisons, even after rebasing the branch or changing its PR target.
+Choose the base explicitly when it matters. Use `origin/main` for the remote-tracking branch and `refs/heads/main` for local commits. A bare branch name prefers the remote. Paseo retains the resolved ref for workspace comparisons, even after rebasing the branch or changing its PR target.
 
 **`list_workspaces`** — list active workspaces as compact rows without inline `metadata` (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `projectId`, or `cwd` (expands `~`); set `includeBackground: true` to include background workspaces.
 
@@ -84,7 +84,7 @@ Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, an
 
 Agent-scoped creation always creates your subagent. Switching providers needs no new workspace. On your own host, omit both placement options to share your current files, including uncommitted edits.
 
-For independent edits, call `create_agent` with `worktree: {}` for each worker. Optionally pass `worktree: { branchName: "parser-fix", baseBranch: "main" }`. The worker gets a managed checkout in your project and appears in Subagents. Skip `git worktree add` and `create_workspace` for this flow. Use `workspaceId` alone to target an existing workspace.
+For independent edits, call `create_agent` with `worktree: {}` for each worker. The new branch starts at your current commit and excludes uncommitted edits. To change the base or choose a fresh name, pass `worktree: { branchName: "parser-fix", baseBranch: "refs/heads/main" }`. The worker gets a managed checkout in your project and appears in Subagents. Skip `git worktree add` and `create_workspace` for this flow. Use `workspaceId` alone to target an existing workspace. If setup fails after provisioning, follow the returned recovery instructions. Reuse the checkout for a retry or a second reviewer. Check an existing agent ID before launching another worker.
 
 On another host, first list or create a workspace with that `serverId`, then pass its `workspaceId` and the same `serverId` to `create_agent`. Placement never changes parentage.
 

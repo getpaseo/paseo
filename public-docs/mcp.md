@@ -85,8 +85,12 @@ Workspaces decide where work happens; agent parentage decides who owns the work.
 - An agent that calls `create_agent` without `workspaceId` or `worktree` gets a subagent in its own workspace.
 - Passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
 - A top-level MCP caller without a workspace gets a new local workspace.
-- For independent edits on the same host, an agent can pass `worktree: {}` to `create_agent`. Optionally set `branchName` and `baseBranch` inside `worktree`. This requires workspace creation access and cannot be combined with `workspaceId`. The new checkout belongs to the same project. Its branch appears in Subagents and its workspace stays out of the default sidebar until you detach the worker.
+- For independent edits on the same host, an agent can pass `worktree: {}` to `create_agent`. The new branch starts at the parent’s current commit. Uncommitted changes stay in the parent checkout. Optionally set a fresh `branchName` and an explicit `baseBranch` inside `worktree`. Use `refs/heads/main` for local main. This requires workspace creation access and cannot be combined with `workspaceId`. The new checkout belongs to the same project. Its branch appears in Subagents and its workspace stays out of the default sidebar until you detach the worker.
 - Use `create_workspace` first for an independent workspace, an existing branch or a pull request checkout.
+
+If a launch fails after creating a worktree, use the returned workspace ID to retry. If it also returned an agent ID, inspect that agent first. The same parent can send another worker into the checkout for review.
+
+When the parent or last worker is archived, expand **Background worktrees** in the sidebar to find retained checkouts. Open one to inspect its changes or use the workspace archive action when you are finished. Completing a turn keeps the checkout intact.
 
 MCP does not expose an agent-detach tool. Detaching is a manual user action in the app or CLI.
 
