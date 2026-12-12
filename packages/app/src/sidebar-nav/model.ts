@@ -1,3 +1,8 @@
+import type { LucideIcon } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import CircleGauge from "lucide-react-native/icons/circle-gauge";
+import Plus from "lucide-react-native/icons/plus";
+import Search from "lucide-react-native/icons/search";
 import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import type { PluginSidebarSection } from "@/plugins/types";
 
@@ -8,13 +13,12 @@ export type SidebarSection = PluginSidebarSection;
  * (Add project and the Hosts, Help and support, Settings icons) is fixed.
  */
 export const BUILTIN_SIDEBAR_ITEM_IDS = {
-  header: ["new-workspace", "history", "search", "schedules"],
+  header: ["new-workspace", "search", "schedules"],
   footer: ["usage"],
 } as const satisfies Record<SidebarSection, readonly string[]>;
 
 export type BuiltinSidebarItemId<Section extends SidebarSection = SidebarSection> =
   (typeof BUILTIN_SIDEBAR_ITEM_IDS)[Section][number];
-export type BuiltinSidebarNavId = BuiltinSidebarItemId<"header">;
 
 /** Persisted shape. Array order is the display order. */
 export interface SidebarNavPreference {
@@ -42,7 +46,6 @@ export type SidebarNavItem<Section extends SidebarSection = SidebarSection> =
 
 const BUILTIN_LABEL_KEYS: Record<BuiltinSidebarItemId, string> = {
   "new-workspace": "sidebar.actions.newWorkspace",
-  history: "sidebar.sections.sessions",
   search: "sidebar.sections.search",
   schedules: "sidebar.sections.schedules",
   usage: "sidebar.footer.usage",
@@ -52,6 +55,18 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
   return BUILTIN_LABEL_KEYS[id];
 }
 
+/** Each built-in's icon, wherever the item is drawn or named: the sidebar, More, and Settings. */
+const BUILTIN_ICONS: Record<BuiltinSidebarItemId, LucideIcon> = {
+  "new-workspace": Plus,
+  search: Search,
+  schedules: CalendarClock,
+  usage: CircleGauge,
+};
+
+export function builtinSidebarNavIcon(id: BuiltinSidebarItemId): LucideIcon {
+  return BUILTIN_ICONS[id];
+}
+
 /**
  * Action ids whose shortcut badge the builtins show, for the builtins that have one.
  * Both the sidebar row and the Appearance settings row read the badge from here so the
@@ -59,7 +74,6 @@ export function builtinSidebarNavLabelKey(id: BuiltinSidebarItemId): string {
  */
 const BUILTIN_SHORTCUT_ACTIONS: Record<BuiltinSidebarItemId, string | null> = {
   "new-workspace": "paseo/workspace.new",
-  history: null,
   search: "paseo/command-center.toggle",
   schedules: null,
   usage: null,
@@ -79,7 +93,7 @@ export function pluginSidebarNavKey(
   return `plugin:${group.pluginId}:${group.contributionId}`;
 }
 
-function isBuiltinSidebarItemId<Section extends SidebarSection>(
+export function isBuiltinSidebarItemId<Section extends SidebarSection>(
   section: Section,
   key: string,
 ): key is BuiltinSidebarItemId<Section> {
@@ -175,20 +189,29 @@ export function setSidebarNavItemVisible(input: {
   return toPreferences(items, input.previous);
 }
 
+/**
+ * Swaps the item with its neighbour among `among`, the keys it is ordered with where it is drawn.
+ * Items outside `among` keep their positions, so a move is always visible where the item shows.
+ */
 export function moveSidebarNavItem(input: {
   items: readonly SidebarNavItem[];
+  among: readonly string[];
   key: string;
   direction: "up" | "down";
   previous: readonly SidebarNavPreference[];
 }): SidebarNavPreference[] {
-  const from = input.items.findIndex((item) => item.key === input.key);
-  const to = input.direction === "up" ? from - 1 : from + 1;
-  const canMove = from !== -1 && to >= 0 && to < input.items.length;
-  if (!canMove) {
+  const at = input.among.indexOf(input.key);
+  const neighbourKey =
+    at === -1 ? undefined : input.among[input.direction === "up" ? at - 1 : at + 1];
+  const moved = input.items.find((item) => item.key === input.key);
+  const neighbour = input.items.find((item) => item.key === neighbourKey);
+  if (!moved || !neighbour) {
     return toPreferences(input.items, input.previous);
   }
-  const items = [...input.items];
-  const [moved] = items.splice(from, 1);
-  items.splice(to, 0, moved);
+  const items = input.items.map((item) => {
+    if (item.key === moved.key) return neighbour;
+    if (item.key === neighbour.key) return moved;
+    return item;
+  });
   return toPreferences(items, input.previous);
 }

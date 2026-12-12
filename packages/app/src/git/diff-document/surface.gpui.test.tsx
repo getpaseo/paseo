@@ -173,4 +173,17 @@ describe("GPUI DiffSurface", () => {
   it("keeps scrollable space below the last line for floating controls", () => {
     expect(renderSurface({ contentInsetBottom: 73 })).toContain("padding-bottom:73px");
   });
+
+  it("assigns stable scroll testIDs for vertical and unwrapped horizontal views", () => {
+    const markup = renderSurface({
+      displayPreferences: {
+        layout: "unified",
+        wrapLines: false,
+        codeFontSize: 13,
+        monoFontFamily: "Menlo",
+      },
+    });
+    expect(markup).toContain('data-testid="git-diff-scroll"');
+    expect(markup).toContain('data-testid="diff-file-0-horizontal-scroll"');
+  });
 });

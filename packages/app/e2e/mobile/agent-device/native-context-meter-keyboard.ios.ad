@@ -1,0 +1,9 @@
+context platform=ios timeout=60000 retries=0
+# Start in an agent chat on an iPhone with the English software keyboard enabled.
+open sh.paseo.debug
+wait "id=\"context-window-meter\" role=button" 20000
+press "editable=true"
+wait "label=\"space\"" 10000
+press "id=\"context-window-meter\" role=button"
+wait absent "label=\"space\"" 5000
+wait "role=button label=\"Bottom sheet backdrop\" hittable=true" 5000

@@ -67,7 +67,11 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
-import { PluginNotificationDispatcher, type ValidatedPluginNotification } from "./notifications.js";
+import {
+  PluginNotificationDispatcher,
+  type PluginNotificationDelivery,
+  type ValidatedPluginNotification,
+} from "./notifications.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const WORKTREE_MANAGER_TIMEOUT_MS = 120_000;
@@ -75,15 +79,15 @@ const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 
 const worktreeCreateResultSchema = z
   .object({ type: z.literal("created"), path: z.string().min(1) })
-  .strict()
+  .strip()
   .nullable();
 const worktreeRemoveResultSchema = z
   .object({ type: z.literal("removed") })
-  .strict()
+  .strip()
   .nullable();
 const worktreeRestoreResultSchema = z
   .object({ type: z.literal("restored"), path: z.string().min(1) })
-  .strict()
+  .strip()
   .nullable();
 
 export interface PluginWorktreeManagerRuntime {
@@ -215,6 +219,7 @@ interface PluginRuntimeDependencies {
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
+  onUnexpectedExit?: (pluginId: string, reason: string) => void;
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
@@ -297,7 +302,7 @@ export interface PluginPaseoSessionHost {
     pluginId: string,
     socket: PluginSessionSocket,
   ): Promise<{ closed: Promise<void> }>;
-  sendPluginNotification?(notification: ValidatedPluginNotification): void | Promise<void>;
+  sendPluginNotification(notification: ValidatedPluginNotification): PluginNotificationDelivery;
 }
 
 function resolveWorkerUrl(): URL {
@@ -322,11 +327,12 @@ function resolveWorkerExecArgv(): string[] {
   ];
 }
 
-function spawnPluginChild(): PluginChild {
-  return fork(fileURLToPath(resolveWorkerUrl()), [], {
+export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
+  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
+    windowsHide: true,
   }) as PluginChild;
 }
 
@@ -394,6 +400,7 @@ export class PluginRuntime {
   private readonly spawnChild: () => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
+  private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
   /** What `agent.open.before` plugins attached to each live session. */
   readonly sessionAttachments: SessionAttachments;
@@ -404,10 +411,10 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
-    this.spawnChild = dependencies.spawnChild ?? spawnPluginChild;
+    this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
-      deliver: (notification) => this.sessionHost?.sendPluginNotification?.(notification),
+      deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
     });
     this.sessionAttachments = new SessionAttachments(
       {
@@ -416,6 +423,11 @@ export class PluginRuntime {
       },
       this.logger,
     );
+  }
+
+  private requireSessionHost(): PluginPaseoSessionHost {
+    if (!this.sessionHost) throw new Error("Plugin Paseo session host is not attached");
+    return this.sessionHost;
   }
 
   bindPaseoSessionHost(sessionHost: PluginPaseoSessionHost): void {
@@ -427,6 +439,11 @@ export class PluginRuntime {
   subscribe(listener: (pluginId: string, error?: string) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  subscribeUnexpectedExit(listener: (pluginId: string, reason: string) => void): () => void {
+    this.unexpectedExitListeners.add(listener);
+    return () => this.unexpectedExitListeners.delete(listener);
   }
 
   async startPlugin(
@@ -818,6 +835,11 @@ export class PluginRuntime {
           void send(loaded.child, { type: "unsubscribe", subscriptionId }).catch(() => undefined);
       },
     };
+  }
+
+  hasHook(name: keyof PluginHookEvents): boolean {
+    for (const loaded of this.plugins.values()) if (loaded.hooks.includes(name)) return true;
+    return false;
   }
 
   emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void {
@@ -1226,8 +1248,7 @@ export class PluginRuntime {
     clientBundle: string;
   }): Promise<LoadedPlugin> {
     const { pluginId, requirements, child, bundle, clientBundle } = input;
-    const sessionHost = this.sessionHost;
-    if (!sessionHost) throw new Error("Plugin Paseo session host is not attached");
+    const sessionHost = this.requireSessionHost();
     const outputCapture = new PluginOutputCapture(child, (stream, message) => {
       this.appendLog(pluginId, stream, message);
     });
@@ -1751,7 +1772,6 @@ export class PluginRuntime {
     if (input.type === "session.open" && !state.sessions.has(input.sessionId)) {
       state.sessions.set(input.sessionId, []);
     }
-    if (input.type === "session.close") state.sessions.delete(input.sessionId);
   }
 
   private handleMalformedChildMessage(
@@ -1811,7 +1831,12 @@ export class PluginRuntime {
       exposure.onClosed(`Plugin process exited: ${loaded.id}`);
     }
     await loaded.sessionClosed;
-    if (wasPublished) this.notify(loaded.id, `Plugin process exited: ${loaded.id}`);
+    if (wasPublished) {
+      const reason = `Plugin process exited: ${loaded.id}`;
+      this.notify(loaded.id, reason);
+      this.dependencies.onUnexpectedExit?.(loaded.id, reason);
+      for (const listener of this.unexpectedExitListeners) listener(loaded.id, reason);
+    }
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {

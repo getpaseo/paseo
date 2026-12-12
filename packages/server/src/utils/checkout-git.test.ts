@@ -110,6 +110,8 @@ function getTemplateRepoDir(): string {
   execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {

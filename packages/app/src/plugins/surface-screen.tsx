@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentType } from "r
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { CompactHeader } from "@/components/headers/compact-header";
@@ -19,11 +20,7 @@ import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  useHostRuntimeClient,
-  useHostRuntimeConnectionStatus,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
@@ -114,6 +111,7 @@ const ThemedPluginHeaderIcon = withUnistyles(PluginHeaderIcon);
 function SurfaceRenderer({
   Surface,
   plugin,
+  surfaceKey,
   layout,
   host,
   params,
@@ -124,6 +122,7 @@ function SurfaceRenderer({
   focused: boolean;
   Surface: ComponentType<PluginScreenProps>;
   plugin: NonNullable<ReturnType<typeof useInstalledPlugin>>;
+  surfaceKey: string;
   layout: PluginScreenProps["layout"];
   host: PluginScreenProps["host"];
   params: PluginScreenParams;
@@ -133,19 +132,28 @@ function SurfaceRenderer({
   const navigation = usePluginHostNavigation(host.id);
   const openScreen = usePluginOpenScreen(plugin);
   useEffect(() => () => setTitle(null), [setTitle]);
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-surface:${host.id}:${plugin.id}:${surfaceKey}`,
+      ephemeral: true,
+    }),
+    [host.id, plugin.id, surfaceKey],
+  );
   return (
     <PluginInstallationProvider plugin={plugin}>
-      <PluginSurfaceScope active={focused}>
-        <Surface
-          theme={theme}
-          host={host}
-          layout={layout}
-          navigation={navigation}
-          params={params}
-          openScreen={openScreen}
-          setTitle={setTitle}
-        />
-      </PluginSurfaceScope>
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <PluginSurfaceScope active={focused}>
+          <Surface
+            theme={theme}
+            host={host}
+            layout={layout}
+            navigation={navigation}
+            params={params}
+            openScreen={openScreen}
+            setTitle={setTitle}
+          />
+        </PluginSurfaceScope>
+      </MarkdownOccurrenceContext.Provider>
     </PluginInstallationProvider>
   );
 }
@@ -208,7 +216,6 @@ export function PluginSurfaceScreenView({
   const plugin = useInstalledPlugin(serverId, pluginId);
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
-  const client = useHostRuntimeClient(serverId);
   const connectionStatus = useHostRuntimeConnectionStatus(serverId);
   const catalogStatus = usePluginCatalogStatus(serverId);
   const clientDecision = usePluginExecutionDecision(serverId, pluginId);
@@ -314,7 +321,7 @@ export function PluginSurfaceScreenView({
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
       <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
-        {plugin && surface && client ? (
+        {plugin && surface ? (
           <SurfaceErrorBoundary
             key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
             installation={plugin}
@@ -323,6 +330,7 @@ export function PluginSurfaceScreenView({
             <ThemedSurfaceRenderer
               Surface={surface.Component}
               plugin={plugin}
+              surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
               host={host}
               layout={layout}
               params={params}

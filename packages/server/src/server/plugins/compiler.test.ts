@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, fork, type ForkOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import * as zod from "zod";
 import { ZodError } from "zod";
 import {
+  PluginCompiler,
   compilePlugin,
   compileDirectoryPlugin,
   resolveExistingAsarUnpackedEsbuildBinary,
@@ -1199,4 +1200,26 @@ it("preserves filesystem error metadata for a missing entry", async () => {
     syscall: "realpath",
     path: server,
   });
+});
+
+it("forks the compiler worker with windowsHide enabled", async () => {
+  const entries = await createSplitPlugin();
+  const observedOptions: Array<ForkOptions | undefined> = [];
+  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
+    observedOptions.push(options);
+    return fork(modulePath, args, options);
+  });
+
+  const { clientBundle } = await isolatedCompiler.run({
+    kind: "entries",
+    entries: { client: entries.client, server: null },
+  });
+
+  expect(clientBundle).toContain("Client contribution");
+  expect(observedOptions).toEqual([
+    expect.objectContaining({
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    }),
+  ]);
 });

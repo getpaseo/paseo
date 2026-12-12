@@ -98,12 +98,18 @@ export const ar: TranslationResources = {
       workspacePlaceholder: "البحث في مساحات العمل...",
       actionPlaceholder: "البحث في الإجراءات...",
       searchingFiles: "جارٍ البحث في الملفات...",
+      searchingArchived: "جارٍ البحث في المؤرشفة…",
+      clearSearch: "مسح البحث",
       noMatches: "لا توجد مباريات",
       actions: "الإجراءات",
       agent: "الوكيل",
       files: "الملفات",
       workspaces: "مساحات العمل",
       recentWorkspaces: "مساحات العمل الأخيرة",
+      archivedWorkspaces: "مساحات العمل المؤرشفة",
+      archivedPlaceholder: "ابحث في المؤرشفة...",
+      archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
+      archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
@@ -334,44 +340,18 @@ export const ar: TranslationResources = {
       unarchiving: "جارٍ إلغاء الأرشفة...",
     },
   },
-  sessions: {
-    title: "السجل",
-    empty: "لا توجد جلسات بعد",
-    noMatches: "لا توجد جلسات مطابقة",
-    tooManyMatches: "نتائج كثيرة جدًا — ضيّق نطاق البحث",
-    hostLoadFailed: "{{host}}: تعذر تحميل السجل",
-    searchPlaceholder: "البحث في السجل",
-    actions: {
-      loadMore: "تحميل المزيد",
-      clearSearch: "مسح البحث",
-    },
+  archivedAgents: {
+    title: "الوكلاء المؤرشفون",
+    placeholder: "ابحث في الوكلاء المؤرشفين...",
+    empty: "لا يوجد وكلاء مؤرشفون",
+    showAll: "عرض الكل",
+    loading: "جارٍ التحميل...",
+    loadFailed: "تعذّر تحميل الوكلاء المؤرشفين: {{message}}",
   },
   agentList: {
     fallbackTitle: "جلسة جديدة",
-    dateSections: {
-      recent: "مؤخرًا",
-      today: "اليوم",
-      yesterday: "أمس",
-      thisWeek: "هذا الاسبوع",
-      thisMonth: "هذا الشهر",
-      older: "أقدم",
-    },
-    status: {
-      initializing: "البدء",
-      idle: "عاطل",
-      running: "جري",
-      error: "خطأ",
-      closed: "مغلق",
-    },
     badges: {
       archived: "مؤرشف",
-      pending: "{{count}}معلق",
-      attention: "انتباه",
-    },
-    archiveSheet: {
-      hostOffline: "Host غير متصل",
-      runningAgent: "هذا الوكيل لا يزال قيد التشغيل. ستؤدي أرشفته إلى إيقاف الوكيل.",
-      archive: "أرشيف",
     },
   },
   message: {
@@ -441,8 +421,19 @@ export const ar: TranslationResources = {
       answerPlaceholder: "اكتب إجابتك...",
       otherPlaceholder: "آخر...",
     },
+    waitingOnAgents: "في انتظار الوكلاء",
+    agentHeartbeats: {
+      title: "النبضات الدورية",
+      pillOne: "نبضة دورية واحدة",
+      pillMany: "{{count}} نبضات دورية",
+      next: "التالي {{time}}",
+      paused: "متوقف مؤقتًا",
+      runNow: "شغّل الآن",
+      pause: "إيقاف مؤقت",
+      resume: "استئناف",
+      manage: "إدارة النبضات الدورية",
+    },
     backgroundWork: {
-      heartbeat: "نبضة دورية",
       pillOne: "مهمة واحدة في الخلفية",
       pillMany: "{{count}} مهمة في الخلفية",
       notRunning: "لم يعد قيد التشغيل",
@@ -534,18 +525,14 @@ export const ar: TranslationResources = {
       hostOffline: "{{hostName}}غير متواجد حالياً",
       cannotReachHost: "لا يمكن الوصول إلى{{hostName}}",
       hostStatus: "حالة Host:{{status}}",
-      needsHostUpgrade: "قم بتحديث مضيفك لاستعادة مساحة العمل هذه",
+      needsHostUpgrade: "قم بتحديث مضيفك لإلغاء أرشفة مساحة العمل هذه",
       manageHost: "إدارة المضيف",
       recovery: {
-        archivedTitle: "مساحة العمل مؤرشفة",
-        restoreDescription:
-          "استعد {{workspaceName}} للعودة إلى وكلائها. ستستخدم شجرة العمل الفرع {{branch}}.",
-        restoreWithoutBranchDescription: "استعد {{workspaceName}} للعودة إلى وكلائها.",
-        unarchiveDescription: "{{workspaceName}} مؤرشفة. ألغِ أرشفتها لفتحها مجددًا.",
-        restoreAction: "استعادة",
+        archived: "مؤرشفة",
+        archivedAgo: "أُرشفت {{time}}",
+        branch: "الفرع",
         unarchiveAction: "إلغاء الأرشفة",
-        restoringTitle: "جارٍ استعادة مساحة العمل",
-        restoringAction: "جارٍ الاستعادة...",
+        unarchivingAction: "جارٍ إلغاء الأرشفة...",
         unavailableTitle: "مساحة العمل غير متاحة",
         checkFailedTitle: "تعذر التحقق من مساحة العمل",
       },
@@ -1084,6 +1071,10 @@ export const ar: TranslationResources = {
           deletedLines: "الخطوط المحذوفة{{count}}",
           unpushedCommit: "التزام{{count}}غير المدفوعة",
           unpushedCommits: "التزامات{{count}}غير المدفوعة",
+          runningAgent:
+            "سيتم إيقاف وكيل واحد قيد التشغيل ({{count}}) (لا يمكن للتراجع استئناف جولة متوقفة)",
+          runningAgents:
+            "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
         },
       },
       diff: {
@@ -1329,11 +1320,18 @@ export const ar: TranslationResources = {
       projectUnavailable: "لم يعد المشروع متاحًا",
     },
     statusGroupAccessibility: "مجموعة {{label}}",
+    heartbeatCount_zero: "النبضات الدورية: {{count}}",
+    heartbeatCount_one: "النبضات الدورية: {{count}}",
+    heartbeatCount_two: "النبضات الدورية: {{count}}",
+    heartbeatCount_few: "النبضات الدورية: {{count}}",
+    heartbeatCount_many: "النبضات الدورية: {{count}}",
+    heartbeatCount_other: "النبضات الدورية: {{count}}",
     statusBucket: {
       needsInput: "تحتاج إدخالاً",
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
+      waiting: "في الانتظار",
       done: "تم",
     },
     display: {
@@ -1345,12 +1343,15 @@ export const ar: TranslationResources = {
         created: "تاريخ الإنشاء",
         manual: "يدوي",
         lastPrompt: "آخر طلب",
+        status: "الحالة",
+        statusChange: "تغيّر الحالة",
         updateHost: "حدّث المضيفين لترتيب مساحات العمل",
       },
       grouping: {
         label: "التجميع",
         project: "المشروع",
         status: "الحالة",
+        none: "بلا",
         labels: "التسميات",
       },
       titleSource: {
@@ -1367,6 +1368,8 @@ export const ar: TranslationResources = {
         checks: "الفحوصات",
         services: "الخدمات",
         labels: "التسميات",
+        waitingCount: "عدد الانتظار",
+        heartbeats: "النبضات الدورية",
         diff: "إحصائيات الفروق",
         timestamp: "آخر نشاط",
       },
@@ -1386,11 +1389,19 @@ export const ar: TranslationResources = {
     },
     filterEmpty: {
       title: "لا توجد مساحات عمل مطابقة",
-      description: "غيّر عوامل تصفية الشريط الجانبي أو امسحها لعرض مساحات العمل.",
       clear: "مسح عوامل التصفية",
+    },
+    archived: {
+      title: "المؤرشفة",
+      unarchive: "إلغاء الأرشفة",
+      unarchiving: "جارٍ إلغاء الأرشفة",
+      showAll: "عرض الكل",
     },
     pinned: {
       title: "المثبتة",
+    },
+    plugins: {
+      title: "الإضافات",
     },
     host: {
       noHost: "لا مضيف",
@@ -1403,6 +1414,7 @@ export const ar: TranslationResources = {
       hosts: "المضيفون",
       settings: "إعدادات",
       closeSidebar: "إغلاق الشريط الجانبي",
+      more: "المزيد",
       moreActions: "المزيد من الإجراءات",
     },
     footer: {
@@ -1420,7 +1432,6 @@ export const ar: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "السجل",
       search: "بحث",
       schedules: "الجداول",
     },
@@ -1444,7 +1455,31 @@ export const ar: TranslationResources = {
       confirmations: {
         removeTitle: "هل تريد إزالة المشروع؟",
         removeMessage:
-          'هل تريد إزالة "{{projectName}}" من الشريط الجانبي؟\n\n لن يتم تغيير الملفات الموجودة على القرص.',
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى إزالة المشروع من Paseo. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithWorkspaces:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}}، وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageWithRunningAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإيقاف {{runningAgents}} (مع أرشفة {{agents}} وإغلاق الطرفيات). لن يتم تغيير الملفات الموجودة على القرص.',
+        workspaceCount_zero: "{{count}} مساحة عمل",
+        workspaceCount_one: "{{count}} مساحة عمل",
+        workspaceCount_two: "مساحتا عمل ({{count}})",
+        workspaceCount_few: "{{count}} مساحات عمل",
+        workspaceCount_many: "{{count}} مساحة عمل",
+        workspaceCount_other: "{{count}} مساحة عمل",
+        agentCount_zero: "{{count}} وكيل",
+        agentCount_one: "{{count}} وكيل",
+        agentCount_two: "وكيلان ({{count}})",
+        agentCount_few: "{{count}} وكلاء",
+        agentCount_many: "{{count}} وكيلاً",
+        agentCount_other: "{{count}} وكيل",
+        runningAgentCount_zero: "{{count}} وكيل قيد التشغيل",
+        runningAgentCount_one: "{{count}} وكيل قيد التشغيل",
+        runningAgentCount_two: "وكيلان قيد التشغيل ({{count}})",
+        runningAgentCount_few: "{{count}} وكلاء قيد التشغيل",
+        runningAgentCount_many: "{{count}} وكيلاً قيد التشغيل",
+        runningAgentCount_other: "{{count}} وكيل قيد التشغيل",
         removeConfirm: "يزيل",
         cancel: "يلغي",
       },
@@ -1455,7 +1490,8 @@ export const ar: TranslationResources = {
       },
       empty: {
         title: "لا توجد مشاريع حتى الآن",
-        description: "أضف مشروعًا للبدء",
+        addProjectDescription: "افتح مجلدًا أو مستودعًا",
+        importSessionDescription: "تابع جلسة وكيل سابقة",
       },
     },
     workspace: {
@@ -1476,6 +1512,7 @@ export const ar: TranslationResources = {
         menu: "إجراءات Workspace",
         newWorkspace: "مساحة عمل جديدة",
         showMore: "عرض المزيد",
+        showMoreCount: "عرض {{count}} أخرى",
         showLess: "عرض أقل",
         createWorkspaceFor: "قم بإنشاء مساحة عمل جديدة لـ{{projectName}}",
         copyPath: "نسخ المسار",
@@ -1486,6 +1523,8 @@ export const ar: TranslationResources = {
         select: "تحديد",
         archive: "أرشيف",
         archiveWorkspace: "أرشفة مساحة العمل",
+        markAsRead: "وضع علامة كمقروء",
+        markAsUnread: "وضع علامة كغير مقروء",
         hideFromSidebar: "إخفاء من الشريط الجانبي",
         archiving: "أرشفة...",
         hiding: "إخفاء...",
@@ -1786,26 +1825,6 @@ export const ar: TranslationResources = {
       loading: "جارٍ تحميل سجلات البرنامج الخفي...",
       unavailable: "لا توجد سجلات خفية متاحة.",
       loadFailed: "غير قادر على تحميل سجلات البرنامج الخفي:{{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "أضف مشروعًا",
-        description: "افتح مجلدًا على جهازك",
-      },
-      importSession: {
-        title: "جلسة الاستيراد",
-        description: "أحضر جلسات CLI الخارجية الأخيرة",
-      },
-      setupProviders: {
-        title: "موفري الإعداد",
-        description: "قم بتكوين Claude Code و Codex والمزيد",
-      },
-      pairDevice: {
-        title: "إقران الجهاز",
-        description: "قم بتوصيل هاتفك بهذا البرنامج الخفي",
-      },
     },
   },
   projectPicker: {
@@ -2427,6 +2446,7 @@ export const ar: TranslationResources = {
     pillLabelOne: "وكيل فرعي واحد",
     pillLabelMany: "{{count}} وكلاء فرعيين",
     pillLabelWorking: "{{count}} قيد التشغيل",
+    pillLabelWaiting: "{{count}} في الانتظار",
     pillLabelFailed: "{{count}} فشلت",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
     pillLabelNeedsInputMany: "{{count}} تحتاج إدخالاً",
@@ -2527,6 +2547,7 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
+    working: "قيد التنفيذ",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",
@@ -2687,6 +2708,7 @@ export const ar: TranslationResources = {
       resettingNow: "تتم إعادة التعيين الآن",
       resetsIn: "تتم إعادة التعيين خلال {{duration}}",
       retryingIn: "إعادة المحاولة خلال {{duration}}",
+      deferredRetry: "تم بلوغ حد المعدل · إعادة المحاولة خلال {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}، {{time}}",
       limitReached: "تم بلوغ الحد",
@@ -2730,6 +2752,7 @@ export const ar: TranslationResources = {
     },
     backToWorkspace: "خلف",
     addHost: "أضف مضيفًا",
+    manageHosts: "إدارة المضيفين",
     enableBuiltInDaemon: "تفعيل البرنامج الخفي المدمج",
     projects: "المشاريع",
     projectList: {
@@ -3143,6 +3166,7 @@ export const ar: TranslationResources = {
           midnight: "منتصف الليل",
           claude: "كلود",
           ghostty: "شبحي",
+          nikus: "Nikus",
           pureBlack: "أسود خالص",
           auto: "نظام",
         },
@@ -3169,6 +3193,12 @@ export const ar: TranslationResources = {
           title: "التذييل",
           description:
             "اختر الصفوف التي تظهر أسفل الشريط الجانبي وترتيبها. يظهر «إضافة مشروع» وصف الأيقونات دائمًا",
+        },
+        plugins: {
+          title: "الإضافات",
+        },
+        more: {
+          title: "قائمة المزيد",
         },
         moveUp: "نقل لأعلى",
         moveDown: "نقل لأسفل",
@@ -3859,6 +3889,8 @@ export const ar: TranslationResources = {
         saving: "جارٍ الحفظ...",
         cancel: "يلغي",
       },
+      dangerZone: "منطقة الخطر",
+      removeHint: "يزيل هذا المشروع من Paseo دون حذف الملفات على القرص",
     },
   },
   externalProtocolPrompt: {

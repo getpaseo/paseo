@@ -3,35 +3,77 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-interface AtomicFileRuntime {
+export interface AtomicFileHandle {
+  writeFile: (data: string | Uint8Array, options?: BufferEncoding | null) => Promise<void>;
+  sync: () => Promise<void>;
+  close: () => Promise<void>;
+}
+
+export interface AtomicFileRuntime {
   platform: NodeJS.Platform;
+  open: (filePath: string, flags: string) => Promise<AtomicFileHandle>;
   rename: (source: string, destination: string) => Promise<void>;
+  rm: (filePath: string, options: { force: boolean }) => Promise<void>;
   now: () => number;
   sleep: (milliseconds: number) => Promise<void>;
 }
 
 const runtime: AtomicFileRuntime = {
   platform: process.platform,
+  open: fs.open,
   rename: fs.rename,
+  rm: fs.rm,
   now: () => performance.now(),
   sleep,
 };
 
+async function writeHandlePayload(
+  handle: AtomicFileHandle,
+  data: string | NodeJS.ArrayBufferView,
+): Promise<void> {
+  if (typeof data === "string") {
+    await handle.writeFile(data, "utf8");
+    return;
+  }
+  const bytes =
+    data instanceof Uint8Array
+      ? data
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  await handle.writeFile(bytes);
+}
+
 export async function writeFileAtomic(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
-  operations: AtomicFileRuntime = runtime,
+  operations: Partial<AtomicFileRuntime> = runtime,
 ): Promise<void> {
+  const resolved: AtomicFileRuntime =
+    operations === runtime ? runtime : { ...runtime, ...operations };
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = path.join(
     path.dirname(filePath),
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
   );
+  let handle: AtomicFileHandle | null = null;
+  let flushed = false;
   try {
-    await fs.writeFile(tempPath, data, "utf8");
-    await replaceFile(tempPath, filePath, operations);
+    try {
+      handle = await resolved.open(tempPath, "w");
+      await writeHandlePayload(handle, data);
+      await handle.sync();
+      flushed = true;
+    } finally {
+      if (handle) {
+        if (flushed) {
+          await handle.close();
+        } else {
+          await handle.close().catch(() => undefined);
+        }
+      }
+    }
+    await replaceFile(tempPath, filePath, resolved);
   } catch (error) {
-    await fs.rm(tempPath, { force: true });
+    await resolved.rm(tempPath, { force: true }).catch(() => undefined);
     throw error;
   }
 }
@@ -70,7 +112,7 @@ async function replaceFile(
 export async function writeJsonFileAtomic(
   filePath: string,
   value: unknown,
-  operations: AtomicFileRuntime = runtime,
+  operations: Partial<AtomicFileRuntime> = runtime,
 ): Promise<void> {
   await writeFileAtomic(filePath, JSON.stringify(value, null, 2), operations);
 }

@@ -309,6 +309,24 @@ export interface ComboboxItemProps {
   testID?: string;
 }
 
+/**
+ * A button beside an option row's own pressable. Enter on it presses the button instead of choosing
+ * the active option, and focusing it leaves the active option where it was.
+ */
+export function ComboboxTrailingAction({
+  style,
+  children,
+}: {
+  style?: StyleProp<ViewStyle>;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <View style={style} dataSet={TRAILING_ACTION_DATASET}>
+      {children}
+    </View>
+  );
+}
+
 export function ComboboxItem({
   label,
   labelPrefix,
@@ -445,9 +463,9 @@ export function ComboboxItem({
       >
         {content}
       </Pressable>
-      <View style={styles.comboboxItemActionSlot} dataSet={TRAILING_ACTION_DATASET}>
+      <ComboboxTrailingAction style={styles.comboboxItemActionSlot}>
         {trailingAction}
-      </View>
+      </ComboboxTrailingAction>
     </View>
   );
 }
@@ -1844,6 +1862,7 @@ export function Combobox({
     const handleFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("[data-combobox-trailing-action]")) return;
       const optionEl = target.closest("[data-combobox-option-index]");
       if (!optionEl) return;
       const nextIndex = Number.parseInt(
@@ -2224,7 +2243,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.lg,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     ...theme.shadow.md,
     maxHeight: 400,
     overflow: "hidden",

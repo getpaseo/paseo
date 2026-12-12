@@ -224,6 +224,33 @@ describe("OMP rpc-ui permission mapper", () => {
     ).toEqual({ kind: "passthrough" });
   });
 
+  test("maps an approval for a bridged MCP tool with its MCP identity", () => {
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+    const event: ExtensionUiRequestEvent = {
+      type: "extension_ui_request",
+      id: "mcp",
+      method: "select",
+      title: "Allow tool: mcp_test_mcp__echo_ping_219decd1e1b5",
+      options: ["Approve", "Deny"],
+    };
+
+    const classification = classifyOmpRpcUiPermissionRequest(event, {
+      bridgedTool: (name) => (name === "mcp_test_mcp__echo_ping_219decd1e1b5" ? mcp : undefined),
+    });
+
+    if (classification.kind !== "tool") throw new Error("Expected a tool approval");
+    expect(classification.request).toMatchObject({
+      kind: "tool",
+      name: "test_mcp / echo_ping",
+      title: "Allow tool: test_mcp / echo_ping",
+      mcp,
+    });
+    expect(buildOmpRpcUiPermissionResponse(classification.request, { behavior: "allow" })).toEqual({
+      value: "Approve",
+    });
+    expect(classifyOmpRpcUiPermissionRequest(event)).toEqual({ kind: "passthrough" });
+  });
+
   test("responds to tool approvals with exact select values", () => {
     const request = toolApproval("bash");
 

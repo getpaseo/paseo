@@ -289,9 +289,9 @@ export async function navigateToWorkspaceViaSidebar(
   });
 }
 
-export async function leaveWorkspaceViaHistory(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(page).toHaveURL(/\/sessions$/, { timeout: 30_000 });
+export async function leaveWorkspaceViaSchedules(page: Page): Promise<void> {
+  await page.getByTestId("sidebar-schedules").click();
+  await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
 }
 
 export async function openWorkspaceScriptsMenu(page: Page): Promise<void> {

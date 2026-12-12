@@ -3,13 +3,12 @@ import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   CONTROL_HEIGHTS,
+  createCardRowGeometry,
   mapLayout,
   TOUCH_TARGET,
   type ControlSize,
 } from "@/components/ui/control-geometry";
 import { menuRowContentInset } from "@/components/ui/menu";
-
-import { settingsStyles } from "@/styles/settings";
 
 // The container decides how its rows lay out; a row never knows on its own where it is.
 //
@@ -49,30 +48,30 @@ function layoutFor(placement: RowPlacement): SettingsRowLayout {
   switch (placement) {
     case "nested":
       return {
-        row: [settingsStyles.row, styles.nestedRow],
-        title: [settingsStyles.rowTitle, styles.nestedText],
-        hint: [settingsStyles.rowHint, styles.nestedText],
+        row: [styles.baseRow, styles.nestedRow],
+        title: [styles.rowTitle, styles.nestedText],
+        hint: [styles.rowHint, styles.nestedText],
         controlSize: "sm",
       };
     case "menu":
       return {
-        row: [settingsStyles.row, styles.menuRow],
-        title: settingsStyles.rowTitle,
-        hint: settingsStyles.rowHint,
+        row: [styles.baseRow, styles.menuRow],
+        title: styles.rowTitle,
+        hint: styles.rowHint,
         controlSize: "md",
       };
     case "list":
       return {
-        row: [settingsStyles.row, styles.listRow],
-        title: settingsStyles.rowTitle,
-        hint: settingsStyles.rowHint,
+        row: [styles.baseRow, styles.listRow],
+        title: styles.rowTitle,
+        hint: styles.rowHint,
         controlSize: "md",
       };
     case "card":
       return {
-        row: settingsStyles.row,
-        title: settingsStyles.rowTitle,
-        hint: settingsStyles.rowHint,
+        row: styles.baseRow,
+        title: styles.rowTitle,
+        hint: styles.rowHint,
         controlSize: "md",
       };
   }
@@ -85,6 +84,16 @@ export function useSettingsRowLayout(): SettingsRowLayout {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  baseRow: createCardRowGeometry(theme),
+  rowTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
+  rowHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
+  },
   // Every nested row is as tall as one holding an `sm` control, so rows with and without a
   // trailing button line up.
   nestedRow: {

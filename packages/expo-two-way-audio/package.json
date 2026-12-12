@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/expo-two-way-audio",
-  "version": "0.19.3",
+  "version": "0.21.1",
   "description": "Native module for two way audio streaming",
   "keywords": [
     "ExpoTwoWayAudio",
@@ -31,9 +31,9 @@
     "open:android": "open -a \"Android Studio\" examples/basic-usage/android"
   },
   "devDependencies": {
-    "@types/jest": "^29.5.14",
-    "@types/react": "^18.0.25",
-    "expo-modules-core": "^2.0.4"
+    "@types/jest": "29.5.14",
+    "@types/react": "18.3.28",
+    "expo-modules-core": "2.5.0"
   },
   "peerDependencies": {
     "expo": "*",

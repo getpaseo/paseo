@@ -2,11 +2,6 @@ import { existsSync } from "node:fs";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
-  clickSessionRow,
-  expectSessionRowArchived,
-  openSessions,
-} from "../support/helpers/archive-tab";
-import {
   cloneGithubRepoDefaultBranchOnly,
   createTempGithubRepo,
 } from "../support/helpers/github-fixtures";
@@ -16,6 +11,7 @@ import {
 } from "../support/helpers/new-workspace";
 import { connectSeedClient } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { openArchivedWorkspaceFromSidebar } from "../support/helpers/workspace-recovery";
 import {
   waitForSidebarHydration,
   waitForWorkspaceInSidebar,
@@ -31,7 +27,7 @@ test.describe("Auto-archive after pull request merge", () => {
 
     try {
       await scenario.autoArchive();
-      await openArchivedWorkspaceFromHistory(page, scenario.agentTitle);
+      await openArchivedWorkspaceFromArchivedGroup(page, scenario.workspaceId);
       await restoreWorkspace(page, scenario.workspaceId);
 
       await scenario.refreshMergedPullRequest();
@@ -166,20 +162,21 @@ async function runScenarioCleanups(cleanups: Array<() => Promise<unknown>>): Pro
   }
 }
 
-async function openArchivedWorkspaceFromHistory(page: Page, agentTitle: string): Promise<void> {
+async function openArchivedWorkspaceFromArchivedGroup(
+  page: Page,
+  workspaceId: string,
+): Promise<void> {
   await gotoAppShell(page);
   await waitForSidebarHydration(page);
-  await openSessions(page);
-  await expectSessionRowArchived(page, agentTitle);
-  await clickSessionRow(page, agentTitle);
-  await expect(page.getByText("Workspace archived", { exact: true })).toBeVisible({
+  await openArchivedWorkspaceFromSidebar(page, workspaceId);
+  await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
     timeout: 30_000,
   });
 }
 
 async function restoreWorkspace(page: Page, workspaceId: string): Promise<void> {
   const action = page.getByTestId("workspace-recovery-action");
-  await expect(action).toHaveText("Restore");
+  await expect(action).toContainText("Unarchive");
   await action.click();
   await waitForWorkspaceInSidebar(page, { serverId: getServerId(), workspaceId });
 }
