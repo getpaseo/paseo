@@ -44,6 +44,7 @@ const gatedCiJobs = new Map([
   ["desktop-tests-ubuntu", { name: "desktop-tests (ubuntu-latest)", contract: "desktop" }],
   ["desktop-tests-windows", { name: "desktop-tests (windows-latest)", contract: "desktop" }],
   ["app-tests", { name: "app-tests", contract: "app" }],
+  ["web-bundle", { name: "web-bundle", contract: "browser" }],
   ["playwright-1", { name: "playwright (shard 1/8)", contract: "browser" }],
   ["playwright-2", { name: "playwright (shard 2/8)", contract: "browser" }],
   ["playwright-3", { name: "playwright (shard 3/8)", contract: "browser" }],
@@ -596,9 +597,15 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share two-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 23);
+  assert.equal(jobs.size, 24);
+  const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
+  assert.match(webBundle, /^    needs: changes$/m);
+  assert.match(webBundle, /expo export --platform web/);
+  assert.match(webBundle, /name: e2e-build-outputs/);
   for (let shard = 1; shard <= 8; shard++) {
     const job = jobs.get(`playwright-${shard}`).join("\n");
+    assert.match(job, /^    needs: \[changes, web-bundle\]$/m);
+    assert.match(job, /needs\.web-bundle\.result == 'success'/);
     assert.match(job, new RegExp(`PLAYWRIGHT_SHARD: "${shard}/8"`));
     assert.match(job, new RegExp(`PLAYWRIGHT_ARTIFACT: "${shard}"`));
     assert.match(
@@ -608,6 +615,7 @@ test("eight Playwright shards share two-worker coverage", () => {
   }
   const shared = jobs.get("playwright-1").join("\n");
   assert.match(shared, /E2E_WORKERS: "2"/);
+  assert.match(shared, /E2E_WEB_DIST_DIR: packages\/app\/dist/);
   const weights = /PWTEST_SHARD_WEIGHTS: "([\d:]+)"/.exec(shared)[1].split(":").map(Number);
   assert.equal(weights.length, 8);
   assert.ok(weights.every((weight) => weight > 0));
@@ -693,10 +701,11 @@ test("Windows units and integration run independently with complete routed cover
   const windows = jobs.get("server-tests-windows").join("\n");
   const integration = jobs.get("server-integration-windows").join("\n");
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
-  assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server/);
+  assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
+  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
   assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
-  assert.doesNotMatch(integration, /test:unit|server_plugin_tests|server_hub_contract/);
+  assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
   for (const job of [windows, integration]) {
     assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
     assert.match(job, /^    runs-on: windows-latest$/m);
@@ -753,9 +762,10 @@ test("Windows units and integration run independently with complete routed cover
   }
   const unitCondition = condition(windows);
   const integrationCondition = condition(integration);
-  const unitStep = /      - name: Run server unit tests\n        if: \$\{\{ (.+) \}\}/.exec(
-    windows,
-  )[1];
+  const unitStep =
+    /      - name: Run server unit tests \(shard 2\/2\)\n        if: \$\{\{ (.+) \}\}/.exec(
+      windows,
+    )[1];
   const hubStep =
     /      - &server_hub_contract\n        name: Run Hub CLI\/daemon contract\n        if: \$\{\{ (.+) \}\}/.exec(
       ubuntu,

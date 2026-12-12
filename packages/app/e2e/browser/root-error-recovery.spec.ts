@@ -1,13 +1,19 @@
 import { createServer, type Server } from "node:http";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { startMetroServer, type MetroServerHandle } from "../support/global-setup";
 
-let server: Server;
+let server: Server | null = null;
+let onDemandMetro: MetroServerHandle | null = null;
 let appUrl: string;
 test.beforeAll(async () => {
   // Compile this separate fixture entrypoint in setup, like the main app warmup.
   // Cold Metro compilation must not consume the recovery interaction's timeout.
-  test.setTimeout(120_000);
-  const metroPort = process.env.E2E_METRO_PORT;
+  test.setTimeout(180_000);
+  let metroPort = process.env.E2E_METRO_PORT;
+  if (process.env.E2E_WEB_DIST_DIR?.trim()) {
+    onDemandMetro = await startMetroServer({ warm: false });
+    metroPort = String(onDemandMetro.port);
+  }
   if (!metroPort) throw new Error("E2E_METRO_PORT is required");
   const bundle = `http://localhost:${metroPort}/packages/app/e2e/support/recovery-app.bundle?platform=web&dev=true&minify=false&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=src%2Fapp`;
   const compiled = await fetch(bundle, { signal: AbortSignal.timeout(120_000) });
@@ -19,22 +25,31 @@ test.beforeAll(async () => {
       `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex}</style></head><body><div id="root"></div><script src="${bundle}"></script></body></html>`,
     );
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Fixture server did not start");
   appUrl = `http://127.0.0.1:${address.port}`;
 });
 
 test.afterAll(async () => {
-  await new Promise<void>((resolve, reject) =>
-    server.close((error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve();
-    }),
-  );
+  if (server) {
+    const activeServer = server;
+    server = null;
+    await new Promise<void>((resolve, reject) =>
+      activeServer.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve();
+      }),
+    );
+  }
+  if (onDemandMetro) {
+    const activeMetro = onDemandMetro;
+    onDemandMetro = null;
+    await activeMetro.close();
+  }
 });
 
 async function openBrokenStartup(page: Page) {

@@ -1,6 +1,62 @@
 import { expect, metroTest, test } from "../support/fixtures";
+import { startMetroServer } from "../support/global-setup";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { startupScenario } from "../support/helpers/startup-dsl";
+
+// Module evaluation recording traps Metro's dev-mode `__d(factory, id, deps, path)`.
+// When the suite serves a pre-built static web export (`E2E_WEB_DIST_DIR`), start Metro
+// on demand for the two module-budget checks only.
+const devBundleTest = test.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture dependency discovery.
+    async ({}, provide) => {
+      if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
+        await provide(`http://localhost:${process.env.E2E_METRO_PORT}`);
+        return;
+      }
+      const metro = await startMetroServer({ warm: true, includeLazyChunks: false });
+      try {
+        await provide(`http://localhost:${metro.port}`);
+      } finally {
+        await metro.close();
+      }
+    },
+    { scope: "worker" },
+  ],
+  e2eDaemonEnvironment: [
+    async ({ devMetroOrigin }, provide) => {
+      await provide(
+        process.env.E2E_WEB_DIST_DIR?.trim() ? { PASEO_CORS_ORIGINS: devMetroOrigin } : {},
+      );
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
+  },
+});
+
+const devBundleMetroTest = metroTest.extend<object, { devMetroOrigin: string }>({
+  devMetroOrigin: [
+    // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructuring for fixture dependency discovery.
+    async ({}, provide) => {
+      if (!process.env.E2E_WEB_DIST_DIR?.trim()) {
+        await provide(`http://localhost:${process.env.E2E_METRO_PORT}`);
+        return;
+      }
+      const metro = await startMetroServer({ warm: true, includeLazyChunks: false });
+      try {
+        await provide(`http://localhost:${metro.port}`);
+      } finally {
+        await metro.close();
+      }
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ devMetroOrigin }, provide) => {
+    await provide(devMetroOrigin);
+  },
+});
 
 // Modules the Metro dev bundle has evaluated when the first screen is visible, set 10% above
 // the measured count (Welcome 3,985; restored chat 4,725). Before inline requires both screens
@@ -32,8 +88,8 @@ test.describe("Startup loading presentation", () => {
     await startup.expectsNoLocalServerStartupCopy();
   });
 
-  test("a returning user's restored chat loads only what it renders", async ({ page }) => {
-    test.setTimeout(120_000);
+  devBundleTest("a returning user's restored chat loads only what it renders", async ({ page }) => {
+    devBundleTest.setTimeout(180_000);
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "startup-budget-",
       title: "Startup budget chat",
@@ -54,7 +110,8 @@ test.describe("Startup loading presentation", () => {
   });
 });
 
-metroTest("a new user's Welcome screen loads only what it renders", async ({ page }) => {
+devBundleMetroTest("a new user's Welcome screen loads only what it renders", async ({ page }) => {
+  devBundleMetroTest.setTimeout(180_000);
   const startup = await startupScenario(page)
     .asNewUser()
     .withModuleEvaluationRecording()
