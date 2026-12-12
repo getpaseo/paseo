@@ -61,6 +61,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
 }) {
   const { safeArea } = useViewportSnapshot();
   const { arrangement } = useSidebarArrangement("compact");
+  const isDefaultSidebarView = useIsDefaultSidebarViewShown();
   const plugins = useMemo(() => shownSidebarItems(arrangement.plugins), [arrangement.plugins]);
   const bottomInsets = useMemo<SidebarListBottomInsets>(
     () => (enabled ? phoneFloatingControlsInsets(safeArea.bottom) : NO_BOTTOM_INSETS),
@@ -88,6 +89,7 @@ export const PhoneSidebarChrome = memo(function PhoneSidebarChrome({
           more={arrangement.more}
           actions={actions}
           bottomSafeArea={safeArea.bottom}
+          scrimOverhang={isDefaultSidebarView ? undefined : 0}
         />
       ) : null}
     </UsageSidebarRoot>

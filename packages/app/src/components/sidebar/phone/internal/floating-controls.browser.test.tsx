@@ -5,6 +5,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { floatingBarClearance, floatingBarTop } from "@/components/ui/floating-bar";
 import {
   FLOATING_CAPSULE_BUTTON_HIT_SLOP,
   FLOATING_CAPSULE_END_INSET,
@@ -56,7 +57,7 @@ const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem> = {
   entries: [],
 };
 
-function mountControls() {
+function mountControls(props?: { bottomSafeArea?: number; scrimOverhang?: number }) {
   const container = document.createElement("div");
   container.style.cssText = "position:relative;width:390px;height:200px";
   document.body.appendChild(container);
@@ -72,7 +73,8 @@ function mountControls() {
                 <PhoneFloatingControls
                   more={EMPTY_MORE_PLACE}
                   actions={NOOP_ACTIONS}
-                  bottomSafeArea={0}
+                  bottomSafeArea={props?.bottomSafeArea ?? 0}
+                  scrimOverhang={props?.scrimOverhang}
                 />
               </UsageSidebarRoot>
             </PortalProvider>
@@ -169,5 +171,19 @@ describe("PhoneFloatingControls capsule buttons", () => {
         expect(getComputedStyle(button).backgroundColor).toBe(restBg);
       });
     }
+  });
+
+  it("keeps the 48px scrim overhang by default and collapses it to 0 when scrimOverhang={0}", () => {
+    const defaultContainer = mountControls({ bottomSafeArea: 34 });
+    const defaultBar = queryButton(defaultContainer, "sidebar-floating-bar");
+    expect(Math.round(defaultBar.getBoundingClientRect().height)).toBe(
+      floatingBarClearance(34, FLOATING_CONTROL_SIZE),
+    );
+
+    const boundedContainer = mountControls({ bottomSafeArea: 34, scrimOverhang: 0 });
+    const boundedBar = queryButton(boundedContainer, "sidebar-floating-bar");
+    expect(Math.round(boundedBar.getBoundingClientRect().height)).toBe(
+      floatingBarTop(34, FLOATING_CONTROL_SIZE),
+    );
   });
 });
