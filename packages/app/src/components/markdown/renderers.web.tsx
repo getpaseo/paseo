@@ -19,7 +19,7 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
-import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
+import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
 import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
 import { getIsElectron } from "@/constants/platform";
@@ -91,27 +91,6 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
   return rawHref;
 }
 
-interface MarkdownAstNodeLike {
-  type?: unknown;
-  content?: unknown;
-  children?: unknown;
-}
-
-function extractAstNodeText(node: MarkdownAstNodeLike): string | null {
-  if (node.type === "SoftBreak" || node.type === "LineBreak") return " ";
-  if (node.type === "Image" || node.type === "LatexMathInline") return null;
-  if (typeof node.content === "string") return node.content;
-  if (!Array.isArray(node.children)) return "";
-  let result = "";
-  for (const child of node.children) {
-    if (!child || typeof child !== "object") return null;
-    const part = extractAstNodeText(child as MarkdownAstNodeLike);
-    if (part === null) return null;
-    result += part;
-  }
-  return result;
-}
-
 function extractPlainText(children: ReactNode): string | null {
   if (children === null || children === undefined || typeof children === "boolean") {
     return "";
@@ -129,12 +108,8 @@ function extractPlainText(children: ReactNode): string | null {
     return result;
   }
   if (isValidElement(children)) {
-    const props = children.props as { node?: unknown; children?: ReactNode } | null;
-    if (!props) return null;
-    if (props.node && typeof props.node === "object") {
-      return extractAstNodeText(props.node as MarkdownAstNodeLike);
-    }
-    if ("children" in props) {
+    const props = children.props as { children?: ReactNode } | null;
+    if (props && "children" in props) {
       return extractPlainText(props.children);
     }
   }
@@ -142,12 +117,12 @@ function extractPlainText(children: ReactNode): string | null {
 }
 
 function matchesLinkDestination(
-  text: string,
+  text: string | null,
   rawDestination: string | undefined,
   destination: string,
   isWebUrl: boolean,
 ): boolean {
-  const trimmed = text.trim();
+  const trimmed = text?.trim();
   if (!trimmed) return false;
   if (trimmed === rawDestination || trimmed === destination) return true;
   if (!isWebUrl) return false;
@@ -169,31 +144,34 @@ function resolveWebLinkTooltip(input: {
   visibleText: string | null;
 }): WebLinkTooltipState {
   const { forgeUrl, tooltipPath, rawDestination, rawTitle, visibleText } = input;
-  const classifiedLink = classifyLink(rawDestination);
-  const destinationTooltip =
-    forgeUrl ?? tooltipPath ?? (classifiedLink.kind !== "block" ? classifiedLink.url : null);
+  const knownDestination = forgeUrl ?? tooltipPath ?? null;
+  // File tokens like `README.md:10` or `C:\Users\Me\App.ts` parse as valid schemes in `new URL`;
+  // require `isExternalHref` so unresolved file links do not show a lowercased pseudo-URL.
+  const classified =
+    !knownDestination && rawDestination && isExternalHref(rawDestination)
+      ? classifyLink(rawDestination)
+      : null;
+  const destination =
+    knownDestination ?? (classified && classified.kind !== "block" ? classified.url : null);
   const title = rawTitle?.trim() || null;
-  const isWebUrl = !forgeUrl && !tooltipPath && classifiedLink.kind === "web";
+  const isWebUrl = classified?.kind === "web";
 
   if (
-    !forgeUrl &&
-    !tooltipPath &&
+    !knownDestination &&
     !title &&
-    destinationTooltip !== null &&
-    visibleText !== null &&
-    matchesLinkDestination(visibleText, rawDestination, destinationTooltip, isWebUrl)
+    destination !== null &&
+    matchesLinkDestination(visibleText, rawDestination, destination, isWebUrl)
   ) {
     return { skipTooltip: true, title: null, destination: null };
   }
 
   const showDestination =
-    destinationTooltip !== null &&
-    (!title || !matchesLinkDestination(title, rawDestination, destinationTooltip, isWebUrl));
+    destination !== null && !matchesLinkDestination(title, rawDestination, destination, isWebUrl);
 
   return {
     skipTooltip: false,
     title,
-    destination: showDestination ? destinationTooltip : null,
+    destination: showDestination ? destination : null,
   };
 }
 
@@ -223,7 +201,7 @@ function WebLinkTooltipBody({
   );
 }
 
-function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) {
+function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRendererProps) {
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
@@ -232,7 +210,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
   );
   const rawDestination = forgeUrl ?? anchorProps.href;
   const resolvedHref = resolveWebAnchorHref(rawDestination);
-  const visibleText = useMemo(() => extractPlainText(children), [children]);
+  const visibleText = useMemo(() => plainText ?? extractPlainText(children), [children, plainText]);
   const tooltipState = useMemo(
     () =>
       resolveWebLinkTooltip({

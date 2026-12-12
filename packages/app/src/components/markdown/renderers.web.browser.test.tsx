@@ -347,4 +347,29 @@ describe("web Markdown link tooltips", () => {
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("Titled bare URL");
   });
+
+  it("does not misclassify unresolved file:line or Windows drive links as external protocols", async () => {
+    renderMarkdownWithProviders(
+      "Check [readme](README.md:10), [docker](Dockerfile:3), [app](C:\\Users\\Me\\App.ts), and [phone](tel:5550100).",
+    );
+
+    const tooltip = page.getByRole("tooltip");
+
+    for (const label of ["readme", "docker"]) {
+      await page.getByRole("link", { name: label, exact: true }).hover();
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await expect.element(tooltip).not.toBeInTheDocument();
+    }
+
+    await page.getByRole("link", { name: "app", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    expect(tooltip.element().textContent).toBe("C:/Users/Me/App.ts");
+
+    await page.getByRole("button", { name: "Before" }).hover();
+    await expect.element(tooltip).not.toBeInTheDocument();
+
+    await page.getByRole("link", { name: "phone", exact: true }).hover();
+    await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
+    await expect.element(tooltip).toHaveTextContent("tel:5550100");
+  });
 });
