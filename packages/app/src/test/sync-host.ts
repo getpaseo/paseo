@@ -29,9 +29,10 @@ export {
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 /**
- * A real client of `host`. It reconnects only when a test calls `connect()` again. By default it
- * validates messages against the daemon's schemas, as the app does; resources that exist only in
- * tests are not in them, so their clients pass `validate: false`.
+ * A real client of `host`. Reconnect stays enabled so a dropped transport preserves subscriptions.
+ * The long retry delay lets tests reconnect explicitly by calling `connect()`. By default it validates
+ * messages against the daemon's schemas, as the app does. Resources that exist only in tests pass
+ * `validate: false`.
  */
 export async function connectDaemonClient<TSession>(
   host: SyncTestHost<TSession>,
@@ -43,7 +44,7 @@ export async function connectDaemonClient<TSession>(
     url: "ws://sync-test.invalid",
     clientId: "app-sync-test",
     transportFactory: host.transportFactory(session),
-    reconnect: { enabled: false },
+    reconnect: { enabled: true, baseDelayMs: 60_000, maxDelayMs: 60_000 },
     livenessHeartbeat: false,
     logger: silent,
     syncBackoff: { initialMs: 20, maxMs: 40 },
