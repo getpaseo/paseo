@@ -65,7 +65,7 @@ import {
 } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { recordRenderProfileReasons, RenderProfile } from "@/utils/render-profiler";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 
 interface SplitContainerProps {
@@ -469,6 +469,7 @@ function SplitNodeView({
   availableWidth,
 }: SplitNodeViewProps) {
   const [groupContainerSize, setGroupContainerSize] = useState(0);
+  const groupRef = useRef<View>(null);
   const groupId = node.kind === "group" ? node.group.id : null;
   const groupDirection = node.kind === "group" ? node.group.direction : null;
 
@@ -505,6 +506,12 @@ function SplitNodeView({
     },
     [groupDirection],
   );
+
+  const measureGroupForDrag = useCallback(() => {
+    const group = groupRef.current as unknown as HTMLElement | null;
+    if (!group) return 0;
+    return groupDirection === "horizontal" ? group.offsetWidth : group.offsetHeight;
+  }, [groupDirection]);
 
   const groupStyle = useMemo(
     () => [
@@ -575,7 +582,7 @@ function SplitNodeView({
   const horizontalUsableWidth = Math.max(0, availableWidth - horizontalDividerBudget);
 
   return (
-    <View style={groupStyle} onLayout={handleGroupLayout}>
+    <View ref={groupRef} style={groupStyle} onLayout={isWeb ? undefined : handleGroupLayout}>
       {node.group.children.map((child, index) => {
         const childAvailableWidth =
           groupDirection !== "horizontal" || visibleChildCount <= 1
@@ -655,6 +662,7 @@ function SplitNodeView({
                 index={index}
                 sizes={groupSizes}
                 containerSize={groupContainerSize}
+                getContainerSize={isWeb ? measureGroupForDrag : undefined}
                 onPreviewResizeSplit={previewResizeSplit}
                 onResizeSplit={onResizeSplit}
               />

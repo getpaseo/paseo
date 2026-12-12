@@ -22,6 +22,7 @@ export interface ResizeHandleProps {
   index: number;
   sizes: number[];
   containerSize: number;
+  getContainerSize?: () => number;
   onPreviewResizeSplit: (groupId: string, sizes: number[]) => void;
   onResizeSplit: (groupId: string, sizes: number[]) => void;
 }
@@ -48,6 +49,7 @@ export function ResizeHandle({
   index,
   sizes,
   containerSize,
+  getContainerSize,
   onPreviewResizeSplit,
   onResizeSplit,
 }: ResizeHandleProps) {
@@ -69,7 +71,8 @@ export function ResizeHandle({
         return;
       }
 
-      if (containerSize <= 0) {
+      const dragContainerSize = getContainerSize?.() ?? containerSize;
+      if (dragContainerSize <= 0) {
         return;
       }
 
@@ -81,7 +84,7 @@ export function ResizeHandle({
       setDragging(true);
 
       pointerStatesRef.current.set(pointerId, {
-        containerSize,
+        containerSize: dragContainerSize,
         pointerStart:
           direction === "horizontal" ? event.nativeEvent.clientX : event.nativeEvent.clientY,
         drag: startResizeHandleDrag({
@@ -151,7 +154,16 @@ export function ResizeHandle({
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerUp);
     },
-    [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes],
+    [
+      containerSize,
+      direction,
+      getContainerSize,
+      groupId,
+      index,
+      onPreviewResizeSplit,
+      onResizeSplit,
+      sizes,
+    ],
   );
 
   const touchGesture = useMemo(() => {
@@ -160,7 +172,7 @@ export function ResizeHandle({
       .onBegin((event) => {
         setDragging(true);
         touchStateRef.current = {
-          containerSize,
+          containerSize: getContainerSize?.() ?? containerSize,
           pointerStart: direction === "horizontal" ? event.absoluteX : event.absoluteY,
           drag: startResizeHandleDrag({
             sizes,
@@ -191,7 +203,16 @@ export function ResizeHandle({
       : gesture
           .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
           .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
-  }, [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes]);
+  }, [
+    containerSize,
+    direction,
+    getContainerSize,
+    groupId,
+    index,
+    onPreviewResizeSplit,
+    onResizeSplit,
+    sizes,
+  ]);
 
   const handlePointerEnter = useCallback(() => {
     hoverTimerRef.current = setTimeout(() => {
