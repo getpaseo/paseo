@@ -11,6 +11,8 @@ export interface ScheduleProjectTarget {
   projectName: string;
   cwd: string;
   isGit: boolean;
+  /** Active workspaces of this project on this host, for targeting a schedule at one. */
+  workspaces: readonly { id: string; label: string }[];
 }
 
 export function buildProjectOptionId(serverId: string, projectViewKey: string): string {
@@ -40,6 +42,12 @@ export function buildScheduleProjectTargets(
         projectName: host.projectName,
         cwd,
         isGit: Boolean(host.gitRuntime),
+        workspaces: host.workspaces
+          .filter((workspace) => !workspace.archivingAt)
+          .map((workspace) => ({
+            id: workspace.id,
+            label: workspace.title?.trim() || workspace.name,
+          })),
       });
     }
   }

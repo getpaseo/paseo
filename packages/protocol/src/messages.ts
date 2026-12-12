@@ -4402,6 +4402,9 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceLabels: z.boolean().optional(),
         // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
         archivedAgentsFilter: z.boolean().optional(),
+        // COMPAT(scheduleWorkspaceTarget): added in v0.21.2, remove gate after 2027-06-11.
+        // A new-agent schedule can run in an existing workspace (`config.workspaceId`).
+        scheduleWorkspaceTarget: z.boolean().optional(),
         terminalCollection: z.boolean().optional(),
         // COMPAT(workspaceBaseBranch): added after v0.11.2, remove gate after 2027-10-14.
         workspaceBaseBranch: z.boolean().optional(),

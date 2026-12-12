@@ -32,6 +32,9 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
       thinkingOptionId: z.string().trim().min(1).optional(),
       archiveOnFinish: z.boolean().optional(),
       isolation: z.enum(["local", "worktree"]).optional(),
+      // Each run adds a fresh agent to this workspace instead of creating one. The daemon
+      // replaces `cwd` with the workspace's directory. Needs `features.scheduleWorkspaceTarget`.
+      workspaceId: z.string().trim().min(1).optional(),
       title: z.string().trim().min(1).nullable().optional(),
       providerOptions: z.record(z.string(), z.unknown()).optional(),
       // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Folded into providerOptions.
@@ -97,6 +100,8 @@ export interface UpdateScheduleNewAgentConfig {
   archiveOnFinish?: boolean;
   isolation?: "local" | "worktree";
   cwd?: string;
+  /** An existing workspace to run in; null goes back to a new workspace per run. */
+  workspaceId?: string | null;
 }
 
 export interface UpdateScheduleInput {

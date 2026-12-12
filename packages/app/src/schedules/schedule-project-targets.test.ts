@@ -52,6 +52,28 @@ describe("buildScheduleProjectTargets", () => {
     });
   });
 
+  it("lists the project's active workspaces, labelled by title then name", () => {
+    const workspace = (id: string, name: string, extra: object = {}) =>
+      ({ id, name, ...extra }) as ProjectSummary["hosts"][number]["workspaces"][number];
+    const [target] = buildScheduleProjectTargets([
+      makeProject({
+        hosts: [
+          makeHost({
+            workspaces: [
+              workspace("w1", "main"),
+              workspace("w2", "feature", { title: "Feature work" }),
+              workspace("w3", "going", { archivingAt: "2026-01-01T00:00:00.000Z" }),
+            ],
+          }),
+        ],
+      }),
+    ]);
+    expect(target?.workspaces).toEqual([
+      { id: "w1", label: "main" },
+      { id: "w2", label: "Feature work" },
+    ]);
+  });
+
   it("skips offline hosts and blank repo roots", () => {
     const targets = buildScheduleProjectTargets([
       makeProject({

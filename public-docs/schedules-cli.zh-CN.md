@@ -95,6 +95,8 @@ paseo schedule resume <id>
 paseo schedule run-once <id>
 paseo schedule update <id> --every 10m --max-runs 6
 paseo schedule update <id> --no-archive-on-finish
+paseo schedule update <id> --workspace <workspace-id>
+paseo schedule update <id> --no-workspace
 paseo schedule delete <id>
 ```
 

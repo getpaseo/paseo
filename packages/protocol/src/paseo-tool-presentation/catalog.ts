@@ -61,6 +61,7 @@ const AUTOMATION_FIELDS = [
   "provider",
   "cwd",
   "isolation",
+  "workspaceId",
   "archiveOnFinish",
   "maxRuns",
   "expiresIn",

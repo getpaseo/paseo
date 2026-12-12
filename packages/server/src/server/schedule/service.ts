@@ -139,6 +139,14 @@ function applyNewAgentConfig(
   if (patch.isolation !== undefined) {
     config.isolation = patch.isolation;
   }
+  if (patch.workspaceId !== undefined) {
+    const trimmed = patch.workspaceId?.trim();
+    if (trimmed) {
+      config.workspaceId = trimmed;
+    } else {
+      delete config.workspaceId;
+    }
+  }
   return { ...target, config };
 }
 
@@ -161,6 +169,14 @@ function shouldArchiveScheduleRunWorkspace(input: {
   archiveOnFinish?: boolean;
 }): boolean {
   return input.agentId === null || (input.archiveOnFinish ?? true);
+}
+
+// A run in an existing workspace owns only its agent. The workspace outlives every run.
+function shouldArchiveScheduleRunAgent(input: {
+  agentId: string | null;
+  archiveOnFinish?: boolean;
+}): boolean {
+  return input.agentId !== null && (input.archiveOnFinish ?? true);
 }
 
 function shouldCompleteSchedule(schedule: StoredSchedule, now: Date): boolean {
@@ -283,6 +299,8 @@ export interface ScheduleServiceOptions {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   archiveWorkspace: (workspaceId: string) => Promise<void>;
+  archiveAgent: (agentId: string) => Promise<void>;
+  getWorkspace: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
@@ -308,6 +326,8 @@ export class ScheduleService {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
+  private readonly archiveAgent: (agentId: string) => Promise<void>;
+  private readonly getWorkspace: (workspaceId: string) => Promise<PersistedWorkspaceRecord | null>;
   private readonly now: () => Date;
   private readonly runner: (
     schedule: StoredSchedule,
@@ -334,6 +354,8 @@ export class ScheduleService {
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
+    this.archiveAgent = options.archiveAgent;
+    this.getWorkspace = options.getWorkspace;
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
@@ -395,7 +417,7 @@ export class ScheduleService {
     return this.createScheduleRecord(input, {
       name: trimOptionalName(input.name),
       prompt,
-      target: input.target,
+      target: await this.resolveWorkspaceTarget(input.target),
     });
   }
 
@@ -437,11 +459,11 @@ export class ScheduleService {
     const name = trimOptionalName(input.name);
     const prompt = normalizePrompt(input.prompt);
     validateScheduleCadence(input.cadence);
+    const inputTarget = await this.resolveWorkspaceTarget(input.target);
     if (name === null) {
-      return this.createScheduleRecord(input, { name, prompt, target: input.target });
+      return this.createScheduleRecord(input, { name, prompt, target: inputTarget });
     }
 
-    const inputTarget = input.target;
     return this.store.upsertByNameAndTarget(name, inputTarget, {
       create: async () => {
         return this.buildScheduleRecord(input, { name, prompt, target: inputTarget });
@@ -550,7 +572,7 @@ export class ScheduleService {
         const patchedTarget = applyNewAgentConfig(updated.target, input.newAgentConfig);
         updated = {
           ...updated,
-          target: patchedTarget,
+          target: await this.resolveWorkspaceTarget(patchedTarget),
         };
       }
 
@@ -569,6 +591,30 @@ export class ScheduleService {
 
   async delete(id: string): Promise<void> {
     await this.store.delete(id);
+  }
+
+  // A schedule that targets a workspace runs in that workspace's directory, so the
+  // stored cwd always follows it. A bad target is rejected when it is saved.
+  private async resolveWorkspaceTarget(target: ScheduleTarget): Promise<ScheduleTarget> {
+    if (target.type !== "new-agent" || !target.config.workspaceId) {
+      return target;
+    }
+    if (target.config.isolation === "worktree") {
+      throw new Error("Worktree isolation cannot be combined with an existing workspace");
+    }
+    const workspace = await this.requireActiveWorkspace(target.config.workspaceId);
+    return { ...target, config: { ...target.config, cwd: workspace.cwd } };
+  }
+
+  private async requireActiveWorkspace(workspaceId: string): Promise<PersistedWorkspaceRecord> {
+    const workspace = await this.getWorkspace(workspaceId);
+    if (!workspace) {
+      throw new ScheduleTargetGoneError(`Workspace ${workspaceId} no longer exists`);
+    }
+    if (workspace.archivedAt) {
+      throw new ScheduleTargetGoneError(`Workspace ${workspaceId} is archived`);
+    }
+    return workspace;
   }
 
   private syncHeartbeat(schedule: StoredSchedule, change: "write" | "delete"): void {
@@ -729,6 +775,7 @@ export class ScheduleService {
       workspaceId: string;
       agentId: string | null;
       runId: string;
+      agentOnly: boolean;
     }> = [];
     await this.store.update(scheduleId, (current) => {
       let updated = { ...current };
@@ -741,7 +788,9 @@ export class ScheduleService {
         if (
           updated.target.type === "new-agent" &&
           runningRun.workspaceId &&
-          shouldArchiveScheduleRunWorkspace({
+          (updated.target.config.workspaceId
+            ? shouldArchiveScheduleRunAgent
+            : shouldArchiveScheduleRunWorkspace)({
             agentId: runningRun.agentId,
             archiveOnFinish: updated.target.config.archiveOnFinish,
           })
@@ -750,6 +799,7 @@ export class ScheduleService {
             workspaceId: runningRun.workspaceId,
             agentId: runningRun.agentId,
             runId: runningRun.id,
+            agentOnly: Boolean(updated.target.config.workspaceId),
           });
         }
         runs[runningIndex] = {
@@ -792,7 +842,13 @@ export class ScheduleService {
       return;
     }
     try {
-      await this.archiveWorkspace(interruptedWorkspace.workspaceId);
+      if (interruptedWorkspace.agentOnly) {
+        if (interruptedWorkspace.agentId) {
+          await this.archiveAgent(interruptedWorkspace.agentId);
+        }
+      } else {
+        await this.archiveWorkspace(interruptedWorkspace.workspaceId);
+      }
     } catch (error) {
       this.logger.warn(
         {
@@ -1090,11 +1146,17 @@ export class ScheduleService {
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
-    await this.assertNewAgentCwdDirectory(config.cwd);
+    const existingWorkspaceId = config.workspaceId;
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
+    if (existingWorkspaceId) {
+      workspace = await this.requireActiveWorkspace(existingWorkspaceId);
+      await this.assertNewAgentCwdDirectory(workspace.cwd);
+    } else {
+      await this.assertNewAgentCwdDirectory(config.cwd);
+    }
     try {
-      workspace = await this.createScheduleRunWorkspace(config, schedule.prompt);
+      workspace ??= await this.createScheduleRunWorkspace(config, schedule.prompt);
       await this.recordRunWorkspace({
         scheduleId: schedule.id,
         runId,
@@ -1153,25 +1215,58 @@ export class ScheduleService {
         }),
       };
     } finally {
-      if (
-        workspace &&
-        shouldArchiveScheduleRunWorkspace({ agentId, archiveOnFinish: config.archiveOnFinish })
-      ) {
-        try {
-          await this.archiveWorkspace(workspace.workspaceId);
-        } catch (error) {
-          this.logger.warn(
-            {
-              err: error,
-              agentId,
-              workspaceId: workspace.workspaceId,
-              scheduleId: schedule.id,
-              runId,
-            },
-            "Failed to archive scheduled workspace after run",
-          );
-        }
+      await this.archiveAfterRun({
+        scheduleId: schedule.id,
+        runId,
+        workspace,
+        agentId,
+        existingWorkspace: Boolean(existingWorkspaceId),
+        archiveOnFinish: config.archiveOnFinish,
+      });
+    }
+  }
+
+  private async archiveAfterRun(input: {
+    scheduleId: string;
+    runId: string;
+    workspace: PersistedWorkspaceRecord | null;
+    agentId: string | null;
+    existingWorkspace: boolean;
+    archiveOnFinish?: boolean;
+  }): Promise<void> {
+    const { scheduleId, runId, workspace, agentId, existingWorkspace, archiveOnFinish } = input;
+    if (existingWorkspace) {
+      if (shouldArchiveScheduleRunAgent({ agentId, archiveOnFinish })) {
+        await this.archiveRunAgent(agentId, scheduleId, runId);
       }
+      return;
+    }
+    if (!workspace || !shouldArchiveScheduleRunWorkspace({ agentId, archiveOnFinish })) {
+      return;
+    }
+    try {
+      await this.archiveWorkspace(workspace.workspaceId);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId, workspaceId: workspace.workspaceId, scheduleId, runId },
+        "Failed to archive scheduled workspace after run",
+      );
+    }
+  }
+
+  private async archiveRunAgent(
+    agentId: string | null,
+    scheduleId: string,
+    runId: string,
+  ): Promise<void> {
+    if (!agentId) return;
+    try {
+      await this.archiveAgent(agentId);
+    } catch (error) {
+      this.logger.warn(
+        { err: error, agentId, scheduleId, runId },
+        "Failed to archive scheduled agent after run",
+      );
     }
   }
 

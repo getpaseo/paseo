@@ -117,7 +117,7 @@ function resolveScheduleTarget(args: {
     throw {
       code: "INVALID_TARGET",
       message:
-        "--provider/--mode/--thinking/--archive-on-finish can only be used with a new-agent target",
+        "--provider/--mode/--thinking/--workspace/--archive-on-finish can only be used with a new-agent target",
       details: "Use --target new-agent or omit --target to create a new agent schedule",
     } satisfies CommandError;
   }
@@ -138,6 +138,43 @@ function resolveScheduleTarget(args: {
   return { type: "agent", agentId: targetValue };
 }
 
+function hasNewAgentOnlyFlag(options: {
+  provider?: string;
+  mode?: string;
+  thinking?: string;
+  workspace?: string;
+  archiveOnFinish?: boolean;
+}): boolean {
+  return [
+    options.provider,
+    options.mode,
+    options.thinking,
+    options.workspace,
+    options.archiveOnFinish,
+  ].some((value) => value !== undefined);
+}
+
+function resolveWorkspaceFlag(
+  workspace: string | undefined,
+  cwdInput: string | undefined,
+): string | undefined {
+  const workspaceId = workspace?.trim();
+  if (workspace !== undefined && !workspaceId) {
+    throw {
+      code: "INVALID_WORKSPACE",
+      message: "--workspace cannot be empty",
+    } satisfies CommandError;
+  }
+  if (workspaceId && cwdInput) {
+    throw {
+      code: "INVALID_WORKSPACE",
+      message: "--workspace cannot be combined with --cwd",
+      details: "The schedule runs in the selected workspace's directory",
+    } satisfies CommandError;
+  }
+  return workspaceId;
+}
+
 export function parseScheduleCreateInput(options: {
   prompt: string;
   every?: string;
@@ -149,6 +186,7 @@ export function parseScheduleCreateInput(options: {
   mode?: string;
   thinking?: string;
   cwd?: string;
+  workspace?: string;
   archiveOnFinish?: boolean;
   host?: string;
   daemonTarget: import("../../utils/daemon-target.js").DaemonTarget;
@@ -173,7 +211,8 @@ export function parseScheduleCreateInput(options: {
   }
 
   const cwdInput = options.cwd?.trim();
-  if (options.daemonTarget.kind === "endpoint" && !cwdInput) {
+  const workspaceId = resolveWorkspaceFlag(options.workspace, cwdInput);
+  if (options.daemonTarget.kind === "endpoint" && !cwdInput && !workspaceId) {
     throw {
       code: "MISSING_CWD",
       message:
@@ -192,11 +231,7 @@ export function parseScheduleCreateInput(options: {
       message: "--thinking cannot be empty",
     } satisfies CommandError;
   }
-  const hasExplicitNewAgentOption =
-    options.provider !== undefined ||
-    options.mode !== undefined ||
-    options.thinking !== undefined ||
-    options.archiveOnFinish !== undefined;
+  const hasExplicitNewAgentOption = hasNewAgentOnlyFlag(options);
   const createNewAgentTarget = (): ScheduleTarget => {
     const resolvedProviderModel = resolveProviderAndModel({
       provider: options.provider,
@@ -209,6 +244,7 @@ export function parseScheduleCreateInput(options: {
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
         ...(options.archiveOnFinish !== undefined
           ? { archiveOnFinish: options.archiveOnFinish }
           : {}),
@@ -257,6 +293,7 @@ export interface ScheduleUpdateOptionsInput {
   model?: string;
   mode?: string;
   cwd?: string;
+  workspace?: string | false;
   archiveOnFinish?: boolean;
   maxRuns?: string;
   expiresIn?: string;
@@ -447,6 +484,18 @@ function buildNewAgentConfigPatch(
       } satisfies CommandError;
     }
     patch.cwd = trimmed;
+  }
+  if (options.workspace === false) {
+    patch.workspaceId = null;
+  } else if (options.workspace !== undefined) {
+    const trimmed = options.workspace.trim();
+    if (!trimmed) {
+      throw {
+        code: "INVALID_WORKSPACE",
+        message: "--workspace cannot be empty",
+      } satisfies CommandError;
+    }
+    patch.workspaceId = trimmed;
   }
   if (options.archiveOnFinish !== undefined) {
     patch.archiveOnFinish = options.archiveOnFinish;

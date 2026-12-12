@@ -107,7 +107,12 @@ let workspaceArchiveInProgress = false;
 
 type TestScheduleServiceOptions = Omit<
   ScheduleServiceOptions,
-  "createAgent" | "createDirectoryWorkspace" | "createPaseoWorktreeWorkspace" | "archiveWorkspace"
+  | "createAgent"
+  | "createDirectoryWorkspace"
+  | "createPaseoWorktreeWorkspace"
+  | "archiveWorkspace"
+  | "archiveAgent"
+  | "getWorkspace"
 > & {
   agentManager: AgentManager;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig">;
@@ -115,6 +120,8 @@ type TestScheduleServiceOptions = Omit<
   createDirectoryWorkspace?: ScheduleServiceOptions["createDirectoryWorkspace"];
   createPaseoWorktreeWorkspace?: ScheduleServiceOptions["createPaseoWorktreeWorkspace"];
   archiveWorkspace?: ScheduleServiceOptions["archiveWorkspace"];
+  archiveAgent?: ScheduleServiceOptions["archiveAgent"];
+  getWorkspace?: ScheduleServiceOptions["getWorkspace"];
 };
 
 function createScheduleService(options: TestScheduleServiceOptions): ScheduleService {
@@ -216,6 +223,12 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
         };
       }),
     archiveWorkspace: options.archiveWorkspace ?? archiveDefaultWorkspace,
+    archiveAgent:
+      options.archiveAgent ??
+      (async (agentId) => {
+        await options.agentManager.archiveAgentForClient(agentId);
+      }),
+    getWorkspace: options.getWorkspace ?? (async (id) => workspaces.get(id) ?? null),
   });
 }
 
@@ -1220,6 +1233,193 @@ describe("ScheduleService", () => {
         archivedAt: expect.any(String),
       }),
     );
+  });
+
+  describe("existing workspace target", () => {
+    async function setup() {
+      const deps = await createRegistryBackedScheduleWorkspaceDeps(tempDir);
+      const manager = new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      });
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: manager,
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        createDirectoryWorkspace: deps.createDirectoryWorkspace,
+        archiveWorkspace: deps.createArchiveWorkspace({ agentManager: manager, agentStorage }),
+        getWorkspace: (id) => deps.workspaceRegistry.get(id),
+        now: () => now,
+      });
+      const target = await deps.createDirectoryWorkspace({
+        cwd: tempDir,
+        firstAgentContext: { prompt: "existing" },
+      });
+      return { ...deps, service, target };
+    }
+
+    test("each run adds an agent to the selected workspace without creating or archiving one", async () => {
+      const { service, workspaceRegistry, target } = await setup();
+      const created = await service.create({
+        prompt: "tab per run",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            cwd: "/ignored",
+            workspaceId: target.workspaceId,
+            archiveOnFinish: false,
+          },
+        },
+        maxRuns: 2,
+      });
+      expect(created.target).toMatchObject({
+        type: "new-agent",
+        config: { workspaceId: target.workspaceId, cwd: target.cwd },
+      });
+
+      await service.tick();
+      now = new Date("2026-01-01T00:01:00.000Z");
+      await service.tick();
+
+      const inspected = await service.inspect(created.id);
+      expect(inspected.runs[0]?.status).toBe("succeeded");
+      expect(inspected.runs[1]?.status).toBe("succeeded");
+      expect(inspected.runs).toHaveLength(2);
+      const agents = [
+        await agentStorage.get(inspected.runs[0]!.agentId!),
+        await agentStorage.get(inspected.runs[1]!.agentId!),
+      ];
+      expect(agents[0]?.workspaceId).toBe(target.workspaceId);
+      expect(agents[1]?.workspaceId).toBe(target.workspaceId);
+      expect(agents[0]?.id).not.toBe(agents[1]?.id);
+      expect(await workspaceRegistry.listAll()).toEqual([
+        expect.objectContaining({ workspaceId: target.workspaceId, archivedAt: null }),
+      ]);
+    });
+
+    test("archiveOnFinish archives only the run agent", async () => {
+      const { service, workspaceRegistry, target } = await setup();
+      const created = await service.create({
+        prompt: "archive agent only",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            cwd: tempDir,
+            workspaceId: target.workspaceId,
+          },
+        },
+        maxRuns: 1,
+      });
+
+      await service.tick();
+
+      const inspected = await service.inspect(created.id);
+      const agent = await agentStorage.get(inspected.runs[0]!.agentId!);
+      expect(agent?.workspaceId).toBe(target.workspaceId);
+      expect(agent?.archivedAt).toEqual(expect.any(String));
+      expect((await workspaceRegistry.get(target.workspaceId))?.archivedAt).toBeNull();
+    });
+
+    test("rejects a missing or archived workspace when saving", async () => {
+      const { service, workspaceRegistry, target } = await setup();
+      const config = { provider: "claude", model: "test-model", cwd: tempDir };
+      await expect(
+        service.create({
+          prompt: "missing",
+          cadence: { type: "every", everyMs: 60_000 },
+          target: { type: "new-agent", config: { ...config, workspaceId: "wks_missing" } },
+        }),
+      ).rejects.toThrow(/no longer exists/);
+      await workspaceRegistry.archive(target.workspaceId, new Date().toISOString());
+      await expect(
+        service.create({
+          prompt: "archived",
+          cadence: { type: "every", everyMs: 60_000 },
+          target: { type: "new-agent", config: { ...config, workspaceId: target.workspaceId } },
+        }),
+      ).rejects.toThrow(/is archived/);
+    });
+
+    test("fails the run clearly and creates no workspace when the target is archived later", async () => {
+      const { service, workspaceRegistry, target } = await setup();
+      const created = await service.create({
+        prompt: "target goes away",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            cwd: tempDir,
+            workspaceId: target.workspaceId,
+          },
+        },
+      });
+      await workspaceRegistry.archive(target.workspaceId, new Date().toISOString());
+
+      await service.tick();
+
+      const inspected = await service.inspect(created.id);
+      expect(inspected.runs[0]).toMatchObject({
+        status: "failed",
+        error: expect.stringContaining("is archived"),
+      });
+      expect(inspected.status).toBe("completed");
+      expect(await workspaceRegistry.listAll()).toHaveLength(1);
+    });
+
+    test("clears the workspace target with a null patch", async () => {
+      const { service, target } = await setup();
+      const created = await service.create({
+        prompt: "clear target",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: {
+          type: "new-agent",
+          config: {
+            provider: "claude",
+            model: "test-model",
+            cwd: tempDir,
+            workspaceId: target.workspaceId,
+          },
+        },
+      });
+      const updated = await service.update({
+        id: created.id,
+        newAgentConfig: { workspaceId: null },
+      });
+      expect(updated.target).toMatchObject({ type: "new-agent" });
+      expect(
+        (updated.target as { config: { workspaceId?: string } }).config.workspaceId,
+      ).toBeUndefined();
+    });
+
+    test("rejects worktree isolation combined with a workspace", async () => {
+      const { service, target } = await setup();
+      await expect(
+        service.create({
+          prompt: "conflict",
+          cadence: { type: "every", everyMs: 60_000 },
+          target: {
+            type: "new-agent",
+            config: {
+              provider: "claude",
+              cwd: tempDir,
+              workspaceId: target.workspaceId,
+              isolation: "worktree",
+            },
+          },
+        }),
+      ).rejects.toThrow(/Worktree isolation/);
+    });
   });
 
   test("archives the run workspace when scheduled agent creation fails before archive opt-out can preserve an agent", async () => {

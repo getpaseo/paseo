@@ -167,6 +167,8 @@ MCP heartbeats are ephemeral: create or delete them. To change one, delete it an
 
 New-agent run workspaces are archived when each run ends by default. Pass `archiveOnFinish: false` to `create_schedule` or `update_schedule` to [keep subsequent run workspaces](/docs/schedules#keep-run-workspaces) active; it is the **Archive on finish** option in the app.
 
+Pass `workspaceId` to `create_schedule` or `update_schedule` to [run each new agent in an existing workspace](/docs/schedules#run-in-an-existing-workspace) instead of creating one. Pass `null` to `update_schedule` to go back to a workspace per run.
+
 ### Agent profiles
 
 | Tool            | Function                                                                                                                                                                                                                                                                   |

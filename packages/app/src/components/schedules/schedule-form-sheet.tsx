@@ -55,6 +55,7 @@ import type {
   ScheduleFormSnapshot,
   ScheduleFormState,
 } from "@/schedules/schedule-form-model";
+import { NEW_WORKSPACE_EACH_RUN_OPTION_ID } from "@/schedules/schedule-form-model";
 import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
@@ -122,6 +123,8 @@ function selectScheduleHosts(
       label: host.label,
       supportsWorkspaceMultiplicity:
         state.sessions[host.serverId]?.serverInfo?.features?.workspaceMultiplicity === true,
+      supportsScheduleWorkspaceTarget:
+        state.sessions[host.serverId]?.serverInfo?.features?.scheduleWorkspaceTarget === true,
     }));
 }
 
@@ -176,6 +179,18 @@ function updateSelectionPreferences(input: {
       },
     }),
     isolation: input.isolation,
+  };
+}
+
+function lifecycleFields(state: {
+  submitArchiveOnFinish?: boolean;
+  submitIsolation?: "local" | "worktree";
+}) {
+  return {
+    ...(state.submitArchiveOnFinish !== undefined
+      ? { archiveOnFinish: state.submitArchiveOnFinish }
+      : {}),
+    ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
   };
 }
 
@@ -347,10 +362,10 @@ function OpenScheduleFormSheet({
           modeId: state.selectedMode || null,
           thinkingOptionId: state.selectedThinkingOptionId || null,
           cwd,
-          ...(state.submitArchiveOnFinish !== undefined
-            ? { archiveOnFinish: state.submitArchiveOnFinish }
+          ...lifecycleFields(state),
+          ...(state.submitWorkspaceId !== undefined
+            ? { workspaceId: state.submitWorkspaceId }
             : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
         },
         maxRuns,
       });
@@ -369,10 +384,8 @@ function OpenScheduleFormSheet({
           model: state.selectedModel || undefined,
           modeId: state.selectedMode || undefined,
           thinkingOptionId: state.selectedThinkingOptionId || undefined,
-          ...(state.submitArchiveOnFinish !== undefined
-            ? { archiveOnFinish: state.submitArchiveOnFinish }
-            : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
+          ...lifecycleFields(state),
+          ...(state.submitWorkspaceId ? { workspaceId: state.submitWorkspaceId } : {}),
           title: state.name.trim() || undefined,
         },
       },
@@ -553,6 +566,38 @@ function ScheduleFormFields({
   );
 }
 
+function WorkspaceField({
+  model,
+  state,
+  controlSize,
+}: {
+  model: ScheduleFormModel;
+  state: ScheduleFormState;
+  controlSize: ControlSize;
+}): ReactElement {
+  const handleSelectWorkspace = useCallback(
+    (optionId: string) => {
+      model.setWorkspace(optionId === NEW_WORKSPACE_EACH_RUN_OPTION_ID ? null : optionId);
+    },
+    [model],
+  );
+  return (
+    <SelectField
+      label="Workspace"
+      value={state.workspaceId ?? NEW_WORKSPACE_EACH_RUN_OPTION_ID}
+      selectedDisplay={state.workspaceDisplay}
+      options={state.workspaceOptions}
+      onChange={handleSelectWorkspace}
+      placeholder="Select workspace"
+      emptyText="No workspaces found"
+      searchable={state.workspaceOptions.length > 6}
+      title="Select workspace"
+      size={controlSize}
+      triggerTestID="schedule-workspace-trigger"
+    />
+  );
+}
+
 interface ScheduleTargetFieldsProps {
   model: ScheduleFormModel;
   state: ScheduleFormState;
@@ -582,13 +627,8 @@ function ScheduleTargetFields({
   );
   const selectedHost = state.hosts.find((host) => host.serverId === state.selectedServerId) ?? null;
   const selectedHostDisplay = useMemo<SelectFieldDisplay | null>(() => {
-    if (selectedHost) {
-      return { label: selectedHost.label };
-    }
-    if (state.selectedServerId) {
-      return { label: state.selectedServerId };
-    }
-    return null;
+    const label = selectedHost?.label ?? state.selectedServerId;
+    return label ? { label } : null;
   }, [selectedHost, state.selectedServerId]);
   const projectOptions = state.projectOptions;
   const modeOptions = useMemo<SelectFieldOption<string>[]>(
@@ -803,12 +843,16 @@ function ScheduleTargetFields({
         />
       ) : null}
 
+      {state.disclosure.showWorkspaceField ? (
+        <WorkspaceField model={model} state={state} controlSize={controlSize} />
+      ) : null}
+
       {state.disclosure.showIsolationField ? (
         <ScheduleIsolationField model={model} state={state} size={controlSize} />
       ) : null}
 
       {state.disclosure.showArchiveOnFinishField ? (
-        <Field label="Archive on finish">
+        <Field label={state.workspaceId ? "Archive agent on finish" : "Archive on finish"}>
           <Switch
             value={state.archiveOnFinish}
             onValueChange={model.setArchiveOnFinish}

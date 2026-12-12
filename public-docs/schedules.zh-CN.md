@@ -41,3 +41,9 @@ cron 是标准的节奏表示。CLI 接受 `5m` 或 `1h` 这样的简单预设�
 要保留运行结果，请关闭 **Archive on finish**：在应用的定时任务视图中打开该定时任务，关闭该开关并保存；在 CLI 中传入 `--no-archive-on-finish`；通过 MCP 传入 `archiveOnFinish: false`。Paseo 会让每次运行的工作区和 Agent 保持活跃，直到你手动归档；在创建 Agent 之前就失败的运行仍会被清理。该选项同样适用于 **Project directory** 隔离；归档该工作区不会删除项目目录。
 
 存储的选项是 `target.config.archiveOnFinish`，一个布尔值，省略时默认为 `true`。heartbeat 使用已有的 Agent，没有这个选项。
+
+## 在已有工作区中运行
+
+默认情况下，每次运行都会创建自己的工作区。若要把运行集中到一处，请在 **Workspace** 字段中选择一个工作区（默认为 **New workspace each run**）。之后每次运行都会在该工作区中以新标签页的形式启动一个新 Agent，不会创建工作区。在 CLI 中，向 `paseo schedule create` 或 `paseo schedule update` 传入 `--workspace <id>`；update 时用 `--no-workspace` 可恢复为每次运行一个工作区。通过 MCP，向 `create_schedule` 或 `update_schedule` 传入 `workspaceId`（update 时传 `null` 表示清除）。
+
+保存定时任务时以及每次运行开始时，该工作区都必须存在且处于活跃状态。如果它已被归档或不存在，本次运行会报错失败，Paseo 不会另建工作区，该定时任务随之结束。定时任务不会归档它所指向的工作区；开启 **Archive on finish** 时，只会归档该次运行的 Agent。存储字段是 `target.config.workspaceId`；任务在该工作区的目录中运行，因此不能与 worktree 隔离同时使用。

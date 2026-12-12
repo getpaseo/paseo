@@ -77,6 +77,9 @@ export function createScheduleInspectRows(schedule: ScheduleRecord): ScheduleIns
           : `every:${schedule.cadence.everyMs}ms`,
     },
     { key: "Target", value: formatTarget(schedule.target) },
+    ...(schedule.target.type === "new-agent" && schedule.target.config.workspaceId
+      ? [{ key: "Workspace", value: schedule.target.config.workspaceId }]
+      : []),
     ...(schedule.target.type === "new-agent"
       ? [
           {

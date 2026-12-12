@@ -28,6 +28,7 @@ export type ScheduleTarget =
         modeId?: string;
         model?: string;
         thinkingOptionId?: string;
+        workspaceId?: string;
         archiveOnFinish?: boolean;
         title?: string | null;
         providerOptions?: Record<string, unknown>;
@@ -140,6 +141,7 @@ export interface UpdateScheduleNewAgentConfig {
   model?: string | null;
   modeId?: string | null;
   cwd?: string;
+  workspaceId?: string | null;
   archiveOnFinish?: boolean;
 }
 

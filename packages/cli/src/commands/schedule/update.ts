@@ -23,6 +23,7 @@ export interface ScheduleUpdateOptions extends ScheduleCommandOptions {
   model?: string;
   mode?: string;
   cwd?: string;
+  workspace?: string | false;
   archiveOnFinish?: boolean;
   maxRuns?: string | false;
   expiresIn?: string | false;
@@ -44,6 +45,7 @@ export async function runUpdateCommand(
     model: options.model,
     mode: options.mode,
     cwd: options.cwd,
+    workspace: options.workspace,
     archiveOnFinish: options.archiveOnFinish,
     maxRuns: options.maxRuns === false ? undefined : options.maxRuns,
     expiresIn: options.expiresIn === false ? undefined : options.expiresIn,

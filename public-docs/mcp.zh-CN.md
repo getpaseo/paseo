@@ -159,6 +159,8 @@ MCP heartbeat 是临时的：只能创建或删除。要修改一个 heartbeat�
 
 默认情况下，新建 Agent 的定时任务每次运行结束时都会归档其工作区。向 `create_schedule` 或 `update_schedule` 传入 `archiveOnFinish: false`，即可[让之后的运行工作区保持活跃](/docs/schedules#keep-run-workspaces)；它对应应用中的 **Archive on finish** 选项。
 
+向 `create_schedule` 或 `update_schedule` 传入 `workspaceId`，即可[让每个新 Agent 在已有工作区中运行](/docs/schedules#run-in-an-existing-workspace)，而不是新建工作区；`update_schedule` 传 `null` 可恢复为每次运行一个工作区。
+
 ### Agent 配置 {#agent-profiles}
 
 | 工具            | 功能                                                                          |

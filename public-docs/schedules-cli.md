@@ -10,6 +10,8 @@ category: Schedules
 
 `paseo schedule` creates and manages new-agent [schedules](/docs/schedules) from your terminal, useful for headless boxes and scripts. Every run starts a fresh agent.
 
+Add `--workspace <id>` to run every agent as a new tab in an existing workspace instead of creating one ([details](/docs/schedules#run-in-an-existing-workspace)).
+
 Run workspaces are archived when each run ends by default. Pass `--no-archive-on-finish` to `paseo schedule create` or `paseo schedule update` to [keep subsequent run workspaces](/docs/schedules#keep-run-workspaces) active; it is the **Archive on finish** option in the app.
 
 ## Create
@@ -97,6 +99,8 @@ paseo schedule resume <id>
 paseo schedule run-once <id>
 paseo schedule update <id> --every 10m --max-runs 6
 paseo schedule update <id> --no-archive-on-finish
+paseo schedule update <id> --workspace <workspace-id>
+paseo schedule update <id> --no-workspace
 paseo schedule delete <id>
 ```
 

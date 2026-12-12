@@ -182,6 +182,37 @@ describe("parseScheduleCreateInput archive on finish", () => {
   });
 });
 
+describe("schedule --workspace", () => {
+  test("stores the workspace id on the new-agent target", () => {
+    const input = parseScheduleCreateInput({ ...baseOptions, workspace: " wks_1 " });
+
+    expect(input.target).toMatchObject({
+      type: "new-agent",
+      config: { workspaceId: "wks_1" },
+    });
+  });
+
+  test("requires --cwd to be absent and the id to be non-empty", () => {
+    expect(() =>
+      parseScheduleCreateInput({ ...baseOptions, workspace: "wks_1", cwd: "/project" }),
+    ).toThrow(expect.objectContaining({ code: "INVALID_WORKSPACE" }));
+    expect(() => parseScheduleCreateInput({ ...baseOptions, workspace: "  " })).toThrow(
+      expect.objectContaining({ code: "INVALID_WORKSPACE" }),
+    );
+  });
+
+  test("patches and clears the workspace on update", () => {
+    expect(parseScheduleUpdateInput({ id: "abc", workspace: "wks_2" })).toEqual({
+      id: "abc",
+      newAgentConfig: { workspaceId: "wks_2" },
+    });
+    expect(parseScheduleUpdateInput({ id: "abc", workspace: false })).toEqual({
+      id: "abc",
+      newAgentConfig: { workspaceId: null },
+    });
+  });
+});
+
 describe("parseScheduleUpdateInput", () => {
   test.each([false, true])("patches archiveOnFinish to %s", (archiveOnFinish) => {
     expect(parseScheduleUpdateInput({ id: "abc", archiveOnFinish })).toEqual({

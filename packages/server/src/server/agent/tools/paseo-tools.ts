@@ -492,6 +492,7 @@ interface ScheduleUpdateToolInput {
   model?: string | null;
   mode?: string | null;
   cwd?: string;
+  workspaceId?: string | null;
   archiveOnFinish?: boolean;
   expiresIn?: string;
   clearExpires?: boolean;
@@ -626,6 +627,7 @@ function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateSchedul
     ...(providerModelPatch.model !== undefined ? { model: providerModelPatch.model } : {}),
     ...(input.mode !== undefined ? { modeId: input.mode } : {}),
     ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
     ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
   };
 
@@ -1205,10 +1207,14 @@ function createToolCatalog(
     provider?: string;
     cwd?: string;
     isolation?: "local" | "worktree";
+    workspaceId?: string;
     archiveOnFinish?: boolean;
   }) => {
     const archiveOnFinish =
       params?.archiveOnFinish === undefined ? {} : { archiveOnFinish: params.archiveOnFinish };
+    const workspaceTarget = params?.workspaceId?.trim()
+      ? { workspaceId: params.workspaceId.trim() }
+      : {};
     const callerAgent = resolveCallerAgent();
     if (callerAgent) {
       return {
@@ -1216,6 +1222,7 @@ function createToolCatalog(
         config: {
           ...buildCallerAgentScheduleConfig(callerAgent, params),
           ...(params?.isolation ? { isolation: params.isolation } : {}),
+          ...workspaceTarget,
           ...archiveOnFinish,
         },
       };
@@ -1236,6 +1243,7 @@ function createToolCatalog(
         cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(params?.isolation ? { isolation: params.isolation } : {}),
+        ...workspaceTarget,
         ...archiveOnFinish,
       },
     };
@@ -3235,11 +3243,19 @@ function createToolCatalog(
           ),
           cwd: z.string().optional(),
           isolation: z.enum(["local", "worktree"]).optional(),
+          workspaceId: z
+            .string()
+            .trim()
+            .min(1)
+            .optional()
+            .describe(
+              "Run each scheduled agent as a new tab in this existing workspace instead of creating a workspace. The workspace must be active. It is never archived by the schedule.",
+            ),
           archiveOnFinish: z
             .boolean()
             .optional()
             .describe(
-              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active.",
+              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active. With workspaceId, only the agent is archived.",
             ),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
@@ -3255,6 +3271,7 @@ function createToolCatalog(
       provider,
       cwd,
       isolation,
+      workspaceId,
       archiveOnFinish,
       maxRuns,
       expiresIn,
@@ -3270,7 +3287,13 @@ function createToolCatalog(
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish }),
+        target: resolveNewAgentScheduleTarget({
+          provider,
+          cwd,
+          isolation,
+          workspaceId,
+          archiveOnFinish,
+        }),
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -3590,6 +3613,15 @@ function createToolCatalog(
             .optional()
             .describe("New mode for new-agent target (null to clear)."),
           cwd: z.string().trim().min(1).optional().describe("New cwd for new-agent target."),
+          workspaceId: z
+            .string()
+            .trim()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              "Existing workspace to run each new agent in (null to go back to a new workspace each run).",
+            ),
           archiveOnFinish: z
             .boolean()
             .optional()

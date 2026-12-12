@@ -39,6 +39,7 @@ export interface ScheduleFormHost {
   serverId: string;
   label: string;
   supportsWorkspaceMultiplicity?: boolean;
+  supportsScheduleWorkspaceTarget?: boolean;
 }
 
 export interface ScheduleFormSnapshot {
@@ -64,6 +65,7 @@ export interface ScheduleDisclosureState {
   showModeField: boolean;
   showIsolationField: boolean;
   showArchiveOnFinishField: boolean;
+  showWorkspaceField: boolean;
 }
 
 export interface ScheduleProviderSnapshotRequest {
@@ -77,6 +79,8 @@ export interface ScheduleFormProjectOption {
   label: string;
   testID: string;
 }
+
+export const NEW_WORKSPACE_EACH_RUN_OPTION_ID = "new-workspace";
 
 export type ScheduleFormTargetKind = "agent" | "new-agent";
 type CronCadence = Extract<ScheduleCadence, { type: "cron" }>;
@@ -107,6 +111,12 @@ export interface ScheduleFormState {
   modeOptions: AgentMode[];
   availableThinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   archiveOnFinish: boolean;
+  /** The existing workspace each run joins, or null to create a workspace per run. */
+  workspaceId: string | null;
+  workspaceOptions: ScheduleFormProjectOption[];
+  workspaceDisplay: ScheduleFormDisplay;
+  /** undefined when the host cannot take a workspace target; null clears it on update. */
+  submitWorkspaceId: string | null | undefined;
   isolation: "local" | "worktree";
   effectiveIsolation: "local" | "worktree";
   submitArchiveOnFinish: boolean | undefined;
@@ -138,6 +148,7 @@ export interface ScheduleFormModel {
   setCadence: (value: ScheduleCadence) => void;
   setIsolation: (value: "local" | "worktree") => void;
   setArchiveOnFinish: (value: boolean) => void;
+  setWorkspace: (workspaceId: string | null) => void;
   setSubmitError: (value: string | null) => void;
 }
 
@@ -168,6 +179,37 @@ function buildStoredProjectDisplay(cwd: string): ScheduleFormDisplay | null {
     return null;
   }
   return { label: shortenPath(storedPath) };
+}
+
+function buildWorkspaceOptions(target: ScheduleProjectTarget | null): ScheduleFormProjectOption[] {
+  const options: ScheduleFormProjectOption[] = [
+    {
+      id: NEW_WORKSPACE_EACH_RUN_OPTION_ID,
+      value: NEW_WORKSPACE_EACH_RUN_OPTION_ID,
+      label: "New workspace each run",
+      testID: "schedule-workspace-option-new",
+    },
+  ];
+  for (const workspace of target?.workspaces ?? []) {
+    options.push({
+      id: workspace.id,
+      value: workspace.id,
+      label: workspace.label,
+      testID: `schedule-workspace-option-${workspace.id}`,
+    });
+  }
+  return options;
+}
+
+function resolveWorkspaceDisplay(
+  workspaceId: string | null,
+  options: readonly ScheduleFormProjectOption[],
+): ScheduleFormDisplay {
+  if (!workspaceId) {
+    return { label: "New workspace each run" };
+  }
+  const option = options.find((entry) => entry.id === workspaceId);
+  return { label: option?.label ?? "Workspace unavailable" };
 }
 
 function buildProjectOptions(
@@ -526,6 +568,7 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showWorkspaceField: false,
     };
   }
 
@@ -540,7 +583,11 @@ function resolveDisclosure(state: ScheduleFormState): ScheduleDisclosureState {
     showThinkingField:
       showModelField && hasSelectedModel && state.availableThinkingOptions.length > 0,
     showModeField: showModelField && hasSelectedProvider && state.modeOptions.length > 0,
-    showIsolationField: hasProject && state.canUseWorktreeIsolation,
+    showIsolationField: hasProject && state.canUseWorktreeIsolation && !state.workspaceId,
+    showWorkspaceField:
+      hasProject &&
+      state.hosts.find((entry) => entry.serverId === state.selectedServerId)
+        ?.supportsScheduleWorkspaceTarget === true,
     showArchiveOnFinishField:
       hasProject &&
       selectedHostSupportsWorkspaceMultiplicity({
@@ -593,17 +640,24 @@ function updateDerivedState(input: {
     hosts: input.hosts,
     selectedServerId: input.state.selectedServerId,
   });
-  const effectiveIsolation = resolveEffectiveIsolation({
-    isolation: input.state.isolation,
-    canUseWorktreeIsolation,
-    selectedServerId: input.state.selectedServerId,
-    providerResolutionByServerId: input.state.providerResolutionByServerId,
-  });
+  const supportsWorkspaceTarget =
+    input.hosts.find((entry) => entry.serverId === input.state.selectedServerId)
+      ?.supportsScheduleWorkspaceTarget === true;
+  const workspaceId = supportsWorkspaceTarget ? input.state.workspaceId : null;
+  const effectiveIsolation = workspaceId
+    ? "local"
+    : resolveEffectiveIsolation({
+        isolation: input.state.isolation,
+        canUseWorktreeIsolation,
+        selectedServerId: input.state.selectedServerId,
+        providerResolutionByServerId: input.state.providerResolutionByServerId,
+      });
   const projectTarget = resolveProjectTarget({
     targets: input.targets,
     serverId: input.state.selectedServerId,
     cwd: input.state.workingDir,
   });
+  const workspaceOptions = buildWorkspaceOptions(projectTarget);
   const nextState: ScheduleFormState = {
     ...input.state,
     hosts: [...input.hosts],
@@ -627,6 +681,10 @@ function updateDerivedState(input: {
     modeOptions,
     availableThinkingOptions,
     canUseWorktreeIsolation,
+    workspaceId,
+    workspaceOptions,
+    workspaceDisplay: resolveWorkspaceDisplay(workspaceId, workspaceOptions),
+    submitWorkspaceId: supportsWorkspaceTarget ? workspaceId : undefined,
     effectiveIsolation,
     submitArchiveOnFinish: canSubmitWorkspaceLifecycleOptions
       ? input.state.archiveOnFinish
@@ -637,11 +695,42 @@ function updateDerivedState(input: {
   return { ...nextState, disclosure, canSubmit: resolveCanSubmit({ ...nextState, disclosure }) };
 }
 
+// A workspace target stores the workspace's own directory, which can differ from
+// the project root, so the project is found through the workspace.
+function findWorkspaceProject(
+  targets: ScheduleFormSnapshot["defaults"]["projectTargets"],
+  serverId: string | null,
+  workspaceId: string | null,
+) {
+  if (!workspaceId) return null;
+  return (
+    targets.find(
+      (target) =>
+        target.serverId === serverId &&
+        target.workspaces.some((workspace) => workspace.id === workspaceId),
+    ) ?? null
+  );
+}
+
+function resolveInitialWorkspace(
+  targets: ScheduleFormSnapshot["defaults"]["projectTargets"],
+  serverId: string | null,
+  config: ReturnType<typeof newAgentConfig>,
+): { initialWorkspaceId: string | null; workingDir: string } {
+  const initialWorkspaceId = config?.workspaceId ?? null;
+  const workspaceProject = findWorkspaceProject(targets, serverId, initialWorkspaceId);
+  return { initialWorkspaceId, workingDir: workspaceProject?.cwd ?? config?.cwd ?? "" };
+}
+
 function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
   const selectedServerId = resolveInitialServerId(snapshot);
   const config = newAgentConfig(snapshot.schedule);
   const targetKind = resolveTargetKind(snapshot);
-  const workingDir = config?.cwd ?? "";
+  const { initialWorkspaceId, workingDir } = resolveInitialWorkspace(
+    snapshot.defaults.projectTargets,
+    selectedServerId,
+    config,
+  );
   const selectedProjectTarget = resolveProjectTarget({
     targets: snapshot.defaults.projectTargets,
     serverId: selectedServerId,
@@ -688,6 +777,10 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     modeOptions: [],
     availableThinkingOptions: [],
     archiveOnFinish: config?.archiveOnFinish ?? true,
+    workspaceId: initialWorkspaceId,
+    workspaceOptions: [],
+    workspaceDisplay: { label: "New workspace each run" },
+    submitWorkspaceId: undefined,
     isolation: resolveInitialIsolation({ config, preferences: snapshot.defaults.preferences }),
     effectiveIsolation: "local",
     submitArchiveOnFinish: undefined,
@@ -702,6 +795,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showWorkspaceField: false,
     },
     canSubmit: false,
     submitError: null,
@@ -1027,6 +1121,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
           workingDir: "",
           projectDisplay: null,
           selectedProjectOptionId: "",
+          workspaceId: null,
           providerResolutionByServerId: {},
         }),
       );
@@ -1050,6 +1145,7 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
         workingDir: target.cwd,
         projectDisplay: display,
         selectedProjectOptionId: target.optionId,
+        workspaceId: null,
       };
       publish(providerScopeChanged ? clearProviderSelection(nextState) : nextState);
       if (!providerScopeChanged) {
@@ -1131,6 +1227,12 @@ export function openScheduleForm(snapshot: ScheduleFormSnapshot): ScheduleFormMo
     },
     setArchiveOnFinish(value) {
       publish({ ...state, archiveOnFinish: value });
+    },
+    setWorkspace(workspaceId) {
+      if (closed) {
+        return;
+      }
+      publish({ ...state, workspaceId });
     },
     setSubmitError(value) {
       publish({ ...state, submitError: value });

@@ -64,6 +64,7 @@ function target(input: {
   projectName: string;
   cwd: string;
   isGit?: boolean;
+  workspaces?: { id: string; label: string }[];
 }): ScheduleProjectTarget {
   return {
     optionId: buildProjectOptionId(input.serverId, input.projectKey),
@@ -73,6 +74,7 @@ function target(input: {
     projectName: input.projectName,
     cwd: input.cwd,
     isGit: input.isGit ?? true,
+    workspaces: input.workspaces ?? [],
   };
 }
 
@@ -407,6 +409,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showWorkspaceField: false,
     });
 
     form.setProject(buildProjectOptionId("host-a", "project-a"), { label: "Project A" });
@@ -418,6 +421,7 @@ describe("schedule form model", () => {
       showModeField: false,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showWorkspaceField: false,
     });
 
     form.applyProviderSnapshot("host-a", providerSnapshot(HOST_B_MODELS));
@@ -430,6 +434,7 @@ describe("schedule form model", () => {
       showModeField: true,
       showIsolationField: true,
       showArchiveOnFinishField: true,
+      showWorkspaceField: false,
     });
   });
 
@@ -451,6 +456,7 @@ describe("schedule form model", () => {
     expect(nonGit.getState().disclosure).toMatchObject({
       showIsolationField: false,
       showArchiveOnFinishField: true,
+      showWorkspaceField: false,
     });
 
     const gitTarget = target({
@@ -471,6 +477,7 @@ describe("schedule form model", () => {
     expect(unsupportedHost.getState().disclosure).toMatchObject({
       showIsolationField: false,
       showArchiveOnFinishField: false,
+      showWorkspaceField: false,
     });
     expect(
       Object.prototype.hasOwnProperty.call(unsupportedHost.getState(), "submitIsolation"),
@@ -809,5 +816,113 @@ describe("schedule form model", () => {
       selectedMode: "load-test",
       isolation: "worktree",
     });
+  });
+});
+
+describe("schedule form workspace target", () => {
+  const WORKSPACE_HOSTS = [
+    {
+      serverId: "host-a",
+      label: "Host A",
+      supportsWorkspaceMultiplicity: true,
+      supportsScheduleWorkspaceTarget: true,
+    },
+  ] as const;
+  const WORKSPACE_TARGETS = [
+    target({
+      serverId: "host-a",
+      projectKey: "project-a",
+      projectName: "Project A",
+      cwd: "/repo/a",
+      workspaces: [
+        { id: "wks-main", label: "main" },
+        { id: "wks-feature", label: "feature" },
+      ],
+    }),
+  ];
+  const PROJECT_A_OPTION_ID = buildProjectOptionId("host-a", "project-a");
+
+  function openCreate(hosts: ScheduleFormSnapshot["hosts"] = WORKSPACE_HOSTS) {
+    const form = openScheduleForm({
+      mode: "create",
+      hosts,
+      defaults: { serverId: "host-a", projectTargets: WORKSPACE_TARGETS, preferences: {} },
+    });
+    form.setProject(PROJECT_A_OPTION_ID, { label: "Project A" });
+    return form;
+  }
+
+  it("defaults to a new workspace each run and submits no workspace id", () => {
+    const state = openCreate().getState();
+
+    expect(state.disclosure.showWorkspaceField).toBe(true);
+    expect(state.workspaceId).toBeNull();
+    expect(state.workspaceDisplay).toEqual({ label: "New workspace each run" });
+    expect(state.workspaceOptions.map((option) => option.id)).toEqual([
+      "new-workspace",
+      "wks-main",
+      "wks-feature",
+    ]);
+    expect(state.submitWorkspaceId).toBeNull();
+  });
+
+  it("submits the chosen workspace, runs locally, and hides isolation", () => {
+    const form = openCreate();
+    form.setIsolation("worktree");
+    form.setWorkspace("wks-feature");
+    const state = form.getState();
+
+    expect(state.submitWorkspaceId).toBe("wks-feature");
+    expect(state.workspaceDisplay).toEqual({ label: "feature" });
+    expect(state.effectiveIsolation).toBe("local");
+    expect(state.submitIsolation).toBe("local");
+    expect(state.disclosure.showIsolationField).toBe(false);
+
+    form.setWorkspace(null);
+    expect(form.getState().submitWorkspaceId).toBeNull();
+    expect(form.getState().effectiveIsolation).toBe("worktree");
+  });
+
+  it("is hidden and never submitted when the daemon lacks the capability", () => {
+    const form = openCreate([{ serverId: "host-a", label: "Host A" }]);
+    form.setWorkspace("wks-main");
+    const state = form.getState();
+
+    expect(state.disclosure.showWorkspaceField).toBe(false);
+    expect(state.submitWorkspaceId).toBeUndefined();
+  });
+
+  it("clears the workspace when the project changes", () => {
+    const form = openCreate();
+    form.setWorkspace("wks-main");
+    form.setHost(null);
+
+    expect(form.getState().workspaceId).toBeNull();
+  });
+
+  it("finds the project of a stored workspace whose directory is a worktree", () => {
+    const schedule = scheduleOnHost({
+      serverId: "host-a",
+      serverName: "Host A",
+      cwd: "/worktrees/a/feature",
+      model: "m",
+    });
+    if (schedule.target.type !== "new-agent") throw new Error("expected new-agent");
+    schedule.target.config.workspaceId = "wks-feature";
+    schedule.target.config.isolation = undefined;
+    const form = openScheduleForm({
+      mode: "edit",
+      schedule,
+      hosts: WORKSPACE_HOSTS,
+      defaults: { serverId: null, projectTargets: WORKSPACE_TARGETS, preferences: {} },
+    });
+    const state = form.getState();
+
+    expect(state.selectedProjectOptionId).toBe(PROJECT_A_OPTION_ID);
+    expect(state.workingDir).toBe("/repo/a");
+    expect(state.workspaceId).toBe("wks-feature");
+
+    form.setWorkspace(null);
+    expect(form.getState().submitWorkspaceId).toBeNull();
   });
 });
