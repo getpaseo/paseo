@@ -227,6 +227,7 @@ import {
   type WorkspaceMutation,
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
+import { pruneDeadProjects } from "./project-pruning.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import {
   ProjectIconReader,
@@ -3054,7 +3055,8 @@ export class Session {
       this.dispatchWorkspaceLabelMessage(msg) ??
       this.dispatchWorkspaceSetupMessage(msg) ??
       this.dispatchMetadataMessage(msg) ??
-      this.dispatchWorkspaceAndProjectMessage(msg)
+      this.dispatchWorkspaceMessage(msg) ??
+      this.dispatchProjectMessage(msg)
     );
   }
 
@@ -3799,18 +3801,12 @@ export class Session {
     }
   }
 
-  private dispatchWorkspaceAndProjectMessage(
-    msg: SessionInboundMessage,
-  ): Promise<void> | undefined {
+  private dispatchWorkspaceMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "fetch_workspaces_request":
         return this.handleFetchWorkspacesRequest(msg);
       case "fetch_workspace_request":
         return this.handleFetchWorkspaceRequest(msg);
-      case "project.list.request":
-        return this.handleProjectListRequest(msg);
-      case "project.suggestions.request":
-        return this.handleProjectSuggestionsRequest(msg);
       case "paseo_worktree_list_request":
         return this.handlePaseoWorktreeListRequest(msg);
       case "paseo_worktree_archive_request":
@@ -3822,26 +3818,39 @@ export class Session {
         return this.handleLegacyListAvailableEditorsRequest(msg);
       case "open_in_editor_request":
         return this.handleLegacyOpenInEditorRequest(msg);
-      case "open_project_request":
-        return this.handleOpenProjectRequest(msg);
-      case "project.add.request":
-        return this.handleProjectAddRequest(msg);
-      case "project.create_directory.request":
-        return this.handleProjectCreateDirectoryRequest(msg);
       case "workspace.github.search_repositories.request":
         return this.handleWorkspaceGithubSearchRepositoriesRequest(msg);
-      case "project.github.clone.request":
-        return this.handleProjectGithubCloneRequest(msg);
       case "archive_workspace_request":
         return this.handleArchiveWorkspaceRequest(msg);
-      case "project.remove.request":
-        return this.handleProjectRemoveRequest(msg);
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.pin.set.request":
         return this.handleWorkspacePinSetRequest(msg.workspaceId, msg.pinned, msg.requestId);
       case "workspace.base_branch.set.request":
         return this.handleWorkspaceBaseBranchSetRequest(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchProjectMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "project.list.request":
+        return this.handleProjectListRequest(msg);
+      case "project.suggestions.request":
+        return this.handleProjectSuggestionsRequest(msg);
+      case "open_project_request":
+        return this.handleOpenProjectRequest(msg);
+      case "project.add.request":
+        return this.handleProjectAddRequest(msg);
+      case "project.create_directory.request":
+        return this.handleProjectCreateDirectoryRequest(msg);
+      case "project.github.clone.request":
+        return this.handleProjectGithubCloneRequest(msg);
+      case "project.remove.request":
+        return this.handleProjectRemoveRequest(msg);
+      case "project.prune.request":
+        return this.handleProjectPruneRequest(msg);
       default:
         return undefined;
     }
@@ -4651,6 +4660,46 @@ export class Session {
           accepted: false,
           removedWorkspaceIds: [],
           error: getErrorMessageOr(error, "Failed to remove project"),
+        },
+      });
+    }
+  }
+
+  private async handleProjectPruneRequest(
+    request: Extract<SessionInboundMessage, { type: "project.prune.request" }>,
+  ): Promise<void> {
+    const { requestId } = request;
+    const dryRun = request.dryRun ?? false;
+    this.sessionLogger.info({ dryRun, requestId }, "session: project.prune.request");
+
+    try {
+      const result = await pruneDeadProjects({
+        dryRun,
+        projectRegistry: this.projectRegistry,
+        workspaceRegistry: this.workspaceRegistry,
+        paseoHome: this.paseoHome,
+        logger: this.sessionLogger,
+      });
+      for (const { projectId } of result.removed) {
+        await this.emitWorkspaceUpdatesForWorkspaceIds([projectId], {
+          removedProjectId: projectId,
+        });
+      }
+      this.emit({
+        type: "project.prune.response",
+        payload: { requestId, accepted: true, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error, requestId }, "session: project.prune.request error");
+      this.emit({
+        type: "project.prune.response",
+        payload: {
+          requestId,
+          accepted: false,
+          removed: [],
+          wouldRemove: [],
+          skipped: [],
+          error: getErrorMessageOr(error, "Failed to prune projects"),
         },
       });
     }

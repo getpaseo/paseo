@@ -360,8 +360,8 @@ export class WorkspaceReconciliationService {
     });
 
     // 2. Reconcile mutable git metadata without changing identity or membership.
-    //    Projects persist until explicitly removed, even when they currently have
-    //    zero active workspaces, so they still reconcile their own metadata.
+    //    Projects persist with zero active workspaces, so they still reconcile their
+    //    own metadata. Only explicit removal or `project-pruning.ts` deletes one.
     await this.reconcileGitMetadataForProjects(
       activeProjects.filter((project) => reachableProjectIds.has(project.projectId)),
       workspacesByProject,
