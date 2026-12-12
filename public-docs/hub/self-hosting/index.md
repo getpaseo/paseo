@@ -109,6 +109,7 @@ Read the setup guide for each provider:
 - [Linear app](/docs/hub/self-hosting/linear-app)
 - [Slack app](/docs/hub/self-hosting/slack-app)
 - [Discord app](/docs/hub/self-hosting/discord-app)
+- [Feishu app](/docs/hub/self-hosting/feishu-app)
 
 ## Bootstrap from environment
 
