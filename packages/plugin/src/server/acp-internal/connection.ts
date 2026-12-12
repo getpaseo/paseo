@@ -879,9 +879,9 @@ class AcpRuntime {
       response = newSession;
       this.nativeSessionId = newSession.sessionId;
     }
-    this.modes = response.modes ?? null;
-    this.configOptions = response.configOptions ?? [];
-    await this.applyInitialConfig(input.config);
+    if (response.modes !== undefined) this.modes = response.modes;
+    if (response.configOptions !== undefined) this.configOptions = response.configOptions ?? [];
+    await this.applyInitialConfig(input.config, { resuming: nativeSessionId !== null });
     const sessionCapabilities = connectionCapabilities.filter(
       (capability) =>
         capability !== "session.configure" ||
@@ -1500,7 +1500,10 @@ class AcpRuntime {
     }
   }
 
-  private async applyInitialConfig(config: ProviderSessionConfig): Promise<void> {
+  private async applyInitialConfig(
+    config: ProviderSessionConfig,
+    { resuming }: { resuming: boolean },
+  ): Promise<void> {
     const requested: AcpConfigChange[] = [];
     if (config.model) requested.push({ target: "model", value: config.model });
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
@@ -1518,7 +1521,9 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
+    for (const change of this.inAgentOrder(requested)) {
+      await this.applyConfigChange(change, { skipUnavailable: resuming });
+    }
   }
 
   private offersMode(mode: string | undefined): boolean {
@@ -1559,7 +1564,16 @@ class AcpRuntime {
     return modeOption(this.configOptions)?.id;
   }
 
-  private async applyConfigChange(change: AcpConfigChange): Promise<void> {
+  private exposesConfig(change: AcpConfigChange): boolean {
+    if (change.target === "mode" && this.modes) return true;
+    const configId = this.configIdFor(change);
+    return this.configOptions.some((option) => option.id === configId);
+  }
+
+  private async applyConfigChange(
+    change: AcpConfigChange,
+    { skipUnavailable = false }: { skipUnavailable?: boolean } = {},
+  ): Promise<void> {
     const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
     if (
       change.target === "mode" &&
@@ -1568,6 +1582,7 @@ class AcpRuntime {
     ) {
       const enableAutoAccept = change.value === autoAcceptMode.mode.id;
       const nativeMode = enableAutoAccept ? autoAcceptMode.nativeMode : change.value;
+      if (skipUnavailable && !this.exposesConfig({ target: "mode", value: nativeMode })) return;
       this.autoAccept = false;
       if (nativeMode !== this.nativeModeId()) {
         await this.applyNativeConfigChange({ target: "mode", value: nativeMode });
@@ -1588,6 +1603,8 @@ class AcpRuntime {
         return;
       }
     }
+    // A loaded session can retain settings that its agent no longer exposes for configuration.
+    if (skipUnavailable && !this.exposesConfig(change)) return;
     await this.applyNativeConfigChange(change);
   }
 

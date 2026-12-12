@@ -258,6 +258,215 @@ lines.on("line", (line) => {
 });`;
 
 describe("runAcpProvider", () => {
+  it.each(["omitted", "empty", "null"] as const)(
+    "uses %s load metadata after replayed config options",
+    async (metadata) => {
+      const model = {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "saved",
+        options: [{ value: "saved", name: "Saved" }],
+      };
+      const { connector, instances } = connectorHarness({
+        configOptions: [model],
+        capabilities: { loadSession: true },
+        handleRequest(runtime, request) {
+          if (request.method !== "session/load") return false;
+          runtime.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "config_option_update", configOptions: [model] },
+          });
+          const response =
+            metadata === "omitted" ? {} : { configOptions: metadata === "empty" ? [] : null };
+          runtime.respond(request, response);
+          return true;
+        },
+      });
+      const connection = await runAcpProvider({ id: "load", label: "Load", connector }).connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence", "session.configure"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        const input = openInput();
+        await connection.send({
+          ...input,
+          config: { ...input.config, model: "saved" },
+          persistence: { version: 1, data: { sessionId: "connector-session" } },
+        });
+        expect(
+          await waitForEvent(
+            events,
+            (event) => event.type === "session.ready" || event.type === "request.failed",
+          ),
+        ).toMatchObject({ type: "session.ready" });
+        expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+          config: { models: metadata === "omitted" ? [{ id: "saved" }] : [] },
+        });
+        expect(
+          instances[1].requests.filter((request) => request.method === "session/set_config_option"),
+        ).toMatchObject(
+          metadata === "omitted" ? [{ params: { configId: "model", value: "saved" } }] : [],
+        );
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it.each(["omitted", "empty"] as const)(
+    "resumes with %s options without reapplying unavailable saved configuration",
+    async (metadata) => {
+      const { connector, instances } = connectorHarness({
+        capabilities: { loadSession: true },
+        handleRequest(runtime, request) {
+          if (request.method !== "session/load") return false;
+          runtime.respond(request, metadata === "empty" ? { configOptions: [] } : {});
+          return true;
+        },
+      });
+      const transformed: string[] = [];
+      const connection = await runAcpProvider({
+        id: "load",
+        label: "Load",
+        connector,
+        acpOptions: {
+          autoAcceptMode: {
+            mode: { id: "full-access", label: "Full access" },
+            nativeMode: "default",
+          },
+        },
+        transformers: [
+          {
+            async configure(change) {
+              if (change.target !== "setting" || change.id !== "verbosity") return "pass";
+              transformed.push(change.id);
+              return "handled";
+            },
+          },
+        ],
+      }).connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        const input = openInput({ verbosity: "quiet", obsolete: "saved" });
+        await connection.send({
+          ...input,
+          config: { ...input.config, model: "saved", mode: "full-access", thinkingOption: "high" },
+          persistence: { version: 1, data: { sessionId: "connector-session" } },
+        });
+        expect(
+          await waitForEvent(
+            events,
+            (event) => event.type === "session.ready" || event.type === "request.failed",
+          ),
+        ).toMatchObject({ type: "session.ready" });
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId: "follow-up",
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text: "continue" }] },
+          },
+        });
+        expect(
+          await waitForEvent(
+            events,
+            (event) => event.type === "session.turn" && event.state === "completed",
+          ),
+        ).toMatchObject({ type: "session.turn", state: "completed" });
+        expect(instances[1].requests.map((request) => request.method)).toEqual([
+          "initialize",
+          "session/load",
+          "session/prompt",
+        ]);
+        expect(transformed).toEqual(["verbosity"]);
+        expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+          config: { mode: undefined },
+        });
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it.each(["new session", "explicit configuration", "advertised configuration"] as const)(
+    "still reports unsupported or rejected %s",
+    async (scenario) => {
+      const { connector, instances } = connectorHarness({
+        capabilities: { loadSession: true },
+        configOptions: [
+          {
+            id: "verbosity",
+            name: "Verbosity",
+            type: "select",
+            currentValue: "quiet",
+            options: [{ value: "quiet", name: "Quiet" }],
+          },
+        ],
+        handleRequest(runtime, request) {
+          if (
+            scenario === "advertised configuration" &&
+            request.method === "session/set_config_option"
+          ) {
+            runtime.reject(request, "Saved setting rejected");
+            return true;
+          }
+          return false;
+        },
+      });
+      const connection = await runAcpProvider({ id: "load", label: "Load", connector }).connect({
+        versions: [1],
+        capabilities: ["prompt.message", "session.persistence", "session.configure"],
+      });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      try {
+        const input = openInput(
+          scenario === "advertised configuration" ? { verbosity: "quiet" } : {},
+        );
+        await connection.send({
+          ...input,
+          config: { ...input.config, ...(scenario === "new session" ? { model: "missing" } : {}) },
+          ...(scenario === "new session"
+            ? {}
+            : { persistence: { version: 1, data: { sessionId: "connector-session" } } }),
+        });
+        if (scenario === "explicit configuration") {
+          await waitForEvent(events, (event) => event.type === "session.ready");
+          await connection.send({
+            type: "session.configure",
+            requestId: "configure",
+            sessionId: "session-1",
+            changes: { model: "missing" },
+          });
+        }
+        expect(
+          await waitForEvent(events, (event) => event.type === "request.failed"),
+        ).toMatchObject({
+          error: {
+            message:
+              scenario === "advertised configuration"
+                ? expect.stringContaining("Saved setting rejected")
+                : "ACP session does not expose model configuration",
+          },
+        });
+        expect(
+          instances[1].requests.filter((request) => request.method === "session/set_config_option"),
+        ).toHaveLength(scenario === "advertised configuration" ? 1 : 0);
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
   it.each(["replay", "skip"] as const)(
     "handles trailing load updates with %s history",
     async (history) => {
