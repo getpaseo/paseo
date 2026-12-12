@@ -1084,6 +1084,10 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          runningAgent:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          runningAgents:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
         },
       },
       diff: {
@@ -1460,7 +1464,19 @@ export const ja: TranslationResources = {
       confirmations: {
         removeTitle: "プロジェクトを削除しますか？",
         removeMessage:
-          '"{{projectName}}"をサイドバーから削除しますか？\n\nディスク上のファイルは変更されません。',
+          '"{{projectName}}"を削除しますか？\n\nプロジェクトが Paseo から削除されます。ディスク上のファイルは変更されません。',
+        removeMessageWithWorkspaces:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithRunningAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、{{runningAgents}}を停止します（{{agents}}をアーカイブし、ターミナルを閉じます）。ディスク上のファイルは変更されません。',
+        workspaceCount_one: "{{count}}件のワークスペース",
+        workspaceCount_other: "{{count}}件のワークスペース",
+        agentCount_one: "{{count}}件のエージェント",
+        agentCount_other: "{{count}}件のエージェント",
+        runningAgentCount_one: "実行中のエージェント{{count}}件",
+        runningAgentCount_other: "実行中のエージェント{{count}}件",
         removeConfirm: "削除",
         cancel: "キャンセル",
       },

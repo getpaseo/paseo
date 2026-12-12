@@ -1094,6 +1094,10 @@ export const ptBR: TranslationResources = {
           deletedLines: "{{count}} linhas removidas",
           unpushedCommit: "{{count}} commit não enviado",
           unpushedCommits: "{{count}} commits não enviados",
+          runningAgent:
+            "{{count}} agente em execução será interrompido (Desfazer não retoma um turno interrompido)",
+          runningAgents:
+            "{{count}} agentes em execução serão interrompidos (Desfazer não retoma um turno interrompido)",
         },
       },
       diff: {
@@ -1473,7 +1477,19 @@ export const ptBR: TranslationResources = {
       confirmations: {
         removeTitle: "Remover projeto?",
         removeMessage:
-          'Remover "{{projectName}}" da barra lateral?\n\nOs arquivos no disco não serão alterados.',
+          'Remover "{{projectName}}"?\n\nIsso removerá o projeto do Paseo. Os arquivos no disco não serão alterados.',
+        removeMessageWithWorkspaces:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e fechará os terminais. Os arquivos no disco não serão alterados.',
+        removeMessageWithAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, e fechará os terminais. Os arquivos no disco não serão alterados.',
+        removeMessageWithRunningAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e interromperá {{runningAgents}} (arquivando {{agents}} e fechando os terminais). Os arquivos no disco não serão alterados.',
+        workspaceCount_one: "{{count}} workspace",
+        workspaceCount_other: "{{count}} workspaces",
+        agentCount_one: "{{count}} agente",
+        agentCount_other: "{{count}} agentes",
+        runningAgentCount_one: "{{count}} agente em execução",
+        runningAgentCount_other: "{{count}} agentes em execução",
         removeConfirm: "Remover",
         cancel: "Cancelar",
       },

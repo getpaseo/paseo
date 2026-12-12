@@ -15,7 +15,7 @@ import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 
@@ -237,8 +237,78 @@ describe("ProjectSettingsScreen remove project", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(confirmSpy.mock.calls[0]?.[0]).toContain("Remove project?");
+    expect(confirmSpy.mock.calls[0]?.[0]).not.toContain("from the sidebar");
     expect(removeProject).not.toHaveBeenCalled();
     expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("includes active workspace and running agent counts in the remove confirmation", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { container, removeProject } = await mountProjectSettings();
+    const now = new Date("2026-12-10T00:00:00.000Z");
+
+    act(() => {
+      const workspace: WorkspaceDescriptor = {
+        createdAt: null,
+        lastUserMessageAt: null,
+        id: "ws-settings-1",
+        projectId: PROJECT_ID,
+        projectDisplayName: "paseo",
+        projectRootPath: REPO_ROOT,
+        workspaceDirectory: `${REPO_ROOT}/ws-settings-1`,
+        projectKind: "git",
+        workspaceKind: "local_checkout",
+        name: "main",
+        status: "running",
+        statusEnteredAt: null,
+        archivingAt: null,
+        diffStat: null,
+        scripts: [],
+      };
+      const runningAgent: Agent = {
+        serverId: SERVER_ID,
+        id: "agent-settings-1",
+        provider: "codex",
+        status: "running",
+        turn: { phase: "open", turnId: "t1", startedAt: now, cancellationRequestId: null },
+        createdAt: now,
+        updatedAt: now,
+        lastUserMessageAt: null,
+        lastActivityAt: now,
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        currentModeId: null,
+        availableModes: [],
+        pendingPermissions: [],
+        persistence: null,
+        title: null,
+        cwd: workspace.workspaceDirectory,
+        workspaceId: workspace.id,
+        model: null,
+        parentAgentId: null,
+        labels: {},
+      };
+      seedSessionWorkspaces(SERVER_ID, new Map([[workspace.id, workspace]]), [SEEDED_PROJECT]);
+      useSessionStore.getState().setAgents(SERVER_ID, new Map([[runningAgent.id, runningAgent]]));
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("1 workspace");
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("stop 1 running agent");
+    expect(removeProject).not.toHaveBeenCalled();
   });
 
   it("removes the project and navigates back to projects when confirmed, without flashing NoProject", async () => {

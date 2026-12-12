@@ -1082,6 +1082,10 @@ export const en = {
           deletedLines: "{{count}} deleted lines",
           unpushedCommit: "{{count}} unpushed commit",
           unpushedCommits: "{{count}} unpushed commits",
+          runningAgent:
+            "{{count}} running agent will be stopped (Undo cannot resume a stopped turn)",
+          runningAgents:
+            "{{count}} running agents will be stopped (Undo cannot resume a stopped turn)",
         },
       },
       diff: {
@@ -1458,7 +1462,19 @@ export const en = {
       confirmations: {
         removeTitle: "Remove project?",
         removeMessage:
-          'Remove "{{projectName}}" from the sidebar?\n\nFiles on disk will not be changed.',
+          'Remove "{{projectName}}"?\n\nThis will remove the project from Paseo. Files on disk will not be changed.',
+        removeMessageWithWorkspaces:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and close terminals. Files on disk will not be changed.',
+        removeMessageWithAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, and close terminals. Files on disk will not be changed.',
+        removeMessageWithRunningAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and stop {{runningAgents}} (archiving {{agents}} and closing terminals). Files on disk will not be changed.',
+        workspaceCount_one: "{{count}} workspace",
+        workspaceCount_other: "{{count}} workspaces",
+        agentCount_one: "{{count}} agent",
+        agentCount_other: "{{count}} agents",
+        runningAgentCount_one: "{{count}} running agent",
+        runningAgentCount_other: "{{count}} running agents",
         removeConfirm: "Remove",
         cancel: "Cancel",
       },
