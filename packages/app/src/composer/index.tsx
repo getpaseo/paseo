@@ -73,6 +73,7 @@ import CircleDot from "lucide-react-native/icons/circle-dot";
 import FileText from "lucide-react-native/icons/file-text";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import ImageIcon from "lucide-react-native/icons/image";
+import Camera from "lucide-react-native/icons/camera";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
@@ -84,6 +85,7 @@ import {
 } from "@/composer/agent-controls";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
+import { isFdroidBuild } from "@/constants/build-profile";
 import {
   selectAgentSentMessages,
   selectAgentTurnPresentation,
@@ -1573,7 +1575,7 @@ function ComposerContentImpl({
     [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
   );
 
-  const { pickImages } = useImageAttachmentPicker();
+  const { pickImages, takePhoto } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
   const sendAgentMessageRef = useRef<
@@ -1889,6 +1891,15 @@ function ComposerContentImpl({
     if (newImages.length === 0) return;
     addImages(newImages);
   }, [addImages, pickImages]);
+
+  const handleTakePhoto = useCallback(async () => {
+    const newImages = await pickAndPersistImages({
+      pickImages: takePhoto,
+      persister: composerImageAttachmentPersister,
+    });
+    if (newImages.length === 0) return;
+    addImages(newImages);
+  }, [addImages, takePhoto]);
 
   const handlePasteImage = useCallback(async () => {
     try {
@@ -2276,6 +2287,18 @@ function ComposerContentImpl({
         },
       },
     ];
+    // F-Droid builds keep the CAMERA permission and expo-image-picker, so the system
+    // camera should work there, but nobody has tested this flow on an F-Droid build yet.
+    if (isNative && !isFdroidBuild) {
+      items.push({
+        id: "take-photo",
+        label: t("composer.attachments.takePhoto"),
+        icon: <ThemedCamera size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />,
+        onSelect: () => {
+          void handleTakePhoto();
+        },
+      });
+    }
     if (isNative) {
       items.push({
         id: "paste-image",
@@ -2313,6 +2336,7 @@ function ComposerContentImpl({
     handlePasteImage,
     handlePickFile,
     handlePickImage,
+    handleTakePhoto,
     pluginAttachments.menuItems,
     t,
   ]);
@@ -2862,6 +2886,7 @@ const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
+const ThemedCamera = withUnistyles(Camera);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
 const ThemedFileText = withUnistyles(FileText);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
