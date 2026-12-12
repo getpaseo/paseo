@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
-import { parseBrowserProxyTarget, targetsEqual } from "./target.js";
+import { isWorkspaceForwardTarget, parseBrowserProxyTarget, targetsEqual } from "./target.js";
 
 const relay =
   "relay://relay.example.test:443/srv-relay?key=cHVibGljLWtleQ&ssl=true&security=protected";
@@ -42,6 +42,14 @@ describe("parseBrowserProxyTarget", () => {
       }),
     ).toMatchObject({ originPassword: "  pw with spaces " });
   });
+});
+
+test("workspace forwards require the routed or relay destination to match the ticket host", () => {
+  expect(isWorkspaceForwardTarget("srv-dev", routedViaLocal)).toBe(true);
+  expect(isWorkspaceForwardTarget("srv-other", routedViaLocal)).toBe(false);
+  expect(isWorkspaceForwardTarget("srv-relay", relay)).toBe(true);
+  expect(isWorkspaceForwardTarget("srv-other", relay)).toBe(false);
+  expect(isWorkspaceForwardTarget("srv-dev", routedViaLocal.via)).toBe(false);
 });
 
 describe("targetsEqual", () => {

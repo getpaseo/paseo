@@ -884,6 +884,9 @@ export const zhCN: TranslationResources = {
       title: "Scripts",
       actions: {
         copyUrl: "复制 URL",
+        forwardLocally: "转发到本地",
+        stopForwarding: "停止转发",
+        copyForward: "复制 {{address}}",
         openService: "查看服务",
         restart: "重启",
         run: "运行",
@@ -922,6 +925,10 @@ export const zhCN: TranslationResources = {
         unavailable: "不可用",
       },
       states: {
+        forwardStartFailed: "无法启动转发。请检查主机连接后重试。",
+        forwardStopFailed: "无法停止转发。请重试。",
+        forwardStatusFailed: "无法检查转发状态。请重新打开脚本菜单后重试。",
+        forwardCopyFailed: "无法复制本地地址。请重试。",
         exitCode: "exit {{code}}",
         startFailed: "启动 {{scriptName}} 失败",
         stopFailed: "停止 {{scriptName}} 失败",

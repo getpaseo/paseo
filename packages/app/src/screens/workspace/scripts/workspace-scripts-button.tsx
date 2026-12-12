@@ -1,6 +1,16 @@
 import { useCallback, useMemo, type ReactElement } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useFetchQuery } from "@/data/query";
+import {
+  invokeWorkspacePortForward,
+  resolveWorkspacePortForwardTarget,
+  type WorkspacePortForwardTarget,
+} from "@/desktop/workspace-port-forward";
+import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import { useToast } from "@/contexts/toast-context";
 import type { GestureResponderEvent } from "react-native";
 import { Pressable, Text, View } from "react-native";
+import ArrowLeftRight from "lucide-react-native/icons/arrow-left-right";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import Copy from "lucide-react-native/icons/copy";
@@ -47,6 +57,7 @@ interface WorkspaceScriptsButtonProps {
   hideLabels?: boolean;
 }
 
+const ThemedForward = withUnistyles(ArrowLeftRight);
 const ThemedPlay = withUnistyles(Play);
 const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedChevronDown = withUnistyles(ChevronDown);
@@ -180,6 +191,87 @@ function ServiceLocalLinkRow({
         onPress={handleCopy}
         tooltipLabel={t("workspace.scripts.actions.copyUrl")}
       />
+    </View>
+  );
+}
+
+function ServiceForwardControls({ target }: { target: WorkspacePortForwardTarget }): ReactElement {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const client = useQueryClient();
+  const key = ["workspace-port-forward", target] as const;
+  const current = useFetchQuery({
+    queryKey: key,
+    queryFn: async () => {
+      try {
+        return await invokeWorkspacePortForward("get", target);
+      } catch (error) {
+        console.warn("Could not read workspace forward status", error);
+        throw error;
+      }
+    },
+    dataShape: "value",
+    staleTimeMs: 0,
+    refetchInterval: (query) => (query.state.status === "error" ? false : 2000),
+    retry: false,
+  });
+  const {
+    mutate,
+    error: mutationError,
+    variables: lastAction,
+    isPending,
+  } = useMutation({
+    mutationFn: (action: "start" | "stop") => invokeWorkspacePortForward(action, target),
+    onSuccess: (port) => client.setQueryData(key, port),
+    onError: (error, action) => console.warn("Could not change workspace forward", action, error),
+  });
+  const address = current.data ? `127.0.0.1:${current.data}` : null;
+  const label = t(
+    address
+      ? "workspace.scripts.actions.stopForwarding"
+      : "workspace.scripts.actions.forwardLocally",
+  );
+  const actionErrorLabel =
+    lastAction === "stop"
+      ? "workspace.scripts.states.forwardStopFailed"
+      : "workspace.scripts.states.forwardStartFailed";
+  const toggle = useCallback(() => mutate(address ? "stop" : "start"), [address, mutate]);
+  const copy = useCallback(() => {
+    if (address)
+      void copyToClipboard(address)
+        .then(() => toast.copied(address))
+        .catch((error) => {
+          console.warn("Could not copy workspace forward address", error);
+          toast.show(t("workspace.scripts.states.forwardCopyFailed"), { variant: "error" });
+        });
+  }, [address, t, toast]);
+  return (
+    <View style={styles.hostList}>
+      <Pressable
+        style={styles.hostRow}
+        accessibilityRole="button"
+        disabled={current.isPending || isPending}
+        onPress={toggle}
+      >
+        <ThemedForward size={14} uniProps={mutedColorMapping} />
+        <Text style={styles.hostLabel}>{label}</Text>
+      </Pressable>
+      {address && (
+        <Pressable
+          style={styles.hostRow}
+          accessibilityRole="button"
+          accessibilityLabel={t("workspace.scripts.actions.copyForward", { address })}
+          onPress={copy}
+        >
+          <ThemedCopy size={14} uniProps={mutedColorMapping} />
+          <Text style={styles.hostLabel}>{address}</Text>
+        </Pressable>
+      )}
+      {(mutationError || current.error) && (
+        <Text accessibilityRole="alert" style={styles.hostLabel}>
+          {t(mutationError ? actionErrorLabel : "workspace.scripts.states.forwardStatusFailed")}
+        </Text>
+      )}
     </View>
   );
 }
@@ -473,6 +565,7 @@ function ScriptRow({
   const localLink = actions.resolveLocalLink(script);
   const liveTerminalId =
     script.terminalId && liveTerminalIdSet.has(script.terminalId) ? script.terminalId : null;
+  const forwardTarget = resolveWorkspacePortForwardTarget(script, actions);
   const showExitBadge = !isRunning && exitCode !== null;
   const showTunnelSection =
     actions.supportsTunnels && script.type === "service" && isRunning && script.port !== null;
@@ -600,6 +693,7 @@ function ScriptRow({
           {showTunnelSection ? <ServiceTunnelRows script={script} actions={actions} /> : null}
         </View>
       ) : null}
+      {forwardTarget ? <ServiceForwardControls target={forwardTarget} /> : null}
     </View>
   );
 }
