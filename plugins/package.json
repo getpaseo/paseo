@@ -13,6 +13,6 @@
   },
   "devDependencies": {
     "@types/node": "20.19.37",
-    "vitest": "4.1.7"
+    "vitest": "4.1.12"
   }
 }
