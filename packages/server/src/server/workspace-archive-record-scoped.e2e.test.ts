@@ -12,9 +12,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createPaseoApi } from "@getpaseo/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
+import { expandTilde } from "../utils/path.js";
 import { createWorktree } from "../utils/worktree.js";
 import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
 import {
@@ -91,6 +93,12 @@ async function runCli(args: string[], cwd: string): Promise<string> {
   return result.stdout;
 }
 
+async function listCliWorktrees(cwd: string): Promise<unknown> {
+  return JSON.parse(await runCli(["worktree", "ls", "--json"], cwd), (key, value: unknown) =>
+    key === "cwd" && typeof value === "string" ? expandTilde(value) : value,
+  );
+}
+
 async function createLocalWorkspace(cwd: string, title: string): Promise<string> {
   const result = await ctx.client.createWorkspace({
     source: { kind: "directory", path: cwd },
@@ -152,6 +160,99 @@ function collectWorkspaceTitles(client: DaemonClient): {
   });
   return { workspaces, stop };
 }
+
+test("record-only archive keeps the linked worktree and returns the same receipt after restart", async () => {
+  const homeRoot = makeTempDir("workspace-archive-restart-");
+  const staticDir = makeTempDir("workspace-archive-static-");
+  await ctx.cleanup();
+  ctx = await createDaemonTestContext({ paseoHomeRoot: homeRoot, staticDir, cleanup: false });
+
+  const { workspaceId, worktreePath: cwd } = await createWorktreeWithTeardown("preserved", {
+    teardown: "node -e \"require('fs').writeFileSync('teardown-ran', 'ran')\"",
+  });
+  const gitMarker = path.join(cwd, ".git");
+  const markerContents = readFileSync(gitMarker, "utf8");
+  const markerInode = statSync(gitMarker).ino;
+  const originalDirectory = statSync(cwd);
+
+  const agent = await ctx.client.createAgent({
+    ...getFullAccessConfig("codex"),
+    cwd,
+    workspaceId,
+    initialPrompt: "Say done.",
+  });
+  const terminal = await ctx.client.createTerminal(cwd, "Workspace terminal", undefined, {
+    workspaceId,
+  });
+  expect(terminal.terminal?.id).toBeTruthy();
+
+  const requestId = "preserve-worktree";
+  const terminalId = terminal.terminal?.id;
+  const workspaces = createPaseoApi(ctx.client).workspaces;
+  const removals = collectWorkspaceRemovals(ctx.client);
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  expect(await workspaces.getArchiveRecordReceipt(workspaceId, requestId)).toMatchObject({
+    workspaceId,
+    archiveRequestId: requestId,
+    archivedAt: null,
+    error: expect.any(String),
+  });
+  expect(await activeWorkspaceIds()).toContain(workspaceId);
+  expect(await activeAgentIds()).toContain(agent.id);
+  expect(await terminalIdsForWorkspace(cwd, workspaceId)).toContain(terminalId);
+  expect(removals.workspaceIds).toEqual([]);
+  removals.stop();
+
+  const receipt = await ctx.client.archiveWorkspaceRecord(workspaceId, requestId);
+  expect(receipt).toEqual({
+    requestId,
+    workspaceId,
+    archivedAt: expect.any(String),
+    error: null,
+    removedDirectory: false,
+  });
+  expect(await activeWorkspaceIds()).not.toContain(workspaceId);
+  expect(await archivedAgentIds()).toContain(agent.id);
+  expect(await terminalIdsForWorkspace(cwd, workspaceId)).toEqual(new Set());
+  expect(existsSync(path.join(cwd, "teardown-ran"))).toBe(false);
+  expect(readFileSync(gitMarker, "utf8")).toBe(markerContents);
+  expect(statSync(gitMarker).ino).toBe(markerInode);
+  expect(statSync(cwd).ino).toBe(originalDirectory.ino);
+
+  await ctx.cleanup();
+  ctx = await createDaemonTestContext({ paseoHomeRoot: homeRoot, staticDir, cleanup: false });
+  const restartedWorkspaces = createPaseoApi(ctx.client).workspaces;
+  const restartedRemovals = collectWorkspaceRemovals(ctx.client);
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  expect(await restartedWorkspaces.getArchiveRecordReceipt(workspaceId, requestId)).toEqual({
+    requestId: expect.any(String),
+    workspaceId,
+    archiveRequestId: requestId,
+    archivedAt: receipt.archivedAt,
+    error: null,
+    removedDirectory: false,
+  });
+  expect(
+    await restartedWorkspaces.getArchiveRecordReceipt(workspaceId, "wrong-request"),
+  ).toMatchObject({
+    workspaceId,
+    archiveRequestId: "wrong-request",
+    archivedAt: null,
+    error: expect.any(String),
+  });
+  expect(await activeWorkspaceIds()).not.toContain(workspaceId);
+  expect(restartedRemovals.workspaceIds).toEqual([]);
+  restartedRemovals.stop();
+
+  expect(await ctx.client.archiveWorkspaceRecord(workspaceId, requestId)).toEqual(receipt);
+  const unrelated = await ctx.client.archiveWorkspaceRecord(workspaceId, "unrelated-request");
+  expect(unrelated.archivedAt).toBeNull();
+  expect(unrelated.error).toBeTruthy();
+  expect(existsSync(path.join(cwd, "teardown-ran"))).toBe(false);
+  expect(readFileSync(gitMarker, "utf8")).toBe(markerContents);
+  expect(statSync(gitMarker).ino).toBe(markerInode);
+  expect(statSync(cwd).ino).toBe(originalDirectory.ino);
+});
 
 test("archiving one of two workspaces sharing a cwd spares the sibling and the directory", async () => {
   const cwd = makeTempDir("workspace-archive-shared-cwd-");
@@ -492,7 +593,7 @@ test.each(["worktree", "workspace"] as const)(
     }
     const worktreePath = workspace.workspaceDirectory;
     const name = path.basename(worktreePath);
-    const before = JSON.parse(await runCli(["worktree", "ls", "--json"], repoDir));
+    const before = await listCliWorktrees(repoDir);
     expect(before).toEqual([expect.objectContaining({ name, cwd: worktreePath })]);
 
     await runCli(
@@ -503,7 +604,7 @@ test.each(["worktree", "workspace"] as const)(
     expect(
       execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: repoDir }).toString(),
     ).not.toContain(worktreePath);
-    const after = JSON.parse(await runCli(["worktree", "ls", "--json"], repoDir));
+    const after = await listCliWorktrees(repoDir);
     console.log(
       `${command} archive: warm listing=${JSON.stringify(before)}\nimmediate listing=${JSON.stringify(after)}`,
     );
@@ -531,7 +632,7 @@ test("archiving an unregistered worktree in a bare repo clears the main checkout
   });
   expect(await activeWorkspaceIds()).toEqual(new Set());
   const name = path.basename(worktreePath);
-  const before = JSON.parse(await runCli(["worktree", "ls", "--json"], mainCheckout));
+  const before = await listCliWorktrees(mainCheckout);
   expect(before).toEqual([expect.objectContaining({ name, cwd: worktreePath })]);
 
   await runCli(["worktree", "archive", name, "--json"], mainCheckout);
@@ -539,7 +640,7 @@ test("archiving an unregistered worktree in a bare repo clears the main checkout
   expect(
     execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: mainCheckout }).toString(),
   ).not.toContain(worktreePath);
-  const after = JSON.parse(await runCli(["worktree", "ls", "--json"], mainCheckout));
+  const after = await listCliWorktrees(mainCheckout);
   console.log(
     `bare repo archive: warm listing=${JSON.stringify(before)}\nimmediate listing=${JSON.stringify(after)}`,
   );
