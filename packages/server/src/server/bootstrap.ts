@@ -1314,7 +1314,7 @@ async function assemblePaseoDaemon({
     terminalManager,
     logger,
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
-    getWorkspace: async (workspaceId) => (await workspaceRegistry?.get(workspaceId)) ?? null,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
     assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
       assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
     isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
@@ -1422,7 +1422,7 @@ async function assemblePaseoDaemon({
     worktreesRoot: config.worktreesRoot,
     worktreeManagers: pluginRuntime,
     workspaceArchiveOperations,
-    getWorkspace: async (workspaceId) => (await workspaceRegistry?.get(workspaceId)) ?? null,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
     assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
       assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
     isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
@@ -1574,7 +1574,7 @@ async function assemblePaseoDaemon({
     archiveAgent: async (agentId) => {
       await archiveAgentCommand({ agentManager, agentStorage, logger }, agentId);
     },
-    getWorkspace: async (workspaceId) => (await workspaceRegistry?.get(workspaceId)) ?? null,
+    getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
   });
   // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
   await scheduleService.recover();
