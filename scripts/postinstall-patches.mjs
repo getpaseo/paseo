@@ -40,6 +40,14 @@ const patchedPackages = [
   // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
   // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
   // resolves cleanly to `number` inside StyleSheet.create.
+  // Family pinning: backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0)
+  // with the 3.8/3.9 hardening. Registry entries and pending updates pin their ShadowNodeFamily,
+  // families no shadow tree owns are swept on link and on each dependency change, pins drop after
+  // the traffic lock is released, updates drain after each commit, and nativeProps_DEPRECATED is
+  // written under nativePropsMutex (React Native >= 0.86.1). A node removed under a suspended
+  // <Suspense> only gets suspend(), never unlink, and a theme change then wrote through its freed
+  // family (#12362). Remove the LinkedFamily, PinnedShadowLeafUpdate and mergeNativeProps hunks
+  // at >= 3.9.1.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
