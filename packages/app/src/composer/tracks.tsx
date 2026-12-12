@@ -264,6 +264,7 @@ export interface ComposerTrackRowProps {
    * panel stays open: Back returns to the list.
    */
   opensPage?: string;
+  onOpenPage?: () => void;
   disabled?: boolean;
   accessibilityLabel?: string;
   testID?: string;
@@ -286,6 +287,7 @@ export function ComposerTrackRow({
   onPress,
   closeOnSelect = true,
   opensPage,
+  onOpenPage,
   disabled = false,
   accessibilityLabel,
   testID,
@@ -297,11 +299,14 @@ export function ComposerTrackRow({
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   const handleSelect = useCallback(() => {
     if (opensPage) {
-      selectItem(() => openSub({ id: opensPage, depth }), false);
+      selectItem(() => {
+        onOpenPage?.();
+        openSub({ id: opensPage, depth });
+      }, false);
       return;
     }
     selectItem(onPress, closeOnSelect);
-  }, [closeOnSelect, depth, onPress, openSub, opensPage, selectItem]);
+  }, [closeOnSelect, depth, onOpenPage, onPress, openSub, opensPage, selectItem]);
 
   const itemDataSet = useMemo(
     () => ({ menuItem: "true", menuDisabled: disabled ? "true" : "false" }),

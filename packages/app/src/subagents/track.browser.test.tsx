@@ -13,6 +13,7 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import type { SheetTab } from "@/stores/workspace-layout-store";
 import { SubagentsTrack } from "./track";
 import type { SubagentRow } from "./select";
 
@@ -23,16 +24,13 @@ const SERVER_ID = "server-1";
 const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
-// The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
-// content is ever built.
+// Supply an empty pane for the compact navigation test.
 const SHEET_PANE_HOST: SheetPaneHost = {
   workspaceKey: `${SERVER_ID}:${WORKSPACE_ID}`,
   serverId: SERVER_ID,
   workspaceId: WORKSPACE_ID,
   isWorkspaceFocused: true,
-  buildContent: () => {
-    throw new Error("These rows open as tabs");
-  },
+  buildContent: () => ({ key: "worker", Component: () => null, paneContextValue: PANE }),
 };
 const noop = () => undefined;
 const noSheet = () => null;
@@ -204,19 +202,23 @@ function PaneEnvironment({ children }: { children: ReactNode }) {
 
 function mountTrack(
   rows: SubagentRow[],
-  handlers: { onOpenSubagent?: () => void; sheetTabFor?: typeof noSheet } = {},
+  handlers: {
+    onOpenSubagent?: () => void;
+    sheetTabFor?: (row: SubagentRow) => SheetTab | null;
+    observeRender?: (render: (next: SubagentRow[]) => void) => void;
+  } = {},
 ): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  const node: ReactNode = (
+  const node = (current: SubagentRow[]): ReactNode => (
     <CoreRegistriesProvider>
       <WorkspaceEnvironment>
         <PaneEnvironment>
           <SubagentsTrack
             serverId={SERVER_ID}
             workspaceId={WORKSPACE_ID}
-            rows={rows}
+            rows={current}
             onOpenSubagent={handlers.onOpenSubagent ?? noop}
             onOpenProviderSubagent={noop}
             sheetTabFor={handlers.sheetTabFor ?? noSheet}
@@ -226,7 +228,9 @@ function mountTrack(
       </WorkspaceEnvironment>
     </CoreRegistriesProvider>
   );
-  act(() => root.render(node));
+  const render = (next: SubagentRow[]) => act(() => root.render(node(next)));
+  render(rows);
+  handlers.observeRender?.(render);
   mounted.push({ root, container });
   return container;
 }
@@ -525,4 +529,33 @@ it("reaches the last of 10,000 workers without building 10,000 sheets or mountin
   click(byTestId("subagents-range-0")!);
   click(byTestId("subagents-track-row-0")!);
   expect(onOpenSubagent).toHaveBeenCalledWith({ serverId: SERVER_ID, agentId: "0" });
+});
+
+it("keeps the selected sheet registered when a list crosses 100 children", () => {
+  const rows = Array.from({ length: 101 }, (_, i) => row(String(i), WORKSPACE_ID, "Worker " + i));
+  seed([workspace(WORKSPACE_ID)], rows);
+  let render!: (next: SubagentRow[]) => void;
+  const sheetTabFor = vi.fn((child: SubagentRow): SheetTab | null =>
+    child.id === "0"
+      ? {
+          parentTabId: "agent_parent",
+          policy: { openAsTab: true },
+          tab: { tabId: "worker-0", createdAt: 0, target: { kind: "agent", agentId: child.id } },
+        }
+      : null,
+  );
+  mountTrack(rows.slice(0, 100), {
+    sheetTabFor,
+    observeRender: (callback) => {
+      render = callback;
+    },
+  });
+  openPanel();
+  click(byTestId("subagents-track-row-0")!);
+  sheetTabFor.mockClear();
+  render(rows);
+  expect(sheetTabFor).toHaveBeenCalledWith(rows[0]);
+  sheetTabFor.mockClear();
+  render([...rows.slice(1), row("101", WORKSPACE_ID, "Worker 101")]);
+  expect(sheetTabFor).not.toHaveBeenCalled();
 });

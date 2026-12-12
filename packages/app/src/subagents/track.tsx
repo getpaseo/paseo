@@ -101,7 +101,11 @@ export function SubagentsTrack({
   const currentProjectId = useWorkspaceFields(serverId, workspaceId, selectProjectId);
 
   const [rangeStart, setRangeStart] = useState<number | null>(null);
-  const showRanges = useCallback(() => setRangeStart(null), []);
+  const [sheetRow, setSheetRow] = useState<SubagentRow | null>(null);
+  const showRanges = useCallback(() => {
+    setSheetRow(null);
+    setRangeStart(null);
+  }, []);
   const grouped = rows.length > RANGE_SIZE;
   const start = grouped && rangeStart !== null && rangeStart < rows.length ? rangeStart : null;
   const pill = useMemo(() => buildSubagentPillPresentation(t, rows), [t, rows]);
@@ -115,7 +119,7 @@ export function SubagentsTrack({
   const showArchiveFinished = finishedCount > 0 || isArchivingFinished || isArchiveFinishedFailed;
   let visibleRows = rows;
   if (grouped) visibleRows = start === null ? [] : rows.slice(start, start + RANGE_SIZE);
-  const sheets = visibleRows.map(sheetTabFor);
+  const sheets = sheetsForRange(rows, visibleRows, sheetRow, sheetTabFor);
   const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
 
   return (
@@ -158,6 +162,7 @@ export function SubagentsTrack({
           onOpenSubagent={onOpenSubagent}
           onOpenProviderSubagent={onOpenProviderSubagent}
           sheetTabId={sheets[index]?.tab.tabId ?? null}
+          onOpenSheet={setSheetRow}
           onArchiveSubagent={onArchiveSubagent}
           onDetachSubagent={onDetachSubagent}
         />
@@ -265,7 +270,30 @@ function ArchiveFinishedRow({
   );
 }
 
+function sheetsForRange(
+  rows: SubagentRow[],
+  visibleRows: SubagentRow[],
+  sheetRow: SubagentRow | null,
+  sheetTabFor: SubagentsTrackProps["sheetTabFor"],
+) {
+  const sheets = visibleRows.map(sheetTabFor);
+  // The menu resolves its open sheet by tab ID on each render. Keep that
+  // page while its child exists, even if a sibling moves it outside the range.
+  if (rows !== visibleRows && sheetRow && !visibleRows.some((row) => sameChild(row, sheetRow))) {
+    const current = rows.find((row) => sameChild(row, sheetRow));
+    if (current) sheets.push(sheetTabFor(current));
+  }
+  return sheets;
+}
+
+function sameChild(a: SubagentRow, b: SubagentRow): boolean {
+  if (a.id !== b.id) return false;
+  if (a.kind === "provider") return b.kind === "provider" && a.parentAgentId === b.parentAgentId;
+  return b.kind === "paseo" && a.address.serverId === b.address.serverId;
+}
+
 interface SubagentsTrackRowProps {
+  onOpenSheet: (row: SubagentRow) => void;
   serverId: string;
   workspaceId: string;
   currentProjectId: string | null;
@@ -288,6 +316,7 @@ function SubagentsTrackRow({
   onOpenSubagent,
   onOpenProviderSubagent,
   sheetTabId,
+  onOpenSheet,
   onArchiveSubagent,
   onDetachSubagent,
 }: SubagentsTrackRowProps): ReactElement {
@@ -306,6 +335,7 @@ function SubagentsTrackRow({
       onOpenSubagent(row.address);
     }
   }, [onOpenProviderSubagent, onOpenSubagent, row]);
+  const handleOpenSheet = useCallback(() => onOpenSheet(row), [onOpenSheet, row]);
   const handleArchivePress = useCallback(() => {
     if (row.kind === "paseo") onArchiveSubagent(row.address);
   }, [onArchiveSubagent, row]);
@@ -374,6 +404,7 @@ function SubagentsTrackRow({
       accessibilityLabel={displayLabel}
       testID={`subagents-track-row-${row.id}`}
       opensPage={sheetTabId ?? undefined}
+      onOpenPage={handleOpenSheet}
       onPress={handlePress}
     >
       {renderRow}
