@@ -1119,6 +1119,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
 function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
   const measurementCache = useContext(TabMeasurementCache);
   const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(measurementCache ?? []));
+  const pendingLabelMeasurements = useRef<Map<string, WorkspaceTabLabelMeasurement> | null>(null);
 
   useLayoutEffect(() => {
     if (!measurementCache) return;
@@ -1149,14 +1150,27 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
       if (width <= 0) {
         return;
       }
-      setLabelMeasurements((current) => {
-        const measurement = current.get(key);
-        if (measurement?.label === label && measurement.width === width) {
-          return current;
-        }
-        const next = new Map(current);
-        next.set(key, { label, width });
-        return next;
+      if (pendingLabelMeasurements.current) {
+        pendingLabelMeasurements.current.set(key, { label, width });
+        return;
+      }
+      const batch = new Map([[key, { label, width }]]);
+      pendingLabelMeasurements.current = batch;
+      // ResizeObserver delivers many tab labels together. Copy the previous snapshot once.
+      queueMicrotask(() => {
+        pendingLabelMeasurements.current = null;
+        setLabelMeasurements((current) => {
+          let next: Map<string, WorkspaceTabLabelMeasurement> | undefined;
+          for (const [tabKey, measurement] of batch) {
+            const previous = current.get(tabKey);
+            if (previous?.label === measurement.label && previous.width === measurement.width) {
+              continue;
+            }
+            next ??= new Map(current);
+            next.set(tabKey, measurement);
+          }
+          return next ?? current;
+        });
       });
     },
     [],
