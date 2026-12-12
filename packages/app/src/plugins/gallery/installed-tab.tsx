@@ -17,7 +17,12 @@ import { usePluginEvaluationError } from "@/plugins/registry";
 import { usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import { usePluginActions } from "./actions";
-import { listingAuthor, listingAuthorAvatar, installedListingId } from "./listing";
+import {
+  listingAuthor,
+  listingAuthorAvatar,
+  installedListingId,
+  installedPluginIcon,
+} from "./listing";
 import { updatePlugins, usePluginOperation } from "./operations";
 import { PluginRow } from "./plugin-row";
 import { usePluginUpdates, usePrefetchPluginListing } from "./queries";
@@ -108,7 +113,7 @@ function UpdateRow({
   return (
     <PluginRow
       name={name}
-      icon={listing?.icon}
+      icon={installedPluginIcon(plugin) ?? listing?.icon}
       description={plugin.description ?? listing?.description}
       meta={current && target ? `${current} → ${target}` : target}
       error={operation?.status === "failed" ? operation.error : undefined}
@@ -190,7 +195,7 @@ function InstalledRow({
   return (
     <PluginRow
       name={name}
-      icon={listing?.icon}
+      icon={installedPluginIcon(plugin) ?? listing?.icon}
       badge={badge}
       description={plugin.description ?? listing?.description}
       meta={installedMeta(plugin, listing)}

@@ -5,6 +5,7 @@ import {
   featuredListings,
   filterDirectory,
   formatInstallCount,
+  installedPluginIcon,
   listingFirstImage,
   listingImages,
   listingText,
@@ -148,4 +149,28 @@ describe("listing presentation", () => {
     );
     expect(ids(featuredListings(index))).toEqual(["acme/zeta", "acme/alpha"]);
   });
+});
+
+it("resolves a packaged icon at the installed GitHub revision only", () => {
+  const revision = "a".repeat(40);
+  const plugin = {
+    id: "example",
+    path: "/plugins/example",
+    enabled: true,
+    status: "running" as const,
+    icon: "assets/my icon.png",
+    installation: {
+      identity: {
+        kind: "git" as const,
+        remote: "https://github.com/owner/repo.git",
+        pluginPath: "plugins/example",
+      },
+      currentRevision: revision,
+    },
+  };
+  expect(installedPluginIcon(plugin)).toBe(
+    `https://raw.githubusercontent.com/owner/repo/${revision}/plugins/example/assets/my%20icon.png`,
+  );
+  expect(installedPluginIcon({ ...plugin, icon: "../asset.png" })).toBeUndefined();
+  expect(installedPluginIcon({ ...plugin, icon: "asset.svg" })).toBeUndefined();
 });
