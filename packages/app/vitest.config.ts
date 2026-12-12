@@ -29,6 +29,7 @@ function lucideIconStub(file) {
 }`;
 
 export default defineConfig({
+  ...(process.env.PASEO_VITEST_CACHE_DIR ? { cacheDir: process.env.PASEO_VITEST_CACHE_DIR } : {}),
   plugins: [
     {
       name: "lucide-icon-stubs",
@@ -219,6 +220,7 @@ export default defineConfig({
               },
             }),
             headless: true,
+            viewport: { width: 1280, height: 800 },
             connectTimeout: 180_000,
             instances: [{ browser: "chromium" }],
             screenshotDirectory: ".vitest-screenshots",

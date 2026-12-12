@@ -553,7 +553,7 @@ export function WorkspaceDraftComposer({
       {!isSubmitting && !isComposerFullscreen ? (
         <DraftAttachmentActions
           serverId={serverId}
-          client={client}
+          isCompact={isCompactFormFactor}
           attachments={draftInput.attachments}
           onChangeAttachments={draftInput.setAttachments}
           onOpenImportSheet={onOpenImportSheet}

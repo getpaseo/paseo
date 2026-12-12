@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AgentTimelineItemPayloadSchema } from "./messages.js";
+import { AgentPermissionRequestPayloadSchema, AgentTimelineItemPayloadSchema } from "./messages.js";
 
 function canonicalBase() {
   return {
@@ -198,5 +198,28 @@ describe("shared messages tool_call schema", () => {
     });
 
     expect(invalid.success).toBe(false);
+  });
+});
+
+describe("MCP tool identity on the wire", () => {
+  const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+  it("keeps it on tool calls and permission requests", () => {
+    const item = AgentTimelineItemPayloadSchema.parse({
+      ...canonicalBase(),
+      mcp,
+      status: "completed",
+      error: null,
+    });
+    const request = AgentPermissionRequestPayloadSchema.parse({
+      id: "permission-1",
+      provider: "claude",
+      name: "mcp__test_mcp__echo_ping",
+      kind: "tool",
+      mcp,
+    });
+
+    expect(item).toMatchObject({ mcp });
+    expect(request).toMatchObject({ mcp });
   });
 });

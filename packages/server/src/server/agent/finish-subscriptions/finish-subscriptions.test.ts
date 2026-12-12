@@ -16,6 +16,8 @@ import type {
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
 import { AgentStorage } from "../agent-storage.js";
+import { createAgentCommand } from "../create-agent/create.js";
+import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import {
   formatAgentMessage,
   parseAgentMessage,
@@ -215,7 +217,8 @@ function outcome(
   };
 }
 async function until(check: () => boolean) {
-  await expect.poll(check).toBe(true);
+  // Notices follow real file writes, which can stall past the 1s poll default on Windows CI.
+  await expect.poll(check, { timeout: 10_000 }).toBe(true);
 }
 
 test("retains intent until parent dispatch acknowledgment, then restart sends nothing", async () => {
@@ -1380,25 +1383,63 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       retryDelayMs: 1,
       ...observation,
     });
+    manager.setAwaitedAgents(finishSubscriptions);
     const unsubWithdrawn = delivery.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
     await delivery.start(
       options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
     );
     await finishSubscriptions.start();
 
-    async function createAgent(title: string) {
+    async function createAgent(title: string, workspaceId?: string) {
       lastCreatedSession = null;
       const created = await manager.createAgent(
         { provider: "codex", cwd: home, title },
         undefined,
         {
-          workspaceId: undefined,
+          workspaceId,
         },
       );
       const session = lastCreatedSession!;
       session.onTurnStart = (turn) => options.onTurnStart?.(created.id, turn, session) ?? null;
       sessions.set(created.id, session);
       return { id: created.id, session };
+    }
+
+    /** A caller starts a worker the way the MCP create_agent tool does. */
+    async function startWorker(callerAgentId: string, title: string, notifyOnFinish: boolean) {
+      lastCreatedSession = null;
+      const { snapshot } = await createAgentCommand(
+        {
+          finishSubscriptions,
+          agentManager: manager,
+          agentStorage: storage,
+          logger,
+          providerSnapshotManager: {
+            async resolveCreateConfig() {
+              return {};
+            },
+          },
+        },
+        {
+          kind: "mcp",
+          provider: "codex",
+          cwd: home,
+          title,
+          initialPrompt: "Work",
+          notifyOnFinish,
+          callerAgentId,
+        },
+      );
+      const session = lastCreatedSession!;
+      sessions.set(snapshot.id, session);
+      return { id: snapshot.id, session };
+    }
+
+    function stateBucket(agentId: string) {
+      return deriveAgentStateBucket({
+        status: manager.getAgent(agentId)!.lifecycle,
+        waitingOn: manager.getAgentWaitingOn(agentId),
+      });
     }
 
     function sendHumanPrompt(
@@ -1478,6 +1519,8 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       finishSubscriptions,
       sessions,
       createAgent,
+      startWorker,
+      stateBucket,
       sendHumanPrompt,
       sendAgentPrompt,
       tickTimers,
@@ -1485,6 +1528,78 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       close,
     };
   }
+
+  test("a lead that ended its turn waits on the agents it started until each reports", async () => {
+    const home = await mkdtemp(join(tmpdir(), "finish-waiting-on-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    try {
+      const lead = await daemon.createAgent("Lead");
+      const workers = [
+        await daemon.createAgent("Worker 1"),
+        await daemon.createAgent("Worker 2"),
+        await daemon.createAgent("Worker 3"),
+      ];
+      const announced: number[] = [];
+      daemon.manager.subscribe(
+        (event) => {
+          if (event.type === "waiting_on")
+            announced.push(daemon.manager.getAgentWaitingOn(lead.id));
+        },
+        { agentId: lead.id, replayState: false },
+      );
+
+      for (const worker of workers) {
+        await daemon.sendAgentPrompt(lead.id, worker.id, "Work", "queue");
+      }
+      await daemon.tickTimers();
+      const turnsStarted = () => workers.map((worker) => worker.session.turns.length);
+      await expect.poll(turnsStarted).toEqual([1, 1, 1]);
+      expect(daemon.manager.getAgentWaitingOn(lead.id)).toBe(3);
+      expect(announced).toEqual([1, 2, 3]);
+
+      workers[0]!.session.completeTurn("Done 1");
+      await until(() => daemon.delivery.hasPending(lead.id));
+      await daemon.tickTimers();
+      await until(() => daemon.notificationsReceived(lead.session) === 1);
+      await until(() => daemon.manager.getAgentWaitingOn(lead.id) === 2);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("a lead waits only on the workers it asked to hear from", async () => {
+    const home = await mkdtemp(join(tmpdir(), "finish-waiting-on-notify-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { canSteer: false, manualTimers: true });
+    try {
+      const notified = await daemon.createAgent("Lead that asks to hear back", "ws-lead-1");
+      const silent = await daemon.createAgent("Lead that does not", "ws-lead-2");
+      for (const lead of [notified, silent]) {
+        await daemon.sendHumanPrompt(lead.id, "Delegate", "queue");
+      }
+      await until(() => notified.session.turns.length === 1 && silent.session.turns.length === 1);
+
+      const worker = await daemon.startWorker(notified.id, "Worker it awaits", true);
+      const unawaited = await daemon.startWorker(silent.id, "Worker it does not await", false);
+      await until(() => worker.session.turns.length === 1 && unawaited.session.turns.length === 1);
+
+      notified.session.completeTurn("Delegated");
+      silent.session.completeTurn("Delegated");
+      await until(
+        () =>
+          daemon.manager.getAgent(notified.id)?.lifecycle === "idle" &&
+          daemon.manager.getAgent(silent.id)?.lifecycle === "idle",
+      );
+
+      expect(daemon.manager.getAgentWaitingOn(notified.id)).toBe(1);
+      expect(daemon.stateBucket(notified.id)).toBe("waiting");
+      expect(daemon.manager.getAgentWaitingOn(silent.id)).toBe(0);
+      expect(daemon.stateBucket(silent.id)).not.toBe("waiting");
+    } finally {
+      await daemon.close();
+    }
+  });
 
   test("reciprocal subscriptions settle cleanly when finish notices queue on non-steering providers", async () => {
     const home = await mkdtemp(join(tmpdir(), "finish-reciprocal-queue-"));
@@ -1990,5 +2105,82 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       resumed.resolve();
       await second.close();
     }
+  });
+});
+
+describe("agents a caller awaits", () => {
+  test("counts each distinct agent the caller holds an open subscription on, on any host", async () => {
+    const state = await scenario();
+    expect(state.service.awaitedCount("parent")).toBe(0);
+    await state.service.register({ callerAgentId: "parent", childAgentId: "a" });
+    await state.service.register({ callerAgentId: "parent", childAgentId: "b" });
+    await state.service.register({
+      callerAgentId: "parent",
+      childAgentId: "a",
+      serverId: "remote",
+    });
+    await state.service.register({ callerAgentId: "other", childAgentId: "a" });
+    expect(state.service.awaitedCount("parent")).toBe(3);
+    expect(state.service.awaitedCount("other")).toBe(1);
+    expect(state.service.awaitedCount("child")).toBe(0);
+  });
+
+  test("a second prompt to the same agent does not count it twice", async () => {
+    const state = await scenario();
+    await state.service.register(intent);
+    await state.service.register(intent);
+    expect(state.service.awaitedCount("parent")).toBe(1);
+  });
+
+  test("stops counting an agent once its finish was reported", async () => {
+    const state = await scenario();
+    await state.service.register({ callerAgentId: "parent", childAgentId: "a" });
+    await state.service.register({ callerAgentId: "parent", childAgentId: "b" });
+    await until(() => state.observation.waits.length === 2);
+    state.observation.waits[0]!.result.resolve(outcome("idle", "a"));
+    await until(() => state.delivery.prompts.length === 1);
+    state.delivery.acknowledgments[0]!.resolve("steered");
+    await until(() => state.service.awaitedCount("parent") === 1);
+  });
+
+  test("tells listeners when the number changed, and only then", async () => {
+    const state = await scenario();
+    const changed: string[] = [];
+    const unsubscribe = state.service.onAwaitedChange((agentId) => changed.push(agentId));
+    await state.service.register(intent);
+    expect(changed).toEqual(["parent"]);
+    // The same agent again replaces the first subscription: the number is still 1.
+    await state.service.register(intent);
+    expect(changed).toEqual(["parent"]);
+    await state.service.register({ callerAgentId: "parent", childAgentId: "b" });
+    expect(changed).toEqual(["parent", "parent"]);
+    await until(() => state.observation.waits.length >= 2);
+    state.observation.waits
+      .find((wait) => wait.childAgentId === "b")!
+      .result.resolve(outcome("idle", "b"));
+    await until(() => state.delivery.prompts.length === 1);
+    state.delivery.acknowledgments[0]!.resolve("steered");
+    await until(() => changed.length === 3);
+    unsubscribe();
+    await state.service.register({ callerAgentId: "parent", childAgentId: "c" });
+    expect(changed).toHaveLength(3);
+  });
+
+  test("a rejected prompt gives its registration back", async () => {
+    const state = await scenario();
+    const changed: number[] = [];
+    state.service.onAwaitedChange((agentId) => changed.push(state.service.awaitedCount(agentId)));
+    const registration = await state.service.register(intent, true);
+    await registration.reject();
+    expect(changed).toEqual([1, 0]);
+    expect(state.service.awaitedCount("parent")).toBe(0);
+  });
+
+  test("withdrawing the message stops counting its agent", async () => {
+    const state = await scenario();
+    await state.service.register({ ...intent, messageId: "queued" });
+    expect(state.service.awaitedCount("parent")).toBe(1);
+    await state.service.withdraw("queued");
+    expect(state.service.awaitedCount("parent")).toBe(0);
   });
 });

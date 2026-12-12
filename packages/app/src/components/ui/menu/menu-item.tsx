@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useMemo,
   useState,
@@ -311,6 +312,8 @@ export interface MenuItemProps {
   closeOnSelect?: boolean;
   testID?: string;
   tooltip?: string;
+  accessibilityLabel?: string;
+  "aria-busy"?: boolean;
 }
 
 export function MenuItem(props: PropsWithChildren<MenuItemProps>): ReactElement {
@@ -362,6 +365,8 @@ function MenuRow({
   closeOnSelect = true,
   testID,
   tooltip,
+  accessibilityLabel,
+  "aria-busy": ariaBusy,
   accessibilityRole,
 }: PropsWithChildren<
   MenuItemProps & { accessibilityRole: "menuitem" | "checkbox" }
@@ -432,6 +437,8 @@ function MenuRow({
       {...sheetKeyProps}
       testID={testID}
       accessibilityRole={accessibilityRole}
+      accessibilityLabel={accessibilityLabel}
+      aria-busy={ariaBusy}
       accessibilityState={accessibilityState}
       aria-checked={selected}
       // Popovers manage focus via arrow keys; compact sheets rely on the browser's Tab order.
@@ -447,16 +454,20 @@ function MenuRow({
         </View>
       ) : null}
       {leadingContent ? <View style={styles.leadingSlot}>{leadingContent}</View> : null}
-      <View style={styles.itemContent}>
-        <Text numberOfLines={1} style={itemTextStyle}>
-          {label}
-        </Text>
-        {description && !isPending && !isSuccess ? (
-          <Text numberOfLines={2} style={styles.itemDescription}>
-            {description}
+      {isValidElement(label) ? (
+        <View style={styles.customItemContent}>{label}</View>
+      ) : (
+        <View style={styles.itemContent}>
+          <Text numberOfLines={1} style={itemTextStyle}>
+            {label}
           </Text>
-        ) : null}
-      </View>
+          {description && !isPending && !isSuccess ? (
+            <Text numberOfLines={2} style={styles.itemDescription}>
+              {description}
+            </Text>
+          ) : null}
+        </View>
+      )}
       {trailingContent ? <View style={styles.trailingSlot}>{trailingContent}</View> : null}
     </Pressable>
   );
@@ -570,7 +581,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+    borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.md,
     backgroundColor: theme.colors.surface2,
   },
@@ -641,5 +652,11 @@ const styles = StyleSheet.create((theme) => ({
   itemContent: {
     flexShrink: 1,
     minWidth: 0,
+  },
+  customItemContent: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
   },
 }));

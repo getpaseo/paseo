@@ -1,8 +1,16 @@
-import { useCallback, useId, useMemo, useState, type ReactElement, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginAttachmentItem, PluginSerializableIcon } from "@getpaseo/plugin";
 import type { PluginAttachmentSourceContribution } from "../types";
 import { searchPluginAttachments } from "@getpaseo/plugin/client/host";
@@ -15,11 +23,7 @@ import {
   type ComboboxProps,
 } from "@/components/ui/combobox";
 import { useFetchQuery } from "@/data/query";
-import {
-  getHostRuntimeStore,
-  useHostRuntimeConnectionStatus,
-  useHosts,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
 import { useInstalledPlugins } from "../registry";
@@ -49,8 +53,6 @@ interface InstalledAttachmentSource {
 
 interface PluginAttachmentPickerInput {
   serverId: string;
-  client: DaemonClient | null;
-  connected: boolean;
   attachments: UserComposerAttachment[];
   onChangeAttachments: (attachments: UserComposerAttachment[]) => void;
   anchorRef: RefObject<View | null>;
@@ -100,43 +102,44 @@ function sourceOfflineMessage(hostLabel: string): string {
 function useAttachmentSearch({
   active,
   query,
-  client: destinationClient,
   enabled,
 }: {
   active: InstalledAttachmentSource | null;
   query: string;
-  client: DaemonClient | null;
   enabled: boolean;
 }) {
-  const remoteStatus = useHostRuntimeConnectionStatus(active?.remote ? active.plugin.serverId : "");
+  const connected = useHostRuntimeIsConnected(active?.plugin.serverId ?? "");
   const offlineMessage =
-    active?.remote && remoteStatus !== "online" ? sourceOfflineMessage(active.hostLabel) : null;
+    active?.remote && !connected ? sourceOfflineMessage(active.hostLabel) : null;
   const sourceKey = active ? [active.plugin.serverId, active.plugin.id, active.source.id] : [];
   const trimmedQuery = query.trim();
   const search = useFetchQuery(
     {
       queryKey: ["plugin-attachment-search", ...sourceKey, trimmedQuery],
       queryFn: async () => {
-        if (!active) throw new Error("Attachment source is unavailable");
-        const sourceHost = active.remote
-          ? getHostRuntimeStore().getSnapshot(active.plugin.serverId)
-          : null;
-        const client = active.remote ? sourceHost?.client : destinationClient;
-        if (!client || (active.remote && sourceHost?.connectionStatus !== "online")) {
-          throw new Error(sourceOfflineMessage(active.hostLabel));
-        }
+        if (!active) throw new Error("Plugin host is offline");
         return searchPluginAttachments(
           active.source,
-          (method, rpcInput) => client.invokePluginRpc(active.plugin.id, method, rpcInput),
+          (method, rpcInput) => active.plugin.invoke(method, rpcInput),
           trimmedQuery,
         );
       },
       enabled: enabled && active !== null && !offlineMessage,
       dataShape: "list",
       staleTimeMs: SEARCH_STALE_TIME_MS,
+      retry: false,
     },
     active?.plugin.queryClient,
   );
+  const wasConnectedRef = useRef(connected);
+  useEffect(() => {
+    const wasConnected = wasConnectedRef.current;
+    wasConnectedRef.current = connected;
+    // Remote queries resume via `enabled`; local queries stay enabled across disconnects.
+    if (!wasConnected && connected && active?.remote === false && enabled && search.error) {
+      void search.refetch();
+    }
+  }, [active, connected, enabled, search]);
   // Cached matches must not become selectable while the source is disconnected.
   const items =
     offlineMessage || search.error
@@ -163,8 +166,7 @@ export function usePluginAttachmentPicker(
   const { items, offlineMessage, search } = useAttachmentSearch({
     active,
     query,
-    client: input.client,
-    enabled: input.connected && !awaitingRemoteConsent,
+    enabled: !awaitingRemoteConsent,
   });
   const options = useMemo(() => attachmentOptions(items), [items]);
   const close = useCallback(() => {

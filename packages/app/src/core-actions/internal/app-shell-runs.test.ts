@@ -236,13 +236,13 @@ describe("settings.toggle", () => {
     expect(did).toEqual([["navigate-last-workspace"]]);
   });
 
-  it("opens the project picker route when there is no workspace to return to", () => {
+  it("opens the new workspace route when there is no workspace to return to", () => {
     const { actions, did } = createShell({
       pathname: "/settings/general",
       hasLastWorkspace: false,
     });
     actions.dispatch("paseo/settings.toggle");
-    expect(did).toEqual([["navigate-last-workspace"], ["router-replace", "/open-project"]]);
+    expect(did).toEqual([["navigate-last-workspace"], ["router-replace", "/new"]]);
   });
 
   it("falls back to router.back() on mobile", () => {

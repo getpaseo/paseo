@@ -3,17 +3,14 @@ import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import {
-  restoreWorkspaceFromHistory,
+  openArchivedWorkspaceFromSidebar,
+  unarchiveFromArchivedScreen,
   expectCommittedFileAfterReload,
 } from "../support/helpers/workspace-recovery";
 import { expect, type Page } from "@playwright/test";
 import { metroTest as test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import {
-  createMockIdleAgent,
-  expectSessionRowArchived,
-  openSessions,
-} from "../support/helpers/archive-tab";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { buildCreateAgentPreferences, buildSeededHost } from "../support/helpers/daemon-registry";
 import {
   startIsolatedHostDaemon,
@@ -26,6 +23,7 @@ import {
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
 import { connectSeedClient } from "../support/helpers/seed-client";
+import { archivedRow } from "../support/helpers/sidebar-archived";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
@@ -86,12 +84,12 @@ test.describe("Worktree restore after daemon restart", () => {
     );
   }
 
-  test("after archiving a worktree and restarting the daemon, History shows the worktree branch (not main) and restores its committed changes", async ({
+  test("after archiving a worktree and restarting the daemon, the archived workspace keeps the worktree branch (not main) and restores its committed changes", async ({
     page,
   }) => {
     // A paseo worktree is cut on its own branch named after the slug, and the
     // worktree workspace is displayed under the same name. These are the values
-    // the History table cells must show after restore — never "main".
+    // the archived entry and recovery view must show after restore — never "main".
     const worktreeSlug = `restart-restore-${randomUUID().slice(0, 8)}`;
 
     const project = await openProjectViaDaemon(worktreeClient, tempRepo.path);
@@ -107,7 +105,7 @@ test.describe("Worktree restore after daemon restart", () => {
     execFileSync("git", ["add", "restart-change.txt"], { cwd: worktree.workspaceDirectory });
     execFileSync("git", ["commit", "-m", "Survive restart"], { cwd: worktree.workspaceDirectory });
 
-    const agent = await createMockIdleAgent(client, {
+    await createMockIdleAgent(client, {
       cwd: worktree.workspaceDirectory,
       workspaceId: worktree.workspaceId,
       title: `restart-restore-${randomUUID().slice(0, 8)}`,
@@ -135,20 +133,21 @@ test.describe("Worktree restore after daemon restart", () => {
     await seedBrowser(page);
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
-    await openSessions(page);
-    await expectSessionRowArchived(page, agent.title);
+    await openArchivedWorkspaceFromSidebar(page, worktree.workspaceId, serverId);
 
-    // KEY ASSERTION: reproduce the screenshot state. Right after the daemon
-    // restart, with NO restore and NO row click, the rendered History table cells
-    // (fed by each agent row's projectPlacement via fetch_agent_history) must read
-    // the worktree branch and the worktree workspace name — never "main".
-    const branchCell = page.getByTestId(`agent-row-branch-${serverId}-${agent.id}`);
-    const workspaceCell = page.getByTestId(`agent-row-workspace-${serverId}-${agent.id}`);
-
-    await expect(branchCell).toBeVisible({ timeout: 60_000 });
-    await expect(branchCell).toHaveText(worktreeSlug, { timeout: 60_000 });
-    await expect(workspaceCell).toHaveText(worktree.workspaceName, { timeout: 60_000 });
-    await restoreWorkspaceFromHistory(page, serverId, agent.id);
+    await expect(archivedRow(page, worktree.workspaceId, serverId)).toContainText(
+      worktree.workspaceName,
+      {
+        timeout: 30_000,
+      },
+    );
+    await expect(page.getByTestId("workspace-archived-name")).toHaveText(worktree.workspaceName, {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("workspace-archived-branch")).toContainText(worktreeSlug, {
+      timeout: 30_000,
+    });
+    await unarchiveFromArchivedScreen(page);
     await expectCommittedFileAfterReload(page, "restart-change.txt");
   });
 });

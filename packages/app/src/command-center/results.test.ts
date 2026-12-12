@@ -5,6 +5,7 @@ import {
   buildContributionSections,
   joinSubtitleParts,
   moveActiveResultId,
+  moveForArrowKey,
   PINNED_SECTION_BAND,
   preserveActiveResultId,
   projectCommandCenterRows,
@@ -223,6 +224,70 @@ describe("Command Center result projection", () => {
     expect(metrics.threeLineRow).toBeGreaterThan(metrics.twoLineRow);
   });
 
+  it("reads from the field up on a phone: each label above its rows, the rule above every label but the top one", () => {
+    const sections = [
+      {
+        id: "best",
+        band: PINNED_SECTION_BAND,
+        rank: 0,
+        title: "Workspaces",
+        footnote: "Showing 2 of 9",
+        results: [workspace("workspace:best"), workspace("workspace:runner-up")],
+      },
+      {
+        id: "other",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: "Actions",
+        results: [workspace("workspace:other")],
+      },
+    ];
+    const describeRows = (direction: "top-down" | "bottom-up") =>
+      projectCommandCenterRows(sections, metrics, direction).rows.map((row) =>
+        row.kind === "section" ? `${row.key}${row.divider ? " +rule" : ""}` : row.key,
+      );
+
+    expect(describeRows("top-down")).toEqual([
+      "section:best",
+      "workspace:best",
+      "workspace:runner-up",
+      "footnote:best",
+      "section:other +rule",
+      "workspace:other",
+    ]);
+    // Data order starts at the field; the list draws it flipped, so this reads bottom to top.
+    expect(describeRows("bottom-up")).toEqual([
+      "workspace:best",
+      "workspace:runner-up",
+      "footnote:best",
+      "section:best +rule",
+      "workspace:other",
+      "section:other",
+    ]);
+
+    const bottomUp = projectCommandCenterRows(sections, metrics, "bottom-up");
+    const twoLine = metrics.twoLineRow;
+    const bestLabel = metrics.sectionDivider + metrics.sectionTitle;
+    expect(bottomUp.offsets).toEqual([
+      0,
+      twoLine,
+      2 * twoLine,
+      2 * twoLine + metrics.sectionTitle,
+      2 * twoLine + metrics.sectionTitle + bestLabel,
+      3 * twoLine + metrics.sectionTitle + bestLabel,
+    ]);
+    // The best match is the first selectable row and sits at the field's offset.
+    expect(bottomUp.selectableResults[0].id).toBe("workspace:best");
+    expect(bottomUp.offsets[bottomUp.rowIndexByResultId.get("workspace:best")!]).toBe(0);
+  });
+
+  it("moves the selection away from the field with the arrow that points away from it", () => {
+    expect(moveForArrowKey("top-down", "ArrowDown")).toBe("next");
+    expect(moveForArrowKey("top-down", "ArrowUp")).toBe("previous");
+    expect(moveForArrowKey("bottom-up", "ArrowUp")).toBe("next");
+    expect(moveForArrowKey("bottom-up", "ArrowDown")).toBe("previous");
+  });
+
   it("preserves active selection by id and falls back to the first result", () => {
     const first = workspace("workspace:first");
     const second = workspace("workspace:second");
@@ -352,6 +417,21 @@ describe("Command Center relevance ordering", () => {
 
     // "Settings" is a prefix match; "Reset device" only matches mid-word.
     expect(sectionResultIds(sections)).toEqual(["settings", "reset"]);
+  });
+
+  it("hands back the same row for a contribution on every keystroke while ranking it anew", () => {
+    const contributions = [
+      action({ id: "reset", group: "actions", groupRank: 0, rank: 0, title: "Reset device" }),
+      action({ id: "settings", group: "actions", groupRank: 0, rank: 1, title: "Settings" }),
+    ];
+    const rowsFor = (query: string) => buildContributionSections(contributions, query)[0]!.results;
+
+    const browsing = rowsFor("");
+    const searching = rowsFor("set");
+    expect(browsing.map((row) => row.id)).toEqual(["reset", "settings"]);
+    expect(searching.map((row) => row.id)).toEqual(["settings", "reset"]);
+    expect(searching[0]).toBe(browsing[1]);
+    expect(searching[1]).toBe(browsing[0]);
   });
 
   it("breaks an equal-score tie with registry order, not alphabetically", () => {

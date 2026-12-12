@@ -768,6 +768,7 @@ it("reads the registry directory and a listing with the registry's credentials, 
     id: "acme/example",
     name: "Example",
     description: "Test",
+    requirements: { paseo: ">=0.18.2", app: ">=0.12.0" },
     categories: ["tools"],
     author: { github: "acme" },
     repository: { url: "https://github.com/acme/example" },
@@ -775,6 +776,7 @@ it("reads the registry directory and a listing with the registry's credentials, 
       kind: "git",
       remote: "https://github.com/acme/example.git",
       commit: "a".repeat(40),
+      tag: "v1.0.0",
     },
     media: [],
     submittedAt: "2026-10-03",
@@ -821,8 +823,13 @@ it("reads the registry directory and a listing with the registry's credentials, 
     });
     const index = await sources.listRegistry();
     expect(index.plugins.map((plugin) => plugin.id)).toEqual(["acme/example"]);
+    expect(index.plugins[0]?.requirements).toEqual({ paseo: ">=0.18.2", app: ">=0.12.0" });
+    expect(index.plugins[0]?.artifact).toMatchObject({ kind: "git", tag: "v1.0.0" });
     expect(index.featured).toEqual(["acme/example"]);
-    expect((await sources.getRegistryPlugin("acme/example")).readme).toBe("# Example");
+    const detail = await sources.getRegistryPlugin("acme/example");
+    expect(detail.readme).toBe("# Example");
+    expect(detail.requirements).toEqual({ paseo: ">=0.18.2", app: ">=0.12.0" });
+    expect(detail.artifact).toMatchObject({ kind: "git", tag: "v1.0.0" });
     await expect(sources.getRegistryPlugin("acme/other")).rejects.toThrow(
       "Registry returned a different plugin ID",
     );

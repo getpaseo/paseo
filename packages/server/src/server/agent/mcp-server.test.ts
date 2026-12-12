@@ -24,6 +24,7 @@ import { z } from "zod";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./mcp-server.js";
+import { WorkspaceInspectPayloadSchema } from "./discovery-projections.js";
 import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { ensureAgentLoaded } from "./agent-loading.js";
@@ -47,7 +48,6 @@ import {
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createProviderSnapshotManagerStub } from "../test-utils/session-stubs.js";
 import {
-  AgentListItemPayloadSchema,
   AgentPermissionRequestPayloadSchema,
   AgentSnapshotPayloadSchema,
 } from "@getpaseo/protocol/messages";
@@ -271,6 +271,7 @@ function buildAgentManagerSpies() {
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
+    getAgentWaitingOn: vi.fn().mockReturnValue(0),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),
     resumeAgentFromPersistence: vi.fn(),
@@ -1001,6 +1002,51 @@ describe("bundled Paseo skill", () => {
     }
   });
 
+  it("materializes the same profile fields that list_profiles advertises", async () => {
+    const server = await createAgentMcpServer({
+      agentManager: new BoundaryAgentManagerFake() as AgentManager,
+      agentStorage: new BoundaryAgentStorageFake() as AgentStorage,
+      providerSnapshotManager:
+        new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      logger: createTestLogger(),
+    });
+    const client = await connectInMemoryMcpClient(server);
+
+    try {
+      const skill = await readFile(
+        new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+        "utf8",
+      );
+      const section = skill.split("Materialize the selected profile into the call:")[1]!;
+      const bullets = section.split(/\r?\n\r?\n/)[1]!;
+      const fieldNames = (text: string) =>
+        new Set([...text.matchAll(/`([a-zA-Z]+)`/g)].map((match) => match[1]!));
+      const { tools } = await client.listTools();
+      const tool = tools.find((entry) => entry.name === "list_profiles")!;
+      // The description names the fields to copy between "copy its" and "into create_agent".
+      const copyClause = tool.description!.split("copy its")[1]!.split("into create_agent")[0]!;
+      const advertised = [...fieldNames(copyClause)];
+      expect([...fieldNames(bullets)].sort()).toEqual(advertised.sort());
+      // Every `settings.X` destination must be a setting create_agent accepts.
+      const createAgent = tools.find((entry) => entry.name === "create_agent")!;
+      const settingsSchema = (
+        createAgent.inputSchema.properties as Record<
+          string,
+          { properties?: Record<string, unknown> }
+        >
+      ).settings;
+      const accepted = Object.keys(settingsSchema?.properties ?? {});
+      const destinations = [...bullets.matchAll(/`settings\.([a-zA-Z]+)`/g)].map((m) => m[1]!);
+      const mappings = bullets.split(/\r?\n/);
+      expect(mappings).toContain("- copy `systemPrompt` to `settings.systemPrompt`");
+      expect(mappings).toContain("- copy `options` to `settings.features`");
+      for (const destination of destinations) expect(accepted).toContain(destination);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it.each([
     [
       "create_agent",
@@ -1116,9 +1162,11 @@ describe("browser MCP tools", () => {
       expect(listAgentsResult.isError).not.toBe(true);
       expect(listAgentsResult.structuredContent).toEqual({
         agents: [],
+        totalCount: 0,
+        hasMore: false,
       });
       expectSingleTextContent(browserResult);
-      expect(expectSingleTextContent(listAgentsResult)).toContain('"agents": []');
+      expect(expectSingleTextContent(listAgentsResult)).toContain('"agents":[]');
 
       const listedTools = await client.listTools();
       expect(listedTools.tools.map((tool) => tool.name)).toEqual(
@@ -2885,21 +2933,119 @@ describe("create_agent MCP tool", () => {
     }
   });
 
-  it("lists active workspace descriptors including metadata", async () => {
+  it("lists compact workspace rows without inline metadata and bounds unfiltered results to 20", async () => {
     const { agentManager, agentStorage } = createTestDeps();
-    const workspace = createPersistedWorkspaceRecord({
-      workspaceId: "ws-feature",
-      projectId: "project-1",
-      cwd: "/tmp/paseo/worktrees/repo/feature",
-      kind: "worktree",
-      displayName: "feature",
-      metadata: {
-        issues: ["https://github.com/getpaseo/paseo/issues/42"],
-        body: "Track issue context",
+    const workspaces = Array.from({ length: 25 }, (_, index) =>
+      createPersistedWorkspaceRecord({
+        workspaceId: `ws-${String(index).padStart(2, "0")}`,
+        projectId: index === 3 ? "project-target" : "project-1",
+        cwd:
+          index === 3
+            ? "/tmp/paseo/worktrees/repo/target"
+            : `/tmp/paseo/worktrees/repo/ws-${index}`,
+        kind: index === 3 ? "worktree" : "directory",
+        displayName: index === 3 ? "feat/needle" : `ws-${index}`,
+        branch: index === 3 ? "feat/needle" : undefined,
+        metadata:
+          index === 3
+            ? {
+                issues: ["https://github.com/getpaseo/paseo/issues/42"],
+                body: "Track issue context",
+              }
+            : undefined,
+        createdAt: "2026-07-17T00:00:00.000Z",
+        updatedAt: new Date(Date.UTC(2026, 6, 17, 0, index)).toISOString(),
+      }),
+    );
+    const findWorkspaceById = (id: string) =>
+      workspaces.find((entry) => entry.workspaceId === id) ?? null;
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry: {
+        get: vi.fn(async (id) => findWorkspaceById(id)),
+        listActive: vi.fn(async () => workspaces),
+        upsert: vi.fn(async () => undefined),
+        update: vi.fn(async () => workspaces[0]!),
       },
-      createdAt: "2026-07-17T00:00:00.000Z",
-      updatedAt: "2026-07-17T00:00:00.000Z",
+      projectRegistry: {
+        get: vi.fn(async () => null),
+        list: vi.fn(async () => [
+          {
+            projectId: "project-target",
+            rootPath: "/tmp/paseo/worktrees/repo",
+            kind: "git" as const,
+            displayName: "Repo Target",
+            customName: null,
+            createdAt: "2026-07-17T00:00:00.000Z",
+            updatedAt: "2026-07-17T00:00:00.000Z",
+            archivedAt: null,
+          },
+        ]),
+      },
+      logger,
     });
+    const tool = registeredTool(server, "list_workspaces");
+
+    const unfiltered = await invokeToolWithParsedInput(tool, {});
+    expect(unfiltered.structuredContent).toMatchObject({
+      totalCount: 25,
+      hasMore: true,
+    });
+    const unfilteredRows = z
+      .array(z.record(z.string(), z.unknown()))
+      .parse(unfiltered.structuredContent.workspaces);
+    expect(unfilteredRows).toHaveLength(20);
+    for (const row of unfilteredRows) {
+      expect(row).not.toHaveProperty("metadata");
+    }
+
+    const queried = await invokeToolWithParsedInput(tool, { query: "issues/42" });
+    expect(queried.structuredContent).toEqual({
+      workspaces: [
+        {
+          workspaceId: "ws-03",
+          projectId: "project-target",
+          project: "Repo Target",
+          name: "feat/needle",
+          branch: "feat/needle",
+          cwd: "/tmp/paseo/worktrees/repo/target",
+          isolation: "worktree",
+          updatedAt: "2026-07-17T00:03:00.000Z",
+          hasMetadata: true,
+        },
+      ],
+      totalCount: 1,
+      hasMore: false,
+    });
+
+    const filtered = await invokeToolWithParsedInput(tool, {
+      projectId: "project-target",
+      cwd: "/tmp/paseo/worktrees/repo/target",
+    });
+    expect(filtered.structuredContent).toMatchObject({
+      totalCount: 1,
+      hasMore: false,
+      workspaces: [expect.objectContaining({ workspaceId: "ws-03" })],
+    });
+  });
+
+  it("reports a waiting workspace through inspect_workspace within its declared output", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-waiting",
+      projectId: "project-1",
+      cwd: REPO_CWD,
+      kind: "worktree",
+      displayName: "feat/waiting",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T01:00:00.000Z",
+    });
+    spies.agentManager.listAgents.mockReturnValue([
+      createManagedAgent({ id: "lead", cwd: REPO_CWD, workspaceId: "ws-waiting" }),
+    ]);
+    spies.agentManager.getAgentWaitingOn.mockReturnValue(2);
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -2908,24 +3054,160 @@ describe("create_agent MCP tool", () => {
         get: vi.fn(async () => workspace),
         listActive: vi.fn(async () => [workspace]),
         upsert: vi.fn(async () => undefined),
-        update: vi.fn(async () => workspace),
       },
       logger,
     });
-    const tool = registeredTool(server, "list_workspaces");
+    const tool = registeredTool(server, "inspect_workspace");
 
-    const response = await tool.handler({});
+    const result = await invokeToolWithParsedInput(tool, { workspaceId: "ws-waiting" });
 
-    expect(response.structuredContent.workspaces).toEqual([
-      expect.objectContaining({
-        workspaceId: "ws-feature",
-        isolation: "worktree",
-        metadata: {
-          issues: ["https://github.com/getpaseo/paseo/issues/42"],
-          body: "Track issue context",
-        },
-      }),
-    ]);
+    expect(result.structuredContent).toMatchObject({ status: "waiting" });
+    expect(WorkspaceInspectPayloadSchema.safeParse(result.structuredContent).success).toBe(true);
+  });
+
+  it("inspects a workspace by explicit id or caller workspace and enforces policy", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-inspect-1",
+      projectId: "project-1",
+      cwd: REPO_CWD,
+      kind: "worktree",
+      displayName: "feat/inspect",
+      title: "Inspectable Workspace",
+      branch: "feat/inspect",
+      baseBranch: "origin/main",
+      parentWorkspaceId: "ws-parent",
+      labels: ["review"],
+      metadata: { issues: ["#10"], notes: "Important context" },
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T01:00:00.000Z",
+    });
+    spies.agentManager.getAgent.mockReturnValue(
+      createManagedAgent({ id: "caller-inspect", cwd: REPO_CWD, workspaceId: "ws-inspect-1" }),
+    );
+    const workspaceRegistry = {
+      get: vi.fn(async (id: string) => (id === "ws-inspect-1" ? workspace : null)),
+      listActive: vi.fn(async () => [workspace]),
+      upsert: vi.fn(async () => undefined),
+    };
+    const topLevel = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry,
+      logger,
+    });
+
+    const explicit = await invokeToolWithParsedInput(
+      registeredTool(topLevel, "inspect_workspace"),
+      {
+        workspaceId: "ws-inspect-1",
+      },
+    );
+    expect(explicit.structuredContent).toMatchObject({
+      workspaceId: "ws-inspect-1",
+      projectId: "project-1",
+      name: "Inspectable Workspace",
+      title: "Inspectable Workspace",
+      cwd: REPO_CWD,
+      isolation: "worktree",
+      kind: "worktree",
+      branch: "feat/inspect",
+      baseBranch: "origin/main",
+      background: false,
+      parentWorkspaceId: "ws-parent",
+      labels: ["review"],
+      metadata: { issues: ["#10"], notes: "Important context" },
+      status: "done",
+    });
+
+    await expect(
+      invokeToolWithParsedInput(registeredTool(topLevel, "inspect_workspace"), {}),
+    ).rejects.toThrow("workspaceId is required");
+
+    const scoped = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry,
+      callerAgentId: "caller-inspect",
+      logger,
+    });
+    const implicit = await invokeToolWithParsedInput(
+      registeredTool(scoped, "inspect_workspace"),
+      {},
+    );
+    expect(implicit.structuredContent).toMatchObject({
+      workspaceId: "ws-inspect-1",
+      metadata: { issues: ["#10"], notes: "Important context" },
+    });
+
+    const restricted = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry,
+      paseoToolPolicy: { disabledTools: ["inspect_workspace"] },
+      logger,
+    });
+    expect(lookupTool(restricted, "inspect_workspace")).toBeUndefined();
+  });
+
+  it("inspect_workspace reflects live workspace status statelessly without stateful statusEnteredAt", async () => {
+    let lifecycle: ManagedAgent["lifecycle"] = "running";
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const agent = createManagedAgent({
+      id: "agent-running-1",
+      cwd: REPO_CWD,
+      workspaceId: "ws-inspect-1",
+      lifecycle: "running",
+      updatedAt: new Date("2026-07-17T00:05:00.000Z"),
+    });
+    spies.agentManager.listAgents.mockImplementation(() => {
+      agent.lifecycle = lifecycle;
+      return [agent];
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-inspect-1",
+      projectId: "project-1",
+      cwd: REPO_CWD,
+      kind: "directory",
+      displayName: "Running Workspace",
+      title: "Running Workspace",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T00:00:00.000Z",
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      workspaceRegistry: {
+        get: vi.fn(async (id) => (id === workspace.workspaceId ? workspace : null)),
+        listActive: vi.fn(async () => [workspace]),
+        upsert: vi.fn(async () => undefined),
+      },
+      logger,
+    });
+
+    const first = await invokeToolWithParsedInput(registeredTool(server, "inspect_workspace"), {
+      workspaceId: "ws-inspect-1",
+    });
+    expect(first.structuredContent).toMatchObject({
+      workspaceId: "ws-inspect-1",
+      status: "running",
+      createdAt: "2026-07-17T00:00:00.000Z",
+      updatedAt: "2026-07-17T00:00:00.000Z",
+    });
+    expect(first.structuredContent).not.toHaveProperty("statusEnteredAt");
+
+    lifecycle = "idle";
+    const second = await invokeToolWithParsedInput(registeredTool(server, "inspect_workspace"), {
+      workspaceId: "ws-inspect-1",
+    });
+    expect(second.structuredContent).toMatchObject({
+      workspaceId: "ws-inspect-1",
+      status: "done",
+    });
   });
 
   it("passes initial metadata through create_workspace for local and worktree isolation", async () => {
@@ -5630,6 +5912,29 @@ describe("finish notifications for a child that ends its turn with work pending"
     }
   });
 
+  it("a change-request watch does not hold the child's finish notification", async () => {
+    const { workdir, storage, agentManager, server, createChild, parentPrompts } = await setup();
+    try {
+      const child = await createChild(server, "PR Watcher");
+      agentManager.setDaemonBackgroundWork({
+        agentId: child.id,
+        namespace: "change-request-watch",
+        id: "https://github.com/owner/repo/pull/42",
+        kind: "monitor",
+        countsAsRunning: true,
+        description: "owner/repo #42",
+        startedAt: new Date().toISOString(),
+        stop: async () => {},
+      });
+      expect(agentManager.getAgentWaitingOn(child.id)).toBe(1);
+      child.session.finishTurn("Done; watching the PR");
+      await vi.waitFor(() => expect(parentPrompts()).toHaveLength(1));
+      expect(parentPrompts()[0]).toContain(`Agent ${child.id} (PR Watcher) finished.`);
+    } finally {
+      await removeAgentStateDir(agentManager, storage, workdir);
+    }
+  });
+
   it("reports a helper's turn end while it waits on its own child, then its final reply", async () => {
     const context = await setup();
     const { workdir, storage, agentManager, server, createChild, parentPrompts } = context;
@@ -7376,8 +7681,8 @@ describe("provider listing MCP tool", () => {
       ],
     });
     expect(modelVisibleText).toContain("providers_count=2");
-    expect(modelVisibleText).toContain("providers_ids=claude,zai");
-    expect(modelVisibleText).toContain('"providers"');
+    expect(modelVisibleText).not.toContain("providers_ids=");
+    expect(modelVisibleText).toContain('"providers":[{"id":"claude"');
   });
 
   it("returns provider modes from the shared snapshot catalog", async () => {
@@ -7806,16 +8111,21 @@ describe("speak MCP tool", () => {
 describe("agent snapshot MCP serialization", () => {
   const logger = createTestLogger();
 
-  it("returns compact list items from list_agents", async () => {
+  it("returns compact list items from list_agents and strips internal UI labels", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentStorage.get.mockResolvedValue({ title: "Compact Agent" });
     spies.agentManager.listAgents = vi.fn().mockReturnValue([
       createManagedAgent({
         id: "agent-compact",
         provider: "codex",
         cwd: REPO_CWD,
-        config: { model: "gpt-5.4", thinkingOptionId: "high" },
+        workspaceId: "wks_compact",
+        config: { title: "Compact Agent", model: "gpt-5.4", thinkingOptionId: "high" },
         runtimeInfo: { provider: "codex", sessionId: "session-123", model: "gpt-5.4" },
-        labels: { role: "researcher" },
+        labels: {
+          role: "researcher",
+          "paseo.open-agent-tab.client-1": "true",
+        },
       }),
     ]);
 
@@ -7826,34 +8136,35 @@ describe("agent snapshot MCP serialization", () => {
       logger,
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({});
+    const response = await invokeToolWithParsedInput(tool, {});
     const structured = z
-      .object({ agents: z.array(z.record(z.string(), z.unknown())) })
+      .object({
+        agents: z.array(z.record(z.string(), z.unknown())),
+        totalCount: z.number(),
+        hasMore: z.boolean(),
+      })
       .parse(response.structuredContent);
 
     expect(structured).toEqual({
       agents: [
         {
-          id: "agent-compact",
-          shortId: "agent-c",
-          title: null,
-          provider: "codex",
-          model: "gpt-5.4",
-          thinkingOptionId: "high",
-          effectiveThinkingOptionId: "high",
+          agentId: "agent-compact",
+          title: "Compact Agent",
+          provider: "codex/gpt-5.4",
+          workspaceId: "wks_compact",
           status: "idle",
           cwd: REPO_CWD,
-          createdAt: expect.any(String),
           updatedAt: expect.any(String),
-          lastUserMessageAt: null,
-          archivedAt: null,
-          requiresAttention: false,
-          attentionReason: null,
-          attentionTimestamp: null,
           labels: { role: "researcher" },
         },
       ],
+      totalCount: 1,
+      hasMore: false,
     });
+    expect(structured.agents[0]).not.toHaveProperty("requiresAttention");
+    expect(structured.agents[0]).not.toHaveProperty("attentionReason");
+    expect(structured.agents[0]).not.toHaveProperty("background");
+    expect(structured.agents[0]).not.toHaveProperty("archivedAt");
     expect(structured.agents[0]).not.toHaveProperty("features");
     expect(structured.agents[0]).not.toHaveProperty("availableModes");
     expect(structured.agents[0]).not.toHaveProperty("capabilities");
@@ -7863,7 +8174,7 @@ describe("agent snapshot MCP serialization", () => {
   });
 
   it.each(["loaded", "stored"])(
-    "reports background work for a %s agent from get_agent_status and list_agents",
+    "reports background work for a %s agent from get_agent_status",
     async (source) => {
       const { agentManager, agentStorage, spies } = createTestDeps();
       const agent = createManagedAgent({ id: "agent-with-shell", cwd: REPO_CWD });
@@ -7882,6 +8193,7 @@ describe("agent snapshot MCP serialization", () => {
         spies.agentManager.listAgents.mockReturnValue([agent]);
       }
       spies.agentManager.getAgentBackgroundWorkSummary.mockReturnValue({ count: 1 });
+      spies.agentManager.getAgentWaitingOn.mockReturnValue(3);
 
       const server = await createAgentMcpServer({
         agentManager,
@@ -7892,14 +8204,22 @@ describe("agent snapshot MCP serialization", () => {
       const status = await registeredTool(server, "get_agent_status").handler({
         agentId: "agent-with-shell",
       });
-      const list = await registeredTool(server, "list_agents").handler({});
+      const list = await invokeToolWithParsedInput(registeredTool(server, "list_agents"), {});
 
       expect(status.structuredContent).toEqual({
         status: "idle",
-        snapshot: expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } }),
+        snapshot: expect.objectContaining({
+          status: "idle",
+          backgroundWork: { count: 1 },
+          waitingOn: 3,
+        }),
       });
       expect(list.structuredContent).toEqual({
-        agents: [expect.objectContaining({ status: "idle", backgroundWork: { count: 1 } })],
+        agents: [
+          expect.objectContaining({ agentId: "agent-with-shell", status: "idle", waitingOn: 3 }),
+        ],
+        totalCount: 1,
+        hasMore: false,
       });
       expect(spies.agentManager.getAgentBackgroundWorkSummary).toHaveBeenCalledWith(
         "agent-with-shell",
@@ -8067,21 +8387,36 @@ describe("agent snapshot MCP serialization", () => {
     );
   });
 
-  it("defaults list_agents to caller cwd and excludes archived agents", async () => {
+  it("searches across all workspaces when cwd is omitted on agent-scoped list_agents and filters by workspaceId", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const now = new Date().toISOString();
+    spies.agentStorage.get.mockImplementation(async (id: string) => {
+      if (id === "in-cwd") return { title: "Local Worker" };
+      if (id === "other-cwd") return { title: "Relay Lead" };
+      return null;
+    });
     spies.agentManager.getAgent.mockReturnValue(
-      createManagedAgent({ id: "caller-agent", cwd: "/tmp/workspace" }),
+      createManagedAgent({ id: "caller-agent", cwd: "/tmp/workspace", workspaceId: "wks_caller" }),
     );
     spies.agentManager.listAgents.mockReturnValue([
-      createManagedAgent({ id: "in-cwd", cwd: "/tmp/workspace" }),
-      createManagedAgent({ id: "in-child-cwd", cwd: "/tmp/workspace/packages/server" }),
-      createManagedAgent({ id: "other-cwd", cwd: "/tmp/other" }),
+      createManagedAgent({
+        id: "in-cwd",
+        cwd: "/tmp/workspace",
+        workspaceId: "wks_caller",
+        config: { title: "Local Worker" },
+      }),
+      createManagedAgent({
+        id: "other-cwd",
+        cwd: "/tmp/other",
+        workspaceId: "wks_other",
+        config: { title: "Relay Lead" },
+      }),
     ]);
     spies.agentStorage.listActive.mockResolvedValue([
       createStoredRecord({
         id: "stored-in-cwd",
         cwd: "/tmp/workspace",
+        workspaceId: "wks_caller",
         updatedAt: now,
         lastActivityAt: now,
         archivedAt: null,
@@ -8089,6 +8424,7 @@ describe("agent snapshot MCP serialization", () => {
       createStoredRecord({
         id: "archived-in-cwd",
         cwd: "/tmp/workspace",
+        workspaceId: "wks_caller",
         updatedAt: now,
         lastActivityAt: now,
         archivedAt: now,
@@ -8104,14 +8440,24 @@ describe("agent snapshot MCP serialization", () => {
       callerAgentId: "caller-agent",
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({});
+    const allActive = await invokeToolWithParsedInput(tool, {});
+    const allIds = agentsOf(allActive).map((agent) => agent.agentId);
+    expect(new Set(allIds)).toEqual(new Set(["in-cwd", "other-cwd", "stored-in-cwd"]));
 
-    const agentIds = agentsOf(response).map((agent) => agent.id);
-    expect(agentIds).toHaveLength(3);
-    expect(new Set(agentIds)).toEqual(new Set(["in-cwd", "in-child-cwd", "stored-in-cwd"]));
+    const byQuery = await invokeToolWithParsedInput(tool, { query: "Relay Lead" });
+    expect(agentsOf(byQuery)).toEqual([
+      expect.objectContaining({
+        agentId: "other-cwd",
+        title: "Relay Lead",
+        workspaceId: "wks_other",
+      }),
+    ]);
+
+    const byWorkspace = await invokeToolWithParsedInput(tool, { workspaceId: "wks_other" });
+    expect(agentsOf(byWorkspace).map((agent) => agent.agentId)).toEqual(["other-cwd"]);
   });
 
-  it("allows explicit cwd, status, archive, time, and limit filters for list_agents", async () => {
+  it("allows explicit cwd, status, labels, archive, query, and limit filters without sinceHours", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const now = Date.now();
     const recent = new Date(now - 60 * 60 * 1000).toISOString();
@@ -8121,29 +8467,46 @@ describe("agent snapshot MCP serialization", () => {
         id: "running-target",
         cwd: TARGET_CWD,
         lifecycle: "running",
+        labels: { role: "lead" },
         updatedAt: new Date(recent),
       }),
       createManagedAgent({
         id: "idle-target",
         cwd: TARGET_CWD,
         lifecycle: "idle",
+        labels: { role: "worker" },
         updatedAt: new Date(recent),
       }),
       createManagedAgent({
         id: "old-running-target",
         cwd: TARGET_CWD,
         lifecycle: "running",
+        labels: { role: "lead" },
         createdAt: new Date(old),
         updatedAt: new Date(old),
       }),
     ]);
     spies.agentStorage.listActive.mockResolvedValue([
-      createStoredRecord({ id: "recent-archived", cwd: TARGET_CWD, archivedAt: recent }),
-      createStoredRecord({ id: "old-archived", cwd: TARGET_CWD, archivedAt: old }),
+      createStoredRecord({
+        id: "recent-archived",
+        cwd: TARGET_CWD,
+        labels: { role: "lead" },
+        archivedAt: recent,
+        updatedAt: recent,
+      }),
+      createStoredRecord({
+        id: "old-archived",
+        cwd: TARGET_CWD,
+        labels: { role: "lead" },
+        archivedAt: old,
+        updatedAt: old,
+      }),
       createStoredRecord({
         id: "recent-other-cwd",
         cwd: resolvePath("/tmp/other"),
+        labels: { role: "lead" },
         archivedAt: recent,
+        updatedAt: recent,
       }),
     ]);
 
@@ -8154,37 +8517,39 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({
+    expect(tool.inputSchema.shape).not.toHaveProperty("sinceHours");
+
+    const response = await invokeToolWithParsedInput(tool, {
       cwd: TARGET_CWD,
       includeArchived: true,
-      sinceHours: 48,
       statuses: ["running", "closed"],
-      limit: 3,
+      labels: { role: "lead" },
+      limit: 4,
     });
 
-    expect(agentsOf(response).map((agent) => agent.id)).toEqual([
+    expect(response.structuredContent).toMatchObject({
+      totalCount: 4,
+      hasMore: false,
+    });
+    expect(agentsOf(response).map((agent) => agent.agentId)).toEqual([
       "running-target",
       "old-running-target",
       "recent-archived",
+      "old-archived",
     ]);
   });
 
-  it("bounds includeArchived by default time window and limit", async () => {
+  it("bounds unfiltered list_agents to 20 items with totalCount and hasMore", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const now = Date.now();
-    const recentArchivedRecords = Array.from({ length: 55 }, (_, index) =>
+    const archivedRecords = Array.from({ length: 25 }, (_, index) =>
       createStoredRecord({
         id: `recent-archived-${index.toString().padStart(2, "0")}`,
         archivedAt: new Date(now - index * 60 * 1000).toISOString(),
+        updatedAt: new Date(now - index * 60 * 1000).toISOString(),
       }),
     );
-    spies.agentStorage.listActive.mockResolvedValue([
-      ...recentArchivedRecords,
-      createStoredRecord({
-        id: "old-archived",
-        archivedAt: new Date(now - 49 * 60 * 60 * 1000).toISOString(),
-      }),
-    ]);
+    spies.agentStorage.listActive.mockResolvedValue(archivedRecords);
 
     const server = await createAgentMcpServer({
       agentManager,
@@ -8193,17 +8558,20 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({ includeArchived: true });
-    const agentIds = agentsOf(response).map((agent) => agent.id);
+    const response = await invokeToolWithParsedInput(tool, { includeArchived: true });
+    const agentIds = agentsOf(response).map((agent) => agent.agentId);
 
-    expect(agentIds).toHaveLength(50);
+    expect(response.structuredContent).toMatchObject({
+      totalCount: 25,
+      hasMore: true,
+    });
+    expect(agentIds).toHaveLength(20);
     expect(agentIds).toEqual(
       Array.from(
-        { length: 50 },
+        { length: 20 },
         (_, index) => `recent-archived-${index.toString().padStart(2, "0")}`,
       ),
     );
-    expect(agentIds).not.toContain("old-archived");
   });
 
   it("returns compact list items for stored archived agents", async () => {
@@ -8213,9 +8581,13 @@ describe("agent snapshot MCP serialization", () => {
       createStoredRecord({
         id: "stored-archived-compact",
         cwd: REPO_CWD,
+        workspaceId: "wks_archived",
         updatedAt: now,
         lastActivityAt: now,
         archivedAt: now,
+        labels: {
+          "paseo.open-agent-tab.client-1": "true",
+        },
         features: [
           {
             type: "toggle",
@@ -8234,28 +8606,26 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({ cwd: REPO_CWD, includeArchived: true });
+    const response = await invokeToolWithParsedInput(tool, {
+      cwd: REPO_CWD,
+      includeArchived: true,
+    });
     const item = agentsOf(response)[0];
 
     expect(item).toEqual({
-      id: "stored-archived-compact",
-      shortId: "stored-",
+      agentId: "stored-archived-compact",
       title: "Stored agent",
-      provider: "claude",
-      model: "claude-sonnet-4-20250514",
-      thinkingOptionId: null,
-      effectiveThinkingOptionId: null,
+      provider: "claude/claude-sonnet-4-20250514",
+      workspaceId: "wks_archived",
       status: "closed",
       cwd: REPO_CWD,
-      createdAt: "2026-04-11T00:00:00.000Z",
       updatedAt: now,
-      lastUserMessageAt: null,
       archivedAt: now,
-      requiresAttention: false,
-      attentionReason: null,
-      attentionTimestamp: null,
-      labels: {},
     });
+    expect(item).not.toHaveProperty("labels");
+    expect(item).not.toHaveProperty("requiresAttention");
+    expect(item).not.toHaveProperty("attentionReason");
+    expect(item).not.toHaveProperty("background");
     expect(item).not.toHaveProperty("features");
     expect(item).not.toHaveProperty("availableModes");
     expect(item).not.toHaveProperty("capabilities");
@@ -8264,33 +8634,54 @@ describe("agent snapshot MCP serialization", () => {
     expect(item).not.toHaveProperty("pendingPermissions");
   });
 
-  it("sorts list_agents by attention, status priority, then activity", async () => {
+  it("sorts list_agents by attention, status priority, then activity without query and by match class then recency with query", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const now = Date.now();
+    const titles: Record<string, string> = {
+      "idle-recent": "unrelayed",
+      "running-older": "relay worker",
+      "closed-newest": "rxexlxaxy",
+      "initializing-middle": "other",
+      "idle-attention-oldest": "relay attention",
+      "error-recent": "other error",
+    };
+    spies.agentStorage.get.mockImplementation(async (id: string) =>
+      titles[id] ? { title: titles[id] } : null,
+    );
     spies.agentManager.listAgents.mockReturnValue([
       createManagedAgent({
         id: "idle-recent",
         lifecycle: "idle",
+        config: { title: "unrelayed" },
+        createdAt: new Date(now),
         updatedAt: new Date(now),
       }),
       createManagedAgent({
         id: "running-older",
         lifecycle: "running",
+        config: { title: "relay worker" },
+        createdAt: new Date(now - 60 * 60 * 1000),
         updatedAt: new Date(now - 60 * 60 * 1000),
       }),
       createManagedAgent({
         id: "closed-newest",
         lifecycle: "closed",
+        config: { title: "rxexlxaxy" },
+        createdAt: new Date(now + 60 * 1000),
         updatedAt: new Date(now + 60 * 1000),
       }),
       createManagedAgent({
         id: "initializing-middle",
         lifecycle: "initializing",
+        config: { title: "other" },
+        createdAt: new Date(now - 30 * 60 * 1000),
         updatedAt: new Date(now - 30 * 60 * 1000),
       }),
       createManagedAgent({
         id: "idle-attention-oldest",
         lifecycle: "idle",
+        config: { title: "relay attention" },
+        createdAt: new Date(now - 2 * 60 * 60 * 1000),
         updatedAt: new Date(now - 2 * 60 * 60 * 1000),
         attention: {
           requiresAttention: true,
@@ -8301,6 +8692,8 @@ describe("agent snapshot MCP serialization", () => {
       createManagedAgent({
         id: "error-recent",
         lifecycle: "error",
+        config: { title: "other error" },
+        createdAt: new Date(now),
         updatedAt: new Date(now),
       }),
     ]);
@@ -8312,9 +8705,9 @@ describe("agent snapshot MCP serialization", () => {
       logger,
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({});
+    const response = await invokeToolWithParsedInput(tool, {});
 
-    expect(agentsOf(response).map((agent) => agent.id)).toEqual([
+    expect(agentsOf(response).map((agent) => agent.agentId)).toEqual([
       "idle-attention-oldest",
       "running-older",
       "initializing-middle",
@@ -8322,9 +8715,17 @@ describe("agent snapshot MCP serialization", () => {
       "error-recent",
       "closed-newest",
     ]);
+
+    const queried = await invokeToolWithParsedInput(tool, { query: "relay" });
+    expect(agentsOf(queried).map((agent) => agent.agentId)).toEqual([
+      "running-older",
+      "idle-attention-oldest",
+      "idle-recent",
+      "closed-newest",
+    ]);
   });
 
-  it("emits list_agents payloads that satisfy the agent list schema", async () => {
+  it("emits list_agents payloads with compact discovery fields", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
     const now = new Date().toISOString();
     spies.agentManager.listAgents.mockReturnValue([createManagedAgent()]);
@@ -8345,14 +8746,29 @@ describe("agent snapshot MCP serialization", () => {
       providerSnapshotManager: createClaudeOnlyManager(),
     });
     const tool = registeredTool(server, "list_agents");
-    const response = await tool.handler({ includeArchived: true });
+    const response = await invokeToolWithParsedInput(tool, { includeArchived: true });
 
-    const parsed = z.array(AgentListItemPayloadSchema).safeParse(response.structuredContent.agents);
-    if (!parsed.success) {
-      throw new Error(
-        `list_agents response failed AgentListItemPayloadSchema: ${JSON.stringify(parsed.error.issues, null, 2)}`,
-      );
-    }
+    const CompactSchema = z.object({
+      agents: z.array(
+        z.object({
+          agentId: z.string(),
+          title: z.string(),
+          status: z.string(),
+          provider: z.string(),
+          workspaceId: z.string().optional(),
+          cwd: z.string(),
+          updatedAt: z.string(),
+          requiresAttention: z.literal(true).optional(),
+          attentionReason: z.string().optional(),
+          background: z.literal(true).optional(),
+          archivedAt: z.string().optional(),
+          labels: z.record(z.string(), z.string()).optional(),
+        }),
+      ),
+      totalCount: z.number(),
+      hasMore: z.boolean(),
+    });
+    CompactSchema.parse(response.structuredContent);
   });
 
   it("emits list_pending_permissions payloads that satisfy the permission schema", async () => {

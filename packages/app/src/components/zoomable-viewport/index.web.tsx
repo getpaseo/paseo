@@ -44,6 +44,10 @@ function distance(points: ViewportPoint[]): number {
   return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
 }
 
+function preventDragStart(event: React.DragEvent<HTMLDivElement>): void {
+  event.preventDefault();
+}
+
 export function ZoomableViewport({
   contentSize,
   children,
@@ -305,6 +309,7 @@ export function ZoomableViewport({
         data-testid={testID ? `${testID}-canvas` : undefined}
         onClick={handleCanvasClick}
         onDoubleClick={reset}
+        onDragStart={preventDragStart}
         onFocusCapture={handleFocus}
         onBlurCapture={handleBlur}
         onMouseEnter={handleMouseEnter}

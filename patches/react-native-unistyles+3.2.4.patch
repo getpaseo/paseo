@@ -905,7 +905,7 @@ index 120ff60..5e724b2 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-index 305fa49..c6f5fb6 100644
+index 305fa49..d80c331 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 @@ -35,10 +35,17 @@ class UnistylesRuntime {
@@ -928,7 +928,26 @@ index 305fa49..c6f5fb6 100644
          return _types.ColorScheme.Dark;
        default:
          return _types.ColorScheme.Unspecified;
-@@ -190,7 +197,6 @@ class UnistylesRuntime {
+@@ -166,9 +173,16 @@ class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme((0, _utils.schemeToTheme)(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = (0, _utils.schemeToTheme)(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([_NativePlatform.UnistyleDependency.Theme, _NativePlatform.UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if ((0, _utils.isServer)()) {
+@@ -190,7 +204,6 @@ class UnistylesRuntime {
          return (0, _utils.convertTheme)(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -1615,7 +1634,7 @@ index 6362f43..31e3190 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-index 7f13a06..a4b6570 100644
+index 7f13a06..190d9c5 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
 @@ -31,10 +31,17 @@ export class UnistylesRuntime {
@@ -1638,7 +1657,26 @@ index 7f13a06..a4b6570 100644
          return ColorScheme.Dark;
        default:
          return ColorScheme.Unspecified;
-@@ -186,7 +193,6 @@ export class UnistylesRuntime {
+@@ -162,9 +169,16 @@ export class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme(schemeToTheme(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = schemeToTheme(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if (isServer()) {
+@@ -186,7 +200,6 @@ export class UnistylesRuntime {
          return convertTheme(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -1646,6 +1684,27 @@ index 7f13a06..a4b6570 100644
      }
    };
    getTheme = (themeName = this.themeName, CSSVars = false) => {
+diff --git a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+index f6eec2b..1d130d2 100644
+--- a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
++++ b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+@@ -9,6 +9,7 @@ type ExtractBreakpoints<T> = T extends object ? keyof T extends BreakpointsOrMed
+     [K in keyof T]: ExtractBreakpoints<T[K]>;
+ } : T;
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false;
++type ParseStyleValue<V, ShouldFlatten> = V extends object ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V> : V extends string ? ShouldFlatten extends true ? string : V : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R ? (...args: A) => ParseNestedObject<R, false> : T extends object ? T extends {
+     variants: infer R;
+     compoundVariants: infer C;
+@@ -17,7 +18,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+ } ? IsEmptyObject<ParseNestedObject<Omit<T, 'variants'>, false>> extends true ? ParseVariants<FlattenVariants<R, false>> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> extends never ? ParseVariants<FlattenVariants<R, true>> & ParseNestedObject<Omit<T, 'variants'>, false> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> : T extends {
+     compoundVariants: object;
+ } ? ParseNestedObject<Omit<T, 'compoundVariants'>, false> : {
+-    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object ? T[K] extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<T[K]> : T[K] extends string ? ShouldFlatten extends true ? string : T[K] : T[K];
++    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>;
+ } : T;
+ type FlattenVariants<T, ShouldFlatten> = T extends object ? {
+     [K in keyof T]: T[K] extends object ? {
 diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
 index 27723c0..8ab111a 100644
 --- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
@@ -1707,6 +1766,44 @@ index e347b7a..fc155ad 100644
              ...(narrowedProps.style
                  ? {
                        // Override default component styles with undefined values to reset them
+diff --git a/node_modules/react-native-unistyles/src/types/breakpoints.ts b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+index 7c40c80..b91c91b 100644
+--- a/node_modules/react-native-unistyles/src/types/breakpoints.ts
++++ b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+@@ -21,6 +21,16 @@ type ExtractBreakpoints<T> = T extends object
+ // Helper type to check if the base styles (without variants) are truly empty or just {}
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false
+ 
++type ParseStyleValue<V, ShouldFlatten> = V extends object
++    ? V extends OpaqueColorValue
++        ? ColorValue
++        : ExtractBreakpoints<V>
++    : V extends string
++      ? ShouldFlatten extends true
++          ? string
++          : V
++      : V
++
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R
+     ? (...args: A) => ParseNestedObject<R, false>
+     : T extends object
+@@ -43,15 +53,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+             : T extends { compoundVariants: object }
+               ? ParseNestedObject<Omit<T, 'compoundVariants'>, false>
+               : {
+-                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object
+-                        ? T[K] extends OpaqueColorValue
+-                            ? ColorValue
+-                            : ExtractBreakpoints<T[K]>
+-                        : T[K] extends string
+-                          ? ShouldFlatten extends true
+-                              ? string
+-                              : T[K]
+-                          : T[K]
++                    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>
+                 }
+       : T
+ 
 diff --git a/node_modules/react-native-unistyles/src/web/css/core.ts b/node_modules/react-native-unistyles/src/web/css/core.ts
 index 2615985..0dd715d 100644
 --- a/node_modules/react-native-unistyles/src/web/css/core.ts
@@ -2468,7 +2565,7 @@ index 39e0d9d..a21ba95 100644
          this.dependenciesMap.clear()
          this.disposeListenersMap.clear()
 diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
-index a16dac0..5236f38 100644
+index a16dac0..7ba3ea8 100644
 --- a/node_modules/react-native-unistyles/src/web/runtime.ts
 +++ b/node_modules/react-native-unistyles/src/web/runtime.ts
 @@ -39,10 +39,18 @@ export class UnistylesRuntime {
@@ -2492,7 +2589,28 @@ index a16dac0..5236f38 100644
                  return ColorScheme.Dark
              default:
                  return ColorScheme.Unspecified
-@@ -239,7 +247,6 @@ export class UnistylesRuntime {
+@@ -202,9 +210,18 @@ export class UnistylesRuntime {
+             return
+         }
+ 
+-        this.rootElement?.classList.remove(this.themeName ?? '')
+-        this.setTheme(schemeToTheme(this.colorScheme) as AppThemeName)
++        // Drop the manual theme's class and publish the adaptive state before the theme changes,
++        // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++        const manualTheme = this.themeName
++        const adaptiveTheme = schemeToTheme(this.colorScheme) as AppThemeName
++
++        this.rootElement?.classList.remove(manualTheme ?? '')
++        this.services.state.themeName = adaptiveTheme
+         this.services.state.hasAdaptiveThemes = isEnabled
++
++        if (adaptiveTheme !== manualTheme) {
++            this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName])
++        }
+     }
+ 
+     setRootViewBackgroundColor = (color: string) => {
+@@ -239,7 +256,6 @@ export class UnistylesRuntime {
                  ) as UnistylesTheme,
              )
              this.services.registry.css.addTheme(themeName, newTheme)

@@ -1,0 +1,5 @@
+{
+  "id": "chat-footer-items",
+  "requirements": { "paseo": ">=0.8.0" },
+  "description": "Renders a per-agent status banner at the bottom of the scrolling chat"
+}

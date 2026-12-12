@@ -943,13 +943,7 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
     await flushPromises();
 
     expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
-    expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
-    expect(getPullRequestStatus).toHaveBeenCalledWith(
-      REPO_CWD,
-      expect.anything(),
-      { force: false, reason: "initial" },
-      expect.anything(),
-    );
+    expect(getPullRequestStatus).not.toHaveBeenCalled();
 
     subscription.unsubscribe();
     service.dispose();
@@ -1433,17 +1427,21 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
       };
       try {
         branches.forEach(observe);
+        await vi.advanceTimersByTimeAsync(0);
         if (scenario !== "healthy") {
           const cooldownMs = scenario === "retry-after" ? 19_000 : 60_000;
+          expect(reads).toEqual(["repo:open"]);
+          expect(statusRequests).toHaveLength(1);
+
           await vi.advanceTimersByTimeAsync(cooldownMs - 1);
           observe("four");
-          await vi.advanceTimersByTimeAsync(1);
-          observe("five");
-          await vi.advanceTimersByTimeAsync(119_999);
+          await vi.advanceTimersByTimeAsync(0);
           expect(reads).toEqual(["repo:open"]);
           expect(statusRequests).toHaveLength(1);
 
           await vi.advanceTimersByTimeAsync(1);
+          observe("five");
+          await vi.advanceTimersByTimeAsync(0);
           expect(reads).toEqual(["repo:open", "other:open"]);
           expect(statuses.get("five")?.title).toBe("five v1");
 
@@ -1457,7 +1455,6 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
           ]);
           expect(statuses.get("four")?.title).toBe("four v1");
         } else {
-          await vi.advanceTimersByTimeAsync(120_000);
           expect(reads).toEqual(["repo:open", "repo:terminal"]);
         }
         expectStatuses(1);
@@ -1514,11 +1511,14 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     try {
       const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
       await flushPromises();
+      expect(forge.getCurrentPullRequestStatus).toHaveBeenCalledTimes(1);
+
       await vi.advanceTimersByTimeAsync(20_000);
       await flushPromises();
 
-      expect(forge.getCurrentPullRequestStatus).toHaveBeenCalledTimes(1);
+      expect(forge.getCurrentPullRequestStatus).toHaveBeenCalledTimes(2);
       subscription.unsubscribe();
     } finally {
       service.dispose();
@@ -2329,6 +2329,7 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       expect(subscribe).toHaveBeenCalledTimes(1);
       expect(subscribe).toHaveBeenCalledWith(repoDir, expect.any(Function), {
         ignore: [join(repoDir, ".git"), ignoredRoot],
+        precision: "exact",
         signal: expect.any(AbortSignal),
       });
 

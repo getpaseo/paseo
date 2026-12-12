@@ -20,6 +20,14 @@
       "zh-CN": "Simplified Chinese"
     }
   },
+  "theme": {
+    "label": "Theme",
+    "toggle": "Toggle color theme",
+    "switchToLight": "Switch to light theme",
+    "switchToDark": "Switch to dark theme",
+    "light": "Light",
+    "dark": "Dark"
+  },
   "nav": {
     "plugins": "Plugins",
     "blog": "Blog",
@@ -28,7 +36,13 @@
     "download": "Download",
     "sponsor": "Sponsor",
     "hub": "Hub",
-    "githubStars": "GitHub, {{stars}} stars"
+    "githubStars": "GitHub, {{stars}} stars",
+    "primaryLabel": "Primary navigation",
+    "menu": "Menu",
+    "openMenu": "Open navigation menu",
+    "closeMenu": "Close navigation menu",
+    "preferences": "Preferences",
+    "community": "Community"
   },
   "footer": {
     "product": "Product",
@@ -58,9 +72,33 @@
     "viewOnGitHub": "View on GitHub",
     "openMenu": "Open menu",
     "closeMenu": "Close menu",
+    "browseDocs": "Docs menu",
+    "closeDocsMenu": "Close docs menu",
     "notFound": "Doc not found.",
     "notFoundTitle": "Not Found - Paseo Docs",
     "pageTitle": "{{title}} - Paseo Docs",
+    "copyPage": "Copy page",
+    "copyOptions": "More copy options",
+    "productSwitcher": "Product: {{product}}",
+    "productMenu": "Products",
+    "products": {
+      "core": {
+        "name": "Core",
+        "description": "App, daemon and CLI"
+      },
+      "hub": {
+        "name": "Hub",
+        "description": "Agents triggered by events"
+      },
+      "plugins": {
+        "name": "Plugins",
+        "description": "Extend the app"
+      },
+      "sdk": {
+        "name": "TypeScript SDK",
+        "description": "Drive Paseo from code"
+      }
+    },
     "categories": {
       "Getting started": "Getting started",
       "Workspaces": "Workspaces",
@@ -69,10 +107,11 @@
       "Browser": "Browser",
       "Schedules": "Schedules",
       "Configuration": "Configuration",
-      "Plugins": "Plugins",
-      "TypeScript SDK": "TypeScript SDK",
-      "Hub": "Hub",
-      "Troubleshooting": "Troubleshooting"
+      "Troubleshooting": "Troubleshooting",
+      "Triggers": "Triggers",
+      "Operations": "Operations",
+      "Guides": "Guides",
+      "Reference": "Reference"
     }
   },
   "agentPages": {
@@ -358,8 +397,7 @@
       "openSource": "Open source"
     },
     "closingCta": {
-      "eyebrow": "Get started",
-      "title": "Your agents, on every screen.",
+      "title": "Get started with Paseo",
       "description": "Download the desktop app or run the daemon on any machine. Open source under Apache 2.0."
     },
     "socialProof": {
@@ -546,32 +584,58 @@
   },
   "sponsor": {
     "metaTitle": "Sponsor Paseo",
-    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily, maintained by one person, shaped by the community, with no investors. Sponsor the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
-    "title": "Sponsor Paseo",
+    "metaDescription": "Paseo is an independent project used by tens of thousands of developers daily. It has one maintainer and is shaped by the community, with no investors. Support the work on GitHub Sponsors, Open Collective or Buy Me a Coffee, or sponsor it as a company.",
+    "title": "Support Paseo",
     "sponsors": "Sponsors",
     "becomeSponsor": "Become a sponsor",
     "maintainer": "<maintainer>Mo</maintainer>, maintainer",
     "note": {
       "independent": "Paseo is an independent project used by tens of thousands of developers daily.",
-      "maintained": "It is maintained by one person, full time, and shaped by the community. There are no investors, no board and no company behind it. I have turned down funding offers to keep it that way.",
+      "maintained": "It has one maintainer and is shaped by the community. There are no investors, no board and no company behind it. I have turned down funding offers to keep it that way.",
       "community": "The community helps Paseo grow through feedback, testing, bug reports, code contributions and plugins. Your sponsorship helps me keep improving and maintaining it.",
       "neutral": "A tool that sits between you and your code, your keys and your machines has to stay neutral, and that gets hard once someone else owns a return on it. Funding creates pressure to monetize, and that pressure changes what gets built.",
       "selfFunded": "Paseo is self-funded: the work is paid for by sponsorship and by <hub>Paseo Hub</hub>, an optional hosted service. Your support is what lets me keep working on it."
     },
     "shortNote": {
-      "maintained": "It is maintained by one person, full time, and shaped by the community. There are no investors and no company behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
+      "maintained": "It has one maintainer and is shaped by the community. There are no investors and no company behind it. I have turned down funding to keep it that way. A tool that sits between you and your code, your keys and your machines has to stay neutral, and funding creates pressure to monetize.",
       "selfFunded": "Paseo is self-funded through sponsorship and <hub>Paseo Hub</hub>. Your support is what lets me keep working on it."
     },
     "company": {
       "title": "Sponsor as a company",
-      "description": "Support Paseo financially and get visibility for your company",
+      "description": "Reach developers running AI coding agents, remote machines, and developer infrastructure every day. If you build dev tools, cloud infrastructure, hosting, or AI products, this is your audience.",
+      "stats": {
+        "site": {
+          "value": "100,000+",
+          "label": "monthly visitors on paseo.sh"
+        },
+        "readme": {
+          "value": "~50,000",
+          "label": "monthly visitors on the GitHub README"
+        },
+        "discord": {
+          "value": "~3,000",
+          "label": "Discord members"
+        }
+      },
       "perMonth": "a month",
-      "homepage": "Your logo on the paseo.sh homepage and docs, around 100,000 visitors a month",
-      "readme": "Your logo in the GitHub README, around 30,000 visitors a month",
-      "discord": "An announcement in the Discord, around 2,700 members",
-      "x": "An announcement from me on X",
-      "emailFirst": "Or email me first",
-      "emailWhenOpen": "Email me to hear when a spot opens"
+      "spots": "{{count}} spots",
+      "spotsOpen": "{{open}} of {{count}} spots open",
+      "allFilled": "All spots filled",
+      "allFilledNote": "Email me to hear when one opens",
+      "perks": {
+        "homepage": "Logo and tagline on the paseo.sh homepage",
+        "docs": "Logo in the sidebar of every docs page",
+        "readme": "Logo and tagline in the GitHub README",
+        "listing": "Listing on this page"
+      },
+      "note": "Subscribe directly above. I review each sponsor before publishing and issue a full refund if it is not a fit. Questions first? Email <email>{{email}}</email>."
+    },
+    "contributors": {
+      "count": "<count>{{count}}</count> contributors",
+      "all": "All contributors",
+      "thanks": "Thank you to everyone who has contributed to Paseo.",
+      "list": "Contributors",
+      "more": "{{count}} more contributors on GitHub"
     }
   },
   "download": {

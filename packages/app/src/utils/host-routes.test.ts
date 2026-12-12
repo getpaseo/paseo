@@ -5,9 +5,7 @@ import {
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
-  buildOpenProjectRoute,
   resolveKnownHostRoute,
-  buildSessionsRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   decodeFilePathFromPathSegment,
@@ -211,10 +209,6 @@ describe("provider settings routes", () => {
 });
 
 describe("global routes", () => {
-  it("buildSessionsRoute returns the all-host Sessions route", () => {
-    expect(buildSessionsRoute()).toBe("/sessions");
-  });
-
   it("buildNewWorkspaceRoute returns the all-host New Workspace route", () => {
     expect(buildNewWorkspaceRoute()).toBe("/new");
   });
@@ -304,13 +298,13 @@ describe("resolveKnownHostRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to the host-agnostic open project screen", () => {
+  it("sends removed host routes to the new workspace screen for a saved host", () => {
     expect(
       resolveKnownHostRoute({
         routeServerId: "srv-removed",
         hosts: [{ serverId: "srv-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: buildOpenProjectRoute() });
+    ).toEqual({ kind: "redirect", href: buildNewWorkspaceRoute({ serverId: "srv-next" }) });
   });
 
   it("sends host routes to welcome when no hosts are saved", () => {

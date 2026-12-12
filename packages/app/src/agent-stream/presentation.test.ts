@@ -641,7 +641,30 @@ it("keeps streaming replies native, then folds work without losing manual expans
   };
   const present = createStreamPresentation();
   const live = present({ ...input, tail: work, head: [reply], isTurnActive: true });
-  expect(rows(live).map((item) => item.id)).toEqual(["prompt", "tool-one", "reply"]);
+  expect(rows(live).map((item) => item.id)).toEqual([
+    "prompt",
+    "turn-summary:prompt",
+    "tool-one",
+    "reply",
+  ]);
+  expect(live.turns.nestedItemIds.has("tool-one")).toBe(true);
+  expect(live.turns.nestedItemIds.has("reply")).toBe(false);
+  expect(live.turns.liveTurn).toEqual({ hostId: "prompt", callIds: ["tool-one"] });
+
+  const collapsedLive = present({
+    ...input,
+    tail: work,
+    head: [reply],
+    isTurnActive: true,
+    collapsedLiveTurnHostIds: new Set(["prompt"]),
+  });
+  expect(rows(collapsedLive).map((item) => item.id)).toEqual([
+    "prompt",
+    "turn-summary:prompt",
+    "reply",
+  ]);
+  expect(collapsedLive.readingRowReplacements.get("tool-one")).toBe("prompt");
+
   const completed = { ...input, tail: [...work, reply], head: [], isTurnActive: false };
   expect(present(completed).tail.map((item) => item.id)).toEqual([
     "prompt",
@@ -665,6 +688,46 @@ it("keeps streaming replies native, then folds work without losing manual expans
     "turn-summary:prompt",
     JSON.stringify(["probe-plugin", "reply", "reply/0"]),
   ]);
+});
+
+it("detects head items superseding a trailing intermediate reply on the same open turn", () => {
+  const timestamp = new Date("2026-01-01T00:00:00.000Z");
+  const prompt: StreamItem = { kind: "user_message", id: "u1", text: "Go", timestamp };
+  const text1: StreamItem = {
+    kind: "assistant_message",
+    id: "text1",
+    messageId: "m1",
+    text: "Checking the logs first.",
+    timestamp,
+  };
+  const liveTool: StreamItem = toolCall("one", "Bash");
+  const present = createStreamPresentation();
+
+  const beforeTool = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail: [prompt, text1],
+    head: [],
+    display: "collapseTurns",
+    isTurnActive: true,
+  });
+  expect(rows(beforeTool).map((item) => item.id)).toEqual(["u1", "text1"]);
+
+  const asToolStreams = present({
+    ...presentationOptions,
+    transform: undefined,
+    tail: [prompt, text1],
+    head: [liveTool],
+    display: "collapseTurns",
+    isTurnActive: true,
+  });
+  expect(rows(asToolStreams).map((item) => item.id)).toEqual([
+    "u1",
+    "turn-summary:u1",
+    "text1",
+    "tool-one",
+  ]);
+  expect(asToolStreams.turns.nestedItemIds.has("text1")).toBe(true);
 });
 
 it.each(["full", "collapseToolCalls"] as const)(

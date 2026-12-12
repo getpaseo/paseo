@@ -14,6 +14,8 @@ describe("parseSidebarRowItems", () => {
       changeRequest: true,
       services: true,
       labels: true,
+      waitingCount: true,
+      heartbeats: true,
     });
   });
 

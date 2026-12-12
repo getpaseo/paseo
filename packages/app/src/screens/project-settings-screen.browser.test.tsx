@@ -1,0 +1,371 @@
+import React, { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PortalProvider } from "@gorhom/portal";
+import { NavigationContext } from "expo-router/react-navigation";
+import { I18nextProvider } from "react-i18next";
+import { SafeAreaInsetsContext } from "react-native-safe-area-context";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { ToastProvider } from "@/contexts/toast-context";
+import { defaultHostAppearance } from "@/hosts/appearance";
+import { i18n } from "@/i18n/i18next";
+import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
+import ProjectSettingsScreen from "@/screens/project-settings-screen";
+import { CompactViewportContext } from "@/shell-layout/viewport-context";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
+import { useSessionStore } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
+import type { HostProfile } from "@/types/host-connection";
+
+beforeEach(() => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
+
+const SERVER_ID = "srv-project-settings";
+const PROJECT_ID = "prj-settings-1";
+const REPO_ROOT = "/repo/paseo";
+const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
+
+function makeHost(): HostProfile {
+  const now = "2026-12-10T00:00:00.000Z";
+  return {
+    serverId: SERVER_ID,
+    label: "Local",
+    appearance: defaultHostAppearance(),
+    lifecycle: {},
+    connections: [],
+    preferredConnectionId: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+const SEEDED_PROJECT = {
+  projectId: PROJECT_ID,
+  projectKey: PROJECT_ID,
+  projectDisplayName: "paseo",
+  projectCustomName: null,
+  projectRootPath: REPO_ROOT,
+  projectKind: "git" as const,
+};
+
+function createFakeClient(options?: {
+  removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
+}): {
+  client: DaemonClient;
+  removeProject: ReturnType<typeof vi.fn>;
+} {
+  const removeProject = vi.fn(
+    options?.removeProjectImpl ?? (async () => ({ removedWorkspaceIds: [] })),
+  );
+  const client = {
+    isConnected: true,
+    getLastServerInfoMessage: () => null,
+    supportsBackgroundWorkspaces: () => false,
+    on: () => () => {},
+    subscribeRawMessages: () => () => {},
+    observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
+    listLabels: async () => ({ labels: [] }),
+    listProjects: async () => ({ projects: [SEEDED_PROJECT] }),
+    listWorkspaces: async () => ({ workspaces: [] }),
+    fetchWorkspaces: async () => ({ workspaces: [] }),
+    fetchAgents: async () => ({ agents: [] }),
+    readProjectConfig: vi.fn(async () => ({
+      ok: true,
+      requestId: "req-1",
+      repoRoot: REPO_ROOT,
+      config: {},
+      revision: { mtimeMs: 1, size: 2 },
+    })),
+    writeProjectConfig: vi.fn(),
+    removeProject,
+  } as unknown as DaemonClient;
+  return { client, removeProject };
+}
+
+function seedProjectSession(input: {
+  client: DaemonClient;
+  projectRemoveSupported?: boolean;
+}): void {
+  const runtime = getHostRuntimeStore() as unknown as {
+    setHostsAndSync: (hosts: HostProfile[]) => void;
+    acceptProjectSnapshot: (serverId: string, project: typeof SEEDED_PROJECT) => void;
+    controllers: Map<string, HostRuntimeController>;
+  };
+  act(() => {
+    runtime.setHostsAndSync([makeHost()]);
+    const controller = runtime.controllers.get(SERVER_ID) as unknown as {
+      updateSnapshot: (patch: Record<string, unknown>) => void;
+    };
+    controller?.updateSnapshot({
+      connectionStatus: "online",
+      client: input.client,
+    });
+    useSessionStore.getState().initializeSession(SERVER_ID, input.client, 1);
+    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+      serverId: SERVER_ID,
+      hostname: "localhost",
+      version: "0.20.3",
+      features: {
+        projectRemove: input.projectRemoveSupported ?? true,
+      },
+    });
+    runtime.acceptProjectSnapshot(SERVER_ID, SEEDED_PROJECT);
+    seedSessionWorkspaces(SERVER_ID, new Map(), [SEEDED_PROJECT]);
+  });
+}
+
+const TEST_NAVIGATION = {
+  isFocused: () => true,
+  addListener: () => () => {},
+} as never;
+
+function ViewportProviders({ children }: { children: ReactNode }) {
+  return (
+    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+      <ViewportProvider>
+        <CompactViewportContext.Provider value={true}>
+          <PortalProvider>{children}</PortalProvider>
+        </CompactViewportContext.Provider>
+      </ViewportProvider>
+    </SafeAreaInsetsContext.Provider>
+  );
+}
+
+function Providers({ queryClient, children }: { queryClient: QueryClient; children: ReactNode }) {
+  return (
+    <NavigationContext.Provider value={TEST_NAVIGATION}>
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <ToastProvider>
+            <ViewportProviders>{children}</ViewportProviders>
+          </ToastProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    </NavigationContext.Provider>
+  );
+}
+
+interface Mounted {
+  root: Root;
+  container: HTMLDivElement;
+}
+
+const mounted: Mounted[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const entry of mounted.splice(0)) {
+    act(() => entry.root.unmount());
+    entry.container.remove();
+  }
+  act(() => {
+    const runtime = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+    };
+    runtime.setHostsAndSync([]);
+    useSessionStore.getState().clearSession(SERVER_ID);
+  });
+});
+
+async function mountProjectSettings(options?: {
+  removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
+  projectRemoveSupported?: boolean;
+}) {
+  await page.viewport(390, 844);
+  const { client, removeProject } = createFakeClient({
+    removeProjectImpl: options?.removeProjectImpl,
+  });
+  seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
+  const onBackToProjects = vi.fn();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <Providers queryClient={queryClient}>
+        <ProjectSettingsScreen
+          serverId={SERVER_ID}
+          projectId={PROJECT_ID}
+          onBackToProjects={onBackToProjects}
+        />
+      </Providers>,
+    );
+  });
+  mounted.push({ root, container });
+  await expect
+    .poll(() => container.querySelector('[data-testid="project-settings-remove-button"]'))
+    .not.toBeNull();
+  return {
+    container,
+    removeProject,
+    onBackToProjects,
+    unmount: () => {
+      act(() => root.unmount());
+    },
+    renderWithProject: (nextProjectId: string) => {
+      act(() => {
+        root.render(
+          <Providers queryClient={queryClient}>
+            <ProjectSettingsScreen
+              serverId={SERVER_ID}
+              projectId={nextProjectId}
+              onBackToProjects={onBackToProjects}
+            />
+          </Providers>,
+        );
+      });
+    },
+  };
+}
+
+describe("ProjectSettingsScreen remove project", () => {
+  it("asks for confirmation and leaves project intact when canceled", async () => {
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const { container, removeProject, onBackToProjects } = await mountProjectSettings();
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(confirmSpy.mock.calls[0]?.[0]).toContain("Remove project?");
+    expect(removeProject).not.toHaveBeenCalled();
+    expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("removes the project and navigates back to projects when confirmed, without flashing NoProject", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolveRemove!: (value: { removedWorkspaceIds: string[] }) => void;
+    const { container, removeProject, onBackToProjects } = await mountProjectSettings({
+      removeProjectImpl: () =>
+        new Promise((resolve) => {
+          resolveRemove = resolve;
+        }),
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+    expect(onBackToProjects).not.toHaveBeenCalled();
+
+    // Simulate host pushing project removal before RPC response resolves.
+    act(() => {
+      useSessionStore.getState().setProjects(SERVER_ID, []);
+    });
+    expect(container.textContent).not.toContain("This project isn't editable on this host.");
+
+    await act(async () => {
+      resolveRemove({ removedWorkspaceIds: [] });
+    });
+
+    await expect.poll(() => onBackToProjects.mock.calls.length).toBe(1);
+  });
+
+  it("shows an error toast and stays on Project Settings when the host does not support projectRemove", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { container, removeProject, onBackToProjects } = await mountProjectSettings({
+      projectRemoveSupported: false,
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+
+    expect(removeProject).not.toHaveBeenCalled();
+    expect(onBackToProjects).not.toHaveBeenCalled();
+    await expect
+      .poll(() => document.body.textContent)
+      .toContain("Update the host to remove projects.");
+  });
+
+  it("shows an error toast and stays on Project Settings when removal fails", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { container, removeProject, onBackToProjects } = await mountProjectSettings({
+      removeProjectImpl: async () => {
+        throw new Error("Boom");
+      },
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+    expect(onBackToProjects).not.toHaveBeenCalled();
+    await expect
+      .poll(() => document.body.textContent)
+      .toContain("Failed to remove some workspaces");
+  });
+
+  it("skips navigation when the user leaves Project Settings before removal completes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolveRemove!: (value: { removedWorkspaceIds: string[] }) => void;
+    const { container, removeProject, onBackToProjects, unmount } = await mountProjectSettings({
+      removeProjectImpl: () =>
+        new Promise((resolve) => {
+          resolveRemove = resolve;
+        }),
+    });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+
+    unmount();
+    await act(async () => {
+      resolveRemove({ removedWorkspaceIds: [] });
+    });
+
+    expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+
+  it("skips navigation when switching to another project before removal completes", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    let resolveRemove!: (value: { removedWorkspaceIds: string[] }) => void;
+    const { container, removeProject, onBackToProjects, renderWithProject } =
+      await mountProjectSettings({
+        removeProjectImpl: () =>
+          new Promise((resolve) => {
+            resolveRemove = resolve;
+          }),
+      });
+
+    const removeButton = container.querySelector<HTMLElement>(
+      '[data-testid="project-settings-remove-button"]',
+    )!;
+    await act(async () => {
+      removeButton.click();
+    });
+    expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
+
+    renderWithProject("prj-other");
+    await act(async () => {
+      resolveRemove({ removedWorkspaceIds: [] });
+    });
+
+    expect(onBackToProjects).not.toHaveBeenCalled();
+  });
+});

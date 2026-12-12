@@ -3,9 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { PressHighlight } from "@/components/ui/press-highlight";
+import { Pill, PILL_ICON_SIZE } from "@/components/ui/pill";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { composerPillStyles } from "@/composer/pill-styles";
 import { useToast } from "@/contexts/toast-api-context";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -60,19 +59,6 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
   const accessibleLabel = tooltipText ?? (label.trim() || frame?.title || undefined);
   const isDisabled = disabled || pending;
   const isActive = Boolean(frame?.popoverOpen && frame.isAnchoredTo(pillRef.current));
-  const [hovered, setHovered] = useState(false);
-  const handleHoverIn = useCallback(() => setHovered(true), []);
-  const handleHoverOut = useCallback(() => setHovered(false), []);
-
-  const pillStyle = useMemo(
-    () => [
-      composerPillStyles.body,
-      styles.button,
-      ((hovered && !isDisabled) || isActive) && composerPillStyles.bodyActive,
-      isDisabled && styles.disabled,
-    ],
-    [hovered, isActive, isDisabled],
-  );
 
   const handlePress = useCallback(() => {
     if (disabled || pendingRef.current) return;
@@ -100,10 +86,29 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
     [isDisabled, pending],
   );
 
+  const glyph = useMemo(
+    () =>
+      pending ? (
+        <ThemedLoadingSpinner size={PILL_ICON_SIZE} uniProps={mutedIconMapping} />
+      ) : (
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <ThemedPluginIconView
+            icon={parsedIcon}
+            size={PILL_ICON_SIZE}
+            uniProps={mutedIconMapping}
+          />
+        </View>
+      ),
+    [parsedIcon, pending],
+  );
+
   const trigger = (
-    <PressHighlight
+    <Pill
       ref={pillRef}
-      collapsable={false}
       testID={frame?.testID}
       accessibilityRole="button"
       accessibilityLabel={accessibleLabel}
@@ -111,31 +116,11 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
       aria-busy={pending}
       disabled={isDisabled}
       onPress={handlePress}
-      onHoverIn={handleHoverIn}
-      onHoverOut={handleHoverOut}
-      style={pillStyle}
-      highlightStyle={composerPillStyles.bodyActive}
-    >
-      {pending ? (
-        <View style={styles.icon}>
-          <ThemedLoadingSpinner size={14} uniProps={mutedIconMapping} />
-        </View>
-      ) : (
-        <View
-          style={styles.icon}
-          accessible={false}
-          accessibilityElementsHidden
-          importantForAccessibility="no-hide-descendants"
-        >
-          <ThemedPluginIconView icon={parsedIcon} size={14} uniProps={mutedIconMapping} />
-        </View>
-      )}
-      {label ? (
-        <Text numberOfLines={1} style={styles.label}>
-          {label}
-        </Text>
-      ) : null}
-    </PressHighlight>
+      raised={isActive}
+      icon={glyph}
+      label={label || undefined}
+      style={styles.pill}
+    />
   );
 
   if (!tooltipText) return trigger;
@@ -151,21 +136,6 @@ export function ComposerPill({ icon, label, title, disabled = false, onPress }: 
 }
 
 const styles = StyleSheet.create((theme) => ({
-  button: { flexShrink: 1, minWidth: 0, maxWidth: 160 },
-  disabled: { opacity: theme.opacity[50] },
+  pill: { maxWidth: 160 },
   tooltipLabel: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
-  label: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
-    flexShrink: 1,
-  },
-  icon: {
-    width: 16,
-    height: 16,
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-    overflow: "hidden",
-    pointerEvents: "none",
-  },
 }));

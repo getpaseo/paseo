@@ -27,14 +27,14 @@ import { formatPluginDate, type PluginDetail, pluginSafeHttpsUrl, pluginVersion 
 
 const TONE_TEXT: Record<PluginMeterTone, string> = {
   success: "text-accent-text",
-  warning: "text-[#c09664]",
-  danger: "text-[#d8847b]",
+  warning: "text-status-warning",
+  danger: "text-status-danger",
 };
 
 const TONE_BAR: Record<PluginMeterTone, string> = {
-  success: "bg-[#35c264]",
-  warning: "bg-[#db932e]",
-  danger: "bg-[#d8847b]",
+  success: "bg-dot-success",
+  warning: "bg-dot-warning",
+  danger: "bg-dot-danger",
 };
 
 function healthGradeLabel(grade: string, t: TFunction): string {
@@ -58,7 +58,7 @@ export function SemaphoreBar({ score, tone }: { score: number; tone: PluginMeter
       {[1, 2, 3, 4].map((index) => (
         <span
           key={index}
-          className={`h-1 rounded-full ${index <= clamped ? TONE_BAR[tone] : "bg-white/10"}`}
+          className={`h-1 rounded-full ${index <= clamped ? TONE_BAR[tone] : "bg-hairline"}`}
         />
       ))}
     </div>
@@ -86,7 +86,7 @@ export function ScorecardGlanceCard({
 
   const cardClass = active
     ? "border-accent-text/35 bg-card"
-    : "border-white/[0.08] bg-card hover:border-white/[0.16]";
+    : "border-hairline bg-card hover:border-hairline-strong";
 
   if (inline) {
     return (
@@ -184,9 +184,9 @@ function ReviewKindIcon({ kind }: { kind: "note" | "passed" | "capability" }) {
     return <CheckCircle2 className="mt-0.5 h-4 w-4 flex-shrink-0 text-accent-text" aria-hidden />;
   }
   if (kind === "note") {
-    return <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-[#db932e]" aria-hidden />;
+    return <AlertTriangle className="mt-0.5 h-4 w-4 flex-shrink-0 text-dot-warning" aria-hidden />;
   }
-  return <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-white/45" aria-hidden />;
+  return <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-extra-muted-foreground" aria-hidden />;
 }
 
 function ExpandChevron({ expanded }: { expanded: boolean }) {
@@ -225,7 +225,7 @@ function ReviewItemRow({
   );
 
   return (
-    <div className="border-t border-white/[0.06] py-2.5 first:border-t-0">
+    <div className="border-t border-hairline py-2.5 first:border-t-0">
       {expandable ? (
         <button
           type="button"
@@ -239,7 +239,7 @@ function ReviewItemRow({
         <div className="flex items-start gap-2.5">{content}</div>
       )}
       {expandable && expanded ? (
-        <div className="mt-2 ml-6 rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        <div className="mt-2 ml-6 rounded-lg border border-hairline bg-surface-subtle px-3 py-2 text-xs leading-relaxed text-muted-foreground">
           {item.details}
         </div>
       ) : null}
@@ -264,8 +264,8 @@ function FindingGroup({
         <span
           className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
             kind === "note"
-              ? "bg-[#db932e]/15 text-[#c09664]"
-              : "bg-white/[0.07] text-muted-foreground"
+              ? "bg-dot-warning/15 text-status-warning"
+              : "bg-surface-active text-muted-foreground"
           }`}
         >
           {items.length}
@@ -339,8 +339,8 @@ export function PluginScorecard({
   const policyHref = pluginSafeHttpsUrl(review?.policyUrl ?? reviewPolicyUrl);
 
   return (
-    <div className="rounded-2xl border border-white/[0.08] bg-card px-5 py-6 sm:px-7">
-      <p className="border-b border-white/[0.08] pb-5 text-xs leading-relaxed text-extra-muted-foreground">
+    <div className="rounded-2xl border border-hairline bg-card px-5 py-6 sm:px-7">
+      <p className="border-b border-hairline pb-5 text-xs leading-relaxed text-extra-muted-foreground">
         {t("plugins.detail.scorecard.notice", { version })}
         {policyHref ? (
           <>
@@ -373,7 +373,7 @@ export function PluginScorecard({
             tone={pluginHealthTone(health.grade)}
           />
 
-          <dl className="mt-4 divide-y divide-white/[0.06]">
+          <dl className="mt-4 divide-y divide-hairline">
             {health.signals.map((signal) => (
               <div
                 key={signal.id}
@@ -387,7 +387,7 @@ export function PluginScorecard({
         </section>
       ) : null}
 
-      <section className={health ? "mt-8 border-t border-white/[0.08] pt-7" : "mt-6"}>
+      <section className={health ? "mt-8 border-t border-hairline pt-7" : "mt-6"}>
         {review ? (
           <>
             <ReviewHeader review={review} fallbackDate={plugin.reviewedAt} />

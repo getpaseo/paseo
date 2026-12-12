@@ -16,6 +16,7 @@ import {
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { getCheckoutShortstat } from "../utils/checkout-git.js";
 import { readPaseoWorktreeMetadata } from "../utils/worktree-metadata.js";
+import { readLocalCredential } from "./local-credential.js";
 
 // The reshaped workspace.create.request forwards its worktree `source`
 // (action/refName/branchName/githubPrNumber/worktreeSlug) into createWorktreeCore.
@@ -709,8 +710,11 @@ test("setup details follow one workspace/source and restore after reconnect with
   const workspaces: Array<{ id: string; workspaceDirectory?: string }> = [];
   const mcp = new Client({ name: "setup-test", version: "1.0.0" });
   try {
+    const localToken = readLocalCredential(daemon.paseoHome);
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
+        requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+      }),
     );
     writeFileSync(
       path.join(repoDir, "paseo.json"),
@@ -1045,8 +1049,14 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       return git(writer, "rev-parse", "HEAD");
     };
     await client.connect();
+    const localToken = readLocalCredential(daemon.paseoHome);
+    if (!localToken) {
+      throw new Error("Expected daemon local-credential to be written on startup");
+    }
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
+        requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
+      }),
     );
     const firstTip = advance("first.txt");
     const created = await mcp.callTool({

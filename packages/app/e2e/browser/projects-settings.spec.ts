@@ -45,11 +45,12 @@ import {
   unblockPaseoConfigWrites,
 } from "../support/helpers/project-settings";
 import { gotoAppShell } from "../support/helpers/app";
+import { openProjectContextMenu } from "../support/helpers/sidebar";
 import { openCompactSettings } from "../support/helpers/settings";
 import { addProjectFlowInput, openAddProjectFlow } from "../support/helpers/add-project-flow";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildProjectsSettingsRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
@@ -182,11 +183,7 @@ async function addProjectFromSidebar(page: Page, projectPath: string): Promise<s
 async function openProjectSettingsFromSidebar(page: Page, projectId: string): Promise<void> {
   const projectRow = page.getByTestId(`sidebar-project-row-${projectId}`);
   await expect(projectRow).toBeVisible({ timeout: 30_000 });
-  await projectRow.hover();
-
-  const kebab = page.getByTestId(`sidebar-project-kebab-${projectId}`);
-  await expect(kebab).toBeVisible({ timeout: 10_000 });
-  await kebab.click();
+  await openProjectContextMenu(page, projectId);
 
   const openSettingsItem = page.getByTestId(`sidebar-project-menu-open-settings-${projectId}`);
   await expect(openSettingsItem).toBeVisible({ timeout: 10_000 });
@@ -337,7 +334,7 @@ test.describe("Projects settings — compact navigation", () => {
     editableProject,
   }) => {
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
     await page.getByRole("button", { name: "Projects", exact: true }).click();
     await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
 
@@ -353,6 +350,29 @@ test.describe("Projects settings — compact navigation", () => {
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect(page).toHaveURL(buildSettingsRoute());
     await expect(page.getByTestId("settings-sidebar")).toBeVisible();
+  });
+
+  test("remove project deletes the project from Paseo and returns to Projects", async ({
+    page,
+    editableProject,
+  }) => {
+    await gotoAppShell(page);
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
+    await page.getByRole("button", { name: "Projects", exact: true }).click();
+    await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
+
+    await openProjectSettings(page, editableProject.name);
+    const removeButton = page.getByTestId("project-settings-remove-button");
+    await removeButton.scrollIntoViewIfNeeded();
+    await expect(removeButton).toBeVisible();
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await removeButton.click();
+
+    await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
+    await expect(
+      page.getByRole("button", { name: `Edit ${editableProject.name}`, exact: true }),
+    ).toHaveCount(0);
   });
 });
 

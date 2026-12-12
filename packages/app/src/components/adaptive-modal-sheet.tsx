@@ -118,11 +118,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
   },
   headerContainer: {
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.surface2,
+    borderBottomColor: theme.colors.border,
   },
   // One height for every sheet header whatever its buttons; a hung 44pt touch frame fits inside it.
   headerRow: {
@@ -253,7 +253,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     paddingVertical: theme.spacing[3],
     borderTopWidth: 1,
-    borderTopColor: theme.colors.surface2,
+    borderTopColor: theme.colors.border,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -709,11 +709,26 @@ function CompactSheetBody({
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
   const { visible, onClose, onDismiss } = props;
+  const canRenderPresentation = !isWeb || panelActive;
+  const [mounted, setMounted] = useState(canRenderPresentation && visible);
   const dismissalPending = useRef(false);
 
+  if (canRenderPresentation && visible && !mounted) {
+    setMounted(true);
+  }
+  if (!canRenderPresentation && mounted) {
+    setMounted(false);
+  }
+
   const finishDismissal = useCallback(() => {
+    setMounted(false);
     if (!dismissalPending.current) return;
     dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  const handleNativeDismiss = useCallback(() => {
+    setMounted(false);
     onDismiss?.();
   }, [onDismiss]);
 
@@ -730,8 +745,11 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
   // so a chat that freezes on the next commit cannot strand the overlay above another screen.
-  return !isWeb || panelActive ? (
-    <AdaptiveModalSheetPresentation {...props} onDismiss={isWeb ? finishDismissal : onDismiss} />
+  return canRenderPresentation && (mounted || visible) ? (
+    <AdaptiveModalSheetPresentation
+      {...props}
+      onDismiss={isWeb ? finishDismissal : handleNativeDismiss}
+    />
   ) : null;
 }
 
@@ -787,6 +805,7 @@ function AdaptiveModalSheetPresentation({
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
+  const wasDesktopWebRef = useRef(isWeb && !isMobile);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
@@ -846,7 +865,17 @@ function AdaptiveModalSheetPresentation({
   });
 
   useEffect(() => {
-    if (!isWeb || isMobile) return;
+    if (!isWeb) return;
+    const wasDesktop = wasDesktopWebRef.current;
+    wasDesktopWebRef.current = !isMobile;
+    if (isMobile) {
+      if (wasDesktop && !visible && shouldRenderWeb) {
+        setShouldRenderWeb(false);
+        setIsWebClosing(false);
+        onDismiss?.();
+      }
+      return;
+    }
     if (visible) {
       setShouldRenderWeb(true);
       setIsWebClosing(false);

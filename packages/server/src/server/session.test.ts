@@ -422,8 +422,11 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
+      listProviderAvailability: vi.fn(async () => []),
+      invalidateProviderAvailability: vi.fn(),
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
+      getAgentWaitingOn: () => 0,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),
@@ -555,6 +558,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     reloadPlugin: async () => plugin,
     enablePlugin: async () => plugin,
     disablePlugin: async () => ({ ...plugin, enabled: false, status: "disabled" }),
+    setPluginRequired: async (_id, required) => ({ ...plugin, required }),
     removePlugin: async () => undefined,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -595,6 +599,12 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     pluginId: "example",
   });
   await session.handleMessage({
+    type: "plugin.set_required.request",
+    requestId: "set-required",
+    pluginId: "example",
+    required: true,
+  });
+  await session.handleMessage({
     type: "plugin.remove.request",
     requestId: "remove",
     pluginId: "example",
@@ -607,6 +617,7 @@ test("routes plugin requests and releases its owned catalog subscription on clea
     "plugin.directory.install.response",
     "plugin.reload.response",
     "plugin.disable.response",
+    "plugin.set_required.response",
     "plugin.remove.response",
     "status",
   ]);
@@ -7315,22 +7326,15 @@ describe("agent.queue RPCs and live updates in Session", () => {
         activeTurnBehavior: "queue",
       });
 
-      await session.handleMessage({
+      const promoteOk = session.handleMessage({
         type: "agent.queue.promote.request",
         requestId: "promote-ok",
         agentId: "agent-1",
         messageId: "m-1",
         activeTurnBehavior: "steer",
       });
-      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
-        requestId: "promote-ok",
-        agentId: "agent-1",
-        messageId: "m-1",
-        promoted: true,
-        reason: null,
-        error: null,
-      });
       await expect.poll(() => dispatchedBehaviors).toEqual(["steer"]);
+      expect(findByType(messages, "agent.queue.promote.response")).toBeUndefined();
 
       messages.length = 0;
       await session.handleMessage({
@@ -7366,7 +7370,18 @@ describe("agent.queue RPCs and live updates in Session", () => {
         error: null,
       });
 
+      messages.length = 0;
       inFlight.resolve("turn_started");
+      await promoteOk;
+      expect(findByType(messages, "agent.queue.promote.response")?.payload).toEqual({
+        requestId: "promote-ok",
+        agentId: "agent-1",
+        messageId: "m-1",
+        promoted: true,
+        dispatchedIds: ["m-1"],
+        reason: null,
+        error: null,
+      });
       await expect.poll(async () => (await agentMessages.list("agent-1")).items.length).toBe(0);
     } finally {
       inFlight.resolve("turn_started");

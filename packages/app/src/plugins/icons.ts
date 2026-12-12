@@ -55,7 +55,9 @@ export function parseSerializablePluginIcon(
   if (typeof icon === "string") {
     const name = icon.trim();
     if (!name) throw new Error(`${owner} has no icon`);
-    if (!isLucideIconName(name)) throw invalidIcon(owner, `unknown Lucide icon "${name}"`);
+    if (!isLucideIconName(name)) {
+      console.warn(`[Plugins] ${owner} uses unknown Lucide icon "${name}"; rendering fallback`);
+    }
     return name;
   }
   if (!isSvgIcon(icon)) throw invalidIcon(owner, "expected a Lucide icon name or { svg }");

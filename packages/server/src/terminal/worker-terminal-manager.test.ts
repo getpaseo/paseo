@@ -242,7 +242,7 @@ function crashWorker(record: TerminalWorkerRecord): void {
 
 async function removeTemporaryDir(dir: string): Promise<void> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       rmSync(dir, { recursive: true, force: true });
       return;
@@ -274,7 +274,11 @@ afterEach(async () => {
   }
   terminalStopDirectories.clear();
   const crashed = crashedWorkerProcesses.splice(0);
-  await waitForCondition(() => !crashed.some(isProcessAlive), 10000);
+  // The pids are a courtesy wait so a program leaves before its directory goes. They are not
+  // proof: Windows hands a freed pid to another process at once, which can keep one "alive" for
+  // the whole wait. Removing the directory below is the proof, since Windows refuses while a
+  // program holds its cwd.
+  await waitForCondition(() => !crashed.some(isProcessAlive), 10000).catch(() => {});
   while (temporaryDirs.length > 0) {
     const dir = temporaryDirs.pop();
     if (dir) {
@@ -815,14 +819,17 @@ it("adopts a detached worker's terminals with their activity tokens and keeps th
   temporaryDirs.push(cwd);
   const envPath = join(cwd, "adopt-env.json");
   const first = await startRealWorkerManager({ paseoHome });
+  manager = first;
   const created = await first.createTerminal({
     workspaceId: "ws-adopt",
     cwd,
     ...nodeTerminalCommand(`
-      require("node:fs").writeFileSync(
-        ${JSON.stringify(envPath)},
-        JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }),
-      );
+      const { writeFileSync, renameSync } = require("node:fs");
+      const envPath = ${JSON.stringify(envPath)};
+      const pendingPath = envPath + ".tmp";
+      // Publish the file only after the parent can read complete JSON.
+      writeFileSync(pendingPath, JSON.stringify({ token: process.env.PASEO_ACTIVITY_TOKEN }));
+      renameSync(pendingPath, envPath);
       process.stdin.on("data", (chunk) => {
         process.stdout.write("adopted-output:" + chunk.toString());
       });

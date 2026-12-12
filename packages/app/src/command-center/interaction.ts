@@ -49,12 +49,19 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
   let scopeKey = "";
   let deferSelectionWhileLoading = false;
   let projection: CommandCenterListProjection | null = null;
+  let projectionQuery: string | null = null;
+  let lastInput: ResultsInput | null = null;
   let loading = false;
   let revealPending = false;
   let followingFirst = true;
   let confirmPending = false;
+  let pendingMoves: Array<"next" | "previous"> = [];
   let offset = 0;
   let visibleLength = 0;
+
+  function isProjectionCurrent(): boolean {
+    return projection !== null && projectionQuery === snapshot.query;
+  }
 
   function publish(next: Snapshot) {
     if (
@@ -69,7 +76,9 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
   }
 
   function reveal() {
-    if (!open || !revealPending || !projection || visibleLength <= 0) return;
+    if (!open || !revealPending || !isProjectionCurrent() || !projection || visibleLength <= 0) {
+      return;
+    }
     // Scoped async lists (such as file search) keep previous entries while the next query loads.
     if (deferSelectionWhileLoading && loading) return;
     if (!snapshot.activeId) {
@@ -92,8 +101,11 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
 
   function resetClosed() {
     projection = null;
+    projectionQuery = null;
+    lastInput = null;
     revealPending = false;
     confirmPending = false;
+    pendingMoves = [];
     offset = 0;
     visibleLength = 0;
     publish({ query: "", activeId: null, pointerHoverEnabled: false });
@@ -101,14 +113,24 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
 
   function settleProjection(input: ResultsInput) {
     if (!projection || (deferSelectionWhileLoading && loading)) return;
-    const nextActiveId = followingFirst
+    let nextActiveId = followingFirst
       ? (projection.selectableResults[0]?.id ?? null)
       : preserveActiveResultId(snapshot.activeId, projection.selectableResults);
+    if (pendingMoves.length > 0) {
+      const queuedMoves = pendingMoves.splice(0);
+      if (projection.selectableResults.length > 0) {
+        for (const direction of queuedMoves) {
+          nextActiveId = moveActiveResultId(nextActiveId, projection.selectableResults, direction);
+        }
+        followingFirst = false;
+        revealPending = true;
+      }
+    }
     publish({ ...snapshot, activeId: nextActiveId });
     if (!loading || (nextActiveId !== null && !input.followWhileLoading)) {
       followingFirst = false;
     }
-    if (confirmPending && !loading) {
+    if (confirmPending && (!deferSelectionWhileLoading || !loading)) {
       confirmPending = false;
       const selected = projection.selectableResults.find((result) => result.id === nextActiveId);
       if (selected) input.onConfirm?.(selected);
@@ -134,9 +156,13 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
         return;
       }
       if (resetSelection) {
+        projection = null;
+        projectionQuery = null;
+        lastInput = null;
         revealPending = true;
         followingFirst = true;
         confirmPending = false;
+        pendingMoves = [];
         publish({ ...snapshot, activeId: null, pointerHoverEnabled: false });
       }
       // A different tab or sub-list is a different list: start at its top, section label included.
@@ -147,22 +173,41 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
       // A query command invalidates the old projection until React supplies its new results.
       if (input.query !== snapshot.query) return;
       projection = input.projection;
+      projectionQuery = input.query;
+      lastInput = input;
       loading = input.loading;
       settleProjection(input);
       reveal();
     },
     setQuery(query: string) {
-      projection = null;
+      const previousQuery = snapshot.query;
       revealPending = true;
       followingFirst = true;
       confirmPending = false;
+      pendingMoves = [];
       publish({ query, activeId: null, pointerHoverEnabled: false });
+      // When the query reverts before a deferred transition commits, the last committed projection
+      // already matches `query` and React's deferred value will not re-fire `update`.
+      if (
+        previousQuery !== query &&
+        !deferSelectionWhileLoading &&
+        isProjectionCurrent() &&
+        lastInput
+      ) {
+        settleProjection({ ...lastInput, query });
+        reveal();
+      }
     },
     move(direction: "next" | "previous"): boolean {
       if (!open) return false;
       const cancelledPendingConfirm = confirmPending;
       confirmPending = false;
+      if (!isProjectionCurrent() && !deferSelectionWhileLoading) {
+        pendingMoves.push(direction);
+        return true;
+      }
       if (
+        !isProjectionCurrent() ||
         !projection ||
         (deferSelectionWhileLoading && loading) ||
         projection.selectableResults.length === 0
@@ -181,11 +226,10 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
     },
     confirm(onConfirm: (result: CommandCenterResult) => void): boolean {
       if (!open) return false;
-      if (deferSelectionWhileLoading && loading) {
+      if (!isProjectionCurrent() || !projection || (deferSelectionWhileLoading && loading)) {
         confirmPending = true;
         return true;
       }
-      if (!projection) return false;
       const selected = projection.selectableResults.find(
         (result) => result.id === snapshot.activeId,
       );
@@ -196,6 +240,7 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
     },
     cancelConfirm() {
       confirmPending = false;
+      pendingMoves = [];
     },
     pointerMoved() {
       if (!open || snapshot.pointerHoverEnabled) return;

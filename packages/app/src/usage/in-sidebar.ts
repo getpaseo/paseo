@@ -1,8 +1,8 @@
 import { useCallback } from "react";
-import { useSidebarNavItems } from "@/sidebar-nav/use-sidebar-nav-items";
+import { useSidebarNavItems } from "@/sidebar-nav";
 
 /**
- * Whether the sidebar footer shows the Usage summary: the same switch as Settings > Sidebar.
+ * Whether the sidebar footer shows the Usage item: the same switch as Settings > Sidebar.
  * Window rows pin to the summary only while it is on.
  */
 export function useUsageInSidebar(): {

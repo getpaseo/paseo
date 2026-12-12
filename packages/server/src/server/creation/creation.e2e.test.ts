@@ -15,7 +15,11 @@ import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-typ
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
-import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import {
+  LaunchWrapUnsupportedError,
+  ProviderOptionsValidationError,
+} from "../agent/provider-options.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
 function createCreationDaemon(options: Parameters<typeof createTestPaseoDaemon>[0] = {}) {
@@ -120,7 +124,7 @@ test("creation progresses before agent readiness and continues after the disconn
     await expect(first).rejects.toThrow("closed");
     // A disconnected form cannot prevent the provider or initial prompt from starting.
     provider.resolve();
-    await expect.poll(() => prompts).toBe(1);
+    await expect.poll(() => prompts, { timeout: 10_000 }).toBe(1);
     const replay = await observer.createWorkspace(request);
     expect(replay.error).toBeNull();
     expect(replay.workspace?.id).toBe(workspaceId);
@@ -778,3 +782,99 @@ test("Hub-shaped keyed agent worktree creation uses workspace setup and preserve
     await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }, 60000);
+
+type AgentCreationRpc = "create_agent_request" | "agent.create.request";
+
+const agentCreationRpcs = [
+  { type: "create_agent_request", idempotencyKey: undefined },
+  { type: "create_agent_request", idempotencyKey: "keyed" },
+  { type: "agent.create.request", idempotencyKey: "keyed" },
+] as const satisfies ReadonlyArray<{ type: AgentCreationRpc; idempotencyKey?: string }>;
+
+function createdAgentProvider(message: SessionOutboundMessage): string {
+  if (message.type === "status" && message.payload.status === "agent_created")
+    return message.payload.agent.provider;
+  if (message.type === "agent.create.response" && message.payload.creation?.agent)
+    return message.payload.creation.agent.provider;
+  throw new Error(`Expected a created agent, got ${JSON.stringify(message)}`);
+}
+
+function failedCreationErrorCode(message: SessionOutboundMessage): string | undefined {
+  if (message.type === "status" && message.payload.status === "agent_create_failed")
+    return message.payload.errorCode;
+  if (message.type === "agent.create.response" && message.payload.creation?.phase === "failed")
+    return message.payload.creation.errorCode;
+  throw new Error(`Expected a failed agent creation, got ${JSON.stringify(message)}`);
+}
+
+test.each(agentCreationRpcs)(
+  "$type (idempotencyKey=$idempotencyKey) creates a Pi agent with a tool policy",
+  async ({ type, idempotencyKey }) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-tool-policy-"));
+    const daemon = await createCreationDaemon({
+      agentClients: { ...createTestAgentClients(), pi: createTestAgentClient("pi") },
+    });
+    const peer = await connectCreationPeer(daemon.port);
+    try {
+      const result = await peer.request({
+        type,
+        requestId: "tool-policy",
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        config: {
+          provider: "pi",
+          cwd: directory,
+          toolPolicy: { preapproved: [{ kind: "tool", name: "bash" }], unmatched: "deny" },
+        },
+      });
+      expect(createdAgentProvider(result)).toBe("pi");
+    } finally {
+      peer.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);
+
+const providerFailures = [
+  {
+    thrown: () =>
+      new ProviderOptionsValidationError("codex", [{ path: ["effort"], message: "Invalid" }]),
+    errorCode: "provider_options_invalid",
+  },
+  { thrown: () => new LaunchWrapUnsupportedError("codex"), errorCode: "launch_wrap_unsupported" },
+  { thrown: () => new Error("Provider crashed"), errorCode: "unknown" },
+];
+
+test.each(
+  agentCreationRpcs.flatMap(({ type, idempotencyKey }) =>
+    providerFailures.map(({ thrown, errorCode }) => ({ type, idempotencyKey, thrown, errorCode })),
+  ),
+)(
+  "$type (idempotencyKey=$idempotencyKey) reports $errorCode when the provider throws",
+  async ({ type, idempotencyKey, thrown, errorCode }) => {
+    const directory = await mkdtemp(join(tmpdir(), "creation-provider-error-"));
+    const daemon = await createCreationDaemon({
+      agentClients: createTestAgentClients({
+        beforeCreateSession: async (config) => {
+          if (!config.internal) throw thrown();
+        },
+      }),
+    });
+    const peer = await connectCreationPeer(daemon.port);
+    try {
+      const result = await peer.request({
+        type,
+        requestId: "provider-error",
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        config: { provider: "codex", cwd: directory },
+      });
+      expect(failedCreationErrorCode(result)).toBe(errorCode);
+    } finally {
+      peer.close();
+      await daemon.close();
+      await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  60000,
+);

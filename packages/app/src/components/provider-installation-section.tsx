@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -7,11 +7,11 @@ import type {
   ProviderInstallationUpdate,
   ProviderInstallationUpdateCheck,
 } from "@getpaseo/protocol/messages";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { ExternalLink } from "@/components/ui/external-link";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 
@@ -69,13 +69,11 @@ export function ProviderInstallationSection({
   const updating = action ? isUpdating(action) : false;
 
   return (
-    <View style={settingsStyles.section} testID="provider-installation">
-      <View style={settingsStyles.sectionHeader}>
-        <Text style={settingsStyles.sectionHeaderTitle}>
-          {t("settings.providers.installation.title")}
-        </Text>
-      </View>
-      <View style={settingsStyles.card}>
+    <SettingsSection
+      title={t("settings.providers.installation.title")}
+      testID="provider-installation"
+    >
+      <SettingsCard>
         <InstallationRow state={state} />
         {installation?.inspection?.status === "installed" || updating ? (
           <UpdatesRow
@@ -85,8 +83,8 @@ export function ProviderInstallationSection({
           />
         ) : null}
         {run ? <UpdateRunRow run={run} updateUrl={installation?.updateUrl} /> : null}
-      </View>
-    </View>
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 
@@ -109,36 +107,47 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
     if (installUrl) void openExternalUrl(installUrl);
   }, [installUrl]);
 
+  const installLink = useMemo(
+    () => (installUrl ? <InstallInstructionsLink installUrl={installUrl} /> : undefined),
+    [installUrl],
+  );
+  const errorLink = useMemo(
+    () =>
+      installUrl
+        ? {
+            href: installUrl,
+            label: t("settings.providers.installation.installInstructions"),
+            testID: "provider-installation-install-instructions",
+          }
+        : undefined,
+    [installUrl, t],
+  );
+
   if (state.status === "loading") {
     return (
-      <View style={settingsStyles.row}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.providers.installation.version")}</Text>
+      <SettingsRow label={t("settings.providers.installation.version")}>
         <View style={styles.trailing}>
           <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
           <Text style={styles.value}>{t("settings.providers.installation.checking")}</Text>
         </View>
-      </View>
+      </SettingsRow>
     );
   }
   const inspection = installation?.inspection;
   if (inspection?.status === "not_installed") {
     return (
-      <View style={settingsStyles.row}>
-        <Text style={settingsStyles.rowTitle}>
-          {t("settings.providers.installation.notInstalled")}
-        </Text>
+      <SettingsRow label={t("settings.providers.installation.notInstalled")}>
         {installUrl ? (
           <Button variant="outline" onPress={handleInstall}>
             {t("settings.providers.installation.install")}
           </Button>
         ) : null}
-      </View>
+      </SettingsRow>
     );
   }
   if (inspection?.status === "installed") {
     return (
-      <View style={settingsStyles.row}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.providers.installation.version")}</Text>
+      <SettingsRow label={t("settings.providers.installation.version")}>
         {inspection.version ? (
           <Text
             style={styles.version}
@@ -152,7 +161,7 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
         ) : (
           <Text style={styles.value}>{t("settings.providers.installation.installed")}</Text>
         )}
-      </View>
+      </SettingsRow>
     );
   }
   // The installed state is unknown: the check failed, or the provider only links to a guide.
@@ -160,24 +169,14 @@ function InstallationRow({ state }: { state: ProviderInstallationState }) {
   if (state.status === "error") message = state.message;
   else if (inspection?.status === "error") message = inspection.message;
   if (!message) {
-    return installUrl ? (
-      <View style={settingsStyles.row}>
-        <InstallInstructionsLink installUrl={installUrl} />
-      </View>
-    ) : null;
+    return installLink ? <SettingsRow hint={installLink} /> : null;
   }
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.providers.installation.failed")}</Text>
-        <Text style={settingsStyles.rowHint}>{message}</Text>
-        {installUrl ? (
-          <View style={styles.link}>
-            <InstallInstructionsLink installUrl={installUrl} />
-          </View>
-        ) : null}
-      </View>
-    </View>
+    <SettingsRow
+      label={t("settings.providers.installation.failed")}
+      hint={message}
+      link={errorLink}
+    />
   );
 }
 
@@ -199,21 +198,22 @@ function UpdatesRow({
   const { t } = useTranslation();
   const updateCheck = updates.status === "ready" ? updates.updateCheck : null;
   const offersUpdate = Boolean(action || updateUrl);
+  const summaryHint = useMemo(() => <UpdateCheckSummary updates={updates} />, [updates]);
   // With nothing to offer, the row waits until the check has something to say.
   if (!offersUpdate && !updateCheck && updates.status !== "error") return null;
 
   return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]} testID="provider-updates">
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>
-          {updateCheck?.status === "available"
-            ? t("settings.providers.installation.updateAvailable")
-            : t("settings.providers.installation.updates")}
-        </Text>
-        <UpdateCheckSummary updates={updates} />
-      </View>
+    <SettingsRow
+      label={
+        updateCheck?.status === "available"
+          ? t("settings.providers.installation.updateAvailable")
+          : t("settings.providers.installation.updates")
+      }
+      hint={summaryHint}
+      testID="provider-updates"
+    >
       <UpdateButton action={action} updateUrl={updateUrl} />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -223,7 +223,7 @@ function UpdateCheckSummary({ updates }: { updates: ProviderUpdatesState }) {
     return (
       <View style={styles.trailing}>
         <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
-        <Text style={settingsStyles.rowHint}>{t("settings.providers.installation.checking")}</Text>
+        <Text style={styles.hintText}>{t("settings.providers.installation.checking")}</Text>
       </View>
     );
   }
@@ -232,7 +232,7 @@ function UpdateCheckSummary({ updates }: { updates: ProviderUpdatesState }) {
   if (updates.status === "ready" && !updateCheck) return null;
   if (updateCheck?.status === "current") {
     return (
-      <Text style={settingsStyles.rowHint} testID="provider-updates-current">
+      <Text style={styles.hintText} testID="provider-updates-current">
         {t("settings.providers.installation.upToDate")}
       </Text>
     );
@@ -253,9 +253,7 @@ function UpdateCheckSummary({ updates }: { updates: ProviderUpdatesState }) {
             {version}
           </Text>
         ))}
-        {updateCheck.message ? (
-          <Text style={settingsStyles.rowHint}>{updateCheck.message}</Text>
-        ) : null}
+        {updateCheck.message ? <Text style={styles.hintText}>{updateCheck.message}</Text> : null}
       </>
     );
   }
@@ -263,10 +261,10 @@ function UpdateCheckSummary({ updates }: { updates: ProviderUpdatesState }) {
   const message = updates.status === "error" ? updates.message : updateCheck?.message;
   return (
     <>
-      <Text style={settingsStyles.rowHint} testID="provider-updates-unchecked">
+      <Text style={styles.hintText} testID="provider-updates-unchecked">
         {t("settings.providers.installation.updatesFailed")}
       </Text>
-      {message ? <Text style={settingsStyles.rowHint}>{message}</Text> : null}
+      {message ? <Text style={styles.hintText}>{message}</Text> : null}
     </>
   );
 }
@@ -342,18 +340,18 @@ function UpdateRunRow({ run, updateUrl }: { run: UpdateRun; updateUrl: string | 
   if (run.status === "refused") message = run.message;
   else if (run.update.operation.status !== "running") message = run.update.operation.message;
 
-  return (
-    <View style={[settingsStyles.row, settingsStyles.rowBorder]} testID="provider-update-run">
-      <View style={settingsStyles.rowContent}>
+  const runBody = useMemo(
+    () => (
+      <>
         {run.status === "running" ? null : (
-          <Text style={settingsStyles.rowTitle} testID="provider-update-status">
+          <Text style={styles.runTitle} testID="provider-update-status">
             {run.status === "succeeded"
               ? t("settings.providers.installation.updated")
               : t("settings.providers.installation.updateFailed")}
           </Text>
         )}
         {message ? (
-          <Text style={settingsStyles.rowHint} selectable testID="provider-update-message">
+          <Text style={styles.hintText} selectable testID="provider-update-message">
             {message}
           </Text>
         ) : null}
@@ -391,9 +389,12 @@ function UpdateRunRow({ run, updateUrl }: { run: UpdateRun; updateUrl: string | 
             />
           </View>
         ) : null}
-      </View>
-    </View>
+      </>
+    ),
+    [followOutput, message, output, run.status, t, update?.truncated, updateUrl],
   );
+
+  return <SettingsRow hint={runBody} testID="provider-update-run" />;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -428,9 +429,17 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
+  hintText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    marginTop: theme.spacing[1],
+  },
+  runTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+  },
   version: {
     flexShrink: 1,
-    marginLeft: theme.spacing[3],
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.code,
     color: theme.colors.foregroundMuted,

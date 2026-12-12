@@ -167,12 +167,14 @@ export function archivedToast(page: Page) {
 export interface SidebarListLayout {
   /** Bottom edge of the list's visible area. */
   listBottom: number;
-  /** Bottom edges of the visible project and workspace rows, top to bottom. */
+  /** Bottom edges of the visible rows, the Archived header included, top to bottom. */
   rowBottoms: number[];
   rowHeight: number;
 }
 
 const SIDEBAR_LIST = "sidebar-project-workspace-list-scroll";
+const SIDEBAR_ROWS =
+  '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"],[data-testid="sidebar-archived-section-header"]';
 
 /** Scrolls the sidebar's workspace list to its end and reads where its rows sit. */
 export async function scrollSidebarListToEnd(page: Page): Promise<SidebarListLayout> {
@@ -184,13 +186,9 @@ export async function scrollSidebarListToEnd(page: Page): Promise<SidebarListLay
 
 /** Reads where the sidebar list's rows sit, without scrolling it. */
 export async function readSidebarListLayout(page: Page): Promise<SidebarListLayout> {
-  return page.getByTestId(SIDEBAR_LIST).evaluate((element) => {
+  return page.getByTestId(SIDEBAR_LIST).evaluate((element, selector) => {
     const visible = element.getBoundingClientRect();
-    const rows = Array.from(
-      element.querySelectorAll<HTMLElement>(
-        '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"]',
-      ),
-    )
+    const rows = Array.from(element.querySelectorAll<HTMLElement>(selector))
       .map((row) => row.getBoundingClientRect())
       .filter((row) => row.height > 0 && row.bottom > visible.top && row.top < visible.bottom);
     return {
@@ -198,19 +196,17 @@ export async function readSidebarListLayout(page: Page): Promise<SidebarListLayo
       rowBottoms: rows.map((row) => row.bottom).sort((a, b) => a - b),
       rowHeight: Math.min(...rows.map((row) => row.height)),
     };
-  });
+  }, SIDEBAR_ROWS);
 }
 
 /** Records the last row's positions until the archive toast finishes fading out. */
 export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
   return page.getByTestId(SIDEBAR_LIST).evaluate(
-    (element) =>
+    (element, selector) =>
       new Promise<number[]>((resolve) => {
         const bottoms: number[] = [];
         const sample = () => {
-          const rows = element.querySelectorAll<HTMLElement>(
-            '[data-testid^="sidebar-workspace-row-"],[data-testid^="sidebar-project-row-"]',
-          );
+          const rows = element.querySelectorAll<HTMLElement>(selector);
           const bottom = Math.max(...Array.from(rows, (row) => row.getBoundingClientRect().bottom));
           if (bottom !== bottoms.at(-1)) bottoms.push(bottom);
           if (document.querySelector('[data-testid="workspace-archived-toast"]')) {
@@ -221,5 +217,6 @@ export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
         };
         sample();
       }),
+    SIDEBAR_ROWS,
   );
 }

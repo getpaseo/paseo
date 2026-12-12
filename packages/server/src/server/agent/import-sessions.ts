@@ -32,8 +32,10 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     | "archiveSnapshot"
     | "closeAgent"
     | "getTimeline"
+    | "hasStoredHistory"
     | "importProviderSession"
     | "notifyAgentState"
+    | "reconcileProviderHistory"
     | "unarchiveSnapshot"
   >;
 
@@ -238,6 +240,10 @@ async function importProviderSessionNow(
     ) {
       labelPatch[PARENT_AGENT_ID_LABEL] = requestedParentAgentId;
     }
+    // Capture whether Paseo already owns a timeline before loading; when true,
+    // ensureAgentLoaded keeps that history without reading the provider, so
+    // reconcileProviderHistory appends any turns added externally on disk.
+    const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
@@ -248,8 +254,11 @@ async function importProviderSessionNow(
         agentStorage: input.agentStorage,
         logger: input.logger,
       });
+      if (historyPresent) {
+        await input.agentManager.reconcileProviderHistory(archivedRecord.id);
+      }
       return {
-        snapshot,
+        snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
         timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
       };
     } catch (error) {
@@ -359,7 +368,9 @@ async function collectImportedProviderSessions(
 ): Promise<{ handles: Set<string>; count: number }> {
   const handles = new Set<string>();
   const sessions = new Set<string>();
-  // Explicit provider-history import deduplicates against archived as well as active sessions.
+  // Keep active sessions deduplicated while allowing archived foreground agents
+  // to be restored through the import picker. Archived background/internal agents
+  // remain excluded so hidden plugin or internal sessions never leak into import results.
   const records = await agentStorage.listAll();
   const storedRecordsById = new Map(records.map((record) => [record.id, record]));
 
@@ -373,14 +384,21 @@ async function collectImportedProviderSessions(
   };
 
   for (const agent of agentManager.listAgents()) {
-    if (storedRecordsById.get(agent.id)?.archivedAt) {
+    const storedRecord = storedRecordsById.get(agent.id);
+    if (
+      storedRecord?.archivedAt &&
+      !storedRecord.background &&
+      !storedRecord.internal &&
+      !agent.background &&
+      !agent.internal
+    ) {
       continue;
     }
     collect(agent.provider, agent.persistence);
   }
 
   for (const record of records) {
-    if (record.archivedAt) {
+    if (record.archivedAt && !record.background && !record.internal) {
       continue;
     }
     collect(record.provider, record.persistence);

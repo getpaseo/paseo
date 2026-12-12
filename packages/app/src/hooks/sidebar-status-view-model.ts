@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import { STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SidebarWorkspaceEntry } from "@/hooks/sidebar-workspaces-view-model";
 
+/** A group in status grouping. A row is in the group named by its own status, and no other. */
 export type StatusBucket = SidebarWorkspaceEntry["statusBucket"];
 
 export { STATUS_BUCKET_ORDER };
@@ -11,10 +12,14 @@ const STATUS_BUCKET_LABEL_KEYS = {
   failed: "sidebar.statusBucket.failed",
   attention: "sidebar.statusBucket.readyToReview",
   running: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
   done: "sidebar.statusBucket.done",
-} as const satisfies Record<StatusBucket, string>;
+} as const satisfies Record<SidebarWorkspaceEntry["statusBucket"], string>;
 
-export function getStatusBucketLabel(bucket: StatusBucket, t: TFunction): string {
+export function getStatusBucketLabel(
+  bucket: SidebarWorkspaceEntry["statusBucket"],
+  t: TFunction,
+): string {
   return t(STATUS_BUCKET_LABEL_KEYS[bucket]);
 }
 
@@ -32,7 +37,7 @@ export function buildStatusGroups(
   const bucketRows = new Map<StatusBucket, SidebarWorkspaceEntry[]>();
 
   for (const ws of workspaces) {
-    const bucket: StatusBucket = ws.statusBucket;
+    const bucket = ws.statusBucket;
     let rows = bucketRows.get(bucket);
     if (!rows) {
       rows = [];
@@ -54,7 +59,27 @@ export function buildStatusGroups(
   return groups;
 }
 
-function compareStatusRows(
+const STATUS_BUCKET_RANK = new Map<StatusBucket, number>(
+  STATUS_BUCKET_ORDER.map((bucket, index) => [bucket, index]),
+);
+
+/**
+ * Single ordering owner shared by Status grouping and flat Status sort: status bucket order
+ * first (`STATUS_BUCKET_ORDER`), then `compareStatusRows` (`statusEnteredAt` descending).
+ */
+export function compareWorkspacesByStatus(
+  a: SidebarWorkspaceEntry,
+  b: SidebarWorkspaceEntry,
+  projectNamesByViewKey: Map<string, string>,
+): number {
+  const rankDiff =
+    (STATUS_BUCKET_RANK.get(a.statusBucket) ?? STATUS_BUCKET_ORDER.length) -
+    (STATUS_BUCKET_RANK.get(b.statusBucket) ?? STATUS_BUCKET_ORDER.length);
+  if (rankDiff !== 0) return rankDiff;
+  return compareStatusRows(a, b, projectNamesByViewKey);
+}
+
+export function compareStatusRows(
   a: SidebarWorkspaceEntry,
   b: SidebarWorkspaceEntry,
   projectNamesByViewKey: Map<string, string>,

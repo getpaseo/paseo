@@ -39,8 +39,8 @@ runtime-shaders = ["react-native-gpui/runtime-shaders"]
 
 [dev-dependencies]
 rn_gpui_enriched_markdown = { package = "rn-gpui-enriched-markdown", path = "../../../react-native-enriched-markdown/desktop" }
-gpui = { git = "https://github.com/streetwriters/gpui-fast", rev = "1ad3cc3" }
-gpui_platform = { git = "https://github.com/streetwriters/gpui-fast", rev = "1ad3cc3", features = [
+gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "a6a037feeb46f8d7d7fd8f608699b6f3ae585f85" }
+gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "a6a037feeb46f8d7d7fd8f608699b6f3ae585f85", features = [
   "test-support",
 ] }
 
@@ -61,6 +61,6 @@ react-native-gpui = { path = "../node_modules/@react-native-gpui/core/ReactGpui/
 rn-gpui-sys = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-sys" }
 rn-gpui-module = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-module" }
 rn-gpui-module-build = { path = "../node_modules/@react-native-gpui/core/ReactGpui/rn-gpui-module-build" }
-gpui = { git = "https://github.com/streetwriters/gpui-fast", rev = "1ad3cc3" }
-gpui_platform = { git = "https://github.com/streetwriters/gpui-fast", rev = "1ad3cc3" }
+gpui = { git = "https://github.com/getpaseo/gpui-fast", rev = "a6a037feeb46f8d7d7fd8f608699b6f3ae585f85" }
+gpui_platform = { git = "https://github.com/getpaseo/gpui-fast", rev = "a6a037feeb46f8d7d7fd8f608699b6f3ae585f85" }
 # End managed by autolink.

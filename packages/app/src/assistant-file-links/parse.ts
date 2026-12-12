@@ -29,10 +29,12 @@ export interface AssistantHrefParseOptions {
   /** Authored links identify a file; only inferred text needs filename heuristics. */
   explicitLink?: boolean;
   /**
-   * True only when `value` is a markdown href — the renderer percent-encodes
-   * non-ASCII and space characters, so the path must be decoded. Raw path
-   * text (inline code, linkified tokens) is not encoded; decoding it would
-   * send a real file named `my%20file.md` to `my file.md`.
+   * True only when `value` is a markdown href. Hrefs may be percent-encoded
+   * (`my%20file.md`), so the path must be decoded. md4c passes an
+   * angle-bracket destination through as written, so a href may also hold
+   * literal spaces and non-ASCII characters. Raw path text (inline code,
+   * linkified tokens) is not encoded; decoding it would send a real file
+   * named `my%20file.md` to `my file.md`.
    */
   decodeHref?: boolean;
 }
@@ -230,7 +232,9 @@ export function classifyAssistantFileLink(
     };
   }
 
-  if (/\s/.test(trimmed)) {
+  // Inferred text with whitespace is prose, not a path. Authored link
+  // destinations may hold spaces: `[x](<C:/paseo-link-test/claude code>)` reaches here raw.
+  if (!options.explicitLink && /\s/.test(trimmed)) {
     return null;
   }
 

@@ -15,6 +15,7 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { panZoomedImage } from "../support/helpers/zoomable-image";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
 
@@ -797,10 +798,22 @@ test.describe("CodeMirror workspace file editing", () => {
     const transformedContent = imageCanvas.locator(":scope > div").first();
     const fittedImageBox = await transformedContent.boundingBox();
     expect(fittedImageBox).not.toBeNull();
-    await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+    const imageCanvasBox = await imageCanvas.boundingBox();
+    expect(imageCanvasBox).not.toBeNull();
+    await page.getByTestId("zoomable-viewport-toolbar").hover();
+    const zoomIn = page.getByRole("button", { name: "Zoom in", exact: true });
+    await zoomIn.click();
     await expect
       .poll(async () => (await transformedContent.boundingBox())?.width ?? 0)
       .toBeGreaterThan(fittedImageBox!.width * 1.2);
+    await zoomIn.click();
+    await zoomIn.click();
+    await zoomIn.click();
+    await zoomIn.click();
+    await expect
+      .poll(async () => (await transformedContent.boundingBox())?.width ?? 0)
+      .toBeGreaterThan(imageCanvasBox!.width + 200);
+    await panZoomedImage(page, "image-file-preview");
     const initialSource = await image.getAttribute("src");
     await writeFile(imagePath, BLUE_PIXEL);
     await expect.poll(() => image.getAttribute("src")).not.toBe(initialSource);

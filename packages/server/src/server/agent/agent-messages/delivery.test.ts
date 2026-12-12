@@ -763,7 +763,8 @@ test("out-of-band acceptance owns callbacks and receipts; a failed attempt does 
       const text = parseAgentMessages(String(request.prompt))[0]!.text;
       if (text === "failure") throw failure;
       if (text !== "/handled") return false;
-      onAccepted();
+      const admitted = await onAccepted();
+      if (admitted === false) return false;
       callbacks.push("command ran");
       return true;
     },
@@ -3361,9 +3362,11 @@ test("Stop after an unread direct steer preserves queued items because the steer
   });
 
   // Explicit promote still delivers the held notice on demand.
-  await expect(recipient.delivery.promote("recipient", "notif-stop", "steer")).resolves.toBe(
-    "promoted",
-  );
+  const promoted = await recipient.delivery.promote("recipient", "notif-stop", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status === "promoted") {
+    await expect(promoted.dispatched).resolves.toEqual(["notif-stop"]);
+  }
   await expect(finishNotice.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toMatchObject([{ ids: ["notif-stop"] }]);
   await recipient.delivery.close();
@@ -3635,11 +3638,15 @@ test("promote (Send now) with steer on a non-steering provider still replaces th
   expect(sent).toEqual([]);
 
   // Human clicks "Send now" (promote with composer default "steer") on human-q1 and later finish-q1.
-  await expect(delivery.promote("acp-agent", "human-q1", "steer")).resolves.toBe("promoted");
+  await expect(delivery.promote("acp-agent", "human-q1", "steer")).resolves.toMatchObject({
+    status: "promoted",
+  });
   await expect(userQueued.dispatched).resolves.toBe("turn_started");
   expect(sent[0]).toEqual({ ids: ["human-q1"], behavior: "steer", replaceRunning: true });
 
-  await expect(delivery.promote("acp-agent", "finish-q1", "steer")).resolves.toBe("promoted");
+  await expect(delivery.promote("acp-agent", "finish-q1", "steer")).resolves.toMatchObject({
+    status: "promoted",
+  });
   await expect(finishQueued.dispatched).resolves.toBe("turn_started");
   expect(sent[1]).toEqual({ ids: ["finish-q1"], behavior: "steer", replaceRunning: true });
 
@@ -3883,4 +3890,442 @@ test("hasPending excludes agent-notification items only when includeNotification
   expect(recipient.delivery.hasPending("recipient", { includeNotifications: false })).toBe(true);
 
   await recipient.delivery.close();
+});
+
+test("offerOutOfBand asks before marking dispatching, awaits markDispatching before running, and aborts on store failure", async () => {
+  const clock = createClock();
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let markDispatchingCalls = 0;
+  let failNextMark = false;
+  let slowMarkGate: Promise<void> | null = null;
+  let releaseSlowMark: (() => void) | null = null;
+  const order: string[] = [];
+  const store = {
+    ...baseStore,
+    markDispatching: async (...args: Parameters<typeof baseStore.markDispatching>) => {
+      markDispatchingCalls += 1;
+      order.push("mark:start");
+      if (failNextMark) {
+        failNextMark = false;
+        throw new Error("disk full");
+      }
+      if (slowMarkGate) {
+        const gate = slowMarkGate;
+        slowMarkGate = null;
+        await gate;
+      }
+      const result = await baseStore.markDispatching(...args);
+      order.push("mark:done");
+      return result;
+    },
+  };
+  const changes: string[] = [];
+  const errors: unknown[] = [];
+  let declinedOfferDone!: () => void;
+  const declinedOfferSeen = new Promise<void>((resolve) => {
+    declinedOfferDone = resolve;
+  });
+  let handlerRunCalls = 0;
+
+  let running = true;
+  const dispatched: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    tryRunOutOfBand: async (request, onAccepted) => {
+      const text = String(request.prompt).trim();
+      if (text !== "/handled") {
+        declinedOfferDone();
+        return false;
+      }
+      const admitted = await onAccepted();
+      if (admitted === false) return false;
+      handlerRunCalls += 1;
+      order.push("handler:run");
+      return true;
+    },
+    dispatch: async (request) => {
+      dispatched.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  delivery.onChange((recipientId) => {
+    changes.push(recipientId);
+  });
+
+  // 1. Declined offer never marks dispatching and emits no extra change event.
+  await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "normal-1",
+    text: "Normal user follow-up",
+    activeTurnBehavior: "queue",
+  });
+  await declinedOfferSeen;
+  expect(markDispatchingCalls).toBe(0);
+  expect(changes).toHaveLength(1);
+  expect((await delivery.list("parent")).items).toMatchObject([
+    { id: "normal-1", state: "queued" },
+  ]);
+
+  // 2. Store failure during markDispatching aborts before handler runs and keeps the item queued,
+  //    so it still dispatches cleanly at the next turn end.
+  failNextMark = true;
+  const failedOobReceipt = await delivery.enqueue({
+    recipientId: "parent-fail",
+    messageId: "oob-fail",
+    text: "/handled",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(() => expect(errors.length).toBeGreaterThanOrEqual(1));
+  expect(handlerRunCalls).toBe(0);
+  expect((await delivery.list("parent-fail")).items).toMatchObject([
+    { id: "oob-fail", state: "queued" },
+  ]);
+
+  running = false;
+  delivery.notifyTurnEnded("parent-fail");
+  await expect(failedOobReceipt.dispatched).resolves.toBe("turn_started");
+  expect(dispatched).toContainEqual(["oob-fail"]);
+  running = true;
+
+  // 3. Accepted offer strictly finishes awaiting markDispatching BEFORE running the provider handler.
+  order.length = 0;
+  slowMarkGate = new Promise<void>((resolve) => {
+    releaseSlowMark = resolve;
+  });
+  const acceptedReceipt = await delivery.enqueue({
+    recipientId: "parent-ok",
+    messageId: "oob-ok",
+    text: "/handled",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(() => expect(order).toContain("mark:start"));
+  expect(handlerRunCalls).toBe(0);
+  releaseSlowMark!();
+  await expect(acceptedReceipt.dispatched).resolves.toBe("out_of_band");
+  expect(order).toEqual(["mark:start", "mark:done", "handler:run"]);
+
+  await delivery.close();
+});
+
+test("promote reports only the host-determined dispatched batch when sessionMode splits a promoted prefix", async () => {
+  const recipient = createRecipient({ running: true });
+  const first = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "mode-a",
+    text: "Plan first",
+    sessionMode: "plan",
+    activeTurnBehavior: "queue",
+  });
+  const second = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "mode-b",
+    text: "Build second",
+    sessionMode: "bypassPermissions",
+    activeTurnBehavior: "queue",
+  });
+
+  const promoted = await recipient.delivery.promote("recipient", "mode-b", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status !== "promoted") throw new Error("expected promoted");
+  await expect(promoted.dispatched).resolves.toEqual(["mode-a"]);
+  await expect(first.dispatched).resolves.toBe("turn_started");
+
+  // Row 2 remains queued on the host until Turn 1 finishes.
+  expect((await recipient.delivery.list("recipient")).items).toMatchObject([
+    { id: "mode-b", state: "queued" },
+  ]);
+
+  await recipient.endTurn();
+  await expect(second.dispatched).resolves.toBe("turn_started");
+  await recipient.delivery.close();
+});
+
+test("multi-message batches carry per-message uploadedImagesByMessageId without leaking images across rows", async () => {
+  const clock = createClock();
+  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-delivery-per-row-images-"));
+  onTestFinished(() => rm(paseoHome, { recursive: true, force: true }));
+  let running = true;
+  let wake!: (recipientId: string) => void;
+  const requests: Array<{
+    messageIds: readonly string[];
+    uploadedImages: readonly { id: string }[];
+    uploadedImagesByMessageId?: ReadonlyMap<string, readonly { id: string }[]>;
+  }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome,
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      wake = listener;
+      return () => {};
+    },
+    dispatch: async (request) => {
+      requests.push(request);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  const uploaded = await writeUploadedImage({
+    paseoHome,
+    data: "Zmlyc3Q=",
+    mimeType: "image/png",
+  });
+  const first = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "with-image",
+    text: "Look at this screenshot",
+    attachments: [uploaded],
+    activeTurnBehavior: "queue",
+  });
+  const second = await delivery.enqueue({
+    recipientId: "parent",
+    messageId: "text-only",
+    text: "And also check the logs",
+    activeTurnBehavior: "queue",
+  });
+
+  running = false;
+  wake("parent");
+  await Promise.all([first.dispatched, second.dispatched]);
+
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.messageIds).toEqual(["with-image", "text-only"]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("with-image")).toMatchObject([
+    { id: uploaded.id },
+  ]);
+  expect(requests[0]?.uploadedImagesByMessageId?.get("text-only")).toEqual([]);
+
+  await delivery.close();
+});
+
+test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserves the 2s quiet window, and onFollowUpCleared fires on withdrawPending and clearRecipient", async () => {
+  const clock = createClock();
+  let running = true;
+  const cleared: string[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    onFollowUpCleared: (recipientId) => cleared.push(recipientId),
+    dispatch: async (request) => {
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+
+  // 1. Collecting agent notification is NOT a ready follow-up and keeps its full 2s quiet window.
+  await delivery.enqueue({
+    recipientId: "collecting-agent",
+    messageId: "notif-1",
+    source: { kind: "agent-notification", agentId: "worker-1", event: "finished" },
+    text: "Worker 1 done",
+    activeTurnBehavior: "queue",
+  });
+  expect(delivery.hasReadyFollowUp("collecting-agent")).toBe(false);
+
+  running = false;
+  delivery.notifyTurnEnded("collecting-agent");
+  clock.advance(1000);
+  expect(sent).toEqual([]);
+
+  // After the full 2s quiet window expires, the notice dispatches.
+  clock.advance(1500);
+  await vi.waitFor(() => expect(sent).toEqual([["notif-1"]]));
+
+  // 2. Human waiting item IS ready; withdrawPending / clearRecipient deterministically fire onFollowUpCleared.
+  running = true;
+  await delivery.enqueue({
+    recipientId: "withdraw-pending-agent",
+    messageId: "agent-msg-1",
+    source: { kind: "agent-message", agentId: "peer-1" },
+    text: "Peer ping",
+    activeTurnBehavior: "queue",
+  });
+  clock.advance(2500);
+  expect(delivery.hasReadyFollowUp("withdraw-pending-agent")).toBe(true);
+  cleared.length = 0;
+  delivery.withdrawPending(
+    "withdraw-pending-agent",
+    (source) => source.kind === "agent-message" && source.agentId === "peer-1",
+  );
+  expect(delivery.hasReadyFollowUp("withdraw-pending-agent")).toBe(false);
+  expect(cleared).toContain("withdraw-pending-agent");
+
+  await delivery.enqueue({
+    recipientId: "clear-agent",
+    messageId: "human-1",
+    text: "Human follow-up",
+    activeTurnBehavior: "queue",
+  });
+  expect(delivery.hasReadyFollowUp("clear-agent")).toBe(true);
+  cleared.length = 0;
+  await delivery.clearRecipient("clear-agent");
+  expect(delivery.hasReadyFollowUp("clear-agent")).toBe(false);
+  expect(cleared).toContain("clear-agent");
+
+  await delivery.close();
+});
+
+test("out-of-band command stays queued and retryable when store.markDispatching fails", async () => {
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let failNextMark = true;
+  const store: AgentMessageQueueStore = {
+    ...baseStore,
+    async markDispatching(recipientId, messageIds, at) {
+      if (failNextMark) {
+        failNextMark = false;
+        throw new Error("transient store write failure");
+      }
+      return baseStore.markDispatching(recipientId, messageIds, at);
+    },
+  };
+  let running = true;
+  const errors: unknown[] = [];
+  const ran: string[] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => running,
+    dispatch: async () => "turn_started",
+    tryRunOutOfBand: async (request, onAccepted) => {
+      const admitted = await onAccepted?.();
+      if (admitted === false) return false;
+      ran.push(String(request.prompt).trim());
+      return true;
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  const receipt = await delivery.enqueue({
+    recipientId: "agent-1",
+    messageId: "oob-retry-1",
+    text: "/status",
+    activeTurnBehavior: "queue",
+  });
+
+  // First out-of-band offer fails at store.markDispatching; command must NOT run or get stuck claimed.
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  expect(ran).toEqual([]);
+  expect(await delivery.list("agent-1")).toMatchObject({
+    held: false,
+    items: [{ id: "oob-retry-1", state: "queued" }],
+  });
+
+  // Promoting later succeeds because the in-memory item is still queued and not marked declined.
+  const promoted = await delivery.promote("agent-1", "oob-retry-1", "steer");
+  expect(promoted.status).toBe("promoted");
+  if (promoted.status === "promoted") {
+    await expect(promoted.dispatched).resolves.toEqual(["oob-retry-1"]);
+  }
+  await expect(receipt.dispatched).resolves.toBe("out_of_band");
+  expect(ran).toEqual(["/status"]);
+  expect(await delivery.list("agent-1")).toEqual({ held: false, items: [] });
+
+  running = false;
+  await delivery.close();
+});
+
+test("promote resolves dispatched: [] and holds the row queued when Stop or failed start interrupts before admission", async () => {
+  // 1. Stop arrives before admission while dispatch is starting.
+  const stopListeners = new Set<(recipientId: string) => void>();
+  let running = true;
+  let dispatchEntered!: () => void;
+  const enteredPromise = new Promise<void>((resolve) => {
+    dispatchEntered = resolve;
+  });
+  let releaseDispatch!: () => void;
+  const dispatchGate = new Promise<void>((resolve) => {
+    releaseDispatch = resolve;
+  });
+  const stopDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => running,
+    onStop: (listener) => {
+      stopListeners.add(listener);
+      return () => stopListeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      dispatchEntered();
+      await dispatchGate;
+      if (!request.admit()) throw new Error("Stopped before admission");
+      return "turn_started";
+    },
+    onError: () => undefined,
+  });
+  await stopDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "stop-before-admit",
+    text: "Paused prompt",
+    activeTurnBehavior: "queue",
+  });
+  running = false;
+  for (const listener of stopListeners) listener("recipient");
+  await vi.waitFor(async () => expect((await stopDelivery.list("recipient")).held).toBe(true));
+
+  const promotedStop = await stopDelivery.promote("recipient", "stop-before-admit", "interrupt");
+  expect(promotedStop.status).toBe("promoted");
+  await enteredPromise;
+  // Stop arrives before request.admit() runs.
+  for (const listener of stopListeners) listener("recipient");
+  releaseDispatch();
+  if (promotedStop.status === "promoted") {
+    await expect(promotedStop.dispatched).resolves.toEqual([]);
+  }
+  expect(await stopDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "stop-before-admit", state: "queued" }],
+  });
+  await stopDelivery.close();
+
+  // 2. Provider start fails before admission -> dispatched resolves [] and row stays queued + held.
+  let failStart = true;
+  const errors: unknown[] = [];
+  const failDelivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    isRunning: () => false,
+    dispatch: async () => {
+      if (failStart) {
+        failStart = false;
+        throw new Error("provider unavailable");
+      }
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+  await failDelivery.enqueue({
+    recipientId: "recipient",
+    messageId: "fail-before-admit",
+    text: "Will fail start",
+    activeTurnBehavior: "queue",
+  });
+  await vi.waitFor(async () => expect((await failDelivery.list("recipient")).held).toBe(true));
+
+  failStart = true;
+  const promotedFail = await failDelivery.promote("recipient", "fail-before-admit", "interrupt");
+  expect(promotedFail.status).toBe("promoted");
+  if (promotedFail.status === "promoted") {
+    await expect(promotedFail.dispatched).resolves.toEqual([]);
+  }
+  expect(await failDelivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "fail-before-admit", state: "queued" }],
+  });
+  expect(errors.length).toBeGreaterThanOrEqual(1);
+  await failDelivery.close();
 });

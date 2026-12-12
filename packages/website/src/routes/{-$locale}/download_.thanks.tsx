@@ -63,11 +63,11 @@ function DownloadThanks() {
   return (
     <SiteShell width="default">
       <h1 className="text-3xl font-medium tracking-tight mb-4">{t("thanks.title")}</h1>
-      <p className="text-lg text-white/70 leading-relaxed max-w-2xl">{t("thanks.intro")}</p>
+      <p className="text-lg text-muted-foreground leading-relaxed max-w-2xl">{t("thanks.intro")}</p>
       {file && (
-        <p className="text-white/40 text-sm mt-3">
+        <p className="text-extra-muted-foreground text-sm mt-3">
           {t("thanks.didNotStart")}{" "}
-          <a href={file} className="underline hover:text-white/80">
+          <a href={file} className="underline hover:text-foreground">
             {t("thanks.tryAgain")}
           </a>
         </p>
@@ -81,9 +81,9 @@ function DownloadThanks() {
               href={item.href}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-5 py-4 transition-colors hover:border-white/20 hover:bg-white/[0.05]"
+              className="flex items-start gap-3 rounded-xl border border-hairline bg-surface-subtle px-5 py-4 transition-colors hover:border-hairline-strong hover:bg-surface-hover"
             >
-              <span className="flex text-white/80">{item.icon}</span>
+              <span className="flex text-foreground/80">{item.icon}</span>
               <span className="min-w-0">
                 <span className="block font-medium [text-box:trim-start_cap_alphabetic]">
                   {item.name}

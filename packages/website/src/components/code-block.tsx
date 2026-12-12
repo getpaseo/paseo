@@ -23,7 +23,7 @@ export function CodeBlock({ children, size = "md" }: CodeBlockProps) {
 
   return (
     <div
-      className={`bg-black/30 backdrop-blur-sm rounded-lg ${SIZE_PADDING[size]} font-mono text-sm flex items-center justify-between gap-2`}
+      className={`rounded-lg border border-hairline bg-surface-code ${SIZE_PADDING[size]} font-mono text-sm flex items-center justify-between gap-2`}
     >
       <div>
         <span className="text-muted-foreground select-none">$ </span>

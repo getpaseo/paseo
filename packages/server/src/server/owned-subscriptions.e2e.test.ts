@@ -1924,13 +1924,17 @@ test("SDK import failure settles without waiting for the request timeout", async
   try {
     await client.connect();
     await expect(
-      client.importAgent({ provider: "codex", sessionId: "does-not-exist" }),
-    ).rejects.toThrow();
+      withTimeout(
+        client.importAgent({ provider: "codex", sessionId: "does-not-exist" }),
+        5_000,
+        "importAgent waited for the request timeout instead of settling on failure",
+      ),
+    ).rejects.toThrow("Import requires cwd from the selected provider session");
   } finally {
     await client.close();
     await daemon.close();
   }
-}, 5000);
+});
 
 test("permission outcomes and domain observations keep independent source ownership", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });

@@ -84,4 +84,26 @@ describe("GitCommandRuntimeMetricsWindow", () => {
       activeProvenanceTop: [],
     });
   });
+
+  test("tracks commands spanning an OS suspend gap and resets counts per window", () => {
+    const { metrics, advance } = createMetricsWindow();
+    const cmd = metrics.submit("status", "workspace-refresh");
+    metrics.start(cmd);
+    advance(61_000);
+    metrics.finish(cmd, {
+      success: true,
+      timedOut: false,
+      spannedSuspend: true,
+      suspendGapMs: 60_000,
+    });
+
+    expect(metrics.snapshotAndReset()).toMatchObject({
+      spannedSuspendCount: 1,
+      maxSuspendGapMs: 60_000,
+    });
+    expect(metrics.snapshotAndReset()).toMatchObject({
+      spannedSuspendCount: 0,
+      maxSuspendGapMs: 0,
+    });
+  });
 });

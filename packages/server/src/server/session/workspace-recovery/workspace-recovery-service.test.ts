@@ -244,7 +244,7 @@ describe("workspace recovery", () => {
     });
 
     await expect(service.restore(workspace.workspaceId)).rejects.toThrow(
-      "Selected project directory is missing from the restored worktree",
+      "Selected project directory is missing from the recreated worktree",
     );
     expect(unarchived).toEqual([]);
     expect(existsSync(worktreeRoot)).toBe(false);
@@ -269,10 +269,10 @@ describe("workspace recovery", () => {
       kind: "unavailable",
       workspaceId: workspace.workspaceId,
       reason: "project_directory_missing",
-      message: "The source repository needed to restore this worktree no longer exists.",
+      message: "The source repository needed to unarchive this workspace no longer exists.",
     });
     await expect(service.restore(workspace.workspaceId)).rejects.toThrow(
-      "The source repository needed to restore this worktree no longer exists.",
+      "The source repository needed to unarchive this workspace no longer exists.",
     );
     expect(unarchived).toEqual([]);
   });

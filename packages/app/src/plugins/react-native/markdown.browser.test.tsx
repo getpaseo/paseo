@@ -1,7 +1,7 @@
 import React, { type ReactNode } from "react";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { createPaseoApi } from "@getpaseo/client";
-import { DaemonClient, type FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironmentBridge,
 } from "@/assistant-file-links";
+import { useMarkdownOccurrenceBridge } from "@/components/markdown/occurrence-context";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
 import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
@@ -53,6 +54,20 @@ function createMemoryAttachmentStore(): AttachmentStore {
         storageType: "web-indexeddb",
         storageKey: id,
         fileName: input.fileName,
+        byteSize: rawBytes.byteLength,
+        createdAt: 1,
+      };
+    },
+    async find(input) {
+      const entry = bytesById.get(input.storageKey ?? input.id);
+      if (!entry) return null;
+      return {
+        id: input.id,
+        mimeType: entry.mimeType,
+        storageType: "web-indexeddb",
+        storageKey: input.id,
+        fileName: input.fileName,
+        byteSize: entry.bytes.byteLength,
         createdAt: 1,
       };
     },
@@ -87,25 +102,56 @@ function createMemoryAttachmentStore(): AttachmentStore {
 const createdClients: DaemonClient[] = [];
 
 function createFakeHostClient() {
-  const reads: { cwd: string; path: string }[] = [];
+  const reads: { cwd: string; path: string; ifRevision?: string }[] = [];
+  const fullTransfers: { cwd: string; path: string; revision: string }[] = [];
+  let currentRevision = "rev-plugin-1";
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1",
     clientId: `plugin-markdown-host-${createdClients.length + 1}`,
     reconnect: { enabled: false },
   });
-  client.readFile = async (cwd: string, path: string): Promise<FileReadResult> => {
-    reads.push({ cwd, path });
+  client.readFileConditional = async (
+    cwd: string,
+    path: string,
+    options?: { ifRevision?: string },
+  ) => {
+    reads.push({
+      cwd,
+      path,
+      ...(options?.ifRevision !== undefined ? { ifRevision: options.ifRevision } : {}),
+    });
+    if (options?.ifRevision && options.ifRevision === currentRevision) {
+      return {
+        status: "not_modified",
+        kind: "image",
+        path,
+        mime: "image/png",
+        size: TINY_PNG_BYTES.byteLength,
+        modifiedAt: "2026-11-28T00:00:00.000Z",
+        revision: currentRevision,
+      };
+    }
+    fullTransfers.push({ cwd, path, revision: currentRevision });
     return {
+      status: "modified",
       kind: "image",
       path,
       mime: "image/png",
       size: TINY_PNG_BYTES.byteLength,
       modifiedAt: "2026-11-28T00:00:00.000Z",
+      revision: currentRevision,
       bytes: TINY_PNG_BYTES,
     };
   };
   createdClients.push(client);
-  return { reads, client };
+  return {
+    reads,
+    fullTransfers,
+    setRevision(revision: string) {
+      currentRevision = revision;
+    },
+    client,
+  };
 }
 
 function setHostRuntimeClient(serverId: string, client: DaemonClient | null) {
@@ -165,6 +211,7 @@ function createInstalledPlugin(serverId: string): InstalledPlugin {
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -383,5 +430,85 @@ describe("plugin Markdown local images", () => {
       expect(img?.getAttribute("src")).toBe(PENDING_MARKDOWN_IMAGE);
     });
     expect(otherHost.reads).toEqual([]);
+  });
+
+  it("revalidates unchanged images with 0 binary transfers on plugin remount and reuses in-memory cache in portals", async () => {
+    const serverId = "srv_plugin_markdown_remount";
+    seedSessionHosts([serverId]);
+    const host = createFakeHostClient();
+    setHostRuntimeClient(serverId, host.client);
+    const plugin = makePlugin(serverId);
+    const md = "![DecisionBefore](/tmp/screenshots/decision-before.png)";
+
+    const firstMount = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <Markdown>{md}</Markdown>
+      </PluginInstallationProvider>,
+    );
+    await expectLoadedImage(firstMount.container, "DecisionBefore", "blob:");
+    expect(host.fullTransfers).toEqual([
+      { cwd: "/", path: "/tmp/screenshots/decision-before.png", revision: "rev-plugin-1" },
+    ]);
+    firstMount.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const secondMount = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <Markdown>{md}</Markdown>
+      </PluginInstallationProvider>,
+    );
+    await expectLoadedImage(secondMount.container, "DecisionBefore", "blob:");
+    expect(host.fullTransfers).toHaveLength(1);
+    expect(host.reads[1]?.ifRevision).toBe("rev-plugin-1");
+
+    // Host updates the file -> next reopen detects revision change and downloads updated bytes.
+    host.setRevision("rev-plugin-2");
+    secondMount.unmount();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const thirdMount = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <Markdown>{md}</Markdown>
+      </PluginInstallationProvider>,
+    );
+    await expectLoadedImage(thirdMount.container, "DecisionBefore", "blob:");
+    expect(host.fullTransfers).toHaveLength(2);
+    expect(host.reads[2]?.ifRevision).toBe("rev-plugin-1");
+
+    // While mounted, a modal portal bridging occurrence context reuses the in-memory acquisition with zero RPCs.
+    const readsBeforePortal = host.reads.length;
+    let capturedBridge: ((children: ReactNode) => ReactNode) | null = null;
+    function CaptureBridge() {
+      const bridgeServerId = usePluginInstallationServerIdBridge();
+      const bridgeFileLinks = useAssistantFileLinkEnvironmentBridge();
+      const bridgeOccurrence = useMarkdownOccurrenceBridge();
+      capturedBridge = (children) => (
+        <QueryClientProvider client={plugin.queryClient}>
+          {bridgeOccurrence(bridgeFileLinks(bridgeServerId(children)))}
+        </QueryClientProvider>
+      );
+      return null;
+    }
+
+    const portalTrigger = render(
+      <PluginInstallationProvider plugin={plugin}>
+        <CaptureBridge />
+      </PluginInstallationProvider>,
+    );
+    const bridge = capturedBridge as ((children: ReactNode) => ReactNode) | null;
+    if (!bridge) throw new Error("Expected bridge");
+
+    const portalHost = document.createElement("div");
+    document.body.append(portalHost);
+    const portal = render(<>{bridge(<Markdown>{md}</Markdown>)}</>, { container: portalHost });
+    try {
+      await expectLoadedImage(portalHost, "DecisionBefore", "blob:");
+      expect(host.reads.length).toBe(readsBeforePortal);
+    } finally {
+      portal.unmount();
+      portalHost.remove();
+      portalTrigger.unmount();
+      thirdMount.unmount();
+    }
   });
 });

@@ -14,12 +14,12 @@ describe("resource budget per target", () => {
     });
   });
 
-  it("exports plain desktop-sized resource budget values on GPUI without a target resolver", () => {
+  it("caps retained workspaces at 3 on GPUI while keeping desktop source-file budgets", () => {
     expect({
       workspaceDeckRetentionLimit: gpuiBudget.workspaceDeckRetentionLimit,
       sourceFileBudgets: gpuiBudget.sourceFileBudgets,
     }).toEqual({
-      workspaceDeckRetentionLimit: 10,
+      workspaceDeckRetentionLimit: 3,
       sourceFileBudgets: { highlighted: 10 * 1024 * 1024, plain: 50 * 1024 * 1024 },
     });
     expect("resolveResourceBudgets" in gpuiBudget).toBe(false);

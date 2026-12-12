@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/protocol",
-  "version": "0.19.3",
+  "version": "0.21.1",
   "description": "Paseo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "repository": {
@@ -45,14 +45,14 @@
     "pretest": "npm run generate:validators"
   },
   "dependencies": {
-    "semver": "^7.8.5",
-    "zod": "^4.4.3"
+    "semver": "7.8.5",
+    "zod": "4.4.3"
   },
   "devDependencies": {
-    "@types/node": "^20.9.0",
-    "@types/semver": "^7.8.0",
-    "typescript": "^5.2.2",
-    "vitest": "^4.1.6",
+    "@types/node": "20.19.37",
+    "@types/semver": "7.8.0",
+    "typescript": "5.9.3",
+    "vitest": "4.1.7",
     "zod-aot": "0.20.4"
   }
 }

@@ -3,7 +3,7 @@ title: Hub public API
 description: Authenticate with organization credentials to validate and install triggers, rotate webhook secrets, dispatch manual runs, and enroll daemons.
 nav: Public API
 order: 83
-category: Hub
+category: Reference
 ---
 
 # Hub public API

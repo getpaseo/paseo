@@ -283,7 +283,7 @@ const styles = StyleSheet.create((theme) => ({
   rail: {
     width: "100%",
     maxWidth: LAUNCHER_MAX_WIDTH,
-    gap: theme.spacing[12],
+    gap: theme.spacing[8],
   },
   group: {
     gap: theme.spacing[1],
@@ -305,14 +305,11 @@ const styles = StyleSheet.create((theme) => ({
   rowFocused: { borderColor: theme.colors.borderAccent },
   rowPressed: { opacity: 0.85 },
   rowLabel: { flex: 1, color: theme.colors.foreground },
-  // The section header shares the launcher rows' outer rails. The pencil's own
-  // padding is subtracted so its glyph — not its hover box — lands on the right rail.
   groupHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 2,
-    marginBottom: theme.spacing[1],
   },
   groupLabel: {
     color: theme.colors.foregroundExtraMuted,

@@ -1,9 +1,23 @@
 import type pino from "pino";
 import { OpenAI } from "openai";
 import { Readable } from "node:stream";
+import { parsePcmRateFromFormat } from "../../audio.js";
 import type { SpeechStreamResult, TextToSpeechProvider } from "../../speech-provider.js";
 
 export type { SpeechStreamResult };
+
+function resolveResponseFormat(
+  requestedFormat: string,
+  contentType: string | null | undefined,
+): string {
+  if (requestedFormat === "pcm" && contentType) {
+    const sampleRate = parsePcmRateFromFormat(contentType);
+    if (sampleRate !== null) {
+      return `pcm;rate=${sampleRate}`;
+    }
+  }
+  return requestedFormat;
+}
 
 export interface TTSConfig {
   apiKey: string;
@@ -71,12 +85,16 @@ export class OpenAITTS implements TextToSpeechProvider {
       // the response here so fetch cannot collect it and cancel its unread body.
       const audioStream = Readable.from([Buffer.from(await response.arrayBuffer())]);
 
+      const requestedFormat = this.config.responseFormat || "mp3";
+      const contentType = response.headers?.get("content-type");
+      const format = resolveResponseFormat(requestedFormat, contentType);
+
       const duration = Date.now() - startTime;
-      this.logger.debug({ duration }, "Speech synthesis stream ready");
+      this.logger.debug({ duration, format }, "Speech synthesis stream ready");
 
       return {
         stream: audioStream,
-        format: this.config.responseFormat || "mp3",
+        format,
       };
     } catch (error) {
       this.logger.error({ err: error }, "Speech synthesis error");

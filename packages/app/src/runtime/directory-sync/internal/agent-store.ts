@@ -49,7 +49,11 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
     incoming.turn.phase === "open"
       ? { turnId: incoming.turn.turnId, startedAt: incoming.turn.startedAt }
       : null;
-  const turn = reduceTurnLiveness(previous.turn, { type: "snapshot", activeTurn });
+  const turn = reduceTurnLiveness(previous.turn, {
+    type: "snapshot",
+    activeTurn,
+    ...(incoming.turn.phase === "pending_next" ? { nextTurnPending: true } : {}),
+  });
   return turn === incoming.turn ? incoming : { ...incoming, turn };
 }
 

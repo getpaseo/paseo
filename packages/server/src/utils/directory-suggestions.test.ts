@@ -10,8 +10,10 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { startPathContainmentMetrics, stopPathContainmentMetrics } from "./path.js";
@@ -20,6 +22,7 @@ import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
 } from "./directory-suggestions.js";
+import type { FilesystemEntry, ReadDirectory } from "./search-filesystem.js";
 
 const isWindows = isPlatform("win32");
 const filesystemRootDirectoryName = isWindows ? "Windows" : "usr";
@@ -1266,8 +1269,8 @@ describe("home-tree scan cost", () => {
 });
 
 // Every pending fs call holds one of libuv's shared threadpool threads (4 by default). A read that
-// never returns, such as one on a hung network mount, keeps its thread, so searches that pile up
-// while the user types must not be able to take every thread from the rest of the daemon.
+// never returns, such as one on a hung network mount, keeps its thread, so search must not make its
+// filesystem calls on the daemon's pool.
 describe("filesystem threads held by concurrent searches", () => {
   const SEARCHES = 8;
   let scanRoot: string;
@@ -1312,17 +1315,155 @@ describe("filesystem threads held by concurrent searches", () => {
     );
   }
 
-  it("leaves threadpool threads free for the rest of the daemon", async () => {
+  it("takes no threadpool thread from the daemon", async () => {
     const peak = await peakPendingFilesystemRequests(searchWhileTyping);
 
-    expect(peak).toBeLessThanOrEqual(2);
+    expect(peak).toBe(0);
+  });
+});
+
+// A read on a dead network mount never returns. The folder is skipped until the read settles, the
+// reads behind it carry on, and a search answers with what it found instead of hanging.
+describe("stalled folder reads", () => {
+  const READ_TIMEOUT_MS = 150;
+  const DEADLINE_MS = 2_000;
+  let scanRoot: string;
+  let stalledReads: Array<() => void>;
+  let mountRecovered: boolean;
+  let startedReads: string[];
+
+  beforeEach(() => {
+    scanRoot = realpathSync.native(mkdtempSync(path.join(tmpdir(), "directory-scan-stalled-")));
+    stalledReads = [];
+    mountRecovered = false;
+    startedReads = [];
   });
 
-  // Searches over one tree walk it in the same order, so searches stuck on one unreadable folder
-  // must hold one thread between them and leave the other for unrelated searches.
-  it("shares one filesystem request among searches waiting on the same path", async () => {
-    const peak = await peakPendingFilesystemRequests(searchWhileTyping);
+  afterEach(async () => {
+    // Settle every stalled read so its path is not skipped by the other tests in this file.
+    await recoverMount();
+    rmSync(scanRoot, { recursive: true, force: true });
+  });
 
-    expect(peak).toBe(1);
+  function makeFolders(names: string[]): void {
+    for (const name of names)
+      mkdirSync(path.join(scanRoot, name, "inner-match"), { recursive: true });
+  }
+
+  // The real filesystem, except that folders in `stalled` never answer until the test settles them.
+  // After the mount recovers, they answer like any other folder.
+  function recoverMount(): Promise<void> {
+    mountRecovered = true;
+    stalledReads.forEach((settle) => settle());
+    return new Promise((resolve) => setImmediate(resolve));
+  }
+
+  function readDirectoryStallingOn(stalled: string[], delayMs = 0) {
+    const stalledPaths = new Set(stalled.map((name) => path.join(scanRoot, name)));
+    return async function readDirectory(directory: string): Promise<FilesystemEntry[]> {
+      startedReads.push(path.basename(directory));
+      if (!mountRecovered && stalledPaths.has(directory))
+        return new Promise((resolve) => {
+          stalledReads.push(() => resolve([]));
+        });
+      if (delayMs) await sleep(delayMs);
+      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+      return entries.map((entry) => ({
+        name: entry.name,
+        kind: entry.isDirectory() ? "directory" : "file",
+      }));
+    };
+  }
+
+  function search(options: { readDirectory: ReadDirectory; root?: string; deadlineMs?: number }) {
+    return searchDirectoryEntries({
+      root: path.join(scanRoot, options.root ?? "."),
+      query: "match",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      blankQueryBehavior: "children",
+      readTimeoutMs: READ_TIMEOUT_MS,
+      deadlineMs: options.deadlineMs ?? DEADLINE_MS,
+      readDirectory: options.readDirectory,
+    }).then((entries) => entries.map((entry) => entry.path));
+  }
+
+  it("skips a stalled folder, keeps its healthy siblings, and reads it again once it settles", async () => {
+    makeFolders(["a-stalled", "b-healthy"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    const first = await search({ readDirectory });
+    const stalledStartsAfterFirst = startedReads.filter((name) => name === "a-stalled").length;
+    const second = await search({ readDirectory });
+    const stalledStartsAfterSecond = startedReads.filter((name) => name === "a-stalled").length;
+
+    await recoverMount();
+    const third = await search({ readDirectory });
+
+    expect({
+      first,
+      second,
+      stalledStartsAfterFirst,
+      stalledStartsAfterSecond,
+      stalledStartsAfterThird: startedReads.filter((name) => name === "a-stalled").length,
+      third,
+    }).toEqual({
+      first: ["b-healthy/inner-match"],
+      second: ["b-healthy/inner-match"],
+      stalledStartsAfterFirst: 1,
+      stalledStartsAfterSecond: 1,
+      stalledStartsAfterThird: 2,
+      third: ["a-stalled/inner-match", "b-healthy/inner-match"],
+    });
+  });
+
+  it("keeps searching other trees after one walk meets two stalled folders", async () => {
+    makeFolders(["home/a-stalled", "home/b-stalled", "home/c-match", "project/src-match"]);
+    const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"]);
+
+    await search({ root: "home", readDirectory, deadlineMs: 1_000 });
+    const project = await search({ root: "project", readDirectory, deadlineMs: 1_000 });
+
+    expect(project).toEqual(["src-match", "src-match/inner-match"]);
+  });
+
+  it("reads past more stalled folders than the daemon has threads", async () => {
+    const stalled = ["a-stalled", "b-stalled", "c-stalled", "d-stalled", "e-stalled"];
+    makeFolders([...stalled, "f-healthy"]);
+    const readDirectory = readDirectoryStallingOn(stalled);
+
+    const found = await search({ readDirectory });
+
+    expect(found).toEqual(["f-healthy/inner-match"]);
+  });
+
+  it("shares one read among searches waiting on the same folder", async () => {
+    makeFolders(["a-stalled", "b-healthy"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    await Promise.all(Array.from({ length: 8 }, () => search({ readDirectory })));
+
+    expect(startedReads.filter((name) => name === "a-stalled")).toHaveLength(1);
+  });
+
+  it("answers with partial results at the deadline", async () => {
+    makeFolders(["a-stalled", "b-match"]);
+    const readDirectory = readDirectoryStallingOn(["a-stalled"]);
+
+    const found = await search({ readDirectory, deadlineMs: 100 });
+
+    expect(found).toEqual(["b-match"]);
+  });
+
+  it("stops listing folders once the deadline has passed", async () => {
+    const names = Array.from({ length: 30 }, (_, index) => `empty-${index}`);
+    for (const name of names) mkdirSync(path.join(scanRoot, name));
+    const readDirectory = readDirectoryStallingOn([], 20);
+
+    await search({ readDirectory, deadlineMs: 150 });
+    const startedAtDeadline = startedReads.length;
+    await sleep(200);
+
+    expect(startedReads.length - startedAtDeadline).toBeLessThanOrEqual(1);
   });
 });

@@ -1,3 +1,4 @@
+import type { McpToolIdentity } from "../agent-types.js";
 import { getPaseoToolLeafName } from "../tool-name-normalization.js";
 import { getPaseoToolEntry, type PaseoToolDetailSpec } from "./catalog.js";
 
@@ -173,8 +174,9 @@ export function buildPaseoToolDetailSections(
   toolName: string,
   input: unknown,
   output: unknown,
+  mcp?: McpToolIdentity,
 ): PaseoToolDetailSection[] | null {
-  const leafName = getPaseoToolLeafName(toolName);
+  const leafName = getPaseoToolLeafName(toolName, mcp);
   if (!leafName) return null;
 
   const spec: PaseoToolDetailSpec = getPaseoToolEntry(leafName)?.detail ?? {};

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/desktop",
-  "version": "0.19.3",
+  "version": "0.21.1",
   "private": true,
   "description": "Paseo desktop app (Electron wrapper)",
   "homepage": "https://paseo.sh",
@@ -15,7 +15,8 @@
   },
   "main": "dist/main.js",
   "scripts": {
-    "build": "npm --prefix ../.. run build:server:clean && npm run build:main && electron-builder --config electron-builder.yml",
+    "build": "npm --prefix ../.. run build:server:clean && npm run build:package --",
+    "build:package": "npm run build:main && electron-builder --config electron-builder.yml",
     "build:main": "tsc -p tsconfig.json",
     "capture-harness": "npm run build:main && ./capture-harness/run.sh",
     "dev": "./scripts/dev.sh",
@@ -32,19 +33,19 @@
     "@getpaseo/cli": "*",
     "@getpaseo/client": "*",
     "@getpaseo/server": "*",
-    "electron-log": "^5.4.3",
-    "electron-updater": "^6.6.2",
-    "ws": "^8.14.2",
-    "zod": "^4.4.3"
+    "electron-log": "5.4.3",
+    "electron-updater": "6.8.3",
+    "ws": "8.20.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
     "@types/node": "24.6.0",
-    "@types/ws": "^8.5.14",
+    "@types/ws": "8.18.1",
     "electron": "44.2.0",
     "typescript": "5.9.3",
-    "unzip-crx-3": "^0.2.0",
-    "vitest": "^4.1.6",
+    "unzip-crx-3": "0.2.0",
+    "vitest": "4.1.6",
     "wait-on": "8.0.5"
   },
   "desktopName": "Paseo.desktop"

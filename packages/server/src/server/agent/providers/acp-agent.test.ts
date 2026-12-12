@@ -50,6 +50,7 @@ import {
   transformCopilotConfigOptions,
   transformCopilotModeId,
   transformCopilotSessionResponse,
+  transformCopilotToolSnapshot,
   writeCopilotProviderMode,
 } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
@@ -6753,5 +6754,102 @@ lines.on("line", (line) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("ACPAgentSession MCP tool identity", () => {
+  function createMcpSession(
+    toolSnapshotTransformer?: typeof transformCopilotToolSnapshot,
+  ): ACPAgentSession {
+    return new ACPAgentSession(
+      {
+        provider: "claude-acp",
+        cwd: "/tmp/paseo-acp-test",
+        mcpServers: { test_mcp: { type: "stdio", command: "echo-mcp" } },
+      },
+      {
+        provider: "claude-acp",
+        logger: createTestLogger(),
+        defaultCommand: ["claude", "--acp"],
+        defaultModes: [],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+        toolSnapshotTransformer,
+      },
+    );
+  }
+
+  async function observeCall(
+    session: ACPAgentSession,
+    toolCall: Record<string, unknown>,
+    permissionToolCall: Record<string, unknown>,
+  ): Promise<AgentStreamEvent[]> {
+    const events: AgentStreamEvent[] = [];
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    session.subscribe((event) => events.push(event));
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call", toolCallId: "ping", ...toolCall },
+    } as never);
+    void session.requestPermission({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "ping", ...permissionToolCall },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    } as never);
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call_update", toolCallId: "ping", status: "completed" },
+    });
+    return events;
+  }
+
+  function identities(events: AgentStreamEvent[]) {
+    return events.flatMap((event) => {
+      if (event.type === "permission_requested") return [event.request.mcp];
+      if (event.type === "timeline" && event.item.type === "tool_call") return [event.item.mcp];
+      return [];
+    });
+  }
+
+  test.each([
+    { source: "name", toolCall: { title: "Ping", name: "mcp__test_mcp__echo_ping" } },
+    // Zed's convention for agents built before ACP had `name`.
+    {
+      source: "_meta",
+      toolCall: { title: "Ping", _meta: { tool_name: "mcp_test_mcp_echo_ping" } },
+    },
+  ])("reads the server and tool from $source", async ({ toolCall }) => {
+    const events = await observeCall(createMcpSession(), toolCall, { title: "Ping" });
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("reads Copilot's `<server>-<tool>` title and keeps it for the permission", async () => {
+    // Captured from Copilot CLI 1.0.121: only the first update names the server.
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-echo_ping", kind: "other" },
+      { title: "echo_ping", kind: "other" },
+    );
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("leaves a built-in tool without an MCP identity", async () => {
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-notes.md", kind: "read" },
+      { title: "test_mcp-notes.md", kind: "read" },
+    );
+
+    expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
 });

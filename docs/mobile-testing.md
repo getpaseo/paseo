@@ -161,6 +161,16 @@ For iOS, compare the scrolled row's screen bounds and screenshots across reopeni
 Agent Device's iOS visibility lookup includes offscreen scroll descendants, so
 its `assertNotVisible` cannot establish the starting scroll position for this flow.
 
+To check that a tap on a sidebar section header's label folds the section on Android, open the
+phone sidebar with Pinned, Workspaces and any Plugins expanded and their headers on screen, then run:
+
+```bash
+ANDROID_SERIAL=emulator-5554 node packages/app/e2e/mobile/sidebar-section-header/android.mjs
+```
+
+It taps each label, then each bar's empty middle, folding every section and opening it again. A
+browser test cannot catch this: web honours `pointerEvents` on text and Android does not.
+
 On a Play-image emulator, disable Gmail and Calendar first. Their welcome
 screens launch on their own, take input focus, and the run fails with
 `IME did not become visible` while the app still looks focused:
@@ -204,15 +214,15 @@ Use `testID` or `nativeID` on components, then target with `id:` in flows. Prefe
 
 ```tsx
 // Component
-<Pressable testID="sidebar-sessions" onPress={onPress}>
+<Pressable testID="sidebar-schedules" onPress={onPress}>
 ```
 
 ```yaml
 # Flow
 - tapOn:
-    id: "sidebar-sessions"
+    id: "sidebar-schedules"
 - assertVisible:
-    id: "sidebar-sessions"
+    id: "sidebar-schedules"
 ```
 
 ### Conditional steps
@@ -223,7 +233,7 @@ Use `runFlow:when:visible` for steps that should only execute when a specific el
 - runFlow:
     when:
       visible:
-        id: "sidebar-sessions"
+        id: "sidebar-schedules"
     commands:
       - swipe:
           direction: LEFT

@@ -16,6 +16,7 @@ import type {
   PiExtensionToolCall,
   PiExtensionToolMapping,
   PiExtensionUiReply,
+  PiExtensionSessionContext,
 } from "./contract.js";
 
 export type PiExtensionOutput<T> = T & {
@@ -50,10 +51,13 @@ export class PiExtensionHost {
     private readonly logger?: Pick<Logger, "warn">,
     hydrationByteBudget = Number.POSITIVE_INFINITY,
     private readonly readChildSession: typeof mapPiChildSession = mapPiChildSession,
+    context: PiExtensionSessionContext = {},
   ) {
     this.remainingHydrationBytes = hydrationByteBudget;
     for (const extension of extensions) {
-      const adapter = this.safe(extension.id, "createSession", () => extension.createSession());
+      const adapter = this.safe(extension.id, "createSession", () =>
+        extension.createSession(context),
+      );
       if (adapter) this.sessions.push({ id: extension.id, adapter });
     }
   }

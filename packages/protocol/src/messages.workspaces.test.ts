@@ -1318,4 +1318,141 @@ describe("workspace message schemas", () => {
     expect(newDirectory.type).toBe("workspace.create.request");
     expect(newDirectory.source.kind).toBe("directory");
   });
+
+  test("parses discovery filters, pageInfo.totalCount, and single-workspace fetch RPCs", () => {
+    const workspacesReq = SessionInboundMessageSchema.parse({
+      type: "fetch_workspaces_request",
+      requestId: "req-ws-filter",
+      filter: {
+        query: "payments",
+        projectId: "prj_1",
+        cwd: "~/dev/paseo",
+        includeBackground: true,
+      },
+      page: { limit: 20 },
+    });
+    expect(workspacesReq).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { cwd: "~/dev/paseo" },
+    });
+
+    const agentsReq = SessionInboundMessageSchema.parse({
+      type: "fetch_agents_request",
+      requestId: "req-agents-filter",
+      filter: {
+        query: "Relay Lead",
+        workspaceId: "wks_1",
+        cwd: "~/dev/paseo",
+        statuses: ["running", "idle"],
+        labels: { role: "lead" },
+        includeArchived: false,
+        includeBackground: false,
+      },
+      page: { limit: 20 },
+    });
+    expect(agentsReq).toMatchObject({
+      type: "fetch_agents_request",
+      filter: {
+        query: "Relay Lead",
+        workspaceId: "wks_1",
+        cwd: "~/dev/paseo",
+      },
+    });
+
+    const fetchWsReq = SessionInboundMessageSchema.parse({
+      type: "fetch_workspace_request",
+      requestId: "req-fetch-ws",
+      workspaceId: "wks_1",
+    });
+    expect(fetchWsReq).toEqual({
+      type: "fetch_workspace_request",
+      requestId: "req-fetch-ws",
+      workspaceId: "wks_1",
+    });
+
+    const workspacesRes = SessionOutboundMessageSchema.parse({
+      type: "fetch_workspaces_response",
+      payload: {
+        requestId: "req-ws-filter",
+        entries: [],
+        pageInfo: {
+          nextCursor: null,
+          prevCursor: null,
+          hasMore: true,
+          totalCount: 42,
+        },
+      },
+    });
+    expect(workspacesRes).toMatchObject({
+      type: "fetch_workspaces_response",
+      payload: { pageInfo: { totalCount: 42 } },
+    });
+
+    const agentsRes = SessionOutboundMessageSchema.parse({
+      type: "fetch_agents_response",
+      payload: {
+        requestId: "req-agents-filter",
+        entries: [],
+        pageInfo: {
+          nextCursor: null,
+          prevCursor: null,
+          hasMore: true,
+          totalCount: 17,
+        },
+      },
+    });
+    expect(agentsRes).toMatchObject({
+      type: "fetch_agents_response",
+      payload: { pageInfo: { totalCount: 17 } },
+    });
+
+    const fetchWsRes = SessionOutboundMessageSchema.parse({
+      type: "fetch_workspace_response",
+      payload: {
+        requestId: "req-fetch-ws",
+        workspace: {
+          id: "wks_1",
+          projectId: "prj_1",
+          projectDisplayName: "paseo",
+          projectRootPath: "/repo",
+          workspaceDirectory: "/repo",
+          projectKind: "git",
+          workspaceKind: "local_checkout",
+          name: "main",
+          branch: "main",
+          baseBranch: "origin/main",
+          updatedAt: "2026-12-06T08:00:00.000Z",
+          status: "done",
+          activityAt: null,
+          scripts: [],
+        },
+        error: null,
+      },
+    });
+    expect(fetchWsRes).toMatchObject({
+      type: "fetch_workspace_response",
+      payload: {
+        workspace: {
+          id: "wks_1",
+          branch: "main",
+          baseBranch: "origin/main",
+          updatedAt: "2026-12-06T08:00:00.000Z",
+        },
+        error: null,
+      },
+    });
+
+    const fetchWsNotFound = SessionOutboundMessageSchema.parse({
+      type: "fetch_workspace_response",
+      payload: {
+        requestId: "req-fetch-ws-missing",
+        workspace: null,
+        error: null,
+      },
+    });
+    expect(fetchWsNotFound).toMatchObject({
+      type: "fetch_workspace_response",
+      payload: { workspace: null, error: null },
+    });
+  });
 });
