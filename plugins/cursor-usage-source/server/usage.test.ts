@@ -61,6 +61,12 @@ function writeCursorAuthJsonAt(dir: string, accessToken: string): void {
   writeFileSync(join(dir, "auth.json"), JSON.stringify({ accessToken }));
 }
 
+function writeGrokAuthJson(homeDir: string, auth: Record<string, unknown>): void {
+  const dir = join(homeDir, ".grok");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "auth.json"), JSON.stringify(auth));
+}
+
 function mockFetch(handlers: Map<string, () => Response>): typeof fetch {
   return vi.fn(async (url: RequestInfo | URL) => {
     const key = url.toString();
@@ -426,6 +432,82 @@ describe("cursor usage source", () => {
       expect(await discoverSession(scope, "linux")).toEqual([]);
     });
 
+    it("discovers Cursor OIDC logins from ~/.grok/auth.json for grok and cursor sessions", async () => {
+      const grokAuthPath = join(sessionHome, ".grok", "auth.json");
+      const sessionToken = jwtFor("user-grok-build", "grok-session");
+      writeGrokAuthJson(sessionHome, {
+        "cursor::session": {
+          key: sessionToken,
+          auth_mode: "oidc",
+          oidc_issuer: "https://cursor.com",
+        },
+      });
+
+      const grokSessionAccounts = await discoverSession(
+        cursorSession({}, "grok"),
+        "darwin",
+        noKeychain,
+      );
+      expect(grokSessionAccounts).toEqual([
+        {
+          key: expect.stringMatching(/^account-[a-f0-9]{64}$/),
+          input: { store: "file", locator: grokAuthPath },
+        },
+      ]);
+
+      expect(
+        await discoverSession(
+          cursorSession({ GROK_API_KEY: "xai-key" }, "grok"),
+          "darwin",
+          noKeychain,
+        ),
+      ).toEqual([]);
+      expect(
+        await discoverSession(
+          cursorSession({ GROK_TOKEN: "xai-token" }, "grok"),
+          "darwin",
+          noKeychain,
+        ),
+      ).toEqual([]);
+
+      const staleKeychain = jwtFor("user-grok-build", "stale-keychain");
+      const cursorSessionAccounts = await discoverSession(
+        cursorSession({}, "cursor"),
+        "darwin",
+        keychainReturning(staleKeychain),
+      );
+      expect(cursorSessionAccounts).toEqual([
+        {
+          key: grokSessionAccounts[0]!.key,
+          input: { store: "file", locator: grokAuthPath },
+        },
+        {
+          key: grokSessionAccounts[0]!.key,
+          input: { store: "keychain", locator: "cursor-access-token" },
+        },
+      ]);
+
+      // Explicit cursor-agent store overrides stay isolated from ~/.grok/auth.json.
+      const xdgHome = join(sessionHome, "xdg");
+      const xdgAuthPath = join(xdgHome, "cursor", "auth.json");
+      writeAuthJson(xdgAuthPath, jwtFor("user-xdg", "xdg"));
+      expect(
+        await discoverSession(cursorSession({ XDG_CONFIG_HOME: xdgHome }, "cursor"), "linux"),
+      ).toEqual([
+        {
+          key: expect.stringMatching(/^account-[a-f0-9]{64}$/),
+          input: { store: "file", locator: xdgAuthPath },
+        },
+      ]);
+    });
+
+    it("ignores xAI-only logins in ~/.grok/auth.json for grok sessions", async () => {
+      writeGrokAuthJson(sessionHome, {
+        "https://auth.x.ai::user-1": { key: "xai_jwt" },
+      });
+      expect(await discoverSession(cursorSession({}, "grok"), "linux", noKeychain)).toEqual([]);
+    });
+
     it("never falls back to the daemon's default stores", async () => {
       writeCursorStateDb(homeDir, { "cursorAuth/accessToken": "desktop-token" });
       writeCursorAuthJson(homeDir, "daemon-token");
@@ -783,5 +865,93 @@ describe("cross-platform credential discovery and encrypted token handling", () 
       },
     ]);
     expect(accounts[0]!.key).toBe(accounts[1]!.key);
+  });
+
+  it.each(["darwin", "linux", "win32"] as const)(
+    "discovers Cursor OIDC session from ~/.grok/auth.json on %s",
+    async (platform) => {
+      const token = jwtFor("user-grok", "cursor-session");
+      writeGrokAuthJson(homeDir, {
+        "cursor::session": {
+          key: token,
+          auth_mode: "oidc",
+          user_id: "auth0|user_grok",
+          oidc_issuer: "https://cursor.com",
+        },
+      });
+
+      const accounts = await discover({ platform, readKeychain: noKeychain });
+      expect(accounts).toEqual([
+        {
+          key: expect.stringMatching(/^account-[a-f0-9]{64}$/),
+          input: { store: "file", locator: join(homeDir, ".grok", "auth.json") },
+        },
+      ]);
+
+      const report = await fetchUsage(
+        accounts[0]!.input as Parameters<typeof fetchUsage>[0],
+        recordingFetch,
+        { platform, readKeychain: noKeychain },
+      );
+      expect(authorizations).toEqual([`Bearer ${token}`]);
+      expect(report.status).toBe("available");
+    },
+  );
+
+  it("discovers ~/.grok/auth.json before macOS Keychain when state.vscdb is encrypted", async () => {
+    const macDbDir = join(
+      homeDir,
+      "Library",
+      "Application Support",
+      "Cursor",
+      "User",
+      "globalStorage",
+    );
+    writeCursorStateDbAt(macDbDir, { "cursorAuth/accessToken": encryptedV1 });
+    writeGrokAuthJson(homeDir, {
+      "cursor::session": {
+        key: jwtFor("user-mac", "grok-build"),
+        auth_mode: "oidc",
+        oidc_issuer: "https://cursor.com",
+      },
+    });
+    const readKeychain = keychainReturning(jwtFor("user-mac", "stale-keychain"));
+
+    const accounts = await discover({ platform: "darwin", readKeychain });
+    expect(accounts).toEqual([
+      {
+        key: expect.stringMatching(/^account-[a-f0-9]{64}$/),
+        input: { store: "file", locator: join(homeDir, ".grok", "auth.json") },
+      },
+      {
+        key: expect.stringMatching(/^account-[a-f0-9]{64}$/),
+        input: { store: "keychain", locator: "cursor-access-token" },
+      },
+    ]);
+    expect(accounts[0]!.key).toBe(accounts[1]!.key);
+  });
+
+  it("ignores xAI-only entries and encrypted tokens in ~/.grok/auth.json", async () => {
+    writeGrokAuthJson(homeDir, {
+      access_token: "legacy_xai_token",
+      "https://auth.x.ai::user-1": { key: "xai_jwt" },
+    });
+    expect(await discover({ platform: "linux", readKeychain: noKeychain })).toEqual([]);
+
+    writeGrokAuthJson(homeDir, {
+      "cursor::session": {
+        key: encryptedV1,
+        auth_mode: "oidc",
+        oidc_issuer: "https://cursor.com",
+      },
+    });
+    expect(await discover({ platform: "linux", readKeychain: noKeychain })).toEqual([]);
+    await expect(
+      fetchUsage({ store: "file", locator: join(homeDir, ".grok", "auth.json") }, recordingFetch, {
+        platform: "linux",
+        readKeychain: noKeychain,
+      }),
+    ).rejects.toThrow("Cursor login store no longer exists");
+    expect(authorizations).toEqual([]);
   });
 });
