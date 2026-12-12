@@ -58,7 +58,6 @@ import {
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 import { AgentNotFoundError, loadAgentHistory } from "../agent-loading.js";
-import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
   archiveByScope,
   killTerminalsForWorkspace,
@@ -1808,14 +1807,10 @@ function createToolCatalog(
         },
         projectLive: (agent) =>
           projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
-        projectStored: (record) =>
-          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record),
+        projectStored: (record, providers) =>
+          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record, providers),
         isProviderVisible: () => true,
-        isStoredProviderAvailable: (record) =>
-          isStoredAgentProviderAvailable(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
+        registeredProviders: () => providerSnapshotManager.listRegisteredProviderIds(),
       });
     }
     return cachedAgentDirectory;
@@ -4083,10 +4078,13 @@ async function projectLiveAgentSnapshot(
 function projectStoredAgentSnapshot(
   deps: { agentManager: AgentManager; providerSnapshotManager: ProviderSnapshotManager },
   record: StoredAgentRecord,
+  providers: ReadonlySet<string> = new Set(
+    deps.providerSnapshotManager.listRegisteredProviderIds(),
+  ),
 ) {
   return buildStoredAgentPayload(
     record,
-    new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
+    providers,
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
     deps.agentManager.getAgentWaitingOn(record.id),
