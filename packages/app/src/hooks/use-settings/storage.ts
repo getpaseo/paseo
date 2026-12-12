@@ -51,6 +51,8 @@ export type ReleaseChannel = "stable" | "beta";
 export type ServiceUrlBehavior = "ask" | "in-app" | "external";
 export type WorkspaceTitleSource = "title" | "branch";
 export type PullRequestOpenLocation = "main" | "side" | "explorer";
+/** Which end of a pull request's activity comes first. */
+export type PullRequestActivityOrder = "oldest" | "newest";
 /** What a sidebar workspace row shows in the space to the right of its title. */
 export type SidebarWorkspaceTrailing = "diff" | "timestamp" | "none";
 /** How much of an agent's work the chat shows between the user's message and the reply. */
@@ -131,6 +133,8 @@ export interface AppSettings {
   /** Desktop-only preferences for implicit opens into the ordinary side pane. */
   openInSidePane: OpenInSidePanePreferences;
   pullRequestOpenLocation: PullRequestOpenLocation;
+  /** Default order of a pull request's activity; the PR pane can flip it per PR. */
+  pullRequestActivityOrder: PullRequestActivityOrder;
   notifications: NotificationPreferences;
 }
 
@@ -190,6 +194,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   filePanelAssociations: {},
   openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
   pullRequestOpenLocation: "explorer",
+  pullRequestActivityOrder: "oldest",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
 };
 
@@ -323,6 +328,7 @@ const StoredAppSettingsSchema = z
         legacyPullRequestsInSidePane: undefined,
       }),
     pullRequestOpenLocation: z.enum(["main", "side", "explorer"]).optional(),
+    pullRequestActivityOrder: z.enum(["oldest", "newest"]).catch("oldest"),
     notifications: z
       .unknown()
       .transform((value) => normalizeNotificationPreferences(value))

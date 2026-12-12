@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import CircleX from "lucide-react-native/icons/circle-x";
 import Copy from "lucide-react-native/icons/copy";
@@ -35,6 +37,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useAppSettings, type PullRequestActivityOrder } from "@/hooks/use-settings";
 import {
   PaneContentToolbar,
   paneContentToolbarIconSize,
@@ -218,6 +221,7 @@ export function PullRequestPane({
   const [checksOpen, setChecksOpen] = useState(true);
   const [activityOpen, setActivityOpen] = useState(true);
   const [activityState, setActivityState] = useState(getActivityState);
+  const [activityOrder, toggleActivityOrder] = useActivityOrder(data.number);
   const [loadingCheckKeys, setLoadingCheckKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   const handleOpenPrUrl = useCallback(() => {
@@ -250,6 +254,17 @@ export function PullRequestPane({
     setActivityOpen((open) => !open);
   }, []);
 
+  const activityOrderButton = useMemo(
+    () => (
+      <ActivityOrderButton
+        order={activityOrder}
+        iconOnly={isCompact}
+        onPress={toggleActivityOrder}
+      />
+    ),
+    [activityOrder, isCompact, toggleActivityOrder],
+  );
+
   const approvals = data.activity.filter(
     (item) => item.kind === "review" && item.reviewState === "approved",
   ).length;
@@ -267,8 +282,9 @@ export function PullRequestPane({
       getVisibleEntries(activityState, {
         prNumber: data.number,
         entries: timelineEntries,
+        order: activityOrder,
       }),
-    [activityState, data.number, timelineEntries],
+    [activityOrder, activityState, data.number, timelineEntries],
   );
   const collapsedEntryIds = useMemo(
     () => getCollapsedEntryIds(activityState, { prNumber: data.number, entries: timelineEntries }),
@@ -576,6 +592,7 @@ export function PullRequestPane({
             <SummaryPill count={commentCount} icon={SUMMARY_COMMENT_ICON} variant="muted" />
           </>
         }
+        accessory={activityOrderButton}
       />
       <View style={sectionKitStyles.sectionBody}>
         {timelineEntries.length > 0 && attachEnabled && visibleEntries.length > 0 ? (
@@ -612,6 +629,56 @@ export function PullRequestPane({
           : null}
       </View>
     </PullRequestPaneSplit>
+  );
+}
+
+/**
+ * The PR's activity order: the setting, flipped for the PR the user toggled. The flip is relative,
+ * so a later change to the setting still shows, and it is never written back to the setting.
+ */
+function useActivityOrder(prNumber: number): [PullRequestActivityOrder, () => void] {
+  const { settings } = useAppSettings();
+  const [flippedPrNumber, setFlippedPrNumber] = useState<number | null>(null);
+  const flipped = flippedPrNumber === prNumber;
+  const setting = settings.pullRequestActivityOrder;
+  const opposite = setting === "newest" ? "oldest" : "newest";
+  const toggle = useCallback(() => {
+    setFlippedPrNumber(flipped ? null : prNumber);
+  }, [flipped, prNumber]);
+  return [flipped ? opposite : setting, toggle];
+}
+
+function ActivityOrderButton({
+  order,
+  iconOnly,
+  onPress,
+}: {
+  order: PullRequestActivityOrder;
+  /** Compact panes drop the label so the Activity header keeps room for its title and counts. */
+  iconOnly: boolean;
+  onPress: () => void;
+}) {
+  const { t } = useTranslation();
+  const newest = order === "newest";
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      leftIcon={newest ? ArrowUp : ArrowDown}
+      onPress={onPress}
+      accessibilityLabel={t(
+        newest ? "workspace.git.pr.activity.showOldest" : "workspace.git.pr.activity.showNewest",
+      )}
+      testID="pr-pane-activity-order"
+    >
+      {iconOnly
+        ? null
+        : t(
+            newest
+              ? "workspace.git.pr.activity.orderNewest"
+              : "workspace.git.pr.activity.orderOldest",
+          )}
+    </Button>
   );
 }
 

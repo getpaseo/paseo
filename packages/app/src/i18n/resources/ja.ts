@@ -1247,6 +1247,10 @@ export const ja: TranslationResources = {
           commented: "コメント済み",
           approved: "承認済み",
           requestedChanges: "変更をリクエスト",
+          orderOldest: "古い順",
+          orderNewest: "新しい順",
+          showOldest: "古い順に表示",
+          showNewest: "新しい順に表示",
           reviewed: "レビュー済み",
         },
         time: {
@@ -2767,6 +2771,16 @@ export const ja: TranslationResources = {
       title: "エディター",
       vimKeybindings: "Vim キーバインド",
       vimHint: "Web とデスクトップのソースファイルに適用されます。",
+    },
+    pullRequests: {
+      title: "プルリクエスト",
+      activityOrder: {
+        label: "アクティビティの並び順",
+        options: {
+          oldest: "古い順",
+          newest: "新しい順",
+        },
+      },
     },
     files: {
       title: "ファイル",

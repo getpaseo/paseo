@@ -284,6 +284,36 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.sendShortcut).toBe("enter");
   });
 
+  it("lists PR activity oldest first by default", async () => {
+    const result = await loadAppSettingsFromStorage(makeDeps());
+
+    expect(result.pullRequestActivityOrder).toBe("oldest");
+  });
+
+  it("loads the most recent first PR activity order", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ pullRequestActivityOrder: "newest" }),
+      }),
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.pullRequestActivityOrder).toBe("newest");
+  });
+
+  it("falls back to oldest first when the stored PR activity order is invalid", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ pullRequestActivityOrder: "sideways" }),
+      }),
+    });
+
+    const result = await loadAppSettingsFromStorage(deps);
+
+    expect(result.pullRequestActivityOrder).toBe("oldest");
+  });
+
   it("defaults sidebar navigation items to an empty preference list", async () => {
     const deps = makeDeps();
 
