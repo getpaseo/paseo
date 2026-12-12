@@ -3975,6 +3975,105 @@ describe("deferTurnOnRunningTools", () => {
     }
   });
 
+  it("sends transformed prompt blocks to the agent and keeps the original text in the timeline", async () => {
+    let promptCount = 0;
+    const { connector, instances } = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptCount += 1;
+        if (promptCount === 1) {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "available_commands_update",
+              availableCommands: [{ name: "vendor", description: "Vendor command" }],
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "bg",
+              title: "Background job",
+              status: "in_progress",
+            },
+          });
+        }
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const append = (suffix: string): AcpTransformer => ({
+      prompt(blocks, { sessionId, commands }) {
+        const [block] = blocks;
+        if (block?.type !== "text") return blocks;
+        const [command] = commands;
+        const text = `${block.text}|${suffix}:${sessionId}:${command?.name ?? ""}`;
+        return [{ type: "text", text }];
+      },
+    });
+    const registration = runAcpProvider({
+      id: "prompt-transform",
+      label: "Prompt Transform",
+      connector,
+      acpOptions: { deferTurnOnRunningTools: { settleDelayMs: 25, quietLimitMs: 2_000 } },
+      transformers: [
+        { command: (command) => ({ ...command, name: `${command.name}-renamed` }) },
+        append("one"),
+        append("two"),
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.steer"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompts = () =>
+      instances
+        .flatMap((instance) => instance.requests)
+        .filter((request) => request.method === "session/prompt")
+        .map((request) => (request.params as { prompt: unknown }).prompt);
+    const send = (clientMessageId: string, delivery: "auto" | "steer", text: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId,
+          delivery,
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      await send("turn-1", "auto", "first");
+      await waitForEvent(events, (event) => event.type === "session.commands");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      await send("steer-1", "steer", "second");
+      await expect.poll(() => prompts().length).toBe(2);
+
+      expect(prompts()).toEqual([
+        [{ type: "text", text: "first|one:session-1:|two:session-1:" }],
+        [
+          {
+            type: "text",
+            text: "second|one:session-1:vendor-renamed|two:session-1:vendor-renamed",
+          },
+        ],
+      ]);
+      expect(
+        events.flatMap((event) =>
+          event.type === "timeline.item" && event.item.type === "user_message"
+            ? [event.item.text]
+            : [],
+        ),
+      ).toEqual(["first", "second"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("keeps the turn open if a new qualifying tool arrives as the settle timer expires", async () => {
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {

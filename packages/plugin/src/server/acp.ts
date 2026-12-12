@@ -162,6 +162,11 @@ export interface AcpToolCallSnapshot {
   detail?: ProviderToolCallDetail;
 }
 
+/** A content block of the prompt sent with `session/prompt`. */
+export type AcpPromptBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; data: string; mimeType: string; uri?: string | null };
+
 export type AcpVendorUpdate =
   | { type: "commands"; commands: readonly ProviderCommand[] }
   | { type: "config"; config: ProviderConfigState }
@@ -189,6 +194,14 @@ export interface AcpTransformer {
     notification: { method: string; params: JsonValue },
     context: AcpContext,
   ): AcpVendorUpdate | readonly AcpVendorUpdate[] | null;
+  /** Rewrites wire prompt blocks before `session/prompt` is sent to the ACP agent. */
+  prompt?(
+    blocks: readonly AcpPromptBlock[],
+    context: AcpContext & {
+      /** Commands advertised by the session so far (may be empty before initial discovery). */
+      commands: readonly ProviderCommand[];
+    },
+  ): readonly AcpPromptBlock[];
   /** Rewrites each update of a tool call, merged with the call's earlier updates. */
   toolCall?(
     toolCall: AcpToolCallSnapshot,

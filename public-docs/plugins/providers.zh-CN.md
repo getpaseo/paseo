@@ -638,6 +638,8 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 
 如果 Agent 在会话的流上发送不属于该会话自己的工具调用，例如为请求批准而转发的子 Agent 调用，请设置 `acpOptions.includeToolCall`。Paseo 对每个调用只询问一次这个判断函数，时机是它的第一次更新。被排除的调用仍会显示批准请求，并带有较早更新中的输入，但不会添加时间线行，不会拆分正在流式输出的回复，也不会让轮次保持打开。
 
+如果 Agent 会把提示词文本中发送方并无此意图的内容当作语法解释，请使用 `prompt`。它会改写每个 `session/prompt` 请求的内容块，并通过 `context.commands` 接收会话到目前为止公布的命令。时间线保留原始文本，但重放历史的 Agent 返回的是改写后的文本，因此改写结果应保持可读。[Antigravity 提示词清理器](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/sanitize-prompt.ts)会用行内代码包裹投递的 Agent 消息中提到的命令。
+
 如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
 
 当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason` 和 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。

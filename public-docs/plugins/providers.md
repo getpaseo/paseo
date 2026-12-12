@@ -816,6 +816,13 @@ A `configure` transformer can inspect the agent's current choices with `catalog(
 translated change to `apply(change)`. Applying a change this way uses the shared ACP configuration
 mapping and skips the transformers for that change.
 
+Use `prompt` when an agent reads syntax in prompt text that the sender did not intend. It rewrites
+the content blocks of each `session/prompt` request, and receives the commands the session has
+advertised so far in `context.commands`. The timeline keeps the original text, but an agent that
+replays history returns the rewritten text, so keep it readable. The
+[Antigravity prompt sanitizer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/sanitize-prompt.ts)
+wraps command mentions in delivered agent messages in inline code.
+
 Set `acpOptions.loadReplayQuietPeriodMs` for an agent that streams history after its `session/load`
 response. Paseo publishes the session as ready once that interval passes without a history update.
 Non-history state and metadata updates (such as commands, configuration, mode, usage, and session

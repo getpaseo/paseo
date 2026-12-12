@@ -306,6 +306,85 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
   }
 });
 
+it("sends command mentions from peers as inline code and a person's prompt verbatim", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { appendFileSync } = require("node:fs");
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1 } });
+      if (method === "session/new") {
+        send({ id, result: { sessionId: "native", modes: {
+          currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+        } } });
+        send({ method: "session/update", params: { sessionId: "native", update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "custom-skill", description: "Custom skill" }],
+        } } });
+      }
+      if (method === "session/prompt") {
+        appendFileSync(process.env.CAPTURE, JSON.stringify(params.prompt) + "\\n");
+        send({ id, result: { stopReason: "end_turn" } });
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const envelope = (body: string) =>
+    `${body}\n\n<paseo-message kind="agent-message" message-id="m" source-agent-id="peer" length="${body.length}"/>`;
+  const prompts = [envelope("Try /goal and /custom-skill"), "/goal ship it"];
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "new",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events.some((event) => event.type === "session.ready"), { timeout: 3_000 })
+      .toBe(true);
+    for (const [index, text] of prompts.entries()) {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "test",
+        prompt: {
+          clientMessageId: `message-${index}`,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.some(
+            (event) =>
+              event.type === "session.turn" &&
+              event.turnId === `acp:message-${index}` &&
+              event.state === "completed",
+          ),
+        )
+        .toBe(true);
+    }
+
+    const sent = (await readFile(launch.env.CAPTURE, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(sent).toEqual([
+      [{ type: "text", text: envelope("Try `/goal` and `/custom-skill`") }],
+      [{ type: "text", text: "/goal ship it" }],
+    ]);
+  } finally {
+    await connection.close();
+  }
+});
+
 it.each([true, false])(
   "loads a saved stream-JSON session with ACP system prompt support %s",
   async (supportsSystemPrompt) => {
