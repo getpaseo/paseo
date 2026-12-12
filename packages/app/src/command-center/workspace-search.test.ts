@@ -94,7 +94,7 @@ describe("workspace ranking", () => {
     expect(ids([text, subject], "42")).toEqual(["payments", "a-text"]);
   });
 
-  it("orders workspaces in the same match tier by recency", () => {
+  it("orders workspaces in the same match class by recency at every prefix", () => {
     const older = workspace({
       id: "older",
       title: "Usage hover card",
@@ -105,7 +105,25 @@ describe("workspace ranking", () => {
       title: "Deliver sidebar usage",
       activityAt: new Date("2026-10-17T00:00:00Z"),
     });
-    expect(ids([older, newer], "usage")).toEqual(["newer", "older"]);
+    for (const query of ["u", "us", "usa", "usag", "usage"]) {
+      expect(ids([older, newer], query), query).toEqual(["newer", "older"]);
+    }
+  });
+
+  it("does not flip a newer workspace below an older exact-title workspace on the final character", () => {
+    const newer = workspace({
+      id: "newer",
+      title: "paseo command center",
+      activityAt: new Date("2026-10-17T00:00:00Z"),
+    });
+    const older = workspace({
+      id: "older",
+      title: "paseo",
+      activityAt: new Date("2026-10-01T00:00:00Z"),
+    });
+    for (const query of ["p", "pa", "pas", "pase", "paseo"]) {
+      expect(ids([newer, older], query), query).toEqual(["newer", "older"]);
+    }
   });
 
   it("lists every workspace most recent first when the query is empty", () => {
@@ -316,5 +334,42 @@ describe("workspace ranking", () => {
     const rank = createWorkspaceRanker();
     expect(rank([row], "billign")).toEqual([]);
     expect(rank([row], "billign", { keepUnmatched: true })).toEqual([row]);
+  });
+
+  it("matches archived warm slices with typo tolerance matching server search parity", () => {
+    const billing = workspace({
+      id: "archived-billing",
+      title: "Billing cleanup",
+      subtitle: "paseo · fix/billing",
+      agents: [agent("agent-audit", "Audit invoice totals")],
+    });
+    const rank = createWorkspaceRanker();
+    expect(rank([billing], "billign", { typoTolerant: true }).map((r) => r.id)).toEqual([
+      "archived-billing",
+    ]);
+    // Typo in an agent's title also matches and names that agent.
+    const [matchedViaAgent] = rank([billing], "invoce", { typoTolerant: true });
+    expect(matchedViaAgent?.id).toBe("archived-billing");
+    expect(matchedViaAgent?.matchedAgent?.id).toBe("agent-audit");
+    // Exact active workspace ranking stays strict when typoTolerant is omitted.
+    expect(rank([billing], "billign")).toEqual([]);
+  });
+
+  it("hands back its last ranking of a list for the same query, and ranks again when either changes", () => {
+    const rows = [
+      workspace({ id: "older", title: "Billing", activityAt: new Date("2026-10-01T00:00:00Z") }),
+      workspace({ id: "newer", title: "Billing", activityAt: new Date("2026-10-02T00:00:00Z") }),
+    ];
+    const rank = createWorkspaceRanker();
+    const first = rank(rows, "bill");
+    expect(rank(rows, "bill")).toBe(first);
+    expect(rank(rows, "bill", { keepUnmatched: true })).not.toBe(first);
+
+    const second = rank(rows, "billi");
+    expect(second).not.toBe(first);
+    expect(second.map((row) => row.id)).toEqual(["newer", "older"]);
+
+    const arrived = [...rows, workspace({ id: "late", title: "Billing" })];
+    expect(rank(arrived, "billi").map((row) => row.id)).toEqual(["newer", "older", "late"]);
   });
 });

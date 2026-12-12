@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { describe, expect, it } from "vitest";
 import { getTranslator } from "~/i18n";
+import { pageMeta } from "~/meta";
 import {
   addedAgo,
   featuredPlugins,
+  firstMediaImage,
   formatInstalls,
   installCommand,
   mostInstalled,
   newestFirst,
   type Plugin,
   pluginListing,
+  pluginLocalizedMedia,
   pluginOverview,
   readmeBody,
   recentlyUpdated,
@@ -19,7 +22,12 @@ import {
   updatedAgo,
 } from "./registry";
 import { readInstallCounts, recordInstall } from "./installs";
-import { handlePluginRegistryRequest, loadRegistryIndex, loadRegistryPlugin } from "./published";
+import {
+  handlePluginRegistryRequest,
+  loadPluginCount,
+  loadRegistryIndex,
+  loadRegistryPlugin,
+} from "./published";
 const plugin: Plugin = {
   id: "acme/example",
   name: "Example",
@@ -65,6 +73,29 @@ describe("plugin registry", () => {
       expect(await loadRegistryIndex(base, context)).toEqual(index);
       expect(await loadRegistryPlugin(base, plugin.id, context)).toEqual(detail);
       await expect(loadRegistryPlugin(base, "acme/wrong", context)).rejects.toThrow("different ID");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("loads a registry index when categories is omitted and falls back gracefully", async () => {
+    const indexWithoutCategories = {
+      schemaVersion: 1,
+      registry: { name: "Internal", url: "https://example.test" },
+      plugins: [plugin],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    const server = createServer((_request, response) => {
+      response.end(JSON.stringify(indexWithoutCategories));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const loaded = await loadRegistryIndex(base, { cache: null, waitUntil: () => undefined });
+      expect(loaded.categories).toEqual([]);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -298,6 +329,65 @@ describe("plugin registry", () => {
     });
     expect(pluginListing(translated, "en")).toEqual({ name: "Example", description: "An example" });
     expect(pluginListing(plugin, "zh-CN")).toEqual({ name: "Example", description: "An example" });
+
+    const baseTagged: Plugin = {
+      ...plugin,
+      translations: { zh: { name: "基础标签" } },
+    };
+    expect(pluginListing(baseTagged, "zh-CN")).toEqual({
+      name: "基础标签",
+      description: "An example",
+    });
+  });
+
+  it("resolves localized media and card/OG thumbnail images per locale", () => {
+    const enImg = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/en.png";
+    const zhImg = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/zh-CN.png";
+    const zhVid = "https://cdn.jsdelivr.net/npm/paseo-example@1.0.0/zh-CN.mp4";
+    const translated: Plugin = {
+      ...plugin,
+      media: [enImg],
+      translations: { "zh-CN": { media: [zhVid, zhImg] } },
+    };
+    expect(pluginLocalizedMedia(translated, "en")).toEqual([enImg]);
+    expect(pluginLocalizedMedia(translated, "zh-CN")).toEqual([zhVid, zhImg]);
+    expect(firstMediaImage(translated, "en")).toBe(enImg);
+    expect(firstMediaImage(translated, "zh-CN")).toBe(zhImg);
+
+    const videoOnlyLocalized: Plugin = {
+      ...plugin,
+      media: [enImg],
+      translations: { "zh-CN": { media: [zhVid] } },
+    };
+    expect(pluginLocalizedMedia(videoOnlyLocalized, "zh-CN")).toEqual([zhVid]);
+    expect(firstMediaImage(videoOnlyLocalized, "zh-CN")).toBe(enImg);
+
+    const enHead = pageMeta({
+      title: "Example",
+      description: "An example",
+      path: "/plugins/acme/example",
+      locale: "en",
+      image: firstMediaImage(translated, "en"),
+    });
+    const zhHead = pageMeta({
+      title: "示例",
+      description: "An example",
+      path: "/plugins/acme/example",
+      locale: "zh-CN",
+      image: firstMediaImage(translated, "zh-CN"),
+    });
+    expect(enHead.meta).toEqual(
+      expect.arrayContaining([
+        { property: "og:image", content: enImg },
+        { name: "twitter:image", content: enImg },
+      ]),
+    );
+    expect(zhHead.meta).toEqual(
+      expect.arrayContaining([
+        { property: "og:image", content: zhImg },
+        { name: "twitter:image", content: zhImg },
+      ]),
+    );
   });
 
   it("shows a translated overview whole, or the whole English README when there is none", () => {
@@ -347,6 +437,30 @@ describe("plugin registry", () => {
     expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/themes</loc>");
   });
 
+  it("includes dynamic index.categories in sitemap-plugins.xml", async () => {
+    const cache = memoryKv();
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [{ slug: "workflows", label: "Workflows" }],
+      plugins: [{ ...plugin, categories: ["workflows"] }],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    await cache.put(
+      "plugins:index:v1:https://registry.example.test",
+      JSON.stringify({ fetchedAt: Date.now(), value: index }),
+    );
+    const response = await handlePluginRegistryRequest(
+      new Request("https://paseo.sh/sitemap-plugins.xml"),
+      { PLUGINS_REGISTRY_URL: "https://registry.example.test" },
+      { cache, waitUntil: () => undefined },
+    );
+    const xml = (await response?.text()) ?? "";
+    expect(xml).toContain("<loc>https://paseo.sh/plugins/category/workflows</loc>");
+    expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/workflows</loc>");
+  });
+
   it("strips the README title and quoted description that the page already shows", () => {
     expect(readmeBody("# Example\n\n> An example\n> plugin\n\n## Usage\n")).toBe("## Usage\n");
     expect(readmeBody("## Usage\n\n> Note\n")).toBe("## Usage\n\n> Note\n");
@@ -371,6 +485,63 @@ describe("plugin registry", () => {
     );
     expect(at("https://gitlab.com/acme/example")).toBeUndefined();
     expect(at("javascript:alert(1)")).toBeUndefined();
+  });
+
+  it("reads the listed plugin count from the registry index and falls back to null on errors", async () => {
+    const context = { cache: seededIndex(), waitUntil: () => undefined };
+    expect(await loadPluginCount("https://registry.example.test", context)).toBe(1);
+
+    const server = createServer((_request, response) => {
+      response.statusCode = 503;
+      response.end("unavailable");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected numeric port");
+    try {
+      const count = await loadPluginCount(`http://127.0.0.1:${address.port}`, {
+        cache: memoryKv(),
+        waitUntil: () => undefined,
+      });
+      expect(count).toBeNull();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("returns a cold landing-page count before the registry responds and warms the shared index", async () => {
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [],
+      plugins: [plugin],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    const server = createServer();
+    const requested = new Promise<ServerResponse>((resolve) => {
+      server.once("request", (_request, response) => resolve(response));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected numeric port");
+    const base = `http://127.0.0.1:${address.port}`;
+    const pending: Promise<unknown>[] = [];
+    const context = {
+      cache: memoryKv(),
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    };
+    const count = loadPluginCount(base, context);
+    try {
+      expect(await Promise.race([count, requested.then(() => "waiting on registry")])).toBeNull();
+      const response = await requested;
+      response.end(JSON.stringify(index));
+      await Promise.all(pending);
+      expect(await loadPluginCount(base, context)).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 

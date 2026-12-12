@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { readLocalCredentialForTarget } from "./local-credential.js";
+import { formatHelloRejectedFrame } from "./websocket-server.js";
 
 const originalEnv = { ...process.env };
 const CORRECT_PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
@@ -424,6 +425,269 @@ describe("daemon bearer auth", () => {
       await expect(closed).resolves.toBe(4002);
       expect(frames).toEqual([]);
     } finally {
+      await daemonHandle.close();
+    }
+  });
+
+  test("sends accepts: [] for incompatible_protocol to capable clients and omits frame for oldest clients", async () => {
+    const daemonHandle = await createTestPaseoDaemon({});
+    try {
+      // Oldest client: no hello_rejection / evolvable_hello_rejection / hello.auth -> close code only
+      {
+        const { ws } = await connectWebSocket({ port: daemonHandle.port });
+        const frames: unknown[] = [];
+        const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+          ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+          ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+        });
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "oldest-client",
+            clientType: "cli",
+            protocolVersion: 0,
+          }),
+        );
+        await expect(closed).resolves.toEqual({
+          code: 4003,
+          reason: "Incompatible protocol version",
+        });
+        expect(frames).toEqual([]);
+      }
+
+      // Legacy hello_rejection-only client -> incompatible_protocol with accepts: []
+      {
+        const { ws } = await connectWebSocket({ port: daemonHandle.port });
+        const frames: unknown[] = [];
+        const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+          ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+          ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+        });
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "legacy-hello-rejection",
+            clientType: "cli",
+            protocolVersion: 0,
+            capabilities: { hello_rejection: true },
+          }),
+        );
+        await expect(closed).resolves.toEqual({
+          code: 4003,
+          reason: "Incompatible protocol version",
+        });
+        expect(frames).toEqual([
+          { type: "hello.rejected", reason: "incompatible_protocol", accepts: [] },
+        ]);
+      }
+
+      // Evolvable client -> incompatible_protocol with accepts: []
+      {
+        const { ws } = await connectWebSocket({ port: daemonHandle.port });
+        const frames: unknown[] = [];
+        const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+          ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+          ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+        });
+        ws.send(
+          JSON.stringify({
+            type: "hello",
+            clientId: "evolvable-client",
+            clientType: "cli",
+            protocolVersion: 0,
+            capabilities: { hello_rejection: true, evolvable_hello_rejection: true },
+          }),
+        );
+        await expect(closed).resolves.toEqual({
+          code: 4003,
+          reason: "Incompatible protocol version",
+        });
+        expect(frames).toEqual([
+          { type: "hello.rejected", reason: "incompatible_protocol", accepts: [] },
+        ]);
+      }
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
+  test("formatHelloRejectedFrame enforces the wire compatibility matrix across client generations", () => {
+    const oldestHello = {
+      type: "hello" as const,
+      clientId: "oldest",
+      clientType: "cli" as const,
+      protocolVersion: 1,
+    };
+    const legacyHello = {
+      ...oldestHello,
+      clientId: "legacy",
+      capabilities: { hello_rejection: true },
+    };
+    const evolvableHello = {
+      ...oldestHello,
+      clientId: "evolvable",
+      capabilities: { hello_rejection: true, evolvable_hello_rejection: true },
+    };
+
+    // Oldest client never gets a hello.rejected frame.
+    expect(
+      formatHelloRejectedFrame(oldestHello, {
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair again",
+      }),
+    ).toBeNull();
+
+    // Legacy client: unknown reason without password -> incompatible_protocol, accepts: [], no message.
+    expect(
+      formatHelloRejectedFrame(legacyHello, {
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair again",
+      }),
+    ).toEqual({
+      type: "hello.rejected",
+      reason: "incompatible_protocol",
+      accepts: [],
+    });
+
+    // Legacy client: unknown reason accepting password -> password_required, accepts: ["password"], no message.
+    expect(
+      formatHelloRejectedFrame(legacyHello, {
+        reason: "password_expired",
+        accepts: ["password", "invite"],
+        message: "Rotate password",
+      }),
+    ).toEqual({
+      type: "hello.rejected",
+      reason: "password_required",
+      accepts: ["password"],
+    });
+
+    // Legacy client: known reason strips message and keeps compatible accepts.
+    expect(
+      formatHelloRejectedFrame(legacyHello, {
+        reason: "incorrect_password",
+        accepts: ["password", "invite"],
+        message: "Try again",
+      }),
+    ).toEqual({
+      type: "hello.rejected",
+      reason: "incorrect_password",
+      accepts: ["password"],
+    });
+
+    // Evolvable client receives full open payload.
+    expect(
+      formatHelloRejectedFrame(evolvableHello, {
+        reason: "pairing_required",
+        accepts: ["invite"],
+        message: "Pair again",
+      }),
+    ).toEqual({
+      type: "hello.rejected",
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Pair again",
+    });
+  });
+
+  test("passwordless daemon admits stale localCredential without returning incorrect_password", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${daemonHandle.port}/ws`);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      const serverInfo = new Promise<Record<string, unknown>>((resolve, reject) => {
+        ws.once("message", (data) =>
+          resolve(JSON.parse(data.toString()) as Record<string, unknown>),
+        );
+        ws.once("close", (code, reason) =>
+          reject(new Error(`closed (${code}: ${reason.toString()})`)),
+        );
+      });
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "stale-passwordless-local-cred",
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { kind: "localCredential", token: "stale-local-token" },
+        }),
+      );
+      await expect(serverInfo).resolves.toMatchObject({
+        type: "session",
+        message: { payload: { status: "server_info", localCredentialAuth: false } },
+      });
+      ws.close();
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
+  test("admits matching localCredential even with forwarded external headers and falls back to password when stale", async () => {
+    const daemonHandle = await createTestPaseoDaemon({ auth: { password: CORRECT_PASSWORD_HASH } });
+    const target = `127.0.0.1:${daemonHandle.port}`;
+    await writeFile(join(daemonHandle.paseoHome, "paseo.pid"), JSON.stringify({ listen: target }));
+
+    // Valid local-credential works with zero password prompt even when forwarded headers are present.
+    const validLocalClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-nonloopback-local-cred",
+      clientType: "browser",
+      localCredential: async () =>
+        readLocalCredentialForTarget(daemonHandle.paseoHome, target) ?? undefined,
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, {
+          headers: { ...options?.headers, "X-Forwarded-For": "203.0.113.9" },
+        }),
+      reconnect: { enabled: false },
+    });
+
+    // Stale/rejected local-credential falls back cleanly to explicit password without looping.
+    const fallbackClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-stale-local-fallback",
+      clientType: "browser",
+      password: "correct-password",
+      localCredential: async () => "stale-local-token",
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, { headers: options?.headers }),
+      reconnect: { enabled: false },
+    });
+
+    const wrongPasswordClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-stale-local-wrong-pw",
+      clientType: "browser",
+      password: "wrong-password",
+      localCredential: async () => "stale-local-token",
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, { headers: options?.headers }),
+      reconnect: { enabled: false },
+    });
+
+    try {
+      await validLocalClient.connect();
+      expect(validLocalClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(true);
+
+      await fallbackClient.connect();
+      expect(fallbackClient.getLastServerInfoMessage()?.serverId).toBe(
+        daemonHandle.daemon.getServerId(),
+      );
+      expect(fallbackClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(false);
+
+      await expect(wrongPasswordClient.connect()).rejects.toThrow(DaemonAuthenticationError);
+      expect(wrongPasswordClient.helloRejection).toEqual({
+        reason: "incorrect_password",
+        accepts: ["password"],
+      });
+    } finally {
+      await validLocalClient.close();
+      await fallbackClient.close();
+      await wrongPasswordClient.close();
       await daemonHandle.close();
     }
   });

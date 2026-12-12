@@ -1,5 +1,5 @@
 import type { Logger } from "pino";
-import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 
 import type {
   AgentClient,
@@ -17,7 +17,6 @@ import type {
   ResolveAgentCreateConfigInput,
   ResolveAgentCreateConfigResult,
   ResolveAgentDefaultModeInput,
-  AgentSessionConfig,
 } from "./agent-sdk-types.js";
 import {
   isDefaultAgentCreateConfigUnattended,
@@ -49,7 +48,7 @@ import { TraeACPAgentClient } from "./providers/trae-acp-agent.js";
 import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
 import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
 import { convertLegacyOptions } from "./option-controls.js";
-import { ToolPolicyUnsupportedError, mergeProviderOptions } from "./provider-options.js";
+import { mergeProviderOptions } from "./provider-options.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
   BUILTIN_PROVIDER_IDS,
@@ -77,11 +76,7 @@ export interface ProviderDefinition extends AgentProviderDefinition {
    * generic ACP providers (which only extend the literal "acp" sentinel).
    */
   derivedFromProviderId: string | null;
-  supportsExactMcpPreapproval: boolean;
-  applyToolPolicy: (
-    config: AgentSessionConfig,
-    toolPolicy: ToolPolicy | undefined,
-  ) => AgentSessionConfig;
+  supportsLaunchWrap: boolean;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
   isCreateConfigUnattended: (input: AgentCreateConfigUnattendedInput) => boolean;
@@ -94,13 +89,25 @@ export interface ProviderDefinition extends AgentProviderDefinition {
     client?: AgentClient,
     context?: ProviderRefreshContext,
   ) => Promise<ProviderCatalog>;
+  /**
+   * Discovers the provider's raw catalog before applying static config overlays
+   * (`models`, `additionalModels`, mode icons/colors). `discovered: false` indicates
+   * the catalog came purely from static config without invoking the provider runtime.
+   */
+  fetchRawCatalog?: (
+    options: FetchCatalogOptions,
+    client?: AgentClient,
+    context?: ProviderRefreshContext,
+  ) => Promise<{ catalog: ProviderCatalog; discovered: boolean }>;
+  /** Applies static provider config overlays (`models`, `additionalModels`, mode metadata). */
+  applyCatalogConfig?: (catalog: ProviderCatalog) => ProviderCatalog;
 }
 
 /** Provider metadata and an unconfigured factory; the registry owns override application. */
 export interface RegisteredProviderDefinition extends AgentProviderDefinition {
   requiresConfiguration?: boolean;
   iconSvg?: string;
-  supportsExactMcpPreapproval: boolean;
+  supportsLaunchWrap: boolean;
   createClient: (logger: Logger, runtimeSettings?: ProviderRuntimeSettings) => AgentClient;
 }
 
@@ -147,44 +154,25 @@ interface ResolvedProvider {
 }
 
 interface ProviderContract {
-  supportsExactMcpPreapproval: boolean;
-  applyToolPolicy?: (provider: string, toolPolicy: ToolPolicy) => ToolPolicy;
+  /** Sessions spawn their harness behind an `agent.open.before` wrap. */
+  supportsLaunchWrap?: boolean;
 }
 
+// Every built-in provider that starts a local harness honors a wrap; the mock providers start none.
 const PROVIDER_CONTRACTS: Record<string, ProviderContract> = {
-  claude: { supportsExactMcpPreapproval: true },
-  codex: { supportsExactMcpPreapproval: true },
-  opencode: { supportsExactMcpPreapproval: true },
+  claude: { supportsLaunchWrap: true },
+  codex: { supportsLaunchWrap: true },
+  copilot: { supportsLaunchWrap: true },
+  opencode: { supportsLaunchWrap: true },
+  pi: { supportsLaunchWrap: true },
+  omp: { supportsLaunchWrap: true },
 };
 
-const UNSUPPORTED_PROVIDER_CONTRACT: ProviderContract = {
-  supportsExactMcpPreapproval: false,
-};
+const NO_LAUNCH_WRAP_CONTRACT: ProviderContract = {};
 
-const HUB_E2E_PROVIDER_ID = "hub-e2e";
-const HUB_E2E_MCP_SERVER = "hub";
-const HUB_E2E_TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
-// The cross-repository Hub harness owns this synthetic provider ID. It exercises the production
-// registry path without extending exact-preapproval support to user-defined ACP providers.
-const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
-  supportsExactMcpPreapproval: true,
-  applyToolPolicy: (provider, toolPolicy) => {
-    for (const grant of toolPolicy.preapproved) {
-      if (
-        grant.kind !== "mcp" ||
-        grant.server !== HUB_E2E_MCP_SERVER ||
-        !HUB_E2E_TOOL_NAME.test(grant.tool)
-      ) {
-        throw new ToolPolicyUnsupportedError(
-          provider,
-          `Provider '${provider}' accepts only exact MCP tool grants for the injected '${HUB_E2E_MCP_SERVER}' server`,
-        );
-      }
-    }
-    return {
-      preapproved: toolPolicy.preapproved.map((grant) => ({ ...grant })),
-    };
-  },
+// A user-defined ACP provider is a local command, which starts behind the wrap.
+const CUSTOM_ACP_PROVIDER_CONTRACT: ProviderContract = {
+  supportsLaunchWrap: true,
 };
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
@@ -460,7 +448,9 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     usageSession: inner.usageSession?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),
-    steerActiveTurn: inner.steerActiveTurn?.bind(inner),
+    get steerActiveTurn() {
+      return inner.steerActiveTurn?.bind(inner);
+    },
     subscribe: (callback) => inner.subscribe((event) => callback(mapStreamEvent(provider, event))),
     async *streamHistory() {
       for await (const event of inner.streamHistory()) {
@@ -475,9 +465,11 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     respondToPermission: (requestId, response) => inner.respondToPermission(requestId, response),
     describePersistence: () => mapPersistenceHandle(provider, inner.describePersistence()),
     interrupt: () => inner.interrupt(),
+    forceInterrupt: inner.forceInterrupt?.bind(inner),
     stopBackgroundWork: inner.stopBackgroundWork?.bind(inner),
     close: () => inner.close(),
     canStopRuntime: inner.canStopRuntime?.bind(inner),
+    hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
     listCommands: inner.listCommands?.bind(inner),
     setModel: inner.setModel?.bind(inner),
     setThinkingOption: inner.setThinkingOption?.bind(inner),
@@ -489,6 +481,25 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
   } satisfies ForwardedAgentSession;
 }
 
+function bindClientDirectMethods(inner: AgentClient) {
+  return {
+    shutdown: inner.shutdown?.bind(inner),
+    resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
+    resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
+    isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
+    resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),
+    requireLaunchWrap: inner.requireLaunchWrap?.bind(inner),
+    getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
+    getCatalogBinaryFingerprint: inner.getCatalogBinaryFingerprint?.bind(inner),
+    checkAvailability: inner.checkAvailability?.bind(inner),
+    getDiagnostic: inner.getDiagnostic?.bind(inner),
+  };
+}
+
+// Maps wrapped registry clients back to their unmerged provider discovery call so
+// persistent catalog caches store only discovered entries and apply config overlays on load.
+const rawCatalogFetchers = new WeakMap<AgentClient, AgentClient["fetchCatalog"]>();
+
 function wrapClientProvider(
   provider: AgentProvider,
   inner: AgentClient,
@@ -496,9 +507,11 @@ function wrapClientProvider(
   additionalModels: ProviderProfileModel[],
   profileModelsAreAdditive: boolean,
   configuredOptions: ProviderOptions | undefined,
+  supportsLaunchWrap: boolean,
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
+  const listCommands = inner.listCommands?.bind(inner);
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
@@ -510,12 +523,14 @@ function wrapClientProvider(
   const withDefaults = (own: ProviderOptions | undefined) =>
     mergeProviderOptions(configuredDefaults(), own);
 
-  return {
+  const wrapped: AgentClient = {
+    ...bindClientDirectMethods(inner),
     provider,
     get capabilities() {
       return inner.capabilities;
     },
-    shutdown: inner.shutdown?.bind(inner),
+    catalogRefresh: inner.catalogRefresh,
+    supportsLaunchWrap,
     createSession: async (config, launchContext, options) =>
       wrapSessionProvider(
         provider,
@@ -571,10 +586,18 @@ function wrapClientProvider(
             signal,
           })
       : undefined,
-    resolveCreateConfig: inner.resolveCreateConfig?.bind(inner),
-    resolveConfiguredModel: inner.resolveConfiguredModel?.bind(inner),
-    isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
     effectiveOptions: (own) => withDefaults(own) ?? {},
+    resolveCapabilities: inner.resolveCapabilities
+      ? (own) => inner.resolveCapabilities!(withDefaults(own))
+      : undefined,
+    listCommands: listCommands
+      ? async (config) =>
+          await listCommands({
+            ...config,
+            provider: inner.provider,
+            providerOptions: withDefaults(config.providerOptions),
+          })
+      : undefined,
     listControls: listControls
       ? async (config) =>
           await listControls({
@@ -623,12 +646,13 @@ function wrapClientProvider(
     unarchiveNativeSession: unarchiveNativeSession
       ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
       : undefined,
-    resolveUsageLaunch: inner.resolveUsageLaunch?.bind(inner),
-    getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
-    getDiagnostic: inner.getDiagnostic?.bind(inner),
     installation: inner.installation,
   };
+  rawCatalogFetchers.set(wrapped, (options, context) =>
+    inner.fetchCatalog({ ...options, providerOptions: configuredDefaults() }, context),
+  );
+  return wrapped;
 }
 
 function createRegistryEntry(
@@ -650,83 +674,103 @@ function createRegistryEntry(
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
-      if (mode.icon && mode.colorTier) return mode;
+      if (
+        mode.icon &&
+        mode.colorTier &&
+        mode.permissionTier !== undefined &&
+        mode.isUnattended !== undefined
+      ) {
+        return mode;
+      }
       const definitionMode = resolved.definition.modes.find((d) => d.id === mode.id);
       if (!definitionMode) return mode;
       return Object.assign({}, mode, {
         icon: mode.icon ?? definitionMode.icon,
         colorTier: mode.colorTier ?? definitionMode.colorTier,
+        ...(mode.permissionTier !== undefined || definitionMode.permissionTier !== undefined
+          ? { permissionTier: mode.permissionTier ?? definitionMode.permissionTier }
+          : {}),
+        ...(mode.isUnattended !== undefined || definitionMode.isUnattended !== undefined
+          ? { isUnattended: mode.isUnattended ?? definitionMode.isUnattended }
+          : {}),
       });
     });
 
   const hasStaticModes = resolved.definition.modes.length > 0;
 
+  const applyCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => {
+    if (hasReplacementModels) {
+      return {
+        ...catalog,
+        models: mergeModelAdditions(provider, replacementModels, additionalModels),
+        modes: decorateModes(hasStaticModes ? resolved.definition.modes : catalog.modes),
+      };
+    }
+    return {
+      ...catalog,
+      models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
+        profileModelsAreAdditive: resolved.profileModelsAreAdditive,
+      }),
+      modes: decorateModes(catalog.modes),
+    };
+  };
+
+  const fetchRawCatalog = async (
+    options: FetchCatalogOptions,
+    client?: AgentClient,
+    context?: ProviderRefreshContext,
+  ): Promise<{ catalog: ProviderCatalog; discovered: boolean }> => {
+    const catalogClient = client ?? modelClient;
+    if (hasReplacementModels && hasStaticModes) {
+      const defaultModeId = await runProviderRefreshActivity(
+        context,
+        "default-mode",
+        async () =>
+          await catalogClient.resolveDefaultModeId?.({
+            config: {
+              provider,
+              cwd: options.scope === "workspace" ? options.cwd : process.cwd(),
+            },
+            signal: context?.signal,
+          }),
+      );
+      return {
+        discovered: false,
+        catalog: {
+          models: [],
+          modes: resolved.definition.modes,
+          defaultModeId,
+        },
+      };
+    }
+    const rawFetch = rawCatalogFetchers.get(catalogClient);
+    const catalog = rawFetch
+      ? await rawFetch(options, context)
+      : await catalogClient.fetchCatalog(options, context);
+    return { discovered: true, catalog };
+  };
+
   const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
   return {
     ...resolved.definition,
+    catalogRefresh:
+      resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
     configuration,
     enabled: resolved.enabled,
     derivedFromProviderId: resolved.derivedFromProviderId,
-    supportsExactMcpPreapproval: resolved.contract.supportsExactMcpPreapproval,
-    applyToolPolicy: (config, toolPolicy) => {
-      if (toolPolicy && !resolved.contract.supportsExactMcpPreapproval) {
-        throw new ToolPolicyUnsupportedError(provider);
-      }
-      return {
-        ...config,
-        toolPolicy: toolPolicy
-          ? (resolved.contract.applyToolPolicy?.(provider, toolPolicy) ?? toolPolicy)
-          : undefined,
-      };
-    },
+    supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
     resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
     isCreateConfigUnattended:
       modelClient.isCreateConfigUnattended ?? isDefaultAgentCreateConfigUnattended,
+    applyCatalogConfig,
+    fetchRawCatalog,
     fetchCatalog: async (
       options: FetchCatalogOptions,
       client?: AgentClient,
       context?: ProviderRefreshContext,
-    ) => {
-      const catalogClient = client ?? modelClient;
-      if (hasReplacementModels) {
-        // Replacement models skip runtime model discovery, but additionalModels
-        // must still be merged on top. If modes are dynamic, probe for modes via
-        // the single catalog API; otherwise use static/empty modes with no runtime.
-        const models = mergeModelAdditions(provider, replacementModels, additionalModels);
-        if (hasStaticModes) {
-          const defaultModeId = await runProviderRefreshActivity(
-            context,
-            "default-mode",
-            async () =>
-              await catalogClient.resolveDefaultModeId?.({
-                config: {
-                  provider,
-                  cwd: options.scope === "workspace" ? options.cwd : process.cwd(),
-                },
-                signal: context?.signal,
-              }),
-          );
-          return {
-            models,
-            modes: decorateModes(resolved.definition.modes),
-            defaultModeId,
-          };
-        }
-        const catalog = await catalogClient.fetchCatalog(options, context);
-        return { ...catalog, models, modes: decorateModes(catalog.modes) };
-      }
-
-      const catalog = await catalogClient.fetchCatalog(options, context);
-      return {
-        ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive: resolved.profileModelsAreAdditive,
-        }),
-        modes: decorateModes(catalog.modes),
-      };
-    },
+    ) => applyCatalogConfig((await fetchRawCatalog(options, client, context)).catalog),
   };
 }
 
@@ -745,6 +789,7 @@ function createResolvedProviderClient(
     additionalModels,
     resolved.profileModelsAreAdditive,
     resolved.providerOptions,
+    resolved.contract.supportsLaunchWrap === true,
   );
 }
 
@@ -804,7 +849,7 @@ function buildResolvedBuiltinProviders(
             ompRuntime: options.ompRuntime,
             openCodeBridge: options.openCodeBridge,
           }),
-        contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
+        contract: PROVIDER_CONTRACTS[definition.id] ?? NO_LAUNCH_WRAP_CONTRACT,
       }),
     );
   }
@@ -875,10 +920,7 @@ function addDerivedProviders(
           }
           return new GenericACPAgentClient(acpOptions);
         },
-        contract:
-          providerId === HUB_E2E_PROVIDER_ID
-            ? HUB_E2E_PROVIDER_CONTRACT
-            : UNSUPPORTED_PROVIDER_CONTRACT,
+        contract: CUSTOM_ACP_PROVIDER_CONTRACT,
       });
       continue;
     }
@@ -958,9 +1000,7 @@ export function buildProviderRegistry(
         override,
         runtimeSettings: runtimeSettings?.[provider],
         createClient: definition.createClient,
-        contract: {
-          supportsExactMcpPreapproval: definition.supportsExactMcpPreapproval,
-        },
+        contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
       }),
     );
   }

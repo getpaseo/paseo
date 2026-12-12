@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
@@ -7,10 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
-import { PluginRuntime } from "./runtime.js";
+import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
@@ -122,6 +122,7 @@ function createTestRuntime(
   return new PluginRuntime(logger, version, {
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
+      sendPluginNotification: () => ({ status: "delivered" }),
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -175,6 +176,7 @@ function createTrackedSessionHost() {
       });
     },
     host: {
+      sendPluginNotification: () => ({ status: "delivered" as const }),
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);
@@ -257,6 +259,59 @@ afterEach(async () => {
 });
 
 describe("PluginRuntime", () => {
+  it("reports a spent create budget without blaming a manager it did not call", async () => {
+    const first = await createPlugin(
+      "first-manager",
+      `import { existsSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+export default function contribute(server) {
+  return server.registerWorktreeManager({
+    async create({ path: directory }, { signal }) {
+      writeFileSync(path.join(directory, "started"), "");
+      while (!existsSync(path.join(directory, "decline"))) {
+        signal.throwIfAborted();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    },
+  });
+}`,
+    );
+    const second = await createPlugin(
+      "second-manager",
+      `export default function contribute(server) {
+  return server.registerWorktreeManager({
+    async create() { throw new Error("Second manager was called"); },
+  });
+}`,
+    );
+    const runtime = createTestRuntime();
+    try {
+      await runtime.startPlugin("first-manager", first);
+      await runtime.startPlugin("second-manager", second);
+      // Advance the deadline clock while real subprocess IPC and timers keep running.
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const creation = runtime.createWorktree({
+        kind: "branch-off",
+        repoRoot: first,
+        sourceCheckout: first,
+        branch: "topic",
+        slug: "topic",
+        path: first,
+        baseRef: "main",
+        untrusted: false,
+      });
+      const failure = creation.catch((error: unknown) => error);
+      await expect.poll(() => readTextIfPresent(path.join(first, "started"))).toBe("");
+      vi.setSystemTime(Date.now() + 120_000);
+      await writeFile(path.join(first, "decline"), "");
+      expect(await failure).toMatchObject({ message: "Worktree creation manager budget expired" });
+    } finally {
+      vi.useRealTimers();
+      await runtime.stopAll();
+    }
+  });
+
   it.each([
     { specifier: "@getpaseo/plugin", moduleDirectory: "shared" },
     { specifier: "@getpaseo/plugin", moduleDirectory: "server" },
@@ -772,6 +827,92 @@ export default function contribute(server: any) { server.registerProvider(provid
     await runtime.stopAll();
   });
 
+  it("drops events of a kind this daemon does not know and keeps the connection", async () => {
+    const directory = await createPlugin(
+      "newer-provider",
+      `import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const provider: ProviderRegistration = {
+  id: "newer",
+  label: "Newer",
+  async connect(request) {
+    const listeners = new Set<(event: ProviderEvent) => void>();
+    const emit = (event: unknown) => {
+      for (const listener of listeners) listener(event as ProviderEvent);
+    };
+    return {
+      version: request.versions[0] ?? 1,
+      capabilities: ["prompt.message"],
+      async send(input) {
+        if (input.type === "session.open") {
+          emit({ type: "session.opened", requestId: input.requestId, sessionId: input.sessionId, capabilities: ["prompt.message"], restoration: "core", cwd: input.config.cwd });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type !== "session.prompt") return;
+        emit({ type: "session.hologram", sessionId: input.sessionId, frames: 3 });
+        emit({
+          type: "timeline.item",
+          sessionId: input.sessionId,
+          item: { type: "hologram", id: "item-1", frames: 3 },
+        });
+        emit({
+          type: "session.commands",
+          sessionId: input.sessionId,
+          commands: [
+            { name: "review", description: "Review", kind: "skill" },
+            { name: "deploy", description: "Deploy", kind: "workflow" },
+          ],
+        });
+      },
+      onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      async close() {},
+    };
+  },
+};
+export default function contribute(server: any) { server.registerProvider(provider); return () => undefined; }`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("newer-provider", directory);
+    const connection = await runtime.connectProvider("newer-provider", "newer", {
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-1",
+      sessionId: "session-1",
+      config: { cwd: "/repo", env: {}, mcpServers: {}, settings: {}, persist: true },
+      history: "skip",
+    });
+
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "session-1",
+      prompt: {
+        clientMessageId: "message-1",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "hello" }] },
+      },
+    });
+
+    // Events arrive in order, so the unknown ones before this would already be here.
+    await expect.poll(() => events.at(-1)?.type).toBe("session.commands");
+    expect(events.map((event) => event.type)).toEqual([
+      "session.opened",
+      "session.ready",
+      "session.commands",
+    ]);
+    expect(events.at(-1)).toEqual({
+      type: "session.commands",
+      sessionId: "session-1",
+      commands: [{ name: "review", description: "Review", kind: "skill" }],
+    });
+    await connection.close();
+    await runtime.stopAll();
+  });
+
   it("emits runtime failure for live sessions when a real plugin process dies", async () => {
     const directory = await createPlugin(
       "dying-provider",
@@ -1070,12 +1211,10 @@ export default function contribute(plugin: unknown) {
   });
 
   it("rejects provider input while a connection is closing", async () => {
-    const releaseDirectory = await mkdtemp(path.join(tmpdir(), "paseo-provider-close-"));
-    const releaseFile = path.join(releaseDirectory, "release");
     const directory = await createPlugin(
       "closing-provider",
-      `import { readFile, writeFile } from "node:fs/promises";
-import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+      `import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+const closeReleased = Promise.withResolvers<void>();
 const provider: ProviderRegistration = {
   id: "delayed",
   label: "Delayed",
@@ -1087,10 +1226,7 @@ const provider: ProviderRegistration = {
       onEvent() { return () => undefined; },
       async close() {
         console.log("provider close started");
-        while (true) {
-          try { await readFile(${JSON.stringify(releaseFile)}); break; }
-          catch { await new Promise((resolve) => setTimeout(resolve, 10)); }
-        }
+        await closeReleased.promise;
         console.log("provider close completed");
       },
     };
@@ -1098,7 +1234,11 @@ const provider: ProviderRegistration = {
 };
 export default function contribute(server: { registerProvider(provider: ProviderRegistration): void }) {
   server.registerProvider(provider);
-  return () => console.log("plugin cleanup started");
+  return () => {
+    console.log("plugin cleanup started");
+    // Let shutdown reach the pending close before releasing it.
+    setImmediate(closeReleased.resolve);
+  };
 }`,
     );
     const closedReports: unknown[] = [];
@@ -1121,20 +1261,14 @@ export default function contribute(server: { registerProvider(provider: Provider
       await expect(connection.send({ type: "catalog", requestId: "during-close" })).rejects.toThrow(
         "Provider connection is closing",
       );
-      const stopping = runtime.stopPluginById("closing-provider");
-      await expect
-        .poll(() => pluginMessages(runtime, "closing-provider"))
-        .toContain("plugin cleanup started");
-      await writeFile(releaseFile, "release");
-      await Promise.all([closing, stopping]);
+      await Promise.all([closing, runtime.stopPluginById("closing-provider")]);
       const messages = pluginMessages(runtime, "closing-provider");
+      expect(messages).toContain("plugin cleanup started");
       expect(messages).toContain("provider close completed");
       expect(messages).not.toContain("provider accepted input");
       expect(closedReports).toHaveLength(1);
     } finally {
-      await writeFile(releaseFile, "release");
       await runtime.stopAll();
-      await rm(releaseDirectory, { recursive: true, force: true });
     }
   });
 
@@ -1586,6 +1720,33 @@ export default function contribute(server: { registerProvider(provider: Provider
     await runtime.stopAll();
   });
 
+  it("forks the plugin subprocess with windowsHide enabled", async () => {
+    const directory = await createPlugin(
+      "windows-hide-probe",
+      `export default function contribute() { return () => undefined; }`,
+    );
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () =>
+        spawnPluginChild((modulePath, args, options) => {
+          observedOptions.push(options);
+          return fork(modulePath, args, options);
+        }),
+    });
+
+    try {
+      await runtime.startPlugin("windows-hide-probe", directory);
+      expect(observedOptions).toEqual([
+        expect.objectContaining({
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+          windowsHide: true,
+        }),
+      ]);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("loads separate entries, exposes the client bundle, and invokes the server RPC", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
@@ -1936,6 +2097,40 @@ export default function contribute(plugin: any) {
     );
   });
 
+  it("exits a plugin process when its channel to the daemon closes without a shutdown", async () => {
+    const directory = await createPlugin(
+      "orphaned",
+      // A timer keeps the process alive the way a polling plugin does.
+      `export default function contribute(plugin: unknown) {
+  void plugin;
+  const timer = setInterval(() => undefined, 1_000);
+  return () => clearInterval(timer);
+}`,
+    );
+    const spawned: Array<ReturnType<typeof spawnObservedPluginProcess>> = [];
+    const exits: Array<Promise<number | null>> = [];
+    const runtime = createTestRuntime({
+      spawnChild: () => {
+        const child = spawnObservedPluginProcess(() => undefined);
+        exits.push(new Promise((resolve) => child.once("exit", resolve)));
+        spawned.push(child);
+        return child;
+      },
+    });
+    // If the process never exits (the failure this test catches), do not leave it running.
+    onTestFinished(() => {
+      for (const child of spawned) if (child.exitCode === null) child.kill("SIGKILL");
+    });
+    await runtime.startPlugin("orphaned", directory);
+    expect(spawned).toHaveLength(1);
+
+    // What the plugin sees when its daemon worker dies: the IPC channel closes, no shutdown request.
+    spawned[0]!.disconnect();
+
+    // In a real crash the daemon side is gone, so there is no runtime state left to stop here.
+    await expect(exits[0]).resolves.toBe(0);
+  });
+
   it("reports and removes a plugin it terminated for an invalid message", async () => {
     const directory = await createPlugin(
       "invalid-message",
@@ -2073,6 +2268,7 @@ export default function contribute(plugin: any) {
     const runtime = createTestRuntime({
       spawnChild: () => child,
       sessionHost: {
+        ...sessions.host,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;
@@ -2148,13 +2344,20 @@ const examples = (await readdir(examplesDirectory, { withFileTypes: true }))
   .filter((entry) => entry.isDirectory() && entry.name !== "markdown-panel")
   .map((entry) => entry.name);
 
+const exampleDaemonVersions: Record<string, string> = {
+  "sidebar-views": "0.16.0",
+  notifications: "0.18.0-beta.1",
+  "tunnel-provider": "0.18.0-beta.1",
+  "workspace-layout": "0.19.0",
+};
+
 it.each(examples)("builds and loads the %s plugin example", async (example) => {
   const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-example-settings-"));
   temporaryDirectories.push(settingsDirectory);
   const runtime = createTestRuntime(
     { settingsDirectory },
     undefined,
-    example === "sidebar-views" ? "0.16.0" : resolveDaemonVersion(import.meta.url),
+    exampleDaemonVersions[example] ?? resolveDaemonVersion(import.meta.url),
   );
   try {
     await runtime.startPlugin(example, path.join(examplesDirectory, example));
@@ -2188,4 +2391,288 @@ export default function contribute() {
   } finally {
     await runtime.stopAll();
   }
+});
+
+describe("open-hook launch wrap across plugins", () => {
+  type OpenInput = Record<string, unknown> & { wrap?: string[] };
+
+  function createHookChild(name: string, hooks: string[], onHook: (input: OpenInput) => unknown) {
+    const child = createReloadChild(name, []);
+    const send = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type === "initialize") {
+        callback?.(null);
+        queueMicrotask(() =>
+          child.emitMessage({ type: "ready", methods: [], providers: [], hooks }),
+        );
+        return true;
+      }
+      if (message.type === "hook") {
+        callback?.(null);
+        const { requestId, input } = message as unknown as { requestId: string; input: OpenInput };
+        queueMicrotask(() =>
+          child.emitMessage({ type: "result", requestId, output: onHook(input) }),
+        );
+        return true;
+      }
+      return send(message, callback);
+    };
+    return child;
+  }
+
+  const request = {
+    agentId: "agent",
+    workspaceId: null,
+    provider: "codex",
+    cwd: "/project",
+    reason: "resume" as const,
+    purpose: "interactive" as const,
+    env: {},
+    title: null,
+    background: false,
+    labels: {},
+    metadata: {},
+    tools: [],
+    mcpServers: {},
+  };
+
+  // Ids sort like paseo-safehouse before zerosub, so the sandbox plugin runs first.
+  async function openWith(later: (input: OpenInput) => unknown) {
+    const calls: string[] = [];
+    // Started in the opposite order to their ids: the runtime orders hooks by id, not start order.
+    const children = [
+      createHookChild("zerosub", ["agent.open.before"], (input) => {
+        calls.push("zerosub");
+        return later(input);
+      }),
+      createHookChild("paseo-safehouse", ["agent.open.before"], (input) => {
+        calls.push("paseo-safehouse");
+        return { ...input, wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"] };
+      }),
+    ];
+    const runtime = createTestRuntime({ spawnChild: () => children.shift()! as never });
+    await runtime.startPlugin("zerosub", await createPlugin("zerosub", "export default {}"));
+    await runtime.startPlugin(
+      "paseo-safehouse",
+      await createPlugin("paseo-safehouse", "export default {}"),
+    );
+    try {
+      return await runtime.before("agent.open.before", request);
+    } finally {
+      expect(calls).toEqual(["paseo-safehouse", "zerosub"]);
+      await runtime.stopAll();
+    }
+  }
+
+  it("keeps the first plugin's wrap when a later plugin omits it", async () => {
+    const result = await openWith(({ wrap: _wrap, ...input }) => ({
+      ...input,
+      env: { LATER: "1" },
+    }));
+    expect(result).toMatchObject({
+      wrap: ["/opt/safehouse/bin/safehouse", "--profile", "a b"],
+      env: { LATER: "1" },
+    });
+  });
+
+  it("passes when a later plugin returns the same wrap", async () => {
+    const result = await openWith((input) => input);
+    expect(result.wrap).toEqual(["/opt/safehouse/bin/safehouse", "--profile", "a b"]);
+  });
+
+  it("fails the open when a later plugin returns a different wrap", async () => {
+    await expect(
+      openWith((input) => ({ ...input, wrap: ["/usr/bin/other-sandbox"] })),
+    ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
+  });
+});
+
+describe("worktree manager & tunnel output evolvability", () => {
+  it("strips unknown keys on worktree manager create, remove, and restore results", async () => {
+    function createWorktreeChild(outputs: Record<string, unknown>) {
+      const child = createReloadChild("wt-manager", []);
+      const send = child.send.bind(child);
+      child.send = (message, callback) => {
+        if (message.type === "initialize") {
+          callback?.(null);
+          queueMicrotask(() =>
+            child.emitMessage({
+              type: "ready",
+              methods: [],
+              providers: [],
+              worktreeManager: { hasRemove: true, hasRestore: true },
+            }),
+          );
+          return true;
+        }
+        if (
+          message.type === "worktree.create" ||
+          message.type === "worktree.remove" ||
+          message.type === "worktree.restore"
+        ) {
+          callback?.(null);
+          const { requestId } = message as unknown as { requestId: string };
+          queueMicrotask(() =>
+            child.emitMessage({
+              type: "result",
+              requestId,
+              output: outputs[message.type],
+            }),
+          );
+          return true;
+        }
+        return send(message, callback);
+      };
+      return child;
+    }
+
+    const child = createWorktreeChild({
+      "worktree.create": { type: "created", path: "/repo/.wt/a", metadata: { v: 2 } },
+      "worktree.remove": { type: "removed", reclaimedBytes: 1024 },
+      "worktree.restore": { type: "restored", path: "/repo/.wt/a", reattached: true },
+    });
+    const runtime = createTestRuntime({ spawnChild: () => child as never });
+    await runtime.startPlugin("wt-manager", await createPlugin("wt-manager", "export default {}"));
+    try {
+      await expect(
+        runtime.createWorktree({
+          repoRoot: "/repo",
+          sourceCheckout: "/repo",
+          branch: "feat",
+          slug: "feat",
+          suggestedPath: "/repo/.wt/a",
+          kind: "branch-off",
+          baseRef: "main",
+          untrusted: false,
+        }),
+      ).resolves.toEqual({ pluginId: "wt-manager", path: "/repo/.wt/a" });
+      await expect(
+        runtime.removeWorktree(
+          {
+            repoRoot: "/repo",
+            path: "/repo/.wt/a",
+            branch: "feat",
+            reason: "archive",
+            untrusted: false,
+          },
+          { preferredPluginId: "wt-manager" },
+        ),
+      ).resolves.toEqual({ pluginId: "wt-manager" });
+      await expect(
+        runtime.restoreWorktree(
+          {
+            repoRoot: "/repo",
+            path: "/repo/.wt/a",
+            branch: "feat",
+            baseRef: "main",
+            untrusted: false,
+          },
+          { preferredPluginId: "wt-manager" },
+        ),
+      ).resolves.toEqual({ pluginId: "wt-manager", path: "/repo/.wt/a" });
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it("strips unknown fields on tunnel schemas while keeping intra-daemon IPC envelopes strict", async () => {
+    const {
+      PluginProcessMessageSchema,
+      PluginProcessRequestSchema,
+      TunnelEventSchema,
+      TunnelProviderStatusSchema,
+      TunnelTargetSchema,
+    } = await import("./plugin-process-protocol.js");
+
+    expect(
+      TunnelTargetSchema.parse({
+        id: "t1",
+        host: "127.0.0.1",
+        port: 3000,
+        futureTargetField: "ignored",
+      }),
+    ).toEqual({ id: "t1", host: "127.0.0.1", port: 3000 });
+
+    expect(
+      TunnelProviderStatusSchema.parse({
+        status: "available",
+        detail: "ok",
+        latencyMs: 5,
+      }),
+    ).toEqual({ status: "available", detail: "ok" });
+
+    expect(
+      TunnelEventSchema.parse({
+        type: "ready",
+        url: "https://tunnel.example",
+        region: "us-east",
+      }),
+    ).toEqual({ type: "ready", url: "https://tunnel.example" });
+
+    expect(() =>
+      PluginProcessRequestSchema.parse({ type: "shutdown", unexpected: true }),
+    ).toThrow();
+    expect(() =>
+      PluginProcessMessageSchema.parse({ type: "fatal", error: "boom", unexpected: true }),
+    ).toThrow();
+  });
+
+  it("drops and warns on unknown TunnelEvent variants in a real plugin subprocess without aborting the tunnel", async () => {
+    const dir = await createPlugin(
+      "tunnel-evolvable",
+      `export default function contribute(server) {
+        return server.registerTunnelProvider({
+          id: "future-tunnel",
+          label: "Future Tunnel",
+          async status() {
+            return { status: "available", detail: "v2", region: "eu" };
+          },
+          async open(_target, { report, signal }) {
+            report({ type: "connecting", detail: "starting", attempt: 1 });
+            report({ type: "metrics", bytesOut: 42 });
+            report({ type: "ready", url: "https://ok.example.test", region: "eu" });
+            await new Promise((resolve) => {
+              if (signal.aborted) return resolve();
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+          },
+        });
+      }`,
+    );
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("tunnel-evolvable", dir);
+    const events: unknown[] = [];
+    const closed: Array<string | undefined> = [];
+    try {
+      await expect(
+        runtime.getTunnelProviderStatus("tunnel-evolvable", "future-tunnel"),
+      ).resolves.toEqual({
+        status: "available",
+        detail: "v2",
+      });
+
+      const handle = runtime.openTunnel(
+        "tunnel-evolvable",
+        "future-tunnel",
+        "exp-1",
+        { id: "exp-1", host: "127.0.0.1", port: 8080 },
+        {
+          onEvent: (event) => events.push(event),
+          onClosed: (error) => closed.push(error),
+        },
+      );
+
+      await vi.waitFor(() => {
+        expect(events).toEqual([
+          { type: "connecting", detail: "starting" },
+          { type: "ready", url: "https://ok.example.test" },
+        ]);
+      });
+      expect(closed).toEqual([]);
+      await handle.close();
+    } finally {
+      await runtime.stopAll();
+    }
+  });
 });

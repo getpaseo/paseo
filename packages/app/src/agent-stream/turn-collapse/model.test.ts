@@ -16,8 +16,7 @@ function pluginReply(sourceId: string, part = "0"): StreamItem {
   return {
     kind: "plugin",
     id: `math/${sourceId}/${part}`,
-    sourceId,
-    sourceKind: "assistant_message",
+    source: reply(sourceId),
     timestamp: at,
     pluginId: "math",
     pluginItemId: `${sourceId}/${part}`,
@@ -99,24 +98,30 @@ describe("collapseTurns", () => {
     expect(result.hostIdByFoldedMessageId.get("intermediate")).toBe("prompt");
   });
 
-  it.each([undefined, "thought", "tool_call"] as const)(
-    "does not treat a plugin row with source kind %s as a reply",
-    (sourceKind) => {
-      const card = { ...pluginReply("card"), sourceKind };
+  it.each([undefined, thought("card"), shell("card")])(
+    "does not treat a plugin row replacing %o as a reply",
+    (source) => {
+      const card = { ...pluginReply("card"), source };
       const items = [user("prompt"), shell("call"), card];
       expect(collapse(items).tail).toEqual(items);
       expect(collapse(items).summaryRowsByHostId.size).toBe(0);
     },
   );
 
-  it("keeps a plugin-rendered reply and its work unfolded while the turn is open", () => {
+  it("mounts an expanded live turn rail for a turn with a plugin-rendered reply and work while keeping the reply outside", () => {
     const items = [user("prompt"), shell("call"), pluginReply("final")];
-    expect(collapse(items, { isLatestTurnOpen: true }).tail).toEqual(items);
+    const result = collapse(items, { isLatestTurnOpen: true });
+    expect(ids(result.tail)).toEqual(["prompt", "turn-summary:prompt", "call", "math/final/0"]);
+    expect([...result.nestedItemIds]).toEqual(["call"]);
+    expect(result.summaryRowsByHostId.get("prompt")).toMatchObject({
+      expanded: true,
+      isLive: true,
+    });
   });
 
   // A mounted row renders again only when its item changes, so a turn whose work and open state
   // are unchanged keeps its summary row object across folds of the same history.
-  it("keeps a summary row until its turn's work or open state changes", () => {
+  it("keeps a summary row until its turn's work, live state, or open state changes", () => {
     const first = collapse([user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2")], {
       isLatestTurnOpen: true,
     });
@@ -140,7 +145,7 @@ describe("collapseTurns", () => {
   it("stands at its host's timeline position, taking a new row when that position lands", () => {
     const live = collapse([user("u1"), shell("c1"), reply("r1")]);
     expect(live.summaryRowsByHostId.get("u1")).not.toHaveProperty("timelineCursor");
-    const cursor = { epoch: "epoch-1", seq: 7 };
+    const cursor = { epoch: "epoch-1", seq: 7, anchorSeq: 7 };
     const placed = [{ ...user("u1"), timelineCursor: cursor }, shell("c1"), reply("r1")];
     const canonical = collapse(placed, { previousSummaryRowsByHostId: live.summaryRowsByHostId });
     expect(canonical.summaryRowsByHostId.get("u1")).not.toBe(live.summaryRowsByHostId.get("u1"));
@@ -163,11 +168,12 @@ describe("collapseTurns", () => {
     create.payload.data.detail = { type: "unknown", input: { title: "Side fix" }, output: null };
     const finished = shell("finished");
     if (finished.payload.source !== "agent") throw new Error("Expected agent tool");
-    finished.payload.data.name = "agent_notification";
-    finished.payload.data.agentMessage = {
-      event: "finished",
-      sender: { id: "worker", title: "PR helper" },
+    finished.payload.data.name = "agent_finished";
+    finished.payload.data.detail = {
+      type: "plain_text",
+      label: "PR helper",
       text: "Finished",
+      icon: "bot",
     };
     const items: StreamItem[] = [
       user("u1"),
@@ -224,13 +230,24 @@ describe("collapseTurns", () => {
     expect(result.summaryRowsByHostId.get("u1")?.expanded).toBe(true);
   });
 
-  it("leaves the latest turn alone while it is still producing output", () => {
+  it("mounts the latest turn's live rail expanded while leaving its trailing reply outside", () => {
     const tail = [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")];
 
     const result = collapse(tail, { isLatestTurnOpen: true });
 
-    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "c2", "r2"]);
-    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
+    expect(ids(result.tail)).toEqual([
+      "u1",
+      "turn-summary:u1",
+      "r1",
+      "u2",
+      "turn-summary:u2",
+      "c2",
+      "r2",
+    ]);
+    expect([...result.nestedItemIds]).toEqual(["c2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1", "u2"]);
+    expect(result.summaryRowsByHostId.get("u2")?.isLive).toBe(true);
+    expect(result.summaryRowsByHostId.get("u2")?.expanded).toBe(true);
   });
 
   it("keeps rows after the reply, and turns with no work before the reply, as they are", () => {
@@ -300,5 +317,42 @@ describe("collapseTurns", () => {
     });
 
     expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 3 });
+  });
+
+  it("mounts an expanded live turn rail as soon as work arrives and keeps the latest reply outside", () => {
+    // Simple reply with zero work never mounts turn-summary.
+    const simpleReply = collapse([user("u1"), reply("final")], { isLatestTurnOpen: true });
+    expect(ids(simpleReply.tail)).toEqual(["u1", "final"]);
+    expect(simpleReply.summaryRowsByHostId.size).toBe(0);
+
+    // Step 1: intermediate text + first tool call mounts expanded turn-summary under u1.
+    const step1 = collapse([user("u1"), reply("text1"), shell("tool1")], {
+      isLatestTurnOpen: true,
+    });
+    expect(ids(step1.tail)).toEqual(["u1", "turn-summary:u1", "text1", "tool1"]);
+    expect(step1.summaryRowsByHostId.get("u1")).toMatchObject({
+      expanded: true,
+      isLive: true,
+      tools: expect.objectContaining({ commandCount: 1 }),
+    });
+    expect([...step1.nestedItemIds]).toEqual(["text1", "tool1"]);
+
+    // Step 3: latest reply in tail (or head) stays outside at the bottom while earlier work stays nested.
+    const step3 = collapse([user("u1"), reply("text1"), shell("tool1"), reply("final")], {
+      isLatestTurnOpen: true,
+    });
+    expect(ids(step3.tail)).toEqual(["u1", "turn-summary:u1", "text1", "tool1", "final"]);
+    expect([...step3.nestedItemIds]).toEqual(["text1", "tool1"]);
+
+    // Manual collapse while live hides nested rows and keeps isLive true.
+    const manuallyCollapsed = collapse([user("u1"), reply("text1"), shell("tool1")], {
+      isLatestTurnOpen: true,
+      collapsedLiveHostIds: new Set(["u1"]),
+    });
+    expect(ids(manuallyCollapsed.tail)).toEqual(["u1", "turn-summary:u1"]);
+    expect(manuallyCollapsed.summaryRowsByHostId.get("u1")).toMatchObject({
+      expanded: false,
+      isLive: true,
+    });
   });
 });

@@ -283,6 +283,9 @@ function createVoiceAssistantWebSocketServer(params: {
   const agentManager = {
     setAgentAttentionCallback() {},
     subscribe: () => () => {},
+    onStop: () => () => {},
+    setQueuedFollowUpHook() {},
+    releasePendingTurnClaim() {},
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},
@@ -336,9 +339,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
-    undefined,
     undefined,
     broker,
   );

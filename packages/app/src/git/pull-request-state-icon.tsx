@@ -1,9 +1,7 @@
-import {
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-} from "lucide-react-native";
+import GitMerge from "lucide-react-native/icons/git-merge";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import GitPullRequestClosed from "lucide-react-native/icons/git-pull-request-closed";
+import GitPullRequestDraft from "lucide-react-native/icons/git-pull-request-draft";
 import { withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import type { PrHint } from "@/git/pr-hint";

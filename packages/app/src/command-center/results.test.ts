@@ -3,11 +3,14 @@ import type { CommandCenterContribution } from "./contributions";
 import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
 import {
   buildContributionSections,
+  findArchivedAgentsEndOffset,
   joinSubtitleParts,
   moveActiveResultId,
+  moveForArrowKey,
   PINNED_SECTION_BAND,
   preserveActiveResultId,
   projectCommandCenterRows,
+  type CommandCenterArchivedAgentResult,
   type CommandCenterWorkspaceResult,
 } from "./results";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -223,6 +226,70 @@ describe("Command Center result projection", () => {
     expect(metrics.threeLineRow).toBeGreaterThan(metrics.twoLineRow);
   });
 
+  it("reads from the field up on a phone: each label above its rows, the rule above every label but the top one", () => {
+    const sections = [
+      {
+        id: "best",
+        band: PINNED_SECTION_BAND,
+        rank: 0,
+        title: "Workspaces",
+        footnote: "Showing 2 of 9",
+        results: [workspace("workspace:best"), workspace("workspace:runner-up")],
+      },
+      {
+        id: "other",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: "Actions",
+        results: [workspace("workspace:other")],
+      },
+    ];
+    const describeRows = (direction: "top-down" | "bottom-up") =>
+      projectCommandCenterRows(sections, metrics, direction).rows.map((row) =>
+        row.kind === "section" ? `${row.key}${row.divider ? " +rule" : ""}` : row.key,
+      );
+
+    expect(describeRows("top-down")).toEqual([
+      "section:best",
+      "workspace:best",
+      "workspace:runner-up",
+      "footnote:best",
+      "section:other +rule",
+      "workspace:other",
+    ]);
+    // Data order starts at the field; the list draws it flipped, so this reads bottom to top.
+    expect(describeRows("bottom-up")).toEqual([
+      "workspace:best",
+      "workspace:runner-up",
+      "footnote:best",
+      "section:best +rule",
+      "workspace:other",
+      "section:other",
+    ]);
+
+    const bottomUp = projectCommandCenterRows(sections, metrics, "bottom-up");
+    const twoLine = metrics.twoLineRow;
+    const bestLabel = metrics.sectionDivider + metrics.sectionTitle;
+    expect(bottomUp.offsets).toEqual([
+      0,
+      twoLine,
+      2 * twoLine,
+      2 * twoLine + metrics.sectionTitle,
+      2 * twoLine + metrics.sectionTitle + bestLabel,
+      3 * twoLine + metrics.sectionTitle + bestLabel,
+    ]);
+    // The best match is the first selectable row and sits at the field's offset.
+    expect(bottomUp.selectableResults[0].id).toBe("workspace:best");
+    expect(bottomUp.offsets[bottomUp.rowIndexByResultId.get("workspace:best")!]).toBe(0);
+  });
+
+  it("moves the selection away from the field with the arrow that points away from it", () => {
+    expect(moveForArrowKey("top-down", "ArrowDown")).toBe("next");
+    expect(moveForArrowKey("top-down", "ArrowUp")).toBe("previous");
+    expect(moveForArrowKey("bottom-up", "ArrowUp")).toBe("next");
+    expect(moveForArrowKey("bottom-up", "ArrowDown")).toBe("previous");
+  });
+
   it("preserves active selection by id and falls back to the first result", () => {
     const first = workspace("workspace:first");
     const second = workspace("workspace:second");
@@ -354,6 +421,21 @@ describe("Command Center relevance ordering", () => {
     expect(sectionResultIds(sections)).toEqual(["settings", "reset"]);
   });
 
+  it("hands back the same row for a contribution on every keystroke while ranking it anew", () => {
+    const contributions = [
+      action({ id: "reset", group: "actions", groupRank: 0, rank: 0, title: "Reset device" }),
+      action({ id: "settings", group: "actions", groupRank: 0, rank: 1, title: "Settings" }),
+    ];
+    const rowsFor = (query: string) => buildContributionSections(contributions, query)[0]!.results;
+
+    const browsing = rowsFor("");
+    const searching = rowsFor("set");
+    expect(browsing.map((row) => row.id)).toEqual(["reset", "settings"]);
+    expect(searching.map((row) => row.id)).toEqual(["settings", "reset"]);
+    expect(searching[0]).toBe(browsing[1]);
+    expect(searching[1]).toBe(browsing[0]);
+  });
+
   it("breaks an equal-score tie with registry order, not alphabetically", () => {
     const sections = buildContributionSections(
       [
@@ -364,6 +446,111 @@ describe("Command Center relevance ordering", () => {
     );
 
     expect(sectionResultIds(sections)).toEqual(["z-first", "a-second"]);
+  });
+
+  it("does not flip a higher-ranked prefix match when a shorter title completes on the last letter", () => {
+    const contributions = [
+      action({
+        id: "workspace:rename",
+        group: "workspace",
+        groupRank: -1,
+        rank: 21,
+        title: "Rename workspace",
+      }),
+      action({
+        id: "tab:rename-current",
+        group: "workspace",
+        groupRank: -1,
+        rank: 33,
+        title: "Rename",
+      }),
+    ];
+
+    for (const query of ["r", "re", "ren", "rena", "renam", "rename"]) {
+      expect(sectionResultIds(buildContributionSections(contributions, query)), query).toEqual([
+        "workspace:rename",
+        "tab:rename-current",
+      ]);
+    }
+  });
+
+  it("does not let a mid-phrase whole word leapfrog a start-of-title prefix mid-word", () => {
+    const contributions = [
+      action({
+        id: "workspace:pin",
+        group: "workspace",
+        groupRank: -1,
+        rank: 20,
+        title: "Pin to top",
+      }),
+      action({
+        id: "workspace:toggle-explorer-sidebar",
+        group: "workspace",
+        groupRank: -1,
+        rank: 25,
+        title: "Toggle Explorer sidebar",
+      }),
+    ];
+
+    for (const query of ["t", "to"]) {
+      expect(sectionResultIds(buildContributionSections(contributions, query)), query).toEqual([
+        "workspace:toggle-explorer-sidebar",
+        "workspace:pin",
+      ]);
+    }
+  });
+
+  it("keeps start-of-title priority even when the same token also appears as a whole word later", () => {
+    const contributions = [
+      action({
+        id: "later-only",
+        group: "workspace",
+        groupRank: -1,
+        rank: 1,
+        title: "Pin to top",
+      }),
+      action({
+        id: "starts-with-and-contains",
+        group: "workspace",
+        groupRank: -1,
+        rank: 2,
+        title: "Toggle to main",
+      }),
+    ];
+
+    for (const query of ["t", "to"]) {
+      expect(sectionResultIds(buildContributionSections(contributions, query)), query).toEqual([
+        "starts-with-and-contains",
+        "later-only",
+      ]);
+    }
+  });
+
+  it("does not flip word-start matches when one word finishes earlier than another", () => {
+    const contributions = [
+      action({
+        id: "workspace:toggle-explorer-sidebar",
+        group: "workspace",
+        groupRank: -1,
+        rank: 25,
+        title: "Toggle Explorer sidebar",
+      }),
+      action({
+        id: "tab:open:pull-request:side-pane",
+        group: "workspace",
+        groupRank: -1,
+        rank: 14,
+        title: "Open Pull request in side pane",
+      }),
+    ];
+
+    // Registry order puts the lower-index item first; neither should jump past the other on "side".
+    for (const query of ["si", "sid", "side"]) {
+      expect(sectionResultIds(buildContributionSections(contributions, query)), query).toEqual([
+        "workspace:toggle-explorer-sidebar",
+        "tab:open:pull-request:side-pane",
+      ]);
+    }
   });
 
   it("keeps Workspaces below contributions even on a perfect match", () => {
@@ -523,6 +710,31 @@ describe("Command Center query tokenization", () => {
       ).toEqual(["label:design", "schedules"]);
     }
   });
+
+  it("matches hidden keywords by contiguous substring and rejects scattered invisible subsequences", () => {
+    const rows = [
+      choice({
+        id: "pi-haiku",
+        group: "models",
+        groupRank: 0,
+        path: ["Pi", "Claude Haiku Latest"],
+        keywords: ["litellm/anthropic/claude-haiku-latest"],
+      }),
+      choice({
+        id: "mock-ten",
+        group: "models",
+        groupRank: 0,
+        path: ["Mock Load Test", "Ten second stream"],
+        keywords: ["ten-second-stream"],
+      }),
+    ];
+
+    // "ten" should NOT match hidden keyword "litellm/anthropic/claude-haiku-latest" via scattered letters.
+    expect(sectionResultIds(buildContributionSections(rows, "ten"))).toEqual(["mock-ten"]);
+
+    // Contiguous substrings in hidden keywords (like "anthropic" or "litellm") still match.
+    expect(sectionResultIds(buildContributionSections(rows, "anthropic"))).toEqual(["pi-haiku"]);
+  });
 });
 
 describe("workspace ranking", () => {
@@ -595,5 +807,78 @@ describe("joinSubtitleParts", () => {
     expect(joinSubtitleParts(["host", "paseo", "master"])).toBe("host · paseo · master");
     // No branch: degrades to project (or host · project).
     expect(joinSubtitleParts([null, "paseo", null])).toBe("paseo");
+  });
+});
+
+describe("findArchivedAgentsEndOffset", () => {
+  const agentRow: CommandCenterArchivedAgentResult = {
+    kind: "archived-agent",
+    id: "archived-agent:s:a1",
+    serverId: "s",
+    workspaceId: "w",
+    agentId: "a1",
+    provider: "mock",
+    title: "Archived chat",
+    activityAt: new Date(Date.UTC(2026, 9, 30)),
+    run: () => undefined,
+  };
+  const workspaceRow: CommandCenterWorkspaceResult = {
+    kind: "workspace",
+    id: "workspace:s:w2",
+    serverId: "s",
+    workspaceId: "w2",
+    title: "Archived workspace",
+    subtitle: "paseo · main",
+    project: { viewKey: "paseo", name: "paseo", iconDataUri: null },
+    changeRequestNumber: null,
+    activityAt: new Date(Date.UTC(2026, 9, 29)),
+    agents: [],
+    matchedAgent: null,
+    archived: true,
+    background: false,
+    run: () => undefined,
+    openAgent: () => undefined,
+  };
+
+  it("returns the bottom offset of Archived agents when Archived workspaces follow", () => {
+    const projected = projectCommandCenterRows(
+      [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          title: "Archived agents",
+          results: [agentRow],
+        },
+        {
+          id: "archived-workspaces",
+          band: PINNED_SECTION_BAND,
+          rank: 1,
+          title: "Archived workspaces",
+          results: [workspaceRow],
+        },
+      ],
+      COMMAND_CENTER_LIST_METRICS.desktop,
+    );
+    const expected =
+      COMMAND_CENTER_LIST_METRICS.desktop.sectionTitle +
+      COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow;
+    expect(findArchivedAgentsEndOffset(projected.rows, projected.offsets)).toBe(expected);
+  });
+
+  it("returns null when no results follow Archived agents", () => {
+    const projected = projectCommandCenterRows(
+      [
+        {
+          id: "archived-agents",
+          band: PINNED_SECTION_BAND,
+          rank: 0,
+          title: "Archived agents",
+          results: [agentRow],
+        },
+      ],
+      COMMAND_CENTER_LIST_METRICS.desktop,
+    );
+    expect(findArchivedAgentsEndOffset(projected.rows, projected.offsets)).toBeNull();
   });
 });

@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactNode,
 } from "react";
 import { View } from "react-native";
@@ -15,7 +16,13 @@ import Animated, {
   type SharedValue,
 } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
-import { TOAST_FADE_MS, ToastViewport, useToastHost, type ToastApi } from "@/components/toast-host";
+import {
+  TOAST_FADE_MS,
+  ToastViewport,
+  useToastHost,
+  type ToastApi,
+  type ToastState,
+} from "@/components/toast-host";
 import { ToastApiProvider, useToast } from "@/contexts/toast-context";
 
 interface SidebarToastCoverage {
@@ -24,10 +31,25 @@ interface SidebarToastCoverage {
   height: SharedValue<number>;
 }
 
+/** What a stage needs to paint the region's toasts. */
+interface SidebarToastStageState {
+  active: boolean;
+  toast: ToastState | null;
+  persistentToast: ToastState | null;
+  dismiss: (id: number) => void;
+  onCoverageChange: (height: number) => void;
+}
+
 const SidebarToastCoverageContext = createContext<SidebarToastCoverage | null>(null);
+const SidebarToastStageContext = createContext<SidebarToastStageState | null>(null);
+const SidebarPersistentToastContext = createContext<((toast: ToastState | null) => void) | null>(
+  null,
+);
+const SidebarAppToastContext = createContext<ToastApi | null>(null);
 
 /**
- * Shows toasts raised by the sidebar's list over its bottom edge, just above the footer.
+ * Holds the toasts raised by the sidebar's list. A `SidebarToastStage` inside it paints them over
+ * its own bottom edge, so what sits below the stage, such as the Archived group, stays in reach.
  *
  * A collapsed sidebar stays mounted and its rows still handle shortcuts, so while it is hidden
  * their toasts go to the app's host instead. The sidebar's API stays stable across open and close
@@ -36,9 +58,10 @@ const SidebarToastCoverageContext = createContext<SidebarToastCoverage | null>(n
 export function SidebarToastRegion({ active, children }: { active: boolean; children: ReactNode }) {
   const appToast = useToast();
   const { api: sidebarToast, toast, dismiss } = useToastHost();
+  const [persistentToast, setPersistentToast] = useState<ToastState | null>(null);
   const activeRef = useRef(active);
   const coverageHeight = useSharedValue(0);
-  const toastVisible = toast !== null;
+  const toastVisible = toast !== null || persistentToast !== null;
 
   useEffect(() => {
     activeRef.current = active;
@@ -69,20 +92,71 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
     },
     [coverageHeight],
   );
+  const stage = useMemo<SidebarToastStageState>(
+    () => ({ active, toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
+    [active, dismiss, handleCoverageChange, persistentToast, toast],
+  );
 
   return (
     <View style={styles.region}>
-      <SidebarToastCoverageContext.Provider value={coverage}>
-        <ToastApiProvider api={api}>{children}</ToastApiProvider>
-      </SidebarToastCoverageContext.Provider>
-      <ToastViewport
-        toast={toast}
-        onDismiss={dismiss}
-        placement="sidebar"
-        onBottomCoverageChange={handleCoverageChange}
-      />
+      <ToastApiProvider api={api}>
+        <SidebarAppToastContext.Provider value={appToast}>
+          <SidebarPersistentToastContext.Provider value={setPersistentToast}>
+            <SidebarToastCoverageContext.Provider value={coverage}>
+              <SidebarToastStageContext.Provider value={stage}>
+                {children}
+              </SidebarToastStageContext.Provider>
+            </SidebarToastCoverageContext.Provider>
+          </SidebarPersistentToastContext.Provider>
+        </SidebarAppToastContext.Provider>
+      </ToastApiProvider>
     </View>
   );
+}
+
+/**
+ * Where the region's toasts appear: over the stage's bottom edge. The stage fills the space it is
+ * given, around `children` or, without them, over whatever is under it, since it lets presses
+ * through. End it above what must never be covered.
+ */
+export function SidebarToastStage({ children }: { children?: ReactNode }) {
+  const stage = useContext(SidebarToastStageContext);
+  return (
+    <View style={styles.stage} pointerEvents="box-none">
+      {children}
+      {stage && stage.active ? (
+        <ToastViewport
+          toast={stage.toast}
+          persistentToast={stage.persistentToast}
+          onDismiss={stage.dismiss}
+          placement="sidebar"
+          onBottomCoverageChange={stage.onCoverageChange}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+/** Returns the enclosing app-level toast API so sidebar callers can report errors without displacing an active sidebar undo toast. */
+export function useSidebarAppToast(): ToastApi {
+  const fallbackToast = useToast();
+  return useContext(SidebarAppToastContext) ?? fallbackToast;
+}
+
+/**
+ * Displays a persistent toast in the enclosing `SidebarToastRegion`, stacked below any active
+ * transient toast so controls stay reachable while a previous toast is up.
+ */
+export function useSidebarPersistentToast(toast: ToastState | null): void {
+  const setPersistentToast = useContext(SidebarPersistentToastContext);
+  useEffect(() => {
+    setPersistentToast?.(toast);
+  }, [setPersistentToast, toast]);
+  useEffect(() => {
+    return () => {
+      setPersistentToast?.(null);
+    };
+  }, [setPersistentToast]);
 }
 
 /**
@@ -113,6 +187,10 @@ function AnimatedClearance({ coverage }: { coverage: SidebarToastCoverage }) {
 
 const styles = StyleSheet.create({
   region: {
+    flex: 1,
+    minHeight: 0,
+  },
+  stage: {
     position: "relative",
     flex: 1,
     minHeight: 0,

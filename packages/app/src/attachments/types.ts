@@ -108,6 +108,8 @@ export type UserComposerAttachment =
   | { kind: "file"; attachment: UploadedFileAttachment }
   | WorkspaceFileComposerAttachment
   | PluginResourceComposerAttachment
+  // An attachment taken back from a queued message. The host already holds it in wire form.
+  | { kind: "agent_attachment"; attachment: AgentAttachment }
   | { kind: "forge_issue"; item: ForgeSearchItem }
   | { kind: "forge_change_request"; item: ForgeSearchItem }
   // COMPAT(githubAttachmentKinds): legacy persisted attachment kinds retained
@@ -170,6 +172,13 @@ export interface GarbageCollectInput {
   referencedIds: ReadonlySet<string>;
 }
 
+export interface FindAttachmentInput {
+  id: string;
+  mimeType?: string;
+  fileName?: string | null;
+  storageKey?: string;
+}
+
 /**
  * Async storage contract for attachment bytes.
  * Metadata is persisted in drafts/messages; bytes live in platform stores.
@@ -177,7 +186,9 @@ export interface GarbageCollectInput {
 export interface AttachmentStore {
   readonly storageType: AttachmentStorageType;
   save(input: SaveAttachmentInput): Promise<AttachmentMetadata>;
+  find?(input: FindAttachmentInput): Promise<AttachmentMetadata | null>;
   encodeBase64(input: EncodeAttachmentInput): Promise<string>;
+  readBytes(input: EncodeAttachmentInput): Promise<Uint8Array>;
   resolvePreviewUrl(input: ResolvePreviewUrlInput): Promise<string>;
   releasePreviewUrl?(input: ReleasePreviewUrlInput): Promise<void>;
   delete(input: DeleteAttachmentInput): Promise<void>;

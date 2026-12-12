@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
@@ -8,6 +9,7 @@ import { gotoWorkspace } from "./launcher";
 import { openSidebarNavSettings, leaveSettings } from "./sidebar-nav-settings";
 import { visibleTestId } from "./plugin-sidebar-items";
 import { getServerId } from "./server-id";
+import { closeMobileAgentSidebar, openMobileAgentSidebar } from "./sidebar";
 
 export async function withSidebarViews(
   page: Page,
@@ -33,6 +35,7 @@ export async function withSidebarViews(
     await client.installDirectoryPlugin(example.directory);
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, ["sidebar-views"]);
     await run(sidebarViews(page, workspace.workspaceId, client));
   } finally {
     await client.removePlugin("sidebar-views");
@@ -177,6 +180,13 @@ function sidebarViews(
       } finally {
         await client.killTerminal(created.terminal.id);
       }
+    },
+    async expectNavRowsAboveViewOnPhone() {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openMobileAgentSidebar(page);
+      await expectPlugin();
+      await closeMobileAgentSidebar(page);
+      await page.setViewportSize({ width: 1280, height: 900 });
     },
     async restoreDefault() {
       await choose("Default view");

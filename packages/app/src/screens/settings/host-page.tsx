@@ -1,30 +1,30 @@
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpToLine,
-  ChevronRight,
-  Globe,
-  Monitor,
-  Pencil,
-  Plus,
-  RotateCw,
-  SquareTerminal,
-  Trash2,
-} from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import ArrowUpToLine from "lucide-react-native/icons/arrow-up-to-line";
+import Globe from "lucide-react-native/icons/globe";
+import Monitor from "lucide-react-native/icons/monitor";
+import Pencil from "lucide-react-native/icons/pencil";
+import Plus from "lucide-react-native/icons/plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
+import { useIsFocused } from "expo-router/react-navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Text, View } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesSection } from "@/agent-profiles";
+import { AgentProfilesPage, type AgentProfilesBeforeLeaveGuard } from "@/agent-profiles";
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsTextAreaCard } from "@/components/settings-textarea";
+import { PageLayout } from "@/components/page-layout";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -33,17 +33,15 @@ import {
   ProfileDraft,
   TerminalProfileEditModal,
 } from "@/screens/settings/terminal-profile-edit-modal";
-import { startDesktopDaemon, stopDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
-import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
-import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
-import { PairDeviceModal } from "@/desktop/components/pair-device-modal";
+import { ConnectedDevicesView } from "@/devices";
+import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
   isHostRuntimeConnected,
-  useHostMutations,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHostRuntimeSnapshot,
@@ -52,8 +50,7 @@ import {
 import { ProviderList } from "@/provider-settings";
 import { openProviderSettings } from "@/navigation/settings-navigation";
 import { HostUsageSection } from "@/usage";
-import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
@@ -61,14 +58,13 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
-import { formatLatency } from "@/utils/latency";
+import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
 import { useProviderIcon } from "@/components/provider-icons";
-import { BrowserToolsOptInCard } from "./browser-tools-card";
-import { PaseoToolsCard } from "./paseo-tools-card";
-import { RestartRecoveryCard } from "./restart-recovery-card";
-import { IdleRuntimeCleanupCard } from "./idle-runtime-cleanup-card";
+import { HostAgentToolsRow } from "./agent-tools-row";
+import { RestartRecoveryRow } from "./restart-recovery-card";
+import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -108,20 +104,6 @@ const moveDownIcon = <ThemedArrowDown size={ICON_SIZE.sm} uniProps={mutedColorMa
 const editProfileIcon = <ThemedProfilePencil size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const removeProfileIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
 const addProfileIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
-
-function formatHostConnectionLabel(connection: HostConnection, t: TFunction): string {
-  if (connection.type === "routed") return `Via ${connection.originServerId}`;
-  if (connection.type === "relay") {
-    return `${t("settings.host.badges.relay")} (${connection.relayEndpoint})`;
-  }
-  if (connection.type === "directSocket" || connection.type === "directPipe") {
-    return `${t("settings.host.badges.local")} (${connection.path})`;
-  }
-  if (connection.type === "remoteSsh") {
-    return `${t("settings.host.badges.remoteSsh")} (${connection.host})`;
-  }
-  return `TCP (${connection.endpoint})`;
-}
 
 function formatActiveConnectionBadge(
   activeConnection: { type: HostConnection["type"]; display: string } | null,
@@ -229,9 +211,24 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
   );
 }
 
-function HostConnectionError({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
+export function HostConnectionError({ serverId }: { serverId: string }) {
+  const isFocused = useIsFocused();
+  useActiveRefusalHost(serverId, isFocused);
   const snapshot = useHostRuntimeSnapshot(serverId);
+  const host = useHostProfile(serverId);
+  const hostName = host?.label?.trim() || serverId;
+  if (snapshot?.helloRejection) {
+    return (
+      <View style={styles.connectionError}>
+        <HostRefusalAlert
+          serverId={serverId}
+          hostName={hostName}
+          rejection={snapshot.helloRejection}
+          testID="host-connection-error"
+        />
+      </View>
+    );
+  }
   const lastError = snapshot?.lastError ?? null;
   const connectionError =
     typeof lastError === "string" && lastError.trim().length > 0 ? lastError.trim() : null;
@@ -242,14 +239,13 @@ function HostConnectionError({ serverId }: { serverId: string }) {
         size="sm"
         variant="error"
         title={connectionError}
-        description={snapshot?.authFailureReason ? t("settings.host.password.guidance") : undefined}
         testID="host-connection-error"
       />
     </View>
   );
 }
 
-export function HostConnectionsPage({ serverId }: { serverId: string }) {
+export function HostDevicesPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -259,27 +255,12 @@ export function HostConnectionsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostConnectionError serverId={serverId} />
-      <ConnectionsSection host={host} />
+      <ConnectedDevicesView serverId={serverId} />
     </View>
   );
 }
 
-export function HostPairDevicePage({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  const host = useHostProfile(serverId);
-
-  if (!host) {
-    return <HostNotFound />;
-  }
-
-  return (
-    <SettingsSection title={t("settings.host.pairDevices.title")}>
-      <PairDeviceRow serverId={serverId} />
-    </SettingsSection>
-  );
-}
-
-export function HostAgentsPage({ serverId }: { serverId: string }) {
+export function HostToolsPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -291,21 +272,58 @@ export function HostAgentsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       {isConnected ? (
-        <SettingsSection title={t("settings.hostSections.agents")}>
-          <PaseoToolsCard serverId={serverId} />
-          <BrowserToolsOptInCard serverId={serverId} />
-          <AppendSystemPromptCard serverId={serverId} />
-          <RestartRecoveryCard serverId={serverId} />
-          <IdleRuntimeCleanupCard serverId={serverId} />
-        </SettingsSection>
+        <>
+          <SettingsSection title={t("settings.host.tools.instructionsTitle")}>
+            <SettingsCard>
+              <AppendSystemPromptRow serverId={serverId} />
+            </SettingsCard>
+          </SettingsSection>
+          <SettingsSection title={t("settings.host.tools.toolsTitle")}>
+            <SettingsCard testID="host-page-inject-mcp-card">
+              <HostAgentToolsRow serverId={serverId} />
+            </SettingsCard>
+          </SettingsSection>
+        </>
       ) : (
         <View style={[settingsStyles.card, styles.emptyCard]}>
           <Text style={styles.emptyText}>{t("settings.host.agents.unavailable")}</Text>
         </View>
       )}
       <AgentSkillsSection serverId={serverId} />
-      <AgentProfilesSection serverId={serverId} />
     </View>
+  );
+}
+
+export function HostAgentProfilesPage({
+  serverId,
+  onBack,
+  onRegisterBeforeLeave,
+}: {
+  serverId: string;
+  onBack?: () => void;
+  onRegisterBeforeLeave?: (guard: AgentProfilesBeforeLeaveGuard | null) => void;
+}) {
+  const { t } = useTranslation();
+  const host = useHostProfile(serverId);
+
+  if (!host) {
+    return (
+      <PageLayout
+        title={t("settings.host.agentProfiles.sectionTitle")}
+        onBack={onBack}
+        titleTestID="settings-detail-header-title"
+      >
+        <HostNotFound />
+      </PageLayout>
+    );
+  }
+
+  return (
+    <AgentProfilesPage
+      serverId={serverId}
+      onBack={onBack}
+      onRegisterBeforeLeave={onRegisterBeforeLeave}
+    />
   );
 }
 
@@ -320,10 +338,14 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
+      <HostConnectionError serverId={serverId} />
       {isConnected ? (
-        <SettingsSection title={t("settings.hostSections.workspaces")}>
-          <AutoArchiveMergedWorkspacesCard serverId={serverId} />
-        </SettingsSection>
+        <>
+          <SettingsSection title={t("settings.hostSections.workspaces")}>
+            <AutoArchiveMergedWorkspacesCard serverId={serverId} />
+          </SettingsSection>
+          <MetadataGenerationPage serverId={serverId} />
+        </>
       ) : (
         <View style={[settingsStyles.card, styles.emptyCard]}>
           <Text style={styles.emptyText}>{t("settings.host.workspaces.unavailable")}</Text>
@@ -365,13 +387,29 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
   );
 }
 
-export function HostSettingsPage({
-  serverId,
-  onHostRemoved,
-}: {
-  serverId: string;
-  onHostRemoved?: () => void;
-}) {
+function HostAgentRuntimeSection({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const supportsResume = useHostFeature(serverId, "resumeOnStartupSetting");
+  const supportsIdleCleanup = useHostFeature(serverId, "idleRuntimeCleanupSetting");
+  const { config } = useDaemonConfig(serverId);
+
+  if (!isConnected || !config || (!supportsResume && !supportsIdleCleanup)) {
+    return null;
+  }
+
+  return (
+    <SettingsSection title={t("settings.host.daemon.runtimeTitle")}>
+      <SettingsCard>
+        {supportsResume ? <RestartRecoveryRow serverId={serverId} /> : null}
+        {supportsIdleCleanup ? <IdleRuntimeCleanupRow serverId={serverId} /> : null}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+export function HostDaemonPage({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
 
@@ -384,178 +422,15 @@ export function HostSettingsPage({
       <HostStatusBadges serverId={serverId} />
       <HostConnectionError serverId={serverId} />
 
-      <HostAppearanceSection host={host} />
-
       {isLocalDaemon ? <LocalDaemonSection /> : null}
 
       {!isLocalDaemon ? <UpdateDaemonCard key={host.serverId} host={host} /> : null}
 
-      <RemoveHostSection host={host} isLocalDaemon={isLocalDaemon} onRemoved={onHostRemoved} />
-    </View>
-  );
-}
+      <HostAgentRuntimeSection serverId={serverId} />
 
-function ConnectionsSection({ host }: { host: HostProfile }) {
-  const { t } = useTranslation();
-  const { removeConnection } = useHostMutations();
-  const snapshot = useHostRuntimeSnapshot(host.serverId);
-  const probeByConnectionId = snapshot?.probeByConnectionId ?? new Map();
-  const [pendingRemoveConnection, setPendingRemoveConnection] = useState<{
-    connectionId: string;
-    title: string;
-  } | null>(null);
-  const [isRemovingConnection, setIsRemovingConnection] = useState(false);
-  const removeConnectionHeader = useMemo<SheetHeader>(
-    () => ({ title: t("settings.host.connections.removeTitle") }),
-    [t],
-  );
-
-  const handleRequestRemove = useCallback(
-    (connection: HostConnection) => {
-      setPendingRemoveConnection({
-        connectionId: connection.id,
-        title: formatHostConnectionLabel(connection, t),
-      });
-    },
-    [t],
-  );
-
-  const handleCloseConfirm = useCallback(() => {
-    if (isRemovingConnection) return;
-    setPendingRemoveConnection(null);
-  }, [isRemovingConnection]);
-
-  const handleCancelConfirm = useCallback(() => {
-    setPendingRemoveConnection(null);
-  }, []);
-
-  const handleConfirmRemove = useCallback(() => {
-    if (!pendingRemoveConnection) return;
-    const { connectionId } = pendingRemoveConnection;
-    setIsRemovingConnection(true);
-    void removeConnection(host.serverId, connectionId)
-      .then(() => setPendingRemoveConnection(null))
-      .catch((error) => {
-        console.error("[HostPage] Failed to remove connection", error);
-        Alert.alert(
-          t("settings.host.connections.removeErrorTitle"),
-          t("settings.host.connections.removeErrorMessage"),
-        );
-      })
-      .finally(() => setIsRemovingConnection(false));
-  }, [pendingRemoveConnection, removeConnection, host.serverId, t]);
-
-  return (
-    <SettingsSection title={t("settings.host.connections.title")}>
-      <View style={settingsStyles.card} testID="host-page-connections-card">
-        {host.connections.map((conn, index) => {
-          const probe = probeByConnectionId.get(conn.id);
-          return (
-            <ConnectionRow
-              key={conn.id}
-              connection={conn}
-              showBorder={index > 0}
-              latencyMs={probe?.status === "available" ? probe.latencyMs : undefined}
-              latencyLoading={!probe || probe.status === "pending"}
-              latencyError={probe?.status === "unavailable"}
-              onRemove={handleRequestRemove}
-            />
-          );
-        })}
-      </View>
-
-      {pendingRemoveConnection ? (
-        <AdaptiveModalSheet
-          header={removeConnectionHeader}
-          visible
-          onClose={handleCloseConfirm}
-          testID="remove-connection-confirm-modal"
-        >
-          <Text style={styles.confirmText}>
-            {t("settings.host.connections.removeMessage", {
-              name: pendingRemoveConnection.title,
-            })}
-          </Text>
-          <View style={styles.confirmActions}>
-            <Button
-              variant="secondary"
-              style={FLEX_1_STYLE}
-              onPress={handleCancelConfirm}
-              disabled={isRemovingConnection}
-            >
-              {t("common.actions.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              style={FLEX_1_STYLE}
-              onPress={handleConfirmRemove}
-              disabled={isRemovingConnection}
-              testID="remove-connection-confirm"
-            >
-              {t("settings.host.connections.removeAction")}
-            </Button>
-          </View>
-        </AdaptiveModalSheet>
-      ) : null}
-    </SettingsSection>
-  );
-}
-
-function ConnectionRow({
-  connection,
-  showBorder,
-  latencyMs,
-  latencyLoading,
-  latencyError,
-  onRemove,
-}: {
-  connection: HostConnection;
-  showBorder: boolean;
-  latencyMs: number | null | undefined;
-  latencyLoading: boolean;
-  latencyError: boolean;
-  onRemove: (connection: HostConnection) => void;
-}) {
-  const { t } = useTranslation();
-  const { theme } = useUnistyles();
-  const title = formatHostConnectionLabel(connection, t);
-
-  const latencyText = (() => {
-    if (latencyLoading) return "...";
-    if (latencyError) return t("settings.host.connections.timeout");
-    if (latencyMs != null) return formatLatency(latencyMs);
-    return "—";
-  })();
-  const latencyColor = latencyError ? theme.colors.palette.red[300] : theme.colors.foregroundMuted;
-
-  const handlePressRemove = useCallback(() => {
-    onRemove(connection);
-  }, [onRemove, connection]);
-
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, showBorder && settingsStyles.rowBorder],
-    [showBorder],
-  );
-  const latencyTextStyle = useMemo(
-    () => [styles.connectionLatency, { color: latencyColor }],
-    [latencyColor],
-  );
-  const destructiveTextStyle = useMemo(
-    () => ({ color: theme.colors.destructive }),
-    [theme.colors.destructive],
-  );
-
-  return (
-    <View style={rowStyle}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {title}
-        </Text>
-      </View>
-      <Text style={latencyTextStyle}>{latencyText}</Text>
-      <Button variant="ghost" textStyle={destructiveTextStyle} onPress={handlePressRemove}>
-        {t("settings.host.connections.removeAction")}
-      </Button>
+      <SettingsSection title={t("settings.host.daemon.dangerZone")}>
+        <RestartDaemonCard host={host} />
+      </SettingsSection>
     </View>
   );
 }
@@ -663,12 +538,11 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
   const handleRestartAndCloseTerminals = useCallback(() => startRestart(true), [startRestart]);
 
   return (
-    <View style={settingsStyles.card} testID="host-page-restart-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.restart.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.daemon.restart.hint")}</Text>
-        </View>
+    <SettingsCard testID="host-page-restart-card">
+      <SettingsRow
+        label={t("settings.host.daemon.restart.title")}
+        hint={t("settings.host.daemon.restart.hint")}
+      >
         <Button
           variant="outline"
           leftIcon={restartIcon}
@@ -680,14 +554,9 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
             ? t("settings.host.daemon.restart.restarting")
             : t("settings.host.daemon.restart.confirm")}
         </Button>
-      </View>
+      </SettingsRow>
       {terminalsSurviveRestart ? (
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.daemon.restart.closeTerminalsHint")}
-            </Text>
-          </View>
+        <SettingsRow hint={t("settings.host.daemon.restart.closeTerminalsHint")}>
           <Button
             variant="outline"
             onPress={handleRestartAndCloseTerminals}
@@ -696,7 +565,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           >
             {t("settings.host.daemon.restart.closeTerminals")}
           </Button>
-        </View>
+        </SettingsRow>
       ) : null}
       {restartError ? (
         <View style={styles.cardAlert}>
@@ -709,7 +578,7 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -861,16 +730,15 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const buttonLabel = isUpdating ? updateState.phase : t("settings.host.daemon.update.confirm");
 
   return (
-    <View style={settingsStyles.card} testID="host-page-update-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.daemon.update.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {desktopManaged
-              ? t("settings.host.daemon.update.desktopManagedHint")
-              : t("settings.host.daemon.update.hint")}
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-update-card">
+      <SettingsRow
+        label={t("settings.host.daemon.update.title")}
+        hint={
+          desktopManaged
+            ? t("settings.host.daemon.update.desktopManagedHint")
+            : t("settings.host.daemon.update.hint")
+        }
+      >
         <Button
           variant="outline"
           leftIcon={updateIcon}
@@ -880,7 +748,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
         >
           {buttonLabel}
         </Button>
-      </View>
+      </SettingsRow>
       {updateState.status === "complete" ? (
         <InlineAlert
           size="sm"
@@ -902,7 +770,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           />
         </View>
       ) : null}
-    </View>
+    </SettingsCard>
   );
 }
 
@@ -926,22 +794,19 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-auto-archive-merged-workspaces-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Archive merged PR workspaces</Text>
-          <Text style={settingsStyles.rowHint}>
-            Automatically archive clean Paseo workspaces after their pull request is merged
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
+      <SettingsRow
+        label="Archive merged PR workspaces"
+        hint="Automatically archive clean Paseo workspaces after their pull request is merged"
+      >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
           accessibilityLabel="Archive merged PR workspaces"
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -965,27 +830,23 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   if (!isConnected) return null;
 
   return (
-    <View style={settingsStyles.card} testID="host-page-terminal-agent-hooks-card">
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>Enable terminal agent hooks</Text>
-          <Text style={settingsStyles.rowHint}>
-            Get notifications and status from terminal agents. This installs hooks in your agent
-            config files.
-          </Text>
-        </View>
+    <SettingsCard testID="host-page-terminal-agent-hooks-card">
+      <SettingsRow
+        label="Enable terminal agent hooks"
+        hint="Get notifications and status from terminal agents. This installs hooks in your agent config files."
+      >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
           accessibilityLabel="Enable terminal agent hooks"
           testID="host-page-terminal-agent-hooks-switch"
         />
-      </View>
-    </View>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
-function AppendSystemPromptCard({ serverId }: { serverId: string }) {
+function AppendSystemPromptRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
@@ -1036,25 +897,15 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
 
   return (
     <>
-      <View style={settingsStyles.card} testID="host-page-append-system-prompt-card">
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {t("settings.host.orchestration.systemPrompt.title")}
-            </Text>
-            <Text style={settingsStyles.rowHint}>
-              {t("settings.host.orchestration.systemPrompt.hint")}
-            </Text>
-          </View>
-          <Button
-            variant="outline"
-            onPress={handleOpen}
-            testID="host-page-append-system-prompt-edit"
-          >
-            {t("settings.host.orchestration.systemPrompt.edit")}
-          </Button>
-        </View>
-      </View>
+      <SettingsRow
+        label={t("settings.host.orchestration.systemPrompt.title")}
+        hint={t("settings.host.orchestration.systemPrompt.hint")}
+        testID="host-page-append-system-prompt-card"
+      >
+        <Button variant="outline" onPress={handleOpen} testID="host-page-append-system-prompt-edit">
+          {t("settings.host.orchestration.systemPrompt.edit")}
+        </Button>
+      </SettingsRow>
 
       {isEditing ? (
         <AdaptiveModalSheet
@@ -1064,10 +915,12 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
           testID="host-page-append-system-prompt-sheet"
           desktopMaxWidth={560}
         >
-          <SettingsTextAreaCard
+          <FormTextInput
+            multiline
+            numberOfLines={4}
             testID="host-page-append-system-prompt-input"
             accessibilityLabel={t("settings.host.orchestration.systemPrompt.accessibilityLabel")}
-            value={draft}
+            initialValue={draft}
             onChangeText={setDraft}
             placeholder={t("settings.host.orchestration.systemPrompt.placeholder")}
           />
@@ -1094,218 +947,6 @@ function AppendSystemPromptCard({ serverId }: { serverId: string }) {
         </AdaptiveModalSheet>
       ) : null}
     </>
-  );
-}
-
-function PairDeviceRow({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  const { theme } = useUnistyles();
-  const [isModalOpen, setIsModalOpen] = useState(false);
-
-  const handleOpen = useCallback(() => setIsModalOpen(true), []);
-  const handleClose = useCallback(() => setIsModalOpen(false), []);
-
-  return (
-    <View style={settingsStyles.card}>
-      <Pressable
-        style={settingsStyles.row}
-        onPress={handleOpen}
-        accessibilityRole="button"
-        testID="host-page-pair-device-row"
-      >
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("settings.host.pairDevices.rowTitle")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("settings.host.pairDevices.rowHint")}</Text>
-        </View>
-        <ChevronRight size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-      </Pressable>
-
-      <PairDeviceModal
-        serverId={serverId}
-        visible={isModalOpen}
-        onClose={handleClose}
-        testID="host-page-pair-device-card"
-      />
-    </View>
-  );
-}
-
-function RemoveHostSection({
-  host,
-  isLocalDaemon,
-  onRemoved,
-}: {
-  host: HostProfile;
-  isLocalDaemon: boolean;
-  onRemoved?: () => void;
-}) {
-  const { t } = useTranslation();
-  const { theme } = useUnistyles();
-  const { removeHost } = useHostMutations();
-  const { updateSettings } = useDesktopSettings();
-  const { data: daemonStatusData, setStatus } = useDaemonStatus();
-  const [isConfirming, setIsConfirming] = useState(false);
-  const [isRemoving, setIsRemoving] = useState(false);
-  const daemonStatus = daemonStatusData?.status ?? null;
-  const stopsOwnedDaemon = isLocalDaemon && daemonStatus?.ownedByDesktop === true;
-  const removeHostHeader = useMemo<SheetHeader>(
-    () => ({
-      title: stopsOwnedDaemon
-        ? t("settings.host.daemon.remove.localConfirmTitle")
-        : t("settings.host.daemon.remove.title"),
-    }),
-    [stopsOwnedDaemon, t],
-  );
-
-  const destructiveTextStyle = useMemo(
-    () => ({ color: theme.colors.destructive }),
-    [theme.colors.destructive],
-  );
-
-  const handleOpenConfirm = useCallback(() => setIsConfirming(true), []);
-  const handleCloseConfirm = useCallback(() => {
-    if (isRemoving) return;
-    setIsConfirming(false);
-  }, [isRemoving]);
-  const handleCancel = useCallback(() => setIsConfirming(false), []);
-  const rollbackLocalhostRemoval = useCallback(
-    async (shouldRestartDaemon: boolean) => {
-      await updateSettings({ daemon: { manageBuiltInDaemon: true } });
-      if (!shouldRestartDaemon) {
-        return;
-      }
-      setStatus(await startDesktopDaemon());
-    },
-    [setStatus, updateSettings],
-  );
-  const handleConfirmRemove = useCallback(() => {
-    setIsRemoving(true);
-    const remove = async () => {
-      let didDisableDaemonManagement = false;
-      let didStopDaemon = false;
-      if (isLocalDaemon) {
-        try {
-          await updateSettings({ daemon: { manageBuiltInDaemon: false } });
-          didDisableDaemonManagement = true;
-          if (daemonStatus?.status === "running" && daemonStatus.ownedByDesktop) {
-            setStatus(await stopDesktopDaemon("host_remove"));
-            didStopDaemon = true;
-          }
-          await removeHost(host.serverId);
-        } catch (error) {
-          if (didDisableDaemonManagement) {
-            try {
-              await rollbackLocalhostRemoval(didStopDaemon);
-            } catch (rollbackError) {
-              console.error("[HostPage] Failed to roll back localhost removal", rollbackError);
-            }
-          }
-          throw error;
-        }
-        return;
-      }
-      await removeHost(host.serverId);
-    };
-    void remove()
-      .then(() => {
-        setIsConfirming(false);
-        onRemoved?.();
-        return;
-      })
-      .catch((error) => {
-        console.error("[HostPage] Failed to remove host", error);
-        Alert.alert(
-          t("settings.host.daemon.remove.errorTitle"),
-          isLocalDaemon
-            ? t("settings.host.daemon.remove.localErrorMessage")
-            : t("settings.host.daemon.remove.errorMessage"),
-        );
-      })
-      .finally(() => setIsRemoving(false));
-  }, [
-    daemonStatus,
-    host.serverId,
-    isLocalDaemon,
-    onRemoved,
-    removeHost,
-    rollbackLocalhostRemoval,
-    setStatus,
-    t,
-    updateSettings,
-  ]);
-
-  const removeIcon = useMemo(
-    () => <Trash2 size={theme.iconSize.sm} color={theme.colors.destructive} />,
-    [theme.iconSize.sm, theme.colors.destructive],
-  );
-
-  return (
-    <SettingsSection
-      title={t("settings.host.daemon.dangerZone")}
-      testID="host-page-remove-host-card"
-    >
-      <RestartDaemonCard host={host} />
-
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>
-              {isLocalDaemon
-                ? t("settings.host.daemon.remove.localTitle")
-                : t("settings.host.daemon.remove.title")}
-            </Text>
-            <Text style={settingsStyles.rowHint}>
-              {stopsOwnedDaemon
-                ? t("settings.host.daemon.remove.localHint")
-                : t("settings.host.daemon.remove.hint")}
-            </Text>
-          </View>
-          <Button
-            variant="outline"
-            leftIcon={removeIcon}
-            textStyle={destructiveTextStyle}
-            onPress={handleOpenConfirm}
-            testID="host-page-remove-host-button"
-          >
-            {t("settings.host.connections.removeAction")}
-          </Button>
-        </View>
-      </View>
-
-      {isConfirming ? (
-        <AdaptiveModalSheet
-          header={removeHostHeader}
-          visible
-          onClose={handleCloseConfirm}
-          testID="remove-host-confirm-modal"
-        >
-          <Text style={styles.confirmText}>
-            {stopsOwnedDaemon
-              ? t("settings.host.daemon.remove.localConfirmMessage")
-              : t("settings.host.daemon.remove.confirmMessage", { name: host.label })}
-          </Text>
-          <View style={styles.confirmActions}>
-            <Button
-              variant="secondary"
-              style={FLEX_1_STYLE}
-              onPress={handleCancel}
-              disabled={isRemoving}
-            >
-              {t("common.actions.cancel")}
-            </Button>
-            <Button
-              variant="destructive"
-              style={FLEX_1_STYLE}
-              onPress={handleConfirmRemove}
-              disabled={isRemoving}
-              testID="remove-host-confirm"
-            >
-              {t("settings.host.connections.removeAction")}
-            </Button>
-          </View>
-        </AdaptiveModalSheet>
-      ) : null}
-    </SettingsSection>
   );
 }
 
@@ -1359,15 +1000,9 @@ function TerminalProfileRow({
       ? `${profile.command} ${profile.args.join(" ")}`
       : profile.command;
 
-  const rowStyle = useMemo(
-    () => [settingsStyles.row, !isFirst && settingsStyles.rowBorder, terminalProfileStyles.row],
-    [isFirst],
-  );
-
   const icon = getTerminalProfileIcon(profile);
-
-  return (
-    <View style={rowStyle} testID={`terminal-profile-row-${profile.id}`}>
+  const leading = useMemo(
+    () => (
       <View style={terminalProfileStyles.iconWrapper}>
         {icon ? (
           <ThemedDynamicProviderIcon
@@ -1379,14 +1014,17 @@ function TerminalProfileRow({
           <ThemedProfileSquareTerminal size={ICON_SIZE.md} uniProps={mutedColorMapping} />
         )}
       </View>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-          {profile.name}
-        </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
-          {commandText}
-        </Text>
-      </View>
+    ),
+    [icon],
+  );
+
+  return (
+    <SettingsRow
+      leading={leading}
+      label={profile.name}
+      hint={commandText}
+      testID={`terminal-profile-row-${profile.id}`}
+    >
       <View style={terminalProfileStyles.rowActions}>
         <Button
           variant="ghost"
@@ -1419,7 +1057,7 @@ function TerminalProfileRow({
           testID={`terminal-profile-remove-${profile.id}`}
         />
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -1606,7 +1244,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
         trailing={addButton}
         testID="terminal-profiles-section"
       >
-        <View style={settingsStyles.card} testID="terminal-profiles-card">
+        <SettingsCard testID="terminal-profiles-card">
           {profiles && profiles.length > 0 ? (
             profiles.map((profile, index) => (
               <TerminalProfileRow
@@ -1627,7 +1265,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
               </Text>
             </View>
           )}
-        </View>
+        </SettingsCard>
       </SettingsSection>
 
       <TerminalProfileEditModal
@@ -1670,10 +1308,6 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 }
 
 const terminalProfileStyles = StyleSheet.create((theme) => ({
-  row: {
-    gap: theme.spacing[2],
-    minHeight: 56,
-  },
   iconWrapper: {
     width: theme.iconSize.md,
     alignItems: "center",
@@ -1733,20 +1367,6 @@ const styles = StyleSheet.create((theme) => ({
   connectionError: {
     marginBottom: theme.spacing[6],
   },
-  connectionLatency: {
-    fontSize: theme.fontSize.base,
-    marginRight: theme.spacing[2],
-  },
-  confirmText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
-  },
-  confirmActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    marginTop: theme.spacing[4],
-  },
   appendPromptActions: {
     flexDirection: "row",
     justifyContent: "flex-end",
@@ -1761,5 +1381,3 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
   },
 }));
-
-const FLEX_1_STYLE = { flex: 1 };

@@ -1,3 +1,4 @@
+import { Await } from "@tanstack/react-router";
 import { PLUGINS_LINKED } from "~/plugins/launch";
 import { categoryHref } from "~/plugins/links";
 import type { CategorySlug } from "~/plugins/categories";
@@ -13,6 +14,7 @@ import {
   Gem,
   GitFork,
   GitPullRequest,
+  Globe,
   Laptop,
   Lock,
   Merge,
@@ -88,8 +90,15 @@ import {
   OpenCodeIcon,
   PiIcon,
 } from "~/components/agent-icons";
-import { DiscordIcon, GitHubIcon, SlackIcon } from "~/components/brand-icons";
-import { PaseoHubMark } from "~/components/paseo-brand";
+import { HubLandingFlow } from "~/components/hub-flow";
+import {
+  ChapterBand,
+  ChapterDivider,
+  HairlineGrid,
+  PageHeaderBand,
+  SectionOpener,
+} from "~/components/page-frame";
+import { PaseoHubLockup, PaseoHubMark, PaseoMark } from "~/components/paseo-brand";
 import {
   MobileChat,
   MobileDiff,
@@ -100,78 +109,155 @@ import {
 } from "~/components/mockup";
 import { FAQItem } from "~/components/faq-item";
 import { SiteFooter } from "~/components/site-footer";
-import { SponsorSection, SponsorsSection } from "~/components/sponsorship";
-import { SiteHeader } from "~/components/site-header";
+import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
+import type { Contributors } from "~/contributors";
 import "~/styles.css";
 
 interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
+  pluginCount: Promise<number | null>;
+  contributors: Promise<Contributors | null>;
+  showHubEyebrow?: boolean;
 }
 
-export function LandingPage({ title, subtitle }: LandingPageProps) {
+export function LandingPage({
+  title,
+  subtitle,
+  pluginCount,
+  contributors,
+  showHubEyebrow = false,
+}: LandingPageProps) {
   return (
     <CursorFieldProvider>
-      {/* Hero section with background image */}
-      <div className="relative bg-cover bg-center bg-no-repeat">
-        <div className="relative px-6 pt-4 pb-10 md:px-32 md:pt-6 md:pb-12 max-w-7xl mx-auto">
-          <Nav />
-          <Hero title={title} subtitle={subtitle} />
-          <GetStarted />
-        </div>
+      <div className="min-h-screen bg-background">
+        <PageHeaderBand />
 
-        {/* Mockup - inside hero so it's above the gradient, positioned to overflow into black section */}
-        <motion.div
-          initial={FADE_IN_UP_40}
-          animate={FADE_IN}
-          transition={EASE_OUT_08_DELAY_05}
-          className="relative px-6 md:px-8 pt-4 md:pt-8 pb-8 md:pb-16"
-        >
-          <div className="max-w-7xl mx-auto">
-            <HeroMockup />
-          </div>
-        </motion.div>
-      </div>
+        <main>
+          {/* Opening bookend: centered hero, interactive desktop mockup, and phone trio */}
+          <ChapterBand spacing="none" ruled={false} ticks={false} framed={false}>
+            <div className="pt-12 pb-8 md:pt-16 md:pb-10">
+              <Hero title={title} subtitle={subtitle} showHubEyebrow={showHubEyebrow} />
+              <GetStarted />
+            </div>
 
-      {/* Phone showcase */}
-      <PhoneShowcase />
+            <motion.div
+              initial={FADE_IN_UP_40}
+              animate={FADE_IN}
+              transition={EASE_OUT_08_DELAY_05}
+              className="relative pt-4 pb-6 md:pt-6 md:pb-8"
+            >
+              <div>
+                <HeroMockup />
+              </div>
+            </motion.div>
 
-      {/* Content section */}
-      <div className="landing-content bg-background">
-        <main className="p-6 md:p-20 md:pt-40 max-w-5xl mx-auto">
-          <div className="space-y-24">
+            <TrustStrip />
+
+            <PhoneShowcase />
+          </ChapterBand>
+
+          {/* Chapter 1: Community proof */}
+          <ChapterBand spacing="compact">
             <SocialProofWall />
-            <MultiProviderSection />
-            <TurnkeySection />
-            <ExtensibleSection />
-            <AutomationSection />
-            <SponsorsSection placement="page" />
-            <SponsorSection />
-            <PhilosophySection />
+          </ChapterBand>
+
+          <ChapterBand spacing="compact">
+            <SponsorShowcase />
+          </ChapterBand>
+
+          {/* Chapter 2: The product (Providers, Deployment, Extensibility, Automation) */}
+          <ChapterBand spacing="none">
+            <div className="py-16 md:py-20">
+              <MultiProviderSection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <TurnkeySection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <ExtensibleSection pluginCount={pluginCount} />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <AutomationSection />
+            </div>
+          </ChapterBand>
+
+          {/* Chapter 3: Paseo Hub */}
+          <ChapterBand spacing="chapter" tint="subtle">
+            <HubSection />
+          </ChapterBand>
+
+          {/* Chapter 4: Open source philosophy and backing the project */}
+          <ChapterBand spacing="none">
+            <div className="py-16 md:py-20">
+              <PhilosophySection />
+            </div>
+            <ChapterDivider />
+            <div className="py-16 md:py-20">
+              <HomepageBackingSection contributors={contributors} />
+            </div>
+          </ChapterBand>
+
+          {/* Chapter 5: FAQ */}
+          <ChapterBand spacing="section">
             <FAQ />
-          </div>
+          </ChapterBand>
+
+          {/* Closing bookend: centered download CTA */}
+          <ChapterBand spacing="chapter" tint="subtle">
+            <ClosingCtaSection />
+          </ChapterBand>
         </main>
-        <SiteFooter sponsors={false} />
+
+        <SiteFooter width="default" sponsors={false} />
       </div>
     </CursorFieldProvider>
   );
 }
 
-function Nav() {
+function Hero({
+  title,
+  subtitle,
+  showHubEyebrow = false,
+}: {
+  title: React.ReactNode;
+  subtitle: React.ReactNode;
+  showHubEyebrow?: boolean;
+}) {
   return (
-    <nav className="mb-20 md:mb-24">
-      <SiteHeader />
-    </nav>
+    <div className="space-y-6 text-center">
+      {showHubEyebrow ? <HubHeroEyebrow /> : null}
+      <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] leading-[1.02] md:text-6xl">
+        {title}
+      </h1>
+      <p className="mx-auto max-w-lg text-base leading-relaxed text-muted-foreground md:text-lg">
+        {subtitle}
+      </p>
+    </div>
   );
 }
 
-function Hero({ title, subtitle }: { title: React.ReactNode; subtitle: React.ReactNode }) {
+function HubHeroEyebrow() {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
   return (
-    <div className="space-y-6 text-center">
-      <h1 className="text-4xl md:text-6xl font-medium tracking-tight leading-[0.95]">{title}</h1>
-      <p className="text-base leading-relaxed text-white/70 md:text-lg max-w-lg mx-auto">
-        {subtitle}
-      </p>
+    <div className="flex justify-center">
+      <a
+        href={localize("/hub")}
+        className="group inline-flex max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-hairline bg-surface-subtle px-3 py-1 text-xs text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
+      >
+        <PaseoHubMark className="h-3.5 w-3.5 shrink-0 text-foreground" />
+        <span className="font-medium text-foreground">{t("landing.hubEyebrow.product")}</span>
+        <span aria-hidden="true" className="h-3 w-px shrink-0 bg-hairline-strong" />
+        <span className="truncate text-muted-foreground">{t("landing.hubEyebrow.label")}</span>
+        <ArrowRight
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 text-extra-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+        />
+      </a>
     </div>
   );
 }
@@ -278,7 +364,7 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
 
   return (
     <span
-      className="relative inline-flex items-center justify-center rounded-full p-1.5 text-white/60"
+      className="relative inline-flex items-center justify-center rounded-full p-1.5 text-muted-foreground transition-colors hover:text-foreground"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
@@ -290,7 +376,7 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
             animate={FADE_IN}
             exit={FADE_OUT_UP_4}
             transition={EASE_OUT_015}
-            className="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 rounded bg-white text-black text-xs whitespace-nowrap pointer-events-none"
+            className="absolute -top-8 left-1/2 -translate-x-1/2 px-2 py-1 rounded bg-foreground text-background text-xs whitespace-nowrap pointer-events-none shadow-md"
           >
             {name}
           </motion.span>
@@ -301,14 +387,16 @@ function AgentBadge({ name, Icon }: (typeof FEATURED_AGENTS)[number]) {
 }
 
 function FeatureSection({
+  eyebrow,
   title,
   description,
   badge,
   links,
   children,
 }: {
+  eyebrow?: string;
   title: string;
-  description: string;
+  description: React.ReactNode;
   badge?: string;
   links?: ReadonlyArray<{ href: string; label: string }>;
   children: React.ReactNode;
@@ -320,51 +408,15 @@ function FeatureSection({
       viewport={VIEWPORT_60}
       transition={EASE_OUT_05}
     >
-      <SectionTitle title={title} description={description} badge={badge} links={links} />
+      <SectionOpener
+        eyebrow={eyebrow}
+        title={title}
+        description={description}
+        badge={badge}
+        links={links}
+      />
       {children}
     </motion.section>
-  );
-}
-
-function SectionTitle({
-  title,
-  description,
-  badge,
-  links,
-}: {
-  title: string;
-  description: string;
-  badge?: string;
-  links?: ReadonlyArray<{ href: string; label: string }>;
-}) {
-  return (
-    <div className="mb-12 space-y-2">
-      <div className="flex items-center gap-3">
-        <h2 className="text-3xl font-medium">{title}</h2>
-        {badge && (
-          <span className="rounded-full bg-emerald-400/10 px-2 py-1 text-xs text-emerald-300">
-            {badge}
-          </span>
-        )}
-      </div>
-      <p className="text-base text-pretty text-muted-foreground max-w-lg">{description}</p>
-      {links ? (
-        <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-xs">
-          {links.map((link) => (
-            <a
-              key={link.href}
-              href={link.href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-extra-muted-foreground transition-colors hover:text-muted-foreground"
-            >
-              {link.label}
-              <ExternalLink className="h-3 w-3" />
-            </a>
-          ))}
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -377,7 +429,7 @@ function SocialProofWall() {
       viewport={VIEWPORT_60}
       transition={EASE_OUT_05}
     >
-      <SectionTitle
+      <SectionOpener
         title={t("landing.socialProof.title")}
         description={t("landing.socialProof.description")}
       />
@@ -424,7 +476,7 @@ function SocialProofCard({ tweet, inert }: { tweet: SocialProofTweet; inert?: bo
       target="_blank"
       rel="noreferrer"
       tabIndex={inert ? -1 : undefined}
-      className="group flex h-[154px] w-[320px] shrink-0 flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-white/[0.03] p-4 transition-colors hover:border-white/20 hover:bg-white/[0.05] md:w-[420px]"
+      className="group flex h-[154px] w-[300px] shrink-0 flex-col justify-between overflow-hidden rounded-xl border border-hairline bg-surface-subtle p-4 transition-colors hover:border-hairline-strong hover:bg-surface-hover md:w-[380px]"
       aria-label={t("landing.socialProof.readPost", { name: tweet.name })}
     >
       <div>
@@ -436,11 +488,11 @@ function SocialProofCard({ tweet, inert }: { tweet: SocialProofTweet; inert?: bo
             height={28}
             loading="lazy"
             decoding="async"
-            className="h-7 w-7 shrink-0 rounded-full bg-white/10 object-cover"
+            className="h-7 w-7 shrink-0 rounded-full bg-surface-active object-cover"
           />
-          <p className="truncate text-sm font-medium text-white/60">{tweet.handle}</p>
+          <p className="truncate text-sm font-medium text-muted-foreground">{tweet.handle}</p>
         </div>
-        <p className="social-proof-card-text mt-4 text-sm leading-relaxed text-white/72">
+        <p className="social-proof-card-text mt-4 text-sm leading-relaxed text-prose-strong">
           {tweet.text}
         </p>
       </div>
@@ -453,30 +505,34 @@ function MultiProviderSection() {
   const localize = useLocalizePath();
   return (
     <FeatureSection
+      eyebrow={t("landing.eyebrows.providers")}
       title={t("landing.providers.title")}
       description={t("landing.providers.description")}
     >
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-4">
+      <HairlineGrid columns="2-3">
         {FEATURED_AGENTS.map((agent) => (
           <div
             key={agent.name}
-            className="flex items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 sm:gap-3 sm:px-5 sm:py-4"
+            className="flex items-center gap-3 bg-background px-5 py-4 transition-colors hover:bg-surface-hover sm:px-6 sm:py-5"
           >
-            <span className="shrink-0 text-white/80">
-              <agent.Icon className="h-5 w-5 sm:h-7 sm:w-7" />
+            <span className="shrink-0 text-foreground/80">
+              <agent.Icon className="h-5 w-5 sm:h-6 sm:w-6" />
             </span>
-            <span className="truncate text-sm font-medium sm:text-base">{agent.name}</span>
+            <span className="truncate text-sm font-medium text-foreground sm:text-base">
+              {agent.name}
+            </span>
           </div>
         ))}
         <a
           href={localize("/agents")}
-          className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/10 bg-white/[0.01] px-3 py-3 text-white/50 hover:text-white/80 hover:border-white/20 hover:bg-white/[0.03] transition-colors sm:gap-3 sm:px-5 sm:py-4"
+          className="flex items-center justify-between gap-2 bg-background px-5 py-4 text-muted-foreground transition-colors hover:bg-surface-hover hover:text-accent-text sm:px-6 sm:py-5"
         >
           <span className="text-sm font-medium sm:text-base">
             {t("common.more", { count: ADDITIONAL_AGENT_COUNT })}
           </span>
+          <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
         </a>
-      </div>
+      </HairlineGrid>
     </FeatureSection>
   );
 }
@@ -489,13 +545,15 @@ function TurnkeySection() {
       title={t("landing.runAnywhere.title")}
       description={t("landing.runAnywhere.description")}
     >
-      <div className="space-y-8">
-        <ProductLead
-          icon={Monitor}
-          title={t("landing.runAnywhere.desktopTitle")}
-          description={t("landing.runAnywhere.desktopDescription")}
-        />
-        <div className="grid gap-4 md:grid-cols-3">
+      <div className="overflow-hidden rounded-xl border border-hairline bg-hairline">
+        <div className="bg-background p-6 md:p-7">
+          <ProductLead
+            icon={Monitor}
+            title={t("landing.runAnywhere.desktopTitle")}
+            description={t("landing.runAnywhere.desktopDescription")}
+          />
+        </div>
+        <div className="grid gap-px border-t border-hairline md:grid-cols-3">
           <TurnkeyExtensionCard
             icon={Smartphone}
             title={t("landing.runAnywhere.mobileTitle")}
@@ -517,7 +575,6 @@ function TurnkeySection() {
             ctaHref={localize("/hub")}
             ctaLabel={t("landing.runAnywhere.teamsCta")}
             ctaIcon={PASEO_HUB_CTA_ICON}
-            showIntegrationIcons
           />
         </div>
       </div>
@@ -534,7 +591,6 @@ function TurnkeyExtensionCard({
   ctaHref,
   ctaLabel,
   ctaIcon,
-  showIntegrationIcons = false,
 }: {
   icon: LucideIcon;
   title: string;
@@ -542,34 +598,22 @@ function TurnkeyExtensionCard({
   ctaHref: string;
   ctaLabel: string;
   ctaIcon?: React.ReactNode;
-  showIntegrationIcons?: boolean;
 }) {
   return (
-    <FeatureCard icon={Icon} title={title} description={description}>
-      <div className="flex items-center justify-between">
-        <a
-          href={ctaHref}
-          className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-2.5 py-1.5 text-xs text-background transition-colors hover:bg-foreground/90"
-        >
-          {ctaIcon}
-          {ctaLabel}
-          <ArrowRight className="h-3.5 w-3.5" />
-        </a>
-        {showIntegrationIcons ? INTEGRATION_ICONS : null}
-      </div>
-    </FeatureCard>
+    <FeatureCell icon={Icon} title={title} description={description}>
+      <a
+        href={ctaHref}
+        className="inline-flex items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+      >
+        {ctaIcon}
+        {ctaLabel}
+        <ArrowRight className="h-3.5 w-3.5" />
+      </a>
+    </FeatureCell>
   );
 }
 
-const INTEGRATION_ICONS = (
-  <span className="flex items-center gap-2 text-extra-muted-foreground">
-    <GitHubIcon className="h-4 w-4" />
-    <SlackIcon className="h-4 w-4" />
-    <DiscordIcon className="h-4 w-4" />
-  </span>
-);
-
-/** The lead product of a section: an icon tile and title on the page background. */
+/** The lead product of a section: an icon tile and title. */
 function ProductLead({
   icon: Icon,
   title,
@@ -577,20 +621,20 @@ function ProductLead({
   actions,
 }: {
   icon: LucideIcon;
-  title: string;
+  title: React.ReactNode;
   description?: string;
   actions?: React.ReactNode;
 }) {
   return (
     <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
       <div className="flex items-center gap-4">
-        <div className="rounded-xl border border-white/10 bg-white/[0.06] p-3 text-muted-foreground">
-          <Icon className="h-6 w-6" strokeWidth={1.5} />
+        <div className="rounded-lg border border-hairline bg-surface-subtle p-3 text-accent-text">
+          <Icon className="h-5 w-5" strokeWidth={1.5} />
         </div>
         <div className="space-y-0.5">
-          <h3 className="text-xl font-medium text-white/90">{title}</h3>
+          <h3 className="text-lg font-medium text-foreground">{title}</h3>
           {description ? (
-            <p className="text-sm leading-relaxed text-white/50">{description}</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">{description}</p>
           ) : null}
         </div>
       </div>
@@ -599,8 +643,8 @@ function ProductLead({
   );
 }
 
-/** A small card: icon and title on one line, the blurb below, an optional action last. */
-function FeatureCard({
+/** A hairline grid cell: icon and title on one line, the blurb below, an optional action last. */
+function FeatureCell({
   icon: Icon,
   title,
   description,
@@ -612,12 +656,12 @@ function FeatureCard({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col rounded-xl border border-white/10 bg-white/[0.025] p-5">
-      <div className="flex items-center gap-3">
-        <Icon className="h-5 w-5 shrink-0 text-extra-muted-foreground" strokeWidth={1.5} />
-        <h3 className="font-medium text-white/85">{title}</h3>
+    <div className="flex flex-col bg-background p-6">
+      <div className="flex items-center gap-2.5">
+        <Icon className="h-4 w-4 shrink-0 text-accent-text" strokeWidth={1.5} />
+        <h3 className="text-sm font-medium text-foreground">{title}</h3>
       </div>
-      <p className="mt-3 text-sm leading-relaxed text-white/45">{description}</p>
+      <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
       {children ? <div className="mt-auto pt-5">{children}</div> : null}
     </div>
   );
@@ -654,8 +698,11 @@ function AutomationSection() {
       description={t("landing.automation.description")}
       links={links}
     >
-      <div className="grid gap-4 md:grid-cols-[14rem_minmax(0,1fr)]">
-        <div className="grid self-start gap-2" role="tablist">
+      <div className="grid gap-px overflow-hidden rounded-xl border border-hairline bg-hairline md:grid-cols-[15rem_minmax(0,1fr)]">
+        <div
+          className="grid grid-cols-3 gap-px bg-hairline md:grid-cols-1 md:content-start md:bg-background"
+          role="tablist"
+        >
           {AUTOMATION_OPTIONS.map((option) => (
             <AutomationSelector
               key={option.kind}
@@ -690,17 +737,22 @@ function AutomationSelector({
       role="tab"
       aria-selected={active}
       onClick={handleClick}
-      className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors md:block md:p-4 ${
+      className={`cursor-pointer border-b-2 p-3.5 text-left transition-colors md:border-b md:border-b-hairline md:border-l-2 md:p-5 ${
         active
-          ? "border-white/20 bg-white/[0.07]"
-          : "border-white/10 bg-white/[0.025] hover:border-white/15 hover:bg-white/[0.04]"
+          ? "border-b-brand-green bg-surface-hover md:border-l-brand-green"
+          : "border-b-transparent bg-background hover:bg-surface-subtle md:border-l-transparent"
       }`}
     >
-      <div className="flex shrink-0 items-center gap-2 text-muted-foreground md:mb-1">
-        <Icon className="h-3 w-3" strokeWidth={1.5} />
-        <span className="text-[10px]">{option.label}</span>
+      <div className="flex shrink-0 items-center gap-2 font-mono md:mb-1.5">
+        <Icon
+          className={`h-3.5 w-3.5 ${active ? "text-accent-text" : "text-muted-foreground"}`}
+          strokeWidth={1.5}
+        />
+        <span className={`text-[11px] ${active ? "text-accent-text" : "text-muted-foreground"}`}>
+          {option.label}
+        </span>
       </div>
-      <p className="text-xs leading-snug text-white/85 md:text-sm">
+      <p className="mt-1 text-xs leading-snug text-foreground/85 md:mt-0 md:text-sm">
         {t(`landing.automation.${option.kind}Caption`)}
       </p>
     </button>
@@ -711,7 +763,7 @@ function AutomationDetail({ kind }: { kind: AutomationKind }) {
   return (
     <div
       role="tabpanel"
-      className="min-h-80 min-w-0 overflow-hidden rounded-xl border border-white/10 bg-black/20 p-5 md:h-[26rem] md:p-6"
+      className="min-h-80 min-w-0 overflow-hidden bg-surface-code p-5 md:h-[26rem] md:p-6"
     >
       {kind === "mcp" ? <McpAutomationTranscript /> : null}
       {kind === "cli" ? <CliAutomationExample /> : null}
@@ -748,14 +800,14 @@ function AgentTurn({ request, children }: { request: string; children: React.Rea
 
 function UserMessage({ children }: { children: React.ReactNode }) {
   return (
-    <div className="ml-auto w-fit max-w-md rounded-xl bg-white/[0.07] px-4 py-3">
-      <p className="text-sm leading-relaxed text-white/80">{children}</p>
+    <div className="ml-auto w-fit max-w-md rounded-xl bg-surface-active px-4 py-3">
+      <p className="text-sm leading-relaxed text-prose-strong">{children}</p>
     </div>
   );
 }
 
 function AgentText({ children }: { children: React.ReactNode }) {
-  return <p className="text-sm leading-relaxed text-white/80">{children}</p>;
+  return <p className="text-sm leading-relaxed text-prose-strong">{children}</p>;
 }
 
 function ToolCalls({ calls }: { calls: ReadonlyArray<ToolCall> }) {
@@ -771,34 +823,35 @@ function ToolCalls({ calls }: { calls: ReadonlyArray<ToolCall> }) {
 function CliAutomationExample() {
   const { t } = useTranslation();
   return (
-    <div className="font-mono text-[11px] leading-5 text-white/60">
+    <div className="font-mono text-[11px] leading-5 text-muted-foreground">
       <div className="space-y-6">
         <div>
           <ShellPrompt>
-            <span className="text-white">paseo run</span> <span className="text-white/35">\</span>
+            <span className="text-foreground">paseo run</span>{" "}
+            <span className="text-extra-muted-foreground">\</span>
           </ShellPrompt>
           <div className="pl-5">
-            <span className="text-sky-300/75">--provider</span>{" "}
-            <span className="text-white/75">codex/gpt-5.6-sol</span>{" "}
-            <span className="text-white/35">\</span>
+            <span className="text-syn-property">--provider</span>{" "}
+            <span className="text-foreground/85">codex/gpt-5.6-sol</span>{" "}
+            <span className="text-extra-muted-foreground">\</span>
           </div>
-          <div className="pl-5 text-emerald-300/80">{'"Fix issue #412 and add tests."'}</div>
-          <div className="mt-1 text-emerald-300/65">✓ Started agent a7f3c2</div>
+          <div className="pl-5 text-syn-tag">{'"Fix issue #412 and add tests."'}</div>
+          <div className="mt-1 text-accent-text">✓ Started agent a7f3c2</div>
         </div>
 
         <div className="space-y-1">
           <ShellPrompt>
-            <span className="text-white">paseo ls</span>
+            <span className="text-foreground">paseo ls</span>
           </ShellPrompt>
           <AgentListOutput />
         </div>
 
         <div>
-          <div className="text-white/30">{t("landing.automation.otherHostComment")}</div>
+          <div className="text-syn-comment">{t("landing.automation.otherHostComment")}</div>
           <ShellPrompt>
-            <span className="text-white">paseo ls</span>{" "}
-            <span className="text-sky-300/75">--host</span>{" "}
-            <span className="text-white/75">devbox:6767</span>
+            <span className="text-foreground">paseo ls</span>{" "}
+            <span className="text-syn-property">--host</span>{" "}
+            <span className="text-foreground/85">devbox:6767</span>
           </ShellPrompt>
         </div>
       </div>
@@ -809,7 +862,7 @@ function CliAutomationExample() {
 function ShellPrompt({ children }: { children: React.ReactNode }) {
   return (
     <div className="whitespace-nowrap">
-      <span className="select-none text-white/25">$ </span>
+      <span className="select-none text-extra-muted-foreground">$ </span>
       {children}
     </div>
   );
@@ -818,79 +871,170 @@ function ShellPrompt({ children }: { children: React.ReactNode }) {
 function AgentListOutput() {
   return (
     <div className="grid gap-x-5" style={AGENT_LIST_GRID_STYLE}>
-      <span className="text-white/30">AGENT</span>
-      <span className="text-white/30">STATUS</span>
-      <span className="text-white/30">PROVIDER/MODEL</span>
-      <span className="text-white/30">TITLE</span>
-      <span className="text-white/55">a7f3c2</span>
-      <span className="text-emerald-300/70">running</span>
-      <span className="text-white/55">codex/gpt-5.6-sol</span>
-      <span className="text-white/55">Fix issue #412 and add tests.</span>
+      <span className="text-extra-muted-foreground">AGENT</span>
+      <span className="text-extra-muted-foreground">STATUS</span>
+      <span className="text-extra-muted-foreground">PROVIDER/MODEL</span>
+      <span className="text-extra-muted-foreground">TITLE</span>
+      <span className="text-muted-foreground">a7f3c2</span>
+      <span className="text-accent-text">running</span>
+      <span className="text-muted-foreground">codex/gpt-5.6-sol</span>
+      <span className="text-muted-foreground">Fix issue #412 and add tests.</span>
     </div>
   );
 }
 
 function SdkAutomationExample() {
   return (
-    <pre className="overflow-x-auto font-mono text-[11px] leading-5 text-white/60">
-      <span className="text-purple-300">import</span> {"{"} createPaseoClient {"}"}{" "}
-      <span className="text-purple-300">from</span>{" "}
-      <span className="text-emerald-300/80">{'"@getpaseo/client"'}</span>;{"\n\n"}
-      <span className="text-purple-300">const</span> client ={" "}
-      <span className="text-sky-300">createPaseoClient</span>({"{"}
-      {"\n"} url: <span className="text-emerald-300/80">{'"ws://127.0.0.1:6767/ws"'}</span>,{"\n"}
+    <pre className="overflow-x-auto font-mono text-[11px] leading-5 text-muted-foreground">
+      <span className="text-syn-function">import</span> {"{"} createPaseoClient {"}"}{" "}
+      <span className="text-syn-function">from</span>{" "}
+      <span className="text-syn-tag">{'"@getpaseo/client"'}</span>;{"\n\n"}
+      <span className="text-syn-function">const</span> client ={" "}
+      <span className="text-syn-property">createPaseoClient</span>({"{"}
+      {"\n"} url: <span className="text-syn-tag">{'"ws://127.0.0.1:6767/ws"'}</span>,{"\n"}
       {"}"});
       {"\n"}
-      <span className="text-purple-300">await</span> client.
-      <span className="text-sky-300">connect</span>();
+      <span className="text-syn-function">await</span> client.
+      <span className="text-syn-property">connect</span>();
       {"\n\n"}
-      <span className="text-purple-300">const</span> agent ={" "}
-      <span className="text-purple-300">await</span> client.agents.
-      <span className="text-sky-300">create</span>({"{"}
-      {"\n"} config: {"{"} provider:{" "}
-      <span className="text-emerald-300/80">{'"codex/gpt-5.6-sol"'}</span> {"}"},{"\n"} cwd:{" "}
-      <span className="text-emerald-300/80">{'"/Users/me/dev/paseo"'}</span>,{"\n"} prompt:{" "}
-      <span className="text-emerald-300/80">{'"Fix issue #412 and add tests."'}</span>,{"\n"}
+      <span className="text-syn-function">const</span> agent ={" "}
+      <span className="text-syn-function">await</span> client.agents.
+      <span className="text-syn-property">create</span>({"{"}
+      {"\n"} config: {"{"} provider: <span className="text-syn-tag">{'"codex/gpt-5.6-sol"'}</span>{" "}
+      {"}"},{"\n"} cwd: <span className="text-syn-tag">{'"/Users/me/dev/paseo"'}</span>,{"\n"}{" "}
+      prompt: <span className="text-syn-tag">{'"Fix issue #412 and add tests."'}</span>,{"\n"}
       {"}"});
       {"\n\n"}
-      <span className="text-purple-300">const</span> result ={" "}
-      <span className="text-purple-300">await</span> agent.
-      <span className="text-sky-300">waitForFinish</span>();
+      <span className="text-syn-function">const</span> result ={" "}
+      <span className="text-syn-function">await</span> agent.
+      <span className="text-syn-property">waitForFinish</span>();
     </pre>
   );
 }
 
-function ExtensibleSection() {
+function HubSection() {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  return (
+    <motion.section
+      initial={FADE_IN_UP}
+      whileInView={FADE_IN}
+      viewport={VIEWPORT_60}
+      transition={EASE_OUT_05}
+      aria-labelledby="hub-section-heading"
+    >
+      <div className="mb-10 space-y-3 md:mb-12">
+        <h2 id="hub-section-heading">
+          <PaseoHubLockup size="display" className="h-9 w-auto text-foreground md:h-11" />
+          <span className="sr-only">{t("hub.title")}</span>
+        </h2>
+        <p className="max-w-xl text-base text-pretty text-muted-foreground">
+          {t("landing.hubSection.description")}
+        </p>
+      </div>
+
+      <div className="space-y-8">
+        <HubLandingFlow />
+
+        <div className="flex flex-wrap items-center gap-3">
+          <a href={localize("/hub")} className={PRIMARY_CTA_CLASS}>
+            {t("landing.hubSection.exploreCta")}
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </a>
+          <a href={localize("/docs/hub")} className={SECONDARY_CTA_CLASS}>
+            {t("landing.hubSection.docsCta")}
+          </a>
+        </div>
+      </div>
+    </motion.section>
+  );
+}
+
+/** A client that runs plugins, named in the section lede with its icon. */
+function PluginClient({
+  icon: Icon,
+  className,
+  iconClassName = "mr-[0.3em]",
+  children,
+}: {
+  icon: LucideIcon;
+  className: string;
+  iconClassName?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <span className={`whitespace-nowrap ${className}`}>
+      <Icon
+        aria-hidden="true"
+        className={`inline-block size-[1em] align-[-0.15em] ${iconClassName}`}
+        strokeWidth={1.75}
+      />
+      {children}
+    </span>
+  );
+}
+
+const PLUGIN_CLIENT_COMPONENTS = {
+  desktop: <PluginClient icon={Monitor} className="text-client-desktop" />,
+  web: <PluginClient icon={Globe} className="text-client-web" />,
+  // Optical: the phone glyph is narrower than its box, so pull both sides in.
+  mobile: (
+    <PluginClient
+      icon={Smartphone}
+      className="text-client-mobile"
+      iconClassName="-ml-[0.12em] mr-[0.18em]"
+    />
+  ),
+};
+
+function ExtensibleSection({ pluginCount }: { pluginCount: Promise<number | null> }) {
   const { t } = useTranslation();
   const pluginActions = React.useMemo(() => <PluginActions />, []);
+  const description = React.useMemo(
+    () => <Trans i18nKey="landing.plugins.description" components={PLUGIN_CLIENT_COMPONENTS} />,
+    [],
+  );
+  const libraryTitle = React.useMemo(() => {
+    const fallback = t("landing.plugins.libraryTitle");
+    return (
+      <Await promise={pluginCount} fallback={fallback}>
+        {(count) =>
+          count && count > 0 ? t("landing.plugins.libraryTitleCount", { count }) : fallback
+        }
+      </Await>
+    );
+  }, [pluginCount, t]);
   return (
     <FeatureSection
+      eyebrow={t("landing.eyebrows.plugins")}
       title={t("landing.plugins.title")}
-      description={t("landing.plugins.description")}
+      description={description}
     >
-      <div className="space-y-12">
+      <div className="space-y-6">
         <SelfModifyDemo />
-        <div className="space-y-6">
-          <ProductLead
-            icon={Puzzle}
-            title={t("landing.plugins.libraryTitle")}
-            description={t("landing.plugins.libraryDescription")}
-            actions={pluginActions}
-          />
-          <PluginCategoryLinks />
-        </div>
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-sm text-white/45">{t("landing.plugins.license")}</p>
-          <a
-            href="https://github.com/getpaseo/paseo"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex shrink-0 items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <GitFork className="h-4 w-4" strokeWidth={1.5} />
-            {t("landing.plugins.fork")}
-            <ExternalLink className="h-3.5 w-3.5 opacity-70" />
-          </a>
+        <div className="overflow-hidden rounded-xl border border-hairline bg-hairline">
+          <div className="space-y-5 bg-background p-6">
+            <ProductLead
+              icon={Puzzle}
+              title={libraryTitle}
+              description={t("landing.plugins.libraryDescription")}
+              actions={pluginActions}
+            />
+            <PluginCategoryLinks />
+          </div>
+          <div className="flex flex-col gap-3 border-t border-hairline bg-background px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-muted-foreground">{t("landing.plugins.license")}</p>
+            <a
+              href="https://github.com/getpaseo/paseo"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex shrink-0 items-center gap-2 text-sm text-muted-foreground transition-colors hover:text-accent-text"
+            >
+              <GitFork className="h-4 w-4" strokeWidth={1.5} />
+              {t("landing.plugins.fork")}
+              <ExternalLink className="h-3.5 w-3.5 opacity-70" />
+            </a>
+          </div>
         </div>
       </div>
     </FeatureSection>
@@ -956,7 +1100,7 @@ function SelfModifyDemo() {
       initial={reduceMotion ? "shown" : "hidden"}
       whileInView="shown"
       viewport={VIEWPORT_60}
-      className="grid min-h-[22rem] grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border border-white/10 bg-black/20 md:grid-cols-[minmax(0,1fr)_17rem]"
+      className="grid min-h-[22rem] grid-cols-[minmax(0,1fr)] overflow-hidden rounded-xl border border-hairline bg-surface-code md:grid-cols-[minmax(0,1fr)_17rem]"
     >
       <div className="space-y-5 p-5 md:p-6">
         <DemoItem step={DEMO_STEPS.prompt}>
@@ -995,21 +1139,23 @@ function ReviewQueuePreview() {
   return (
     <motion.div
       variants={DEMO_PANEL_VARIANTS}
-      className="border-t border-white/10 bg-white/[0.025] p-4 md:border-t-0 md:border-l"
+      className="border-t border-hairline bg-surface-code-header p-4 md:border-t-0 md:border-l"
     >
       <div className="mb-3 flex items-center gap-2">
         <GitPullRequest className="h-4 w-4 text-muted-foreground" strokeWidth={1.5} />
-        <span className="text-sm font-medium text-white/85">{t("landing.plugins.panelTitle")}</span>
-        <span className="ml-auto rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-white/55">
+        <span className="text-sm font-medium text-foreground">
+          {t("landing.plugins.panelTitle")}
+        </span>
+        <span className="ml-auto rounded-full bg-surface-active px-2 py-0.5 text-[10px] text-muted-foreground">
           {REVIEW_QUEUE.length}
         </span>
       </div>
       <div className="space-y-1">
         {REVIEW_QUEUE.map((pr, index) => (
           <DemoItem key={pr.number} step={DEMO_PANEL_STEP + 1.2 + index * 0.4}>
-            <div className="rounded-md px-2 py-2 hover:bg-white/[0.04]">
-              <p className="truncate text-xs text-white/80">{pr.title}</p>
-              <p className="mt-0.5 font-mono text-[10px] text-white/35">
+            <div className="rounded-md px-2 py-2 hover:bg-surface-hover">
+              <p className="truncate text-xs text-foreground/90">{pr.title}</p>
+              <p className="mt-0.5 font-mono text-[10px] text-extra-muted-foreground">
                 {pr.number} · {pr.author} · {pr.age}
               </p>
             </div>
@@ -1038,7 +1184,7 @@ function PluginCategoryLinks() {
         <a
           key={category}
           href={localize(categoryHref(category))}
-          className="rounded-full border border-white/10 bg-white/[0.025] px-3 py-1.5 text-xs text-white/70 transition-colors hover:border-white/15 hover:bg-white/[0.06] hover:text-white"
+          className="rounded-full border border-hairline bg-surface-subtle px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground"
         >
           {t(`plugins.categories.${category}.label`)}
         </a>
@@ -1066,7 +1212,7 @@ function PluginActions() {
       </a>
       <a
         href={localize("/docs/plugins")}
-        className="inline-flex items-center gap-1.5 rounded-full border border-white/12 px-3 py-1.5 text-xs text-white/80 transition-colors hover:bg-white/10"
+        className="inline-flex items-center gap-1.5 rounded-full border border-hairline-strong px-3 py-1.5 text-xs text-foreground/85 transition-colors hover:bg-surface-hover hover:text-foreground"
       >
         {t("landing.plugins.docs")}
       </a>
@@ -1087,43 +1233,50 @@ function PhilosophySection() {
   const { t } = useTranslation();
   return (
     <FeatureSection
+      eyebrow={t("landing.eyebrows.openSource")}
       title={t("landing.philosophy.title")}
       description={t("landing.philosophy.description")}
     >
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <HairlineGrid columns="3">
         {PRINCIPLES.map((principle) => (
-          <FeatureCard
+          <FeatureCell
             key={principle.key}
             icon={principle.icon}
             title={t(`landing.philosophy.${principle.key}Title`)}
             description={t(`landing.philosophy.${principle.key}Description`)}
           />
         ))}
-      </div>
+      </HairlineGrid>
     </FeatureSection>
+  );
+}
+
+function DownloadActions() {
+  const platform = useVisitorPlatform();
+  return (
+    <div className="mx-auto flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
+      {isMobilePlatform(platform) ? (
+        <StoreButton platform={platform} />
+      ) : (
+        <DesktopDownloadButton platform={platform} />
+      )}
+      <div className="flex items-center justify-center gap-3">
+        {isMobilePlatform(platform) ? <DesktopAppLink /> : <StoreIconLinks />}
+        <ServerInstallButton />
+      </div>
+    </div>
   );
 }
 
 function GetStarted() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
-  const platform = useVisitorPlatform();
   return (
-    <div className="pt-10">
+    <div className="pt-8">
       {/* The primary call to action owns its own row on phones so the small icon
           buttons never wrap and orphan one of themselves onto a line alone. It
           still hugs its label rather than stretching across the row. */}
-      <div className="mx-auto flex flex-col items-center gap-3 sm:flex-row sm:justify-center">
-        {isMobilePlatform(platform) ? (
-          <StoreButton platform={platform} />
-        ) : (
-          <DesktopDownloadButton platform={platform} />
-        )}
-        <div className="flex items-center justify-center gap-3">
-          {isMobilePlatform(platform) ? <DesktopAppLink /> : <StoreIconLinks />}
-          <ServerInstallButton />
-        </div>
-      </div>
+      <DownloadActions />
       <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 pt-6">
         <span className="text-xs text-muted-foreground">{t("landing.getStarted.supports")}</span>
         <div className="flex items-center gap-1">
@@ -1133,7 +1286,7 @@ function GetStarted() {
         </div>
         <a
           href={localize("/agents")}
-          className="whitespace-nowrap text-xs text-muted-foreground hover:text-foreground transition-colors"
+          className="whitespace-nowrap text-xs text-muted-foreground transition-colors hover:text-foreground"
         >
           {t("common.more", { count: ADDITIONAL_AGENT_COUNT })}
         </a>
@@ -1142,10 +1295,29 @@ function GetStarted() {
   );
 }
 
+function ClosingCtaSection() {
+  const { t } = useTranslation();
+  return (
+    <section aria-labelledby="closing-cta-heading" className="text-center">
+      <div className="mb-5 flex justify-center">
+        <PaseoMark className="h-8 w-8 text-foreground" />
+      </div>
+      <SectionOpener
+        align="center"
+        headingId="closing-cta-heading"
+        title={t("landing.closingCta.title")}
+        description={t("landing.closingCta.description")}
+        className="mb-8"
+      />
+      <DownloadActions />
+    </section>
+  );
+}
+
 const PRIMARY_CTA_CLASS =
   "inline-flex items-center justify-center gap-2 rounded-lg bg-foreground px-4 py-2.5 text-sm font-medium text-background hover:bg-foreground/90 transition-colors";
 const SECONDARY_CTA_CLASS =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-white/12 px-3 py-2.5 text-sm text-white hover:bg-white/10 transition-colors";
+  "inline-flex items-center justify-center gap-2 rounded-lg border border-hairline-strong px-3 py-2.5 text-sm text-foreground hover:bg-surface-hover transition-colors";
 
 function DesktopDownloadButton({ platform }: { platform: DesktopPlatform }) {
   const { t } = useTranslation();
@@ -1210,7 +1382,7 @@ function StoreIconLinks() {
 }
 
 const SERVER_INSTALL_FOOTNOTE_COMPONENTS = {
-  code: <span className="font-mono text-white/40" />,
+  code: <span className="font-mono text-muted-foreground" />,
 };
 
 function ServerInstallButton() {
@@ -1218,7 +1390,7 @@ function ServerInstallButton() {
   const trigger = React.useMemo(
     () => (
       <span
-        className="inline-flex items-center justify-center rounded-lg border border-white/12 px-3 py-2.5 text-white hover:bg-white/10 transition-colors"
+        className="inline-flex items-center justify-center rounded-lg border border-hairline-strong px-3 py-2.5 text-foreground hover:bg-surface-hover transition-colors"
         aria-label={t("landing.getStarted.serverInstallLabel")}
       >
         <TerminalIcon className="h-5 w-5" />
@@ -1285,7 +1457,7 @@ function PhoneShowcase() {
   const textAnimate = React.useMemo(() => (textInView ? FADE_IN : {}), [textInView]);
 
   return (
-    <div ref={containerRef} className="flex flex-col items-center pt-4 pb-16 gap-20">
+    <div ref={containerRef} className="flex flex-col items-center gap-14 pt-2 pb-12 md:pb-16">
       {/* Arrow + text */}
       <motion.div
         initial={FADE_IN_UP_TINY}
@@ -1302,14 +1474,14 @@ function PhoneShowcase() {
           strokeLinecap="round"
           strokeLinejoin="round"
           viewBox="0 0 24 24"
-          className="text-white/20"
+          className="text-extra-muted-foreground"
         >
           <path d="M12 5v14M5 12l7 7 7-7" />
         </svg>
-        <p className="max-w-md text-balance text-center text-lg text-white/80">
+        <p className="max-w-md text-balance text-center text-lg text-foreground/90">
           {t("landing.showcase.heading")}
         </p>
-        <p className="max-w-sm text-balance text-center text-sm text-white/50">
+        <p className="max-w-sm text-balance text-center text-sm text-muted-foreground">
           {t("landing.showcase.subheading")}
         </p>
       </motion.div>
@@ -1379,9 +1551,36 @@ const FAQ_LINKS = {
   agents: "/agents",
   muse: "/docs/supported-providers/muse-code",
   voice: "/docs/voice",
-  configuration: "/docs/configuration",
+  connectivity: "/docs/connectivity",
   worktrees: "/docs/worktrees",
 };
+
+function TrustStrip() {
+  const { t } = useTranslation();
+  return (
+    <div className="pb-10 md:pb-14">
+      <ul className="flex flex-col items-center justify-center gap-y-2 text-xs text-muted-foreground sm:flex-row sm:flex-wrap sm:gap-x-4 md:text-sm">
+        <li className="flex items-center gap-x-3 sm:gap-x-4">
+          <span>{t("landing.trustStrip.noTelemetry")}</span>
+          <span aria-hidden="true" className="select-none text-tick">
+            ·
+          </span>
+          <span>{t("landing.trustStrip.e2eeRelay")}</span>
+        </li>
+        <li aria-hidden="true" className="hidden select-none text-tick sm:block">
+          ·
+        </li>
+        <li className="flex items-center gap-x-3 sm:gap-x-4">
+          <span>{t("landing.trustStrip.openSource")}</span>
+          <span aria-hidden="true" className="select-none text-tick">
+            ·
+          </span>
+          <span>{t("landing.trustStrip.independent")}</span>
+        </li>
+      </ul>
+    </div>
+  );
+}
 
 function FAQ() {
   const { t } = useTranslation();
@@ -1391,27 +1590,32 @@ function FAQ() {
       Object.fromEntries(
         Object.entries(FAQ_LINKS).map(([name, href]) => [
           name,
-          <a key={name} href={localize(href)} className="underline hover:text-white/80" />,
+          <a key={name} href={localize(href)} className="underline hover:text-foreground" />,
         ]),
       ),
     [localize],
   );
   return (
-    <motion.div
+    <motion.section
       initial={FADE_IN_UP}
       whileInView={FADE_IN}
       viewport={VIEWPORT_60}
       transition={EASE_OUT_05}
-      className="space-y-6"
+      aria-labelledby="home-faq-heading"
+      className="grid items-start gap-10 lg:grid-cols-[minmax(0,17rem)_minmax(0,1fr)] lg:gap-16"
     >
-      <h2 className="text-3xl font-medium">{t("landing.faq.title")}</h2>
-      <div className="space-y-6">
+      <SectionOpener
+        headingId="home-faq-heading"
+        title={t("landing.faq.title")}
+        className="mb-0 self-start"
+      />
+      <div className="divide-y divide-hairline border-y border-hairline">
         {FAQ_ENTRIES.map((entry) => (
           <FAQItem key={entry} question={t(`landing.faq.${entry}Question`)}>
             <Trans i18nKey={`landing.faq.${entry}Answer`} components={links} />
           </FAQItem>
         ))}
       </div>
-    </motion.div>
+    </motion.section>
   );
 }

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import { StyleSheet, type ViewProps } from "react-native";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { KeyboardTranslateView, useKeyboardShift } from "@/keyboard/shift";
+import { StyleSheet, View, type ViewProps } from "react-native";
+import { KeyboardReservation, KeyboardTranslateView } from "@/keyboard/shift";
 
 /**
  * The editing region of a composer. Inline it only continues the shrink chain. In
@@ -16,14 +15,14 @@ export function ComposerFullscreenBody({
   fullscreen: boolean;
   children: ReactNode;
 }) {
-  const { layoutShift } = useKeyboardShift();
-  const reservation = useAnimatedStyle(() => ({
-    marginBottom: fullscreen ? layoutShift.value : 0,
-  }));
+  // The reservation mounts with the mode instead of reading it in a worklet: Reanimated
+  // applies a dependency change frames after the React commit, so the inline body would
+  // first paint squeezed by the fullscreen reservation.
   return (
-    <Animated.View style={[fullscreen ? styles.fullscreen : styles.inline, reservation]}>
+    <View style={fullscreen ? styles.fullscreen : styles.inline}>
       {children}
-    </Animated.View>
+      {fullscreen ? <KeyboardReservation /> : null}
+    </View>
   );
 }
 

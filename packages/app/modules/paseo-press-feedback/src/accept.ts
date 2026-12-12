@@ -18,3 +18,19 @@ export function acceptWorkspaceRowPress(press: WorkspaceRowPress): boolean {
   press.navigate();
   return true;
 }
+
+export interface WorkspaceRowPressDown {
+  commitsOnPointerDown: boolean;
+  /** The press-in came from a mouse button, not a finger or the keyboard. */
+  mouse: boolean;
+  sidebar: LeftSidebarPresentation;
+}
+
+/**
+ * A docked sidebar row opens on mouse-down. Touch, keyboard, and the overlay sidebar open on
+ * release: a finger that lands on a row may be starting a scroll, and the overlay closes on
+ * selection.
+ */
+export function acceptsWorkspaceRowPressDown(press: WorkspaceRowPressDown): boolean {
+  return press.commitsOnPointerDown && press.mouse && press.sidebar === "dock";
+}

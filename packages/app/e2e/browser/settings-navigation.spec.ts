@@ -2,7 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { test, expect } from "../support/fixtures";
 import {
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   buildSettingsSectionRoute,
@@ -12,8 +12,13 @@ import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
   closeCompactSettings,
+  closeCompactSidebarToSettings,
   captureCompactSidebarReturn,
+  openCompactSidebarOverSettings,
+  openCompactWorkspaceFromSidebar,
   openSettingsFromCompactSidebar,
+  swipeTouchHorizontal,
+  tapSidebarSettingsToRevealSettings,
   captureCompactSidebarContext,
   expectCompactSidebarOpen,
   closeCompactSidebar,
@@ -35,7 +40,16 @@ import {
   expectSettingsHeader,
   openAddHostFlow,
   selectHostConnectionType,
-  toggleHostAdvanced,
+  selectDirectConnectionMode,
+  expectDirectConnectionMode,
+  expectDirectFormModeDisabled,
+  connectDirectHost,
+  connectDirectHostExpectingPassword,
+  pasteIntoDirectHost,
+  pasteClipboardIntoDirectField,
+  pasteIntoMiddleOfDirectHost,
+  typeDirectHostCharacters,
+  fillDirectHostPromptPassword,
   openCompactSettings,
   expectCompactSettingsList,
   expectSettingsSidebarVisible,
@@ -55,6 +69,7 @@ import {
   toggleDirectHostSsl,
   expectDirectHostUriValue,
   expectDirectHostUriHidden,
+  expectDirectFormFullyVisible,
   expectDiagnosticsContent,
   expectAboutContent,
   expectGeneralContent,
@@ -62,13 +77,26 @@ import {
   seedSavedSettingsHosts,
   selectSettingsHost,
   expectSettingsHostPickerLabel,
+  openClientHostSettings,
   openSettingsHostSection,
   removeCurrentHostFromSettings,
+  openSidebarHostPicker,
+  sidebarHostRowButton,
+  activateSidebarHostSettingsWithKeyboard,
+  bindCommandCenterToEnter,
 } from "../support/helpers/settings";
+import { expectHostsSettingsOpen, manageHostsButton } from "../support/helpers/hosts";
 import { getServerId } from "../support/helpers/server-id";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import { expectAppRoute } from "../support/helpers/route-assertions";
+import {
+  openCommandCenterWithShortcut,
+  selectCommandCenterTab,
+} from "../support/helpers/command-center";
+import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { openPhoneHostsPicker } from "../support/helpers/phone-sidebar";
 
 async function openWorkspace(
   page: import("@playwright/test").Page,
@@ -96,24 +124,25 @@ test.describe("Settings sidebar scroll position", () => {
     await expectSettingsSidebarScrollOffset(page, 0);
   });
 
-  test("updates appearance without losing the detail scroll or form edits", async ({ page }) => {
+  test("updates typography and normalizes font sizes in one Appearance visit", async ({ page }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openSettingsSection(page, "appearance");
-    const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
-    await changeSettingsSyntaxTheme(page, "Dracula");
-    await expectSettingsDetailScrollOffset(page, offset);
-    await expectSettingsSyntaxColorChanged(page, keywordColor);
-    await changeSettingsTypography(page);
-  });
 
-  test("shows normalized font sizes after committing out-of-range and empty values", async ({
-    page,
-  }) => {
-    await gotoAppShell(page);
-    await openSettings(page);
-    await openSettingsSection(page, "appearance");
-    await normalizeSettingsFontSizes(page);
+    await test.step("change the syntax theme without losing the detail scroll", async () => {
+      const { offset, keywordColor } = await revealSettingsSyntaxTheme(page);
+      await changeSettingsSyntaxTheme(page, "Dracula");
+      await expectSettingsDetailScrollOffset(page, offset);
+      await expectSettingsSyntaxColorChanged(page, keywordColor);
+    });
+
+    await test.step("apply valid font edits to Settings and the preview", async () => {
+      await changeSettingsTypography(page);
+    });
+
+    await test.step("normalize out-of-range and empty font sizes on commit", async () => {
+      await normalizeSettingsFontSizes(page);
+    });
   });
 
   test("keeps the sidebar context through interface font changes", async ({ page }) => {
@@ -172,21 +201,40 @@ test.describe("Settings sidebar scroll position", () => {
       }
 
       const sidebar = page.getByTestId("settings-sidebar");
-      const appScrollTop = await revealSettingsSidebarSection(page, "diagnostics");
+      const appScrollTop = await revealSettingsSidebarSection(page, "about");
       await expect(sidebar.getByRole("button", { name: "About", exact: true })).toBeInViewport();
 
       await openSettingsSection(page, "about");
       await expectAboutContent(page);
+      await expectDiagnosticsContent(page);
       await expectSettingsSidebarScrollOffset(page, appScrollTop);
 
-      await openSettingsSection(page, "diagnostics");
-      await expectDiagnosticsContent(page);
+      await openSettingsSection(page, "shortcuts");
       await expectSettingsSidebarScrollOffset(page, appScrollTop);
     });
   });
 });
 
 test.describe("Settings sidebar navigation", () => {
+  test("the sidebar host row opens Daemon in one click", async ({ page, withWorkspace }) => {
+    const workspace = await withWorkspace({ prefix: "sidebar-host-settings-" });
+    await openWorkspace(page, workspace);
+    await openSidebarHostPicker(page);
+    await sidebarHostRowButton(page).click();
+
+    await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
+  });
+
+  test("Enter opens the active sidebar host row", async ({ page, withWorkspace }) => {
+    await bindCommandCenterToEnter(page);
+    const workspace = await withWorkspace({ prefix: "keyboard-host-settings-" });
+    await openWorkspace(page, workspace);
+    await openSidebarHostPicker(page);
+    await activateSidebarHostSettingsWithKeyboard(page);
+
+    await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
+  });
+
   test("opening Settings closes the composer model selector until it is opened again", async ({
     page,
     withWorkspace,
@@ -259,13 +307,10 @@ test.describe("Settings sidebar navigation", () => {
     await gotoAppShell(page);
     await openSettings(page);
 
-    await openSettingsSection(page, "diagnostics");
-    await expectSettingsHeader(page, "Diagnostics");
-    await expectDiagnosticsContent(page);
-
     await openSettingsSection(page, "about");
     await expectSettingsHeader(page, "About");
     await expectAboutContent(page);
+    await expectDiagnosticsContent(page);
 
     await openSettingsSection(page, "general");
     await expectSettingsHeader(page, "General");
@@ -290,60 +335,225 @@ test.describe("Settings sidebar navigation", () => {
     await gotoAppShell(page);
     await openSettings(page);
     await selectSettingsHost(page, secondaryServerId);
-    await openSettingsHostSection(page, secondaryServerId, "connections");
+    await openSettingsHostSection(page, secondaryServerId, "daemon");
     await openSettingsSection(page, "appearance");
     await expectSettingsHostPickerLabel(page, "Stable horse");
     await openSettingsSection(page, "general");
     await expectSettingsHostPickerLabel(page, "Stable horse");
-    await openSettingsHostSection(page, secondaryServerId, "connections");
+    await openSettingsHostSection(page, secondaryServerId, "daemon");
     await selectSettingsHost(page, primaryServerId);
     await openSettingsSection(page, "about");
     await expectSettingsHostPickerLabel(page, "First horse");
   });
 
-  test("/h/[serverId]/settings redirects to the host connections section", async ({ page }) => {
+  test("/h/[serverId]/settings redirects to the host daemon section", async ({ page }) => {
     await gotoAppShell(page);
     await verifyLegacyHostSettingsRedirect(page);
   });
 
-  test("direct connection advanced URI round-trips SSL and password into the form", async ({
-    page,
-  }) => {
+  test("direct connection converts between Form and URI modes", async ({ page }) => {
     await gotoAppShell(page);
     await openSettings(page);
     await openAddHostFlow(page);
     await expectAddHostMethodOptions(page);
     await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
 
-    await fillDirectHostAddress(page, "example.paseo.test", "7443");
-    await expectDirectHostSslDisabled(page);
-    await toggleDirectHostSsl(page);
-    await expectDirectHostSslEnabled(page);
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriValue(page, "tcp://example.paseo.test:7443?ssl=true");
-    await toggleHostAdvanced(page);
-    await toggleDirectHostSsl(page);
-    await expectDirectHostSslDisabled(page);
-
-    await toggleHostAdvanced(page);
-    await fillDirectHostUri(page, "tcp://example.paseo.test:7443?ssl=true&password=shared-secret");
-    await toggleHostAdvanced(page);
-
-    await expectDirectHostFormValues(page, {
-      host: "example.paseo.test",
-      port: "7443",
-      password: "shared-secret",
+    await test.step("Form fields become a URI", async () => {
+      await fillDirectHostAddress(page, "example.paseo.test", "7443");
+      await toggleDirectHostSsl(page);
+      await selectDirectConnectionMode(page, "URI");
+      await expectDirectHostUriValue(page, "tcp://example.paseo.test:7443?ssl=true");
     });
-    await expectDirectHostSslEnabled(page);
-    await expectDirectHostUriHidden(page);
 
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriValue(
-      page,
-      "tcp://example.paseo.test:7443?ssl=true&password=shared-secret",
-    );
-    await toggleHostAdvanced(page);
-    await expectDirectHostUriHidden(page);
+    await test.step("a URI becomes Form fields", async () => {
+      await fillDirectHostUri(
+        page,
+        "tcp://example.paseo.test:7443?ssl=true&password=shared-secret",
+      );
+      await selectDirectConnectionMode(page, "Form");
+      await expectDirectHostFormValues(page, {
+        host: "example.paseo.test",
+        port: "7443",
+        password: "shared-secret",
+      });
+      await expectDirectHostSslEnabled(page);
+      await expectDirectHostUriHidden(page);
+    });
+
+    await test.step("a pairing link pasted into Host stays a URI", async () => {
+      const link = "relay://relay.paseo.test:443/srv_e2e_pairing?key=daemon-key&ssl=true";
+      await pasteIntoDirectHost(page, link);
+      await expectDirectConnectionMode(page, "URI");
+      await expectDirectHostUriValue(page, link);
+      await expectDirectFormModeDisabled(page);
+    });
+  });
+
+  test("direct connection form smart-fills on paste without disrupting manual typing", async ({
+    page,
+  }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectConnectionMode(page, "Form");
+
+    await test.step("pasting localhost:port splits Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "localhost:6768");
+      await expectDirectHostFormValues(page, { host: "localhost", port: "6768", password: "" });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting an https URI populates Host, Port, and Use SSL", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://myhost.ts.net:7443/");
+      await expectDirectHostFormValues(page, { host: "myhost.ts.net", port: "7443", password: "" });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a full Paseo URI populates Host, Port, Use SSL, and Password", async () => {
+      await pasteClipboardIntoDirectField(
+        page,
+        "Host",
+        "tcp://100.91.42.18:6769?ssl=false&password=my%20secret",
+      );
+      await expectDirectHostFormValues(page, {
+        host: "100.91.42.18",
+        port: "6769",
+        password: "my secret",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("pasting https without a port defaults Port to 443", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "https://tunnel.example.test");
+      await expectDirectHostFormValues(page, {
+        host: "tunnel.example.test",
+        port: "443",
+        password: "my secret",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("typing bare IPv6 and pasting into the middle of Host stay literal", async () => {
+      await typeDirectHostCharacters(page, "2001:1234::1");
+      await expectDirectHostFormValues(page, {
+        host: "2001:1234::1",
+        port: "443",
+        password: "my secret",
+      });
+
+      await pasteIntoMiddleOfDirectHost(page, "example.com", 2, "sub:9000");
+      await expectDirectHostFormValues(page, {
+        host: "exsub:9000ample.com",
+        port: "443",
+        password: "my secret",
+      });
+    });
+
+    await test.step("pasting a tcp URI without password clears a previous host password", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", "tcp://second.example.test:7443");
+      await expectDirectHostFormValues(page, {
+        host: "second.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+    });
+
+    await test.step("clicking Use SSL after typing an https URL keeps SSL enabled", async () => {
+      await expectDirectHostSslDisabled(page);
+      await typeDirectHostCharacters(page, "https://typed.example.test:7443");
+      await toggleDirectHostSsl(page);
+      await expectDirectHostFormValues(page, {
+        host: "typed.example.test",
+        port: "7443",
+        password: "",
+      });
+      await expectDirectHostSslEnabled(page);
+    });
+
+    await test.step("pasting a host:port into Port fills Host and Port", async () => {
+      await pasteClipboardIntoDirectField(page, "Port", "hetzner.tail8a2f.ts.net:6768");
+      await expectDirectHostFormValues(page, {
+        host: "hetzner.tail8a2f.ts.net",
+        port: "6768",
+        password: "",
+      });
+    });
+
+    await test.step("pasting a live daemon address connects cleanly", async () => {
+      await pasteClipboardIntoDirectField(page, "Host", `http://127.0.0.1:${getE2EDaemonPort()}/`);
+      await expectDirectHostFormValues(page, {
+        host: "127.0.0.1",
+        port: String(getE2EDaemonPort()),
+        password: "",
+      });
+      await expectDirectHostSslDisabled(page);
+      await connectDirectHost(page);
+    });
+  });
+
+  test("direct connection connects to a URI with Host blank", async ({ page }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+
+    await selectDirectConnectionMode(page, "URI");
+    await fillDirectHostUri(page, `tcp://127.0.0.1:${getE2EDaemonPort()}`);
+
+    await connectDirectHost(page);
+  });
+
+  test("direct connection connects to an edited URI instead of the form", async ({ page }) => {
+    await gotoAppShell(page);
+    await openSettings(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+
+    await fillDirectHostAddress(page, "127.0.0.1", "9");
+    await selectDirectConnectionMode(page, "URI");
+    await expectDirectHostUriValue(page, "tcp://127.0.0.1:9");
+    await fillDirectHostUri(page, `tcp://127.0.0.1:${getE2EDaemonPort()}`);
+
+    await connectDirectHost(page);
+  });
+
+  test("direct connection sends the password in a URI and asks again when it is wrong", async ({
+    page,
+  }) => {
+    const password = "e2e uri password";
+    const daemon = await startIsolatedHostDaemon("srv_e2e_uri_password_host", {
+      environment: { ...process.env, PASEO_PASSWORD: password },
+    });
+    try {
+      await gotoAppShell(page);
+      await openSettings(page);
+
+      await test.step("a URI with the password connects with one tap", async () => {
+        await openAddHostFlow(page);
+        await selectHostConnectionType(page, "direct");
+        await selectDirectConnectionMode(page, "URI");
+        await fillDirectHostUri(
+          page,
+          `tcp://127.0.0.1:${daemon.port}?password=${encodeURIComponent(password)}`,
+        );
+        await connectDirectHost(page);
+      });
+
+      await test.step("a wrong password asks for the host's password inline", async () => {
+        await openAddHostFlow(page);
+        await selectHostConnectionType(page, "direct");
+        await selectDirectConnectionMode(page, "URI");
+        await fillDirectHostUri(page, `tcp://127.0.0.1:${daemon.port}?password=wrong`);
+        await connectDirectHostExpectingPassword(page, `127.0.0.1:${daemon.port}`);
+        await fillDirectHostPromptPassword(page, password);
+        await connectDirectHost(page);
+      });
+    } finally {
+      await daemon.close();
+    }
   });
 
   test("Escape lets settings dropdowns and modals close before leaving settings", async ({
@@ -381,16 +591,22 @@ test.describe("Settings sidebar navigation", () => {
 test.describe("Settings — compact master-detail", () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  test("returning from Settings preserves the open sidebar from the first paint", async ({
+  test("preserves Settings and sidebar continuity across open, close, capsule Settings, workspace taps, and browser Back", async ({
     page,
     withWorkspace,
   }, testInfo) => {
-    const workspace = await withWorkspace({ prefix: "settings-sidebar-continuity-" });
+    const origin = await withWorkspace({ prefix: "settings-sidebar-continuity-" });
+    const other = await withWorkspace({ prefix: "settings-sidebar-other-" });
     for (let i = 0; i < 12; i++) await withWorkspace({ prefix: "settings-sidebar-scroll-" });
-    await openWorkspace(page, workspace);
+    await openWorkspace(page, origin);
     await openCompactSidebar(page);
     await expectCompactSidebarOpen(page);
+    const originRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${origin.workspaceId}`,
+    );
+    await expect(originRow).toHaveAttribute("aria-selected", "true");
     const expectContextPreserved = await captureCompactSidebarContext(page);
+
     const openingFrames = await captureCompactSidebarReturn(page, () =>
       openSettingsFromCompactSidebar(page),
     );
@@ -402,48 +618,106 @@ test.describe("Settings — compact master-detail", () => {
     expect(openingFrames.every((frame) => frame.sidebarVisible || frame.settingsVisible)).toBe(
       true,
     );
+    await expect(originRow).toHaveAttribute("aria-selected", "true");
+
+    // Drill into a detail screen, return to Settings root, then open the sidebar over Settings.
     await openSettingsSection(page, "appearance");
+    await expect(originRow).toHaveAttribute("aria-selected", "true");
     await goBackInSettings(page);
-    const frames = await captureCompactSidebarReturn(page, () => closeCompactSettings(page));
-    await writeFile(
-      testInfo.outputPath("sidebar-return-frames.json"),
-      JSON.stringify(frames, null, 2),
-    );
-    await testInfo.attach("sidebar-return-frames", {
-      body: JSON.stringify(frames, null, 2),
-      contentType: "application/json",
-    });
-    const workspaceFrames = frames.filter((frame) => !frame.pathname.startsWith("/settings"));
-    expect(workspaceFrames.length).toBeGreaterThan(0);
-    expect(workspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
-    const firstX = workspaceFrames[0]!.closeX;
-    expect(
-      workspaceFrames.every((frame) => Math.abs((frame.closeX ?? Infinity) - firstX!) < 1),
-    ).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await expectCompactSettingsList(page);
+
+    await openCompactSidebarOverSettings(page);
+    await expect(originRow).toHaveAttribute("aria-selected", "true");
     await expectContextPreserved();
+
+    // Closing the sidebar reveals Settings right where you left it.
+    await closeCompactSidebarToSettings(page);
+
+    // Reopening the sidebar and tapping Settings in the bottom capsule reveals Settings without pushing.
+    await openCompactSidebarOverSettings(page);
+    await tapSidebarSettingsToRevealSettings(page);
+
+    // Reopening the sidebar and tapping the originating (highlighted) workspace navigates there cleanly.
+    await openCompactSidebarOverSettings(page);
+    await expect(originRow).toHaveAttribute("aria-selected", "true");
+    await openCompactWorkspaceFromSidebar(page, origin);
+
+    // Re-enter Settings from the sidebar, reopen sidebar over Settings, and tap another workspace.
+    await openCompactSidebar(page);
     await openSettingsFromCompactSidebar(page);
-    const backFrames = await captureCompactSidebarReturn(page, async () => {
-      await page.goBack();
-    });
-    await writeFile(
-      testInfo.outputPath("browser-back-frames.json"),
-      JSON.stringify(backFrames, null, 2),
-    );
-    await testInfo.attach("browser-back-frames", {
-      body: JSON.stringify(backFrames, null, 2),
-      contentType: "application/json",
-    });
-    const backWorkspaceFrames = backFrames.filter(
-      (frame) => !frame.pathname.startsWith("/settings"),
-    );
-    expect(backWorkspaceFrames.length).toBeGreaterThan(0);
-    expect(backWorkspaceFrames.every((frame) => frame.sidebarVisible)).toBe(true);
-    await expectCompactSidebarOpen(page);
+    await openCompactSidebarOverSettings(page);
+    await openCompactWorkspaceFromSidebar(page, other);
+
+    // Browser Back from compact Settings lands cleanly on the workspace without stuck sidebar state.
+    await openCompactSidebar(page);
+    await openSettingsFromCompactSidebar(page);
+    await expect(page.getByTestId("sidebar-close")).toBeHidden();
+    await page.goBack();
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), other.workspaceId));
+    await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Open menu", exact: true }).first(),
+    ).toBeInViewport();
+    await openCompactSidebar(page);
     await closeCompactSidebar(page);
   });
 
-  test("widening during Settings discards the mobile sidebar return", async ({
+  test("explicit navigation to the originating workspace from compact Settings does not reopen the sidebar", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-explicit-return-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await openSettingsFromCompactSidebar(page);
+
+    await openCommandCenterWithShortcut(page);
+    const panel = page.getByTestId("command-center-panel");
+    await selectCommandCenterTab(panel, "Workspaces");
+    await panel
+      .getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`)
+      .click();
+
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await expect(
+      page.getByRole("button", { name: "Open menu", exact: true }).first(),
+    ).toBeInViewport();
+    await expect(
+      page.getByRole("button", { name: "Close sidebar", exact: true }),
+    ).not.toBeInViewport();
+  });
+
+  test("status-grouped compact sidebar keeps the originating workspace selected through Settings", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-status-selection-" });
+    await openWorkspace(page, workspace);
+    await openCompactSidebar(page);
+    await expectCompactSidebarOpen(page);
+    await selectSidebarStatusGrouping(page);
+
+    const workspaceRow = page.getByTestId(
+      `sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`,
+    );
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsFromCompactSidebar(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await openSettingsSection(page, "appearance");
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+
+    await goBackInSettings(page);
+    await openCompactSidebarOverSettings(page);
+    await expect(workspaceRow).toHaveAttribute("aria-selected", "true");
+    await closeCompactSidebarToSettings(page);
+    await openCompactSidebarOverSettings(page);
+    await openCompactWorkspaceFromSidebar(page, workspace);
+  });
+
+  test("widening during Settings clears the sidebar origin highlight while keeping compact drawer continuity", async ({
     page,
     withWorkspace,
   }) => {
@@ -455,11 +729,11 @@ test.describe("Settings — compact master-detail", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await goBackInSettings(page);
     await expectCompactSettingsList(page);
-    await closeCompactSettings(page);
-    await expect(page.getByRole("button", { name: "Close sidebar", exact: true })).toBeHidden();
+    await openCompactSidebarOverSettings(page);
     await expect(
-      page.getByRole("button", { name: "Open menu", exact: true }).first(),
-    ).toBeInViewport();
+      page.getByTestId(`sidebar-workspace-row-${getServerId()}:${workspace.workspaceId}`),
+    ).toHaveAttribute("aria-selected", "false");
+    await closeCompactSidebarToSettings(page);
   });
 
   test("the compact tab switcher reopens after Settings hides its workspace", async ({ page }) => {
@@ -488,8 +762,8 @@ test.describe("Settings — compact master-detail", () => {
       await expectAppRoute(page, buildSettingsRoute());
       await expect(newAgent).toHaveCount(0);
 
-      await closeCompactSettings(page);
-      await closeCompactSidebar(page);
+      await openCompactSidebarOverSettings(page);
+      await openCompactWorkspaceFromSidebar(page, workspace);
       await expect(switcher).toBeVisible();
       await expect(newAgent).toHaveCount(0);
       await switcher.click();
@@ -501,16 +775,18 @@ test.describe("Settings — compact master-detail", () => {
 
   test("opens compact app and host details and returns through the settings list", async ({
     page,
+    withWorkspace,
   }) => {
+    const workspace = await withWorkspace({ prefix: "settings-open-project-return-" });
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
 
-    await expectSettingsSidebarSections(page, ["general", "diagnostics", "about"]);
+    await expectSettingsSidebarSections(page, ["general", "hosts", "about"]);
     await expectCompactSettingsList(page);
 
     await test.step("open app details and return to the list", async () => {
-      await openSettingsSection(page, "diagnostics");
-      await expectAppRoute(page, buildSettingsSectionRoute("diagnostics"));
+      await openSettingsSection(page, "about");
+      await expectAppRoute(page, buildSettingsSectionRoute("about"));
       await expectDiagnosticsContent(page);
       await expectSettingsSidebarHidden(page);
       await expectSettingsBackButton(page);
@@ -526,31 +802,43 @@ test.describe("Settings — compact master-detail", () => {
       await expectAppRoute(page, buildSettingsRoute());
       await expectSettingsSidebarVisible(page);
       await expectSettingsBackButton(page);
-      await goBackInSettings(page);
-      await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+      await openCompactSidebarOverSettings(page);
+      await closeCompactSidebarToSettings(page);
+      await openCompactSidebarOverSettings(page);
+      await openCompactWorkspaceFromSidebar(page, workspace);
     });
   });
 
-  test("host picker settings opens Overview and backs through the settings list", async ({
+  test("host picker settings opens Daemon and backs through the settings list", async ({
     page,
     withWorkspace,
   }) => {
     const workspace = await withWorkspace({ prefix: "host-picker-settings-back-" });
-    const workspaceRoute = buildHostWorkspaceRoute(getServerId(), workspace.workspaceId);
 
     await openWorkspace(page, workspace);
     await page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await page.getByTestId("sidebar-hosts-trigger").click();
-    await page.getByRole("button", { name: /Open .* settings/ }).click();
+    await openPhoneHostsPicker(page);
+    await sidebarHostRowButton(page).click();
 
-    await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "host"));
-    await expect(page.getByText("Overview", { exact: true })).toBeVisible();
+    await expectAppRoute(page, buildSettingsHostSectionRoute(getServerId(), "daemon"));
+    await expect(page.getByText("Daemon", { exact: true }).first()).toBeVisible();
 
     await goBackInSettings(page);
     await expectCompactSettingsList(page);
 
-    await goBackInSettings(page);
-    await expectAppRoute(page, workspaceRoute);
+    await openCompactSidebarOverSettings(page);
+
+    await test.step("the picker's cog opens Hosts and backs through the same way", async () => {
+      await openPhoneHostsPicker(page);
+      await manageHostsButton(page).click();
+      await expectHostsSettingsOpen(page);
+
+      await goBackInSettings(page);
+      await expectCompactSettingsList(page);
+
+      await openCompactSidebarOverSettings(page);
+      await openCompactWorkspaceFromSidebar(page, workspace);
+    });
   });
 
   test("switching the host picker on the settings list scopes host rows without navigating", async ({
@@ -566,7 +854,7 @@ test.describe("Settings — compact master-detail", () => {
       { serverId: secondaryServerId, label: secondaryHostLabel, endpoint },
     ]);
     await gotoAppShell(page);
-    await openCompactSettings(page, buildOpenProjectRoute());
+    await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: primaryServerId }));
 
     await selectSettingsHost(page, secondaryServerId);
 
@@ -574,14 +862,14 @@ test.describe("Settings — compact master-detail", () => {
     await expectSettingsSidebarVisible(page);
     await expectSettingsHostPickerLabel(page, secondaryHostLabel);
 
-    await openSettingsHostSection(page, secondaryServerId, "connections");
+    await openSettingsHostSection(page, secondaryServerId, "daemon");
     await goBackInSettings(page);
     await expectSettingsHostPickerLabel(page, secondaryHostLabel);
 
     await openSettingsSection(page, "appearance");
     await goBackInSettings(page);
     await expectSettingsHostPickerLabel(page, secondaryHostLabel);
-    await openSettingsHostSection(page, secondaryServerId, "connections");
+    await openSettingsHostSection(page, secondaryServerId, "daemon");
     await goBackInSettings(page);
     await expectSettingsHostPickerLabel(page, secondaryHostLabel);
   });
@@ -594,8 +882,9 @@ test.describe("Settings — compact master-detail", () => {
 
     await openWorkspace(page, workspace);
     await openCompactSettings(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
-    await openSettingsHostSection(page, getServerId(), "host");
+    await openClientHostSettings(page, getServerId());
     await removeCurrentHostFromSettings(page);
+    await goBackInSettings(page);
     await closeCompactSettings(page);
 
     await expect(page).toHaveURL(/\/welcome$/);
@@ -605,15 +894,15 @@ test.describe("Settings — compact master-detail", () => {
 
 async function measureDockedNavigation(page: import("@playwright/test").Page, width: number) {
   await page.setViewportSize({ width, height: 951 });
-  const history = page.getByRole("button", { name: /^History/ }).filter({ visible: true });
+  const schedules = page.getByRole("button", { name: /^Schedules/ }).filter({ visible: true });
   const settings = page
     .getByRole("button", { name: "Settings", exact: true })
     .filter({ visible: true });
-  await expect(history).toBeVisible();
+  await expect(schedules).toBeVisible();
   await expect(settings).toBeVisible();
   return {
     width,
-    history: await history.evaluate((el) => el.getBoundingClientRect().height),
+    schedules: await schedules.evaluate((el) => el.getBoundingClientRect().height),
     settings: await settings.evaluate((el) => el.getBoundingClientRect().height),
   };
 }
@@ -636,8 +925,8 @@ async function expectConsistentDockedNavigation(page: import("@playwright/test")
   for (const width of [600, 669, 719, 720]) {
     const narrow = await measureDockedNavigation(page, width);
     expect
-      .soft(narrow.history, `History keeps its wide-layout density at ${width}`)
-      .toBeCloseTo(wide.history, 0);
+      .soft(narrow.schedules, `Schedules keeps its wide-layout density at ${width}`)
+      .toBeCloseTo(wide.schedules, 0);
     expect
       .soft(narrow.settings, `Settings keeps its wide-layout density at ${width}`)
       .toBeCloseTo(wide.settings, 0);
@@ -674,4 +963,44 @@ test("docked navigation keeps its density and Settings preserves reading width",
   await page.setViewportSize({ width: 599, height: 951 });
   await expectSettingsSidebarHidden(page);
   await expectAppearanceContent(page);
+});
+
+test.describe("Settings — compact touch gestures", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("left-edge swipe opens the sidebar over Settings and swiping it away returns to Settings", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "settings-edge-swipe-" });
+    await openWorkspace(page, workspace);
+    await openCompactSettings(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
+    await expect(page.getByTestId("sidebar-search")).toBeHidden();
+
+    // Left-edge swipe drags the sidebar open over /settings without leaving /settings.
+    await swipeTouchHorizontal(page, { startX: 8, endX: 300 });
+    await expectCompactSidebarOpen(page);
+    await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
+    await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
+    await expectAppRoute(page, buildSettingsRoute());
+
+    // Swiping the sidebar away reveals /settings again.
+    await swipeTouchHorizontal(page, { startX: 240, endX: 20 });
+    await expect(page.getByTestId("sidebar-search")).toBeHidden();
+    await expectCompactSettingsList(page);
+  });
+});
+
+test.describe("Settings — small phone", () => {
+  test.use({ viewport: { width: 360, height: 640 } });
+
+  test("direct connection shows the whole form above Cancel and Connect", async ({ page }) => {
+    await gotoAppShell(page);
+    await openCompactSidebar(page);
+    await openSettingsFromCompactSidebar(page);
+    await openAddHostFlow(page);
+    await selectHostConnectionType(page, "direct");
+    await expectDirectFormFullyVisible(page);
+  });
 });

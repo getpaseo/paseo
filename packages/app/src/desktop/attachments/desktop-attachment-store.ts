@@ -211,9 +211,49 @@ export function createDesktopAttachmentStore(bridge: DesktopAttachmentBridge): A
       });
     },
 
+    async find(input): Promise<AttachmentMetadata | null> {
+      if (!bridge.findFile) {
+        return null;
+      }
+      const mimeType = normalizeMimeType(input.mimeType);
+      const extension = extensionForAttachment({
+        fileName: input.fileName,
+        sourcePath: input.storageKey,
+        mimeType,
+      });
+      const result = await bridge
+        .findFile({
+          attachmentId: input.id,
+          extension,
+          path: input.storageKey ?? null,
+        })
+        .catch(() => null);
+      if (!result) {
+        return null;
+      }
+      return toDesktopMetadata({
+        id: input.id,
+        mimeType,
+        storagePath: result.path,
+        byteSize: result.byteSize,
+        fileName: input.fileName,
+      });
+    },
+
     async encodeBase64({ attachment }): Promise<string> {
       assertDesktopAttachment(attachment);
       return await bridge.readFileBase64(attachment.storageKey);
+    },
+
+    async readBytes({ attachment }): Promise<Uint8Array> {
+      assertDesktopAttachment(attachment);
+      const base64 = await bridge.readFileBase64(attachment.storageKey);
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return bytes;
     },
 
     async resolvePreviewUrl({ attachment }): Promise<string> {

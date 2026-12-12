@@ -96,7 +96,6 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     persistence: { ...basePersistence },
     lastUsage: undefined,
     lastError: lastErrorValue,
-    historyPrimed: true,
     lastUserMessageAt: now,
     attention: { requiresAttention: false },
   };
@@ -257,7 +256,10 @@ describe("toAgentPayload", () => {
     expect(payload.availableModes).not.toBe(agent.availableModes);
     expect(payload.availableModes).toEqual(agent.availableModes);
     expect(payload.capabilities).not.toBe(agent.capabilities);
-    expect(payload.capabilities).toEqual(agent.capabilities);
+    expect(payload.capabilities).toEqual({
+      ...agent.capabilities,
+      supportsActiveTurnSteering: false,
+    });
     expect(payload.lastUsage).toEqual(agent.lastUsage);
     expect(payload.lastUsage).not.toBe(agent.lastUsage);
     expect(payload.lastError).toBe("boom");
@@ -269,6 +271,31 @@ describe("toAgentPayload", () => {
     expect(agent.capabilities.supportsStreaming).toBe(true);
     payload.pendingPermissions[0].title = "Mutated title";
     expect(permissionA.title).toBe("Run command");
+  });
+
+  it("projects supportsActiveTurnSteering from the live session's steerActiveTurn", () => {
+    const steeringSession = {
+      steerActiveTurn: async () => ({ status: "accepted" as const }),
+    } as unknown as AgentSession;
+    const steeringAgent = createManagedAgent({ session: steeringSession });
+    expect(toAgentPayload(steeringAgent).capabilities.supportsActiveTurnSteering).toBe(true);
+
+    const nonSteeringAgent = createManagedAgent({ session: {} as AgentSession });
+    expect(toAgentPayload(nonSteeringAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+
+    const closedAgent = createManagedAgent({ lifecycle: "closed" });
+    expect(toAgentPayload(closedAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+
+    let canSteer = false;
+    const dynamicSession = {
+      get steerActiveTurn() {
+        return canSteer ? async () => ({ status: "accepted" as const }) : undefined;
+      },
+    } as unknown as AgentSession;
+    const dynamicAgent = createManagedAgent({ session: dynamicSession });
+    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(false);
+    canSteer = true;
+    expect(toAgentPayload(dynamicAgent).capabilities.supportsActiveTurnSteering).toBe(true);
   });
 
   it("changes the usage scope key when the harness session or its model changes", () => {
@@ -494,6 +521,38 @@ describe("toAgentPayload", () => {
     expect(
       buildStoredAgentPayload({ ...record, lastError: null }, ["codex"], ownOptionsOnly),
     ).not.toHaveProperty("lastError");
+  });
+
+  it("shows session metrics on a live agent and on the same agent once it is closed", () => {
+    const sessionMetrics = [
+      { label: "Cost", value: "$1.23" },
+      { label: "Cache", value: "82%", tone: "ok" as const },
+    ];
+    const agent = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      sessionMetrics,
+    });
+
+    const record = toStoredAgentRecord(agent);
+
+    expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
+    expect(record.sessionMetrics).toEqual(sessionMetrics);
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).sessionMetrics).toEqual(
+      sessionMetrics,
+    );
+  });
+
+  it("omits session metrics for an agent whose provider reports none", () => {
+    const agent = createManagedAgent({ provider: "codex", config: { provider: "codex" } });
+    const record = toStoredAgentRecord(agent);
+
+    expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
+    expect(record).not.toHaveProperty("sessionMetrics");
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly)).not.toHaveProperty(
+      "sessionMetrics",
+    );
+    expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });
 
   it("omits lastUsage when not available", () => {

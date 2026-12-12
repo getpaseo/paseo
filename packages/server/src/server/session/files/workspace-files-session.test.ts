@@ -1,10 +1,12 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +24,7 @@ import {
   type WorkspaceFilesSessionHost,
 } from "./workspace-files-session.js";
 import { DownloadTokenStore } from "../../file-download/token-store.js";
+import { DaemonStateGuard } from "../../daemon-state-guard.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 
 const tempDirs: string[] = [];
@@ -42,6 +45,9 @@ function makeSubsystem(
   options: {
     hasBinaryChannel?: boolean;
     emitBinary?: (frame: Uint8Array) => Promise<void> | void;
+    paseoHome?: string;
+    worktreesRoot?: string;
+    canAccessDaemonState?: () => boolean;
   } = {},
 ) {
   const emitted: SessionOutboundMessage[] = [];
@@ -55,11 +61,16 @@ function makeSubsystem(
     },
     hasBinaryChannel: () => hasBinary,
   };
-  const paseoHome = makeDir("workspace-files-home-");
+  const paseoHome = options.paseoHome ?? makeDir("workspace-files-home-");
   const subsystem = new WorkspaceFilesSession({
     host,
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
     paseoHome,
+    daemonState: new DaemonStateGuard({
+      paseoHome,
+      worktreesRoot: options.worktreesRoot,
+      canAccessDaemonState: options.canAccessDaemonState,
+    }),
     logger: pino({ level: "silent" }),
   });
   return {
@@ -397,6 +408,115 @@ describe("WorkspaceFilesSession", () => {
     ]);
   });
 
+  test("returns notModified without binary frames when ifRevision matches current file revision", async () => {
+    const cwd = makeDir("workspace-files-if-revision-hit-");
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
+    ]);
+    writeFileSync(join(cwd, "shot.png"), pngBytes);
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-initial",
+      acceptBinary: true,
+    });
+
+    const beginFrame = decodeFileTransferFrame(binary[0]!);
+    if (!beginFrame || beginFrame.opcode !== FileTransferOpcode.FileBegin) {
+      throw new Error("Expected FileBegin frame");
+    }
+    const revision = beginFrame.metadata.revision;
+    expect(revision).toBeTruthy();
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-hit",
+      acceptBinary: true,
+      ifRevision: revision,
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      {
+        type: "file_explorer_response",
+        payload: {
+          cwd,
+          path: "shot.png",
+          mode: "file",
+          directory: null,
+          file: null,
+          error: null,
+          requestId: "req-cond-hit",
+          notModified: true,
+          revision,
+          modifiedAt: beginFrame.metadata.modifiedAt,
+          size: pngBytes.byteLength,
+          mimeType: "image/png",
+          kind: "image",
+        },
+      },
+    ]);
+  });
+
+  test("streams full payload when ifRevision does not match and errors cleanly when missing", async () => {
+    const cwd = makeDir("workspace-files-if-revision-miss-");
+    writeFileSync(join(cwd, "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "shot.png",
+      mode: "file",
+      requestId: "req-cond-miss",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(emitted).toEqual([]);
+    expect(binary.map((frame) => decodeFileTransferFrame(frame)?.opcode)).toEqual([
+      FileTransferOpcode.FileBegin,
+      FileTransferOpcode.FileChunk,
+      FileTransferOpcode.FileEnd,
+    ]);
+
+    emitted.length = 0;
+    binary.length = 0;
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "missing.png",
+      mode: "file",
+      requestId: "req-cond-missing",
+      acceptBinary: true,
+      ifRevision: "stale-revision",
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toEqual([
+      expect.objectContaining({
+        type: "file_explorer_response",
+        payload: expect.objectContaining({
+          requestId: "req-cond-missing",
+          file: null,
+          error: expect.stringContaining("ENOENT"),
+        }),
+      }),
+    ]);
+  });
+
   test("streams a real file larger than the socket limit as paced ordered chunks", async () => {
     const cwd = makeDir("workspace-files-large-binary-");
     const fileBytes = Buffer.alloc(8 * 1024 * 1024 + 123);
@@ -610,5 +730,474 @@ describe("WorkspaceFilesSession", () => {
     expect(file.path.startsWith(join(paseoHome, "uploads"))).toBe(true);
     expect(readFileSync(file.path, "utf8")).toBe("hello world");
     await ownership.close();
+  });
+});
+
+describe("WorkspaceFilesSession daemon state", () => {
+  const DENIED = "Access to Paseo daemon state is not allowed";
+
+  /**
+   * A machine root holding the daemon home (with its secrets and a managed
+   * worktree) next to an ordinary project. Clients choose `cwd`, so the root
+   * stands in for `/` or the user's home.
+   */
+  function makeMachine() {
+    const root = makeDir("workspace-files-machine-");
+    const home = join(root, "paseo-home");
+    const worktree = join(home, "worktrees", "proj", "feature");
+    const project = join(root, "project");
+    mkdirSync(worktree, { recursive: true });
+    mkdirSync(join(home, "uploads", "upload-1"), { recursive: true });
+    mkdirSync(join(home, "plans"));
+    mkdirSync(join(home, "terminal-worker"));
+    mkdirSync(project);
+    writeFileSync(join(home, "local-credential"), "secret-credential");
+    writeFileSync(join(home, "local-credential.abc.tmp"), "secret-tmp");
+    writeFileSync(join(home, "daemon-keypair.json"), '{"secretKey":"k"}');
+    writeFileSync(join(home, ".daemon-keypair.json.123.abc"), '{"secretKey":"k-tmp"}');
+    writeFileSync(join(home, "hub-relationship.json"), '{"token":"hub-secret"}');
+    writeFileSync(join(home, ".hub-relationship.json.123.abc"), '{"token":"hub-tmp"}');
+    writeFileSync(join(home, "hub-relationship.invalid-1.json"), '{"token":"hub-quarantine"}');
+    writeFileSync(join(home, "hub-credentials.json"), '{"token":"cli-secret"}');
+    writeFileSync(join(home, ".hub-credentials.json.123.abc.tmp"), '{"token":"cli-tmp"}');
+    writeFileSync(join(home, "hosts.json"), '{"hosts":[]}');
+    writeFileSync(join(home, ".hosts-abc.tmp"), '{"hosts":[]}');
+    writeFileSync(join(home, "terminal-worker", "worker.json"), '{"secret":"tw-secret"}');
+    writeFileSync(join(home, "config.json"), "{}");
+    writeFileSync(join(home, "daemon.log"), "daemon started\n");
+    writeFileSync(join(worktree, "README.md"), "worktree file");
+    writeFileSync(join(home, "uploads", "upload-1", "pasted.txt"), "uploaded");
+    writeFileSync(join(home, "plans", "feature.md"), "# Plan");
+    writeFileSync(join(project, "notes.txt"), "project file");
+    symlinkSync(join(home, "local-credential"), join(project, "credential-link"));
+    symlinkSync(join(home, "local-credential"), join(worktree, "credential-link"));
+    symlinkSync(home, join(project, "home-link"));
+    return { root, home, worktree, project };
+  }
+
+  async function readFile(
+    subsystem: WorkspaceFilesSession,
+    emitted: SessionOutboundMessage[],
+    cwd: string,
+    path: string,
+  ) {
+    emitted.length = 0;
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path,
+      mode: "file",
+      requestId: "req-read",
+    });
+    const message = emitted[0];
+    if (message?.type !== "file_explorer_response") throw new Error("expected a response");
+    return message.payload;
+  }
+
+  test.each([
+    ["the daemon home as cwd", (m: ReturnType<typeof makeMachine>) => [m.home, "local-credential"]],
+    [
+      "a path into the daemon home",
+      (m: ReturnType<typeof makeMachine>) => [m.root, "paseo-home/daemon-keypair.json"],
+    ],
+    [
+      "a `..` traversal",
+      (m: ReturnType<typeof makeMachine>) => [m.root, "project/../paseo-home/local-credential"],
+    ],
+    [
+      "a symlinked file",
+      (m: ReturnType<typeof makeMachine>) => [m.root, "project/credential-link"],
+    ],
+    [
+      "a symlinked directory",
+      (m: ReturnType<typeof makeMachine>) => [m.root, "project/home-link/local-credential"],
+    ],
+    [
+      "a symlink in a managed worktree",
+      (m: ReturnType<typeof makeMachine>) => [
+        m.root,
+        "paseo-home/worktrees/proj/feature/credential-link",
+      ],
+    ],
+  ])("refuses to read daemon secrets through %s", async (_name, target) => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+    const [cwd, path] = target(machine);
+
+    const payload = await readFile(subsystem, emitted, cwd, path);
+
+    expect(payload.file).toBeNull();
+    expect(payload.error).toBe(DENIED);
+  });
+
+  test("refuses to stream daemon secrets as binary frames", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted, binary } = makeSubsystem({
+      paseoHome: machine.home,
+      hasBinaryChannel: true,
+    });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: machine.home,
+      path: "local-credential",
+      mode: "file",
+      requestId: "req-stream",
+      acceptBinary: true,
+    });
+
+    expect(binary).toEqual([]);
+    expect(emitted).toMatchObject([
+      { type: "file_explorer_response", payload: { file: null, error: DENIED } },
+    ]);
+  });
+
+  test("refuses to list the daemon home", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    for (const [cwd, path] of [
+      [machine.home, "."],
+      [machine.root, "paseo-home"],
+      [machine.project, "home-link"],
+    ]) {
+      emitted.length = 0;
+      await subsystem.handleFileExplorerRequest({
+        type: "file_explorer_request",
+        cwd,
+        path,
+        mode: "list",
+        requestId: "req-list",
+      });
+      expect(emitted).toMatchObject([
+        { type: "file_explorer_response", payload: { directory: null, error: DENIED } },
+      ]);
+    }
+  });
+
+  test("refuses a download token for daemon secrets", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    await subsystem.handleFileDownloadTokenRequest({
+      type: "file_download_token_request",
+      cwd: machine.root,
+      path: "project/credential-link",
+      requestId: "req-token",
+    });
+
+    expect(emitted).toMatchObject([
+      { type: "file_download_token_response", payload: { token: null, error: DENIED } },
+    ]);
+  });
+
+  test("refuses to watch daemon secrets", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+    const source = {};
+    const ownership = new SessionDelivery((_source, message) => {
+      emitted.push(message);
+    });
+    ownership.attach(source, true);
+    const request = {
+      type: "fs.file.subscribe.request",
+      cwd: machine.home,
+      path: "daemon-keypair.json",
+      requestId: "req-subscribe",
+    } as const;
+
+    await ownership.request(source, request, async () =>
+      subsystem.handleFileSubscribeRequest(request, ownership),
+    );
+
+    expect(emitted).toMatchObject([
+      {
+        type: "fs.file.subscribe.response",
+        payload: { initial: { status: "error", error: DENIED } },
+      },
+    ]);
+    await ownership.close();
+  });
+
+  test("refuses to change daemon state", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    await subsystem.handleFileWriteRequest({
+      type: "fs.file.write.request",
+      cwd: machine.home,
+      path: "config.json",
+      content: '{"auth":null}',
+      requestId: "req-write",
+    });
+    await subsystem.handleFileEntryCreateRequest({
+      type: "fs.entry.create.request",
+      cwd: machine.root,
+      parentPath: "paseo-home",
+      name: "planted.json",
+      kind: "file",
+      requestId: "req-create",
+    });
+    await subsystem.handleFileEntryRenameRequest({
+      type: "fs.entry.rename.request",
+      cwd: machine.home,
+      path: "local-credential",
+      name: "moved",
+      requestId: "req-rename",
+    });
+    await subsystem.handleFileEntryDuplicateRequest({
+      type: "fs.entry.duplicate.request",
+      cwd: machine.home,
+      path: "local-credential",
+      requestId: "req-duplicate",
+    });
+    await subsystem.handleFileEntryDeleteRequest({
+      type: "fs.entry.delete.request",
+      cwd: machine.project,
+      path: "home-link/daemon-keypair.json",
+      requestId: "req-delete",
+    });
+
+    expect(emitted).toMatchObject([
+      { type: "fs.file.write.response", payload: { result: { status: "error", error: DENIED } } },
+      { type: "fs.entry.create.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.rename.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.duplicate.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.delete.response", payload: { success: false, error: DENIED } },
+    ]);
+    expect(readFileSync(join(machine.home, "config.json"), "utf8")).toBe("{}");
+    expect(existsSync(join(machine.home, "planted.json"))).toBe(false);
+    expect(existsSync(join(machine.home, "local-credential"))).toBe(true);
+    expect(existsSync(join(machine.home, "daemon-keypair.json"))).toBe(true);
+  });
+
+  test("keeps files in managed worktrees, uploads, plans, and ordinary projects readable", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    for (const [cwd, path, content] of [
+      [machine.worktree, "README.md", "worktree file"],
+      [machine.root, "paseo-home/worktrees/proj/feature/README.md", "worktree file"],
+      [join(machine.home, "uploads", "upload-1"), "pasted.txt", "uploaded"],
+      [machine.root, "paseo-home/plans/feature.md", "# Plan"],
+      [machine.project, "notes.txt", "project file"],
+    ]) {
+      const payload = await readFile(subsystem, emitted, cwd, path);
+      expect(payload.error).toBeNull();
+      expect(payload.file?.content).toBe(content);
+    }
+
+    emitted.length = 0;
+    await subsystem.handleFileDownloadTokenRequest({
+      type: "file_download_token_request",
+      cwd: machine.worktree,
+      path: "README.md",
+      requestId: "req-token",
+    });
+    expect(emitted).toMatchObject([
+      { type: "file_download_token_response", payload: { error: null, fileName: "README.md" } },
+    ]);
+  });
+
+  test("keeps a configured worktrees root inside the daemon home readable", async () => {
+    const machine = makeMachine();
+    const custom = join(machine.home, "custom-worktrees", "proj");
+    mkdirSync(custom, { recursive: true });
+    writeFileSync(join(custom, "README.md"), "custom worktree file");
+    const { subsystem, emitted } = makeSubsystem({
+      paseoHome: machine.home,
+      worktreesRoot: "custom-worktrees",
+    });
+
+    const payload = await readFile(subsystem, emitted, custom, "README.md");
+
+    expect(payload.error).toBeNull();
+    expect(payload.file?.content).toBe("custom worktree file");
+  });
+
+  test("lets owners read, list, and edit daemon settings and logs while blanket-banning secrets", async () => {
+    const machine = makeMachine();
+    let isOwner = true;
+    const { subsystem, emitted } = makeSubsystem({
+      paseoHome: machine.home,
+      canAccessDaemonState: () => isOwner,
+    });
+
+    // Owner can read config.json and daemon.log
+    const configPayload = await readFile(subsystem, emitted, machine.home, "config.json");
+    expect(configPayload.error).toBeNull();
+    expect(configPayload.file?.content).toBe("{}");
+
+    const logPayload = await readFile(subsystem, emitted, machine.home, "daemon.log");
+    expect(logPayload.error).toBeNull();
+    expect(logPayload.file?.content).toBe("daemon started\n");
+
+    // Owner can list $PASEO_HOME, and secret entries are filtered out
+    emitted.length = 0;
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd: machine.home,
+      path: ".",
+      mode: "list",
+      requestId: "req-owner-list",
+    });
+    const listMessage = emitted[0];
+    if (listMessage?.type !== "file_explorer_response") throw new Error("expected list response");
+    expect(listMessage.payload.error).toBeNull();
+    const names = (listMessage.payload.directory?.entries ?? []).map((entry) => entry.name);
+    expect(names).toContain("config.json");
+    expect(names).toContain("daemon.log");
+    expect(names).not.toContain("local-credential");
+    expect(names).not.toContain("local-credential.abc.tmp");
+    expect(names).not.toContain("daemon-keypair.json");
+    expect(names).not.toContain(".daemon-keypair.json.123.abc");
+    expect(names).not.toContain("hub-relationship.json");
+    expect(names).not.toContain(".hub-relationship.json.123.abc");
+    expect(names).not.toContain("hub-relationship.invalid-1.json");
+    expect(names).not.toContain("hub-credentials.json");
+    expect(names).not.toContain(".hub-credentials.json.123.abc.tmp");
+    expect(names).not.toContain("hosts.json");
+    expect(names).not.toContain(".hosts-abc.tmp");
+    expect(names).not.toContain("terminal-worker");
+
+    // Owner still cannot read any blanket-banned secret directly or through symlinks
+    for (const [cwd, secretPath] of [
+      [machine.home, "local-credential"],
+      [machine.home, "local-credential.abc.tmp"],
+      [machine.home, "daemon-keypair.json"],
+      [machine.home, ".daemon-keypair.json.123.abc"],
+      [machine.home, "hub-relationship.json"],
+      [machine.home, ".hub-relationship.json.123.abc"],
+      [machine.home, "hub-relationship.invalid-1.json"],
+      [machine.home, "hub-credentials.json"],
+      [machine.home, ".hub-credentials.json.123.abc.tmp"],
+      [machine.home, "hosts.json"],
+      [machine.home, ".hosts-abc.tmp"],
+      [machine.home, "terminal-worker/worker.json"],
+      [machine.root, "project/credential-link"],
+    ]) {
+      const payload = await readFile(subsystem, emitted, cwd, secretPath);
+      expect(payload.file).toBeNull();
+      expect(payload.error).toBe(DENIED);
+    }
+
+    // Owner cannot create or rename onto a secret path
+    emitted.length = 0;
+    await subsystem.handleFileEntryCreateRequest({
+      type: "fs.entry.create.request",
+      cwd: machine.home,
+      parentPath: ".",
+      name: "local-credential",
+      kind: "file",
+      requestId: "req-create-secret",
+    });
+    await subsystem.handleFileEntryRenameRequest({
+      type: "fs.entry.rename.request",
+      cwd: machine.home,
+      path: "daemon.log",
+      name: "hosts.json",
+      requestId: "req-rename-secret",
+    });
+    expect(emitted).toMatchObject([
+      { type: "fs.entry.create.response", payload: { success: false, error: DENIED } },
+      { type: "fs.entry.rename.response", payload: { success: false, error: DENIED } },
+    ]);
+
+    // Revoking owner authority immediately blocks config.json and daemon.log
+    isOwner = false;
+    const revokedConfig = await readFile(subsystem, emitted, machine.home, "config.json");
+    expect(revokedConfig.file).toBeNull();
+    expect(revokedConfig.error).toBe(DENIED);
+  });
+
+  test("refuses project icon requests for daemon state directories", async () => {
+    const machine = makeMachine();
+    writeFileSync(join(machine.home, "favicon.svg"), "<svg></svg>");
+    writeFileSync(join(machine.home, "terminal-worker", "favicon.svg"), "<svg></svg>");
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+
+    for (const cwd of [
+      machine.home,
+      join(machine.home, "terminal-worker"),
+      join(machine.project, "home-link"),
+    ]) {
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd,
+        requestId: "req-icon-denied",
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd,
+            icon: null,
+            error: DENIED,
+            requestId: "req-icon-denied",
+          },
+        },
+      ]);
+    }
+  });
+
+  test("skips symlinked icon candidates pointing into daemon state while keeping normal icons", async () => {
+    const machine = makeMachine();
+    const { subsystem, emitted } = makeSubsystem({ paseoHome: machine.home });
+    const sharedAssets = makeDir("workspace-files-shared-assets-");
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+    ]);
+    writeFileSync(join(sharedAssets, "shared.png"), validPng);
+
+    for (const [name, target] of [
+      ["favicon.svg", join(machine.home, "local-credential")],
+      ["favicon.ico", join(machine.home, "daemon-keypair.json")],
+      ["icon.png", join(machine.home, "local-credential")],
+    ]) {
+      const workspace = makeDir("workspace-files-icon-symlink-");
+      symlinkSync(target, join(workspace, name));
+
+      emitted.length = 0;
+      await subsystem.handleProjectIconRequest({
+        type: "project_icon_request",
+        cwd: workspace,
+        requestId: `req-${name}`,
+      });
+      expect(emitted).toEqual([
+        {
+          type: "project_icon_response",
+          payload: {
+            cwd: workspace,
+            icon: null,
+            error: null,
+            requestId: `req-${name}`,
+          },
+        },
+      ]);
+    }
+
+    // Falls back to a normal project icon when a higher-priority candidate points into daemon state
+    symlinkSync(join(machine.home, "local-credential"), join(machine.worktree, "favicon.svg"));
+    symlinkSync(join(sharedAssets, "shared.png"), join(machine.worktree, "favicon.png"));
+
+    emitted.length = 0;
+    await subsystem.handleProjectIconRequest({
+      type: "project_icon_request",
+      cwd: machine.worktree,
+      requestId: "req-fallback",
+    });
+    expect(emitted).toEqual([
+      {
+        type: "project_icon_response",
+        payload: {
+          cwd: machine.worktree,
+          icon: { data: validPng.toString("base64"), mimeType: "image/png" },
+          error: null,
+          requestId: "req-fallback",
+        },
+      },
+    ]);
   });
 });

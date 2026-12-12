@@ -30,10 +30,10 @@ import {
   closeUsage,
   expectPinnedUsage,
   openCompactSidebar,
-  openUsageFromIcon,
   openUsageFromItem,
   pinRow,
   openUsageOptions,
+  openUsageSources,
   closeUsageOptions,
   pickUsageHost,
   usageModalHost,
@@ -132,18 +132,22 @@ function installReversedUsageRefresh(page: Page) {
 async function openUsageSummaryAtWidth(page: Page, width: number) {
   await page.setViewportSize({ width, height: 900 });
   await gotoAppShell(page);
-  if (width === 390) await openCompactSidebar(page);
+  if (width === 390) {
+    await openCompactSidebar(page);
+  }
   await expectPinnedUsage(page, ["12% Weekly", "31% Weekly"]);
   await openUsageFromItem(page);
 }
 
-async function expectUsageProviderOrder(page: Page, summary: string[]) {
+async function expectUsageProviderOrder(page: Page, summary: string[], compact = false) {
   const group = page.getByTestId(`usage-host-${getServerId()}`);
   await expect(group.getByText(/^(opencode|openai) plan$/)).toHaveText([
     "openai plan",
     "opencode plan",
   ]);
-  await expectPinnedUsage(page, summary);
+  if (!compact) {
+    await expectPinnedUsage(page, summary);
+  }
 }
 
 async function refreshUsageAndWaitForReports(page: Page, usage: UsageReportsFixture) {
@@ -214,12 +218,16 @@ test.describe("usage modal", () => {
       const usage = await installReversedUsageRefresh(page);
       await openUsageSummaryAtWidth(page, width);
       // Reports arrive opencode first; cards and the summary stay alphabetical.
-      await expectUsageProviderOrder(page, ["12% Weekly", "31% Weekly"]);
+      await expectUsageProviderOrder(page, ["12% Weekly", "31% Weekly"], width === 390);
       await qaScreenshot(page, `usage-order-${width}-before-refresh`);
 
       await refreshUsageAndWaitForReports(page, usage);
-      await expectUsageProviderOrder(page, ["22% Weekly", "41% Weekly"]);
+      await expectUsageProviderOrder(page, ["22% Weekly", "41% Weekly"], width === 390);
       await qaScreenshot(page, `usage-order-${width}-after-refresh`);
+      if (width === 390) {
+        await closeUsage(page);
+        await expectPinnedUsage(page, ["22% Weekly", "41% Weekly"]);
+      }
     });
   }
 
@@ -250,16 +258,15 @@ test.describe("usage modal", () => {
     await expect(alphaHandle).toHaveCSS("opacity", "1");
     await alphaHandle.blur();
 
-    // The off card collapses to its header, which still names the account.
-    await setUsageCardOn(page, "beta plan (work)", false);
-    const work = page.getByTestId("usage-report-beta:work");
-    await expect(work.getByText("12% used")).toHaveCount(0);
-    await expect(work.getByText("work", { exact: true })).toBeVisible();
+    // Turning a source off in the dedicated Sources list removes its card and sidebar summary.
+    await setUsageCardOn(page, "beta:work", false);
+    await expectUsageCardOrder(page, ["alpha:a", "beta:home"]);
+    await expect(page.getByTestId("usage-report-beta:work")).toHaveCount(0);
     await expectPinnedUsage(page, ["31% Weekly", "20% Weekly"]);
 
     const stopRecording = await recordUsageCardPositionsAfterRelease(page);
     await dragUsageCardAbove(page, "beta:home", "alpha:a");
-    await expectUsageCardOrder(page, ["beta:home", "alpha:a", "beta:work"]);
+    await expectUsageCardOrder(page, ["beta:home", "alpha:a"]);
     await expectPinnedUsage(page, ["20% Weekly", "31% Weekly"]);
     // The cards are in their new slots from the first frame after the drop.
     const framesAfterDrop = await stopRecording();
@@ -270,9 +277,115 @@ test.describe("usage modal", () => {
     await page.reload();
     await expectPinnedUsage(page, ["20% Weekly", "31% Weekly"]);
     await openUsageFromItem(page);
-    await expectUsageCardOrder(page, ["beta:home", "alpha:a", "beta:work"]);
-    await expect(page.getByTestId("usage-report-beta:work").getByText("12% used")).toHaveCount(0);
+    await expectUsageCardOrder(page, ["beta:home", "alpha:a"]);
+    await expect(page.getByTestId("usage-report-beta:work")).toHaveCount(0);
   });
+
+  for (const [size, viewport] of Object.entries({
+    desktop: { width: 1440, height: 900 },
+    compact: { width: 390, height: 844 },
+  })) {
+    test(`dedicated Sources list manages default-off sources without clutter (${size})`, async ({
+      page,
+    }) => {
+      test.setTimeout(120_000);
+      const [claude, codex] = claudeAndCodexReports();
+      const fetchedAt = twoHoursAgo();
+      await installUsageReportsFixture(page, {
+        lists: [
+          () => [
+            claude!,
+            codex!,
+            {
+              id: "copilot:default",
+              account: {},
+              fetchedAt,
+              sourceId: "copilot",
+              sourceLabel: "GitHub Copilot",
+              defaultEnabled: false,
+              report: {
+                status: "unavailable",
+                problem: { kind: "rejected", status: 403 },
+              },
+            },
+            {
+              id: "cursor:default",
+              account: { label: "dev@example.com" },
+              fetchedAt,
+              sourceId: "cursor",
+              sourceLabel: "Cursor",
+              defaultEnabled: false,
+              report: {
+                status: "available",
+                windows: [
+                  { id: "monthly", label: "Monthly", shortLabel: "mo", summary: true, usedPct: 18 },
+                ],
+              },
+            },
+          ],
+        ],
+      });
+      await page.setViewportSize(viewport);
+      await gotoAppShell(page);
+      if (size === "compact") {
+        await openCompactSidebar(page);
+      }
+      // Only active sources appear in the sidebar summary and modal cards.
+      await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
+      await openUsageFromItem(page);
+      await expectUsageCardOrder(page, ["claude:default", "codex:default"]);
+      await expect(page.getByTestId("usage-report-copilot:default")).toHaveCount(0);
+      await expect(page.getByTestId("usage-report-cursor:default")).toHaveCount(0);
+      await qaScreenshot(page, `usage-sources-${size}-cards`);
+
+      await openUsageOptions(page);
+      await expect(page.getByTestId("usage-options-sources")).toContainText("2 of 4");
+      await qaScreenshot(page, `usage-sources-${size}-settings`);
+
+      if (size === "compact") {
+        // Compact sheets expose menu rows in the browser Tab order so keyboard users can open
+        // Sources and toggle checkboxes without a pointer.
+        await page.getByTestId("usage-options-sources").focus();
+        await expect(page.getByTestId("usage-options-sources")).toBeFocused();
+        await expect(page.getByTestId("usage-options-sources")).toHaveAttribute("tabindex", "0");
+        await page.keyboard.press("Enter");
+      } else {
+        await openUsageSources(page);
+      }
+      const claudeToggle = page.getByRole("checkbox", { name: /^Claude/ });
+      const copilotToggle = page.getByRole("checkbox", { name: /^GitHub Copilot/ });
+      const cursorToggle = page.getByRole("checkbox", { name: /^Cursor/ });
+      await expect(claudeToggle).toBeChecked();
+      await expect(copilotToggle).not.toBeChecked();
+      await expect(copilotToggle).toContainText("Provider inactive");
+      await qaScreenshot(page, `usage-sources-${size}-list`);
+
+      // Opting into a default-off source brings its card and summary window in immediately.
+      if (size === "compact") {
+        await cursorToggle.focus();
+        await expect(cursorToggle).toBeFocused();
+        await expect(cursorToggle).toHaveAttribute("tabindex", "0");
+        await page.keyboard.press("Space");
+      } else {
+        await cursorToggle.click();
+      }
+      await expect(cursorToggle).toBeChecked();
+      await closeUsageOptions(page);
+      await expectUsageCardOrder(page, ["claude:default", "codex:default", "cursor:default"]);
+
+      // Hiding every source shows a quiet empty state with a shortcut back to Settings.
+      await openUsageSources(page);
+      await page.getByTestId("usage-source-toggle-claude:default").click();
+      await page.getByTestId("usage-source-toggle-codex:default").click();
+      await page.getByTestId("usage-source-toggle-cursor:default").click();
+      await closeUsageOptions(page);
+      await expect(page.getByTestId("usage-all-hidden")).toBeVisible();
+      await expect(page.getByTestId("usage-choose-sources")).toBeVisible();
+      await qaScreenshot(page, `usage-sources-${size}-empty`);
+      await page.getByTestId("usage-choose-sources").click();
+      await expect(page.getByTestId("usage-options-sources")).toContainText("0 of 4");
+    });
+  }
 
   test("refreshes one report from its card", async ({ page }) => {
     test.setTimeout(120_000);
@@ -349,7 +462,7 @@ test.describe("usage modal", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await usage.waitForListRequests(1);
 
     const group = page.getByTestId(`usage-host-${serverId}`);
@@ -364,7 +477,7 @@ test.describe("usage modal", () => {
 
     await gotoAppShell(page);
     // Without reports the footer has no Usage item; its Usage icon opens Usage.
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
 
     await expect(
       page.getByTestId(`usage-host-${serverId}`).getByText(/^Update .+ to see usage$/),
@@ -496,7 +609,7 @@ test("expired login refreshes to windows with visible pin toggles", async ({ pag
   });
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expect(
       page.getByText("Claude: Login expired 1h ago. Run claude to refresh it.", { exact: true }),
     ).toBeVisible();
@@ -543,7 +656,7 @@ test("compact usage rows always show the pin glyph", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoAppShell(page);
     await openCompactSidebar(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     const card = page.getByTestId("usage-report-login-journey:account");
     await expect(card.getByTestId("usage-pin-glyph-pinned")).toHaveCount(2);
     await expect(card.getByTestId("usage-pin-glyph-pinned").nth(0)).toHaveCSS("opacity", "1");
@@ -617,8 +730,10 @@ for (const theme of ["light", "dark"] as const) {
       });
       await page.setViewportSize(viewport);
       await gotoAppShell(page);
-      if (size === "compact") await openCompactSidebar(page);
-      await openUsageFromIcon(page);
+      if (size === "compact") {
+        await openCompactSidebar(page);
+      }
+      await openUsageFromItem(page);
       const screen = page.getByTestId(`usage-host-${getServerId()}`);
       await expect(screen.getByText("Claude", { exact: true })).toBeVisible({ timeout: 30_000 });
       const settings = page.getByTestId("usage-options-menu");
@@ -680,7 +795,7 @@ test("an account with all logins failing shows each harness and remedy, then onl
   ]);
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expectLoginErrors(page, [
       "Codex: Usage API returned 500. Try again.",
       "OpenCode: Login rejected (HTTP 401). Run opencode to refresh it.",
@@ -726,8 +841,10 @@ for (const compact of [false, true]) {
         compact ? { width: 390, height: 844 } : { width: 1440, height: 900 },
       );
       await gotoAppShell(page);
-      if (compact) await openCompactSidebar(page);
-      await openUsageFromIcon(page);
+      if (compact) {
+        await openCompactSidebar(page);
+      }
+      await openUsageFromItem(page);
       await expectLoginErrors(page, ["Claude: Initial failure"]);
       await test.step("developer errors do not interrupt freshness inspection", async () => {
         await page.evaluate(() => console.error("E2E: developer toast while Usage is open"));
@@ -749,13 +866,23 @@ for (const compact of [false, true]) {
       await refreshLoginUsage(page);
       await expectRetainedLoginUsage(page, "Claude: Rate limited");
       await expectLoginUsageFreshness(page, "Last updated 1h ago", compact);
-      await expectPinnedUsage(page, ["42% Weekly"]);
-      await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
-      await expect(usageItem(page)).toHaveAccessibleName(/Unable to refresh usage/);
-      await qaScreenshot(page, `usage-error-detail-${compact ? "compact" : "desktop"}`);
-      await closeUsage(page);
-      await qaScreenshot(page, `usage-error-summary-${compact ? "compact" : "desktop"}`, "summary");
-      await openUsageFromItem(page);
+      if (compact) {
+        await qaScreenshot(page, "usage-error-detail-compact");
+        await closeUsage(page);
+        await expectPinnedUsage(page, ["42% Weekly"]);
+        await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
+        await expect(usageItem(page)).toHaveAccessibleName(/Unable to refresh usage/);
+        await qaScreenshot(page, "usage-error-summary-compact", "summary");
+        await openUsageFromItem(page);
+      } else {
+        await expectPinnedUsage(page, ["42% Weekly"]);
+        await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
+        await expect(usageItem(page)).toHaveAccessibleName(/Unable to refresh usage/);
+        await qaScreenshot(page, "usage-error-detail-desktop");
+        await closeUsage(page);
+        await qaScreenshot(page, "usage-error-summary-desktop", "summary");
+        await openUsageFromItem(page);
+      }
       await expectRetainedLoginUsage(page, "Claude: Rate limited");
 
       await refreshLoginUsage(page);
@@ -769,8 +896,10 @@ for (const compact of [false, true]) {
       await refreshLoginUsage(page);
       await expectRetainedLoginUsage(page, "Claude: No active quota");
       await expectLoginUsageFreshness(page, "Last updated 1h ago", compact);
-      await expectPinnedUsage(page, ["42% Weekly"]);
-      await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+      if (!compact) {
+        await expectPinnedUsage(page, ["42% Weekly"]);
+        await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+      }
 
       await fixture.setReport({
         status: "available",
@@ -779,12 +908,20 @@ for (const compact of [false, true]) {
       await page.clock.setFixedTime(new Date(Date.now() + 150_000));
       await refreshLoginUsage(page);
       await expectLoginUsageOnly(page, "43% used");
-      await expectPinnedUsage(page, ["43% Weekly"]);
-      await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
-      await expect(usageItem(page)).not.toHaveAccessibleName(/Unable to refresh usage/);
+      if (!compact) {
+        await expectPinnedUsage(page, ["43% Weekly"]);
+        await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+        await expect(usageItem(page)).not.toHaveAccessibleName(/Unable to refresh usage/);
+      }
       await advanceUsageClock(page, 60_000);
       await expect(page.getByText("42% used", { exact: true })).toHaveCount(0);
       await expectLoginUsageFreshness(page, "Updated 2m ago", compact);
+      if (compact) {
+        await closeUsage(page);
+        await expectPinnedUsage(page, ["43% Weekly"]);
+        await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+        await expect(usageItem(page)).not.toHaveAccessibleName(/Unable to refresh usage/);
+      }
     } finally {
       await fixture.cleanup();
     }
@@ -807,11 +944,6 @@ async function switchToJapanese(page: Page) {
   await page.getByRole("button", { name: "戻る", exact: true }).click();
 }
 
-async function openJapaneseUsage(page: Page) {
-  await page.getByRole("button", { name: "使用状況", exact: true }).click();
-  await expect(page.getByTestId("usage-modal").first()).toBeVisible();
-}
-
 test("usage percentages state their meaning and follow the selected language", async ({ page }) => {
   test.setTimeout(120_000);
   const login = await installLoginUsage({
@@ -820,11 +952,11 @@ test("usage percentages state their meaning and follow the selected language", a
   });
   try {
     await gotoAppShell(page);
-    await openUsageFromIcon(page);
+    await openUsageFromItem(page);
     await expect(page.getByText("70% used", { exact: true })).toBeVisible();
     await switchToJapanese(page);
-    await expect(usageItem(page)).toHaveAccessibleName(/Claude セッション 70% 使用済み/);
-    await openJapaneseUsage(page);
+    await expect(usageItem(page)).toHaveAccessibleName(/^使用状況: Claude セッション 70% 使用済み/);
+    await openUsageFromItem(page);
     await expect(page.getByText("70% 使用済み", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "すべて更新", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "設定", exact: true }).last().click();
@@ -835,6 +967,8 @@ test("usage percentages state their meaning and follow the selected language", a
     await login.cleanup();
   }
 });
+
+const exhaustionClock = /^runs out (?:[A-Z][a-z]{2} )?\d{1,2}:\d{2}(?: [AP]M)?$/;
 
 test("open usage clocks advance without refreshing or reopening", async ({ page }) => {
   test.setTimeout(120_000);
@@ -853,12 +987,16 @@ test("open usage clocks advance without refreshing or reopening", async ({ page 
     const card = page.getByTestId("usage-report-login-journey:account");
     await expect(card.getByTestId("usage-freshness")).toHaveText("Updated just now");
     await expect(card.getByText("resets in 30m", { exact: false }).first()).toBeVisible();
+    const forecast = card.getByText(exhaustionClock);
+    await expect(forecast).toBeVisible();
+    const forecastTime = (await forecast.innerText()).replace(/^[^0-9]+/, "");
     // The shared minute clock is wall-aligned, and the daemon timestamps use real time.
     // After two browser minutes the latest displayed tick is one or two minutes old.
     await advanceUsageClock(page, 120_000);
     await expect(card.getByTestId("usage-freshness")).toHaveText(/^Updated [12]m ago$/);
     await expect(card.getByText(/resets in (28|29)m/).first()).toBeVisible();
-    await expect(card.getByText(/runs out in (28|29)m/)).toBeVisible();
+    // The weekday drops off at local midnight, but the forecast time stays fixed.
+    await expect(forecast).toHaveText(new RegExp(` ${forecastTime}$`));
     await expect(card.getByTestId("provider-usage-balance-credits-reset")).toHaveText(
       /^resets in (28|29)m\s·\s/,
     );
@@ -867,7 +1005,7 @@ test("open usage clocks advance without refreshing or reopening", async ({ page 
   }
 });
 
-test("Refresh all keeps quota visible and restores the forecast after a timeout", async ({
+test("Refresh all keeps quota visible after a timeout and shows only reset details when back on track", async ({
   page,
 }) => {
   const reading = new Date();
@@ -875,7 +1013,7 @@ test("Refresh all keeps quota visible and restores the forecast after a timeout"
   try {
     const transport = await installDaemonWebSocketGate(page);
     await openCompactUsageWithClock(page, reading);
-    await expectQuota(page, "40% used", /runs out in /);
+    await expectQuota(page, "40% used", exhaustionClock);
 
     await timeOutUsageRefresh(page, transport);
     await expectQuota(page, "40% used", null);
@@ -884,7 +1022,7 @@ test("Refresh all keeps quota visible and restores the forecast after a timeout"
     await login.setReport(usageReading(reading, 10));
     transport.releaseHeldClientRequest();
     await refreshAllUsage(page);
-    await expectQuota(page, "10% used", "~50% left at reset");
+    await expectQuota(page, "10% used", null);
     await expectUsageRefreshError(page).toBeHidden();
   } finally {
     await login.cleanup();
@@ -897,23 +1035,29 @@ test("a card refresh timeout is visible alongside a newer quota forecast", async
   try {
     const transport = await installDaemonWebSocketGate(page);
     await openCompactUsageWithClock(page, reading);
-    await expectQuota(page, "40% used", /runs out in /);
+    await expectQuota(page, "40% used", exhaustionClock);
 
     await delayCardRefreshResponse(page, transport);
-    await login.setReport(usageReading(reading, 10));
+    await login.setReport(usageReading(reading, 45));
     await refreshAllUsage(page);
-    await expectQuota(page, "10% used", "~50% left at reset");
+    await expectQuota(page, "45% used", exhaustionClock);
 
     await advanceUsageClock(page, 61_000);
-    await expectUsageRefreshError(page).toBeVisible();
-    await expectQuota(page, "10% used", "~50% left at reset");
+    await expect(
+      usageModal(page)
+        .getByTestId("usage-report-login-journey:account")
+        .getByTestId("usage-refresh-error"),
+    ).toHaveText("Unable to refresh usage");
+    await expectQuota(page, "45% used", exhaustionClock);
   } finally {
     await login.cleanup();
   }
 });
 
 function expectUsageRefreshError(page: Page) {
-  return expect(usageModal(page).getByText("Unable to refresh usage", { exact: true }));
+  return expect(
+    usageModal(page).getByRole("alert").getByText("Unable to refresh usage", { exact: true }),
+  );
 }
 
 async function delayCardRefreshResponse(
@@ -947,7 +1091,10 @@ async function expectQuota(page: Page, amount: string, forecast: string | RegExp
   await expect(usage.getByText(amount, { exact: true })).toBeVisible();
   await expect(usage.getByText(/^resets in /)).toBeVisible();
   if (forecast === null) {
-    await expect(usage.getByText(/^runs out in /)).toBeHidden();
+    await expect(usage.getByRole("checkbox", { name: /^Pin Claude Session/ })).toHaveAccessibleName(
+      /^Pin Claude Session, \d+% used · resets in [^·]+ · [^·]+$/,
+    );
+    await expect(usage.getByText(/^runs out /)).toBeHidden();
     return;
   }
   await expect(usage.getByText(forecast)).toBeVisible();
@@ -972,9 +1119,140 @@ async function openCompactUsageWithClock(page: Page, now: Date) {
   await page.clock.install({ time: now });
   await gotoAppShell(page);
   await openCompactSidebar(page);
-  await openUsageFromIcon(page);
+  await openUsageFromItem(page);
 }
 
 async function advanceUsageClock(page: Page, milliseconds: number) {
   await page.clock.fastForward(milliseconds);
 }
+
+test("transient rate-limit backoff stays calm until explicitly refreshed, and sustained backoff shows Error", async ({
+  page,
+}) => {
+  const now = Date.now();
+  const twelveMinutesAgo = new Date(now - 12 * 60_000).toISOString();
+  const tenMinutesFromNow = new Date(now + 10 * 60_000 + 30_000).toISOString();
+  const fiveDaysFromNow = new Date(now + 5 * 24 * 60 * 60_000).toISOString();
+  const [claudeTemplate] = claudeAndCodexReports();
+
+  const availableSnapshot: Extract<UsageReport, { status: "available" }> = {
+    status: "available",
+    planLabel: "Max 20x",
+    windows: [
+      {
+        id: "weekly",
+        label: "Weekly",
+        shortLabel: "wk",
+        summary: true,
+        usedPct: 34,
+        remainingPct: 66,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly · Fable",
+        shortLabel: "wk Fable",
+        usedPct: 29,
+        remainingPct: 71,
+        durationSeconds: 7 * 86_400,
+        resetsAt: fiveDaysFromNow,
+        tone: "ok",
+      },
+    ],
+    details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+  };
+
+  let mode: "deferred" | "sustained" = "deferred";
+  const makeEntry = (fetchedAt: string): UsageReportEntry =>
+    mode === "deferred"
+      ? {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          successfulAt: twelveMinutesAgo,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          refreshDeferred: {
+            reason: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          report: availableSnapshot,
+        }
+      : {
+          id: "claude:default",
+          account: { label: "dev@example.com" },
+          fetchedAt,
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: claudeTemplate!.icon,
+          report: {
+            status: "error",
+            error: "Rate limited by Claude.",
+            retryAt: tenMinutesFromNow,
+          },
+          lastSuccessful: {
+            fetchedAt: twelveMinutesAgo,
+            report: availableSnapshot,
+          },
+          loginErrors: [
+            {
+              harness: "Claude",
+              report: {
+                status: "error",
+                error: "Rate limited by Claude.",
+                retryAt: tenMinutesFromNow,
+              },
+            },
+          ],
+        };
+
+  let seq = 0;
+  await installUsageReportsFixture(page, {
+    lists: [
+      () => {
+        seq += 1;
+        return [makeEntry(new Date(now + seq * 1_000).toISOString())];
+      },
+    ],
+  });
+
+  await gotoAppShell(page);
+  // Sidebar stays calm with no red alert triangle during transient backoff.
+  await expectPinnedUsage(page, ["34% wk"]);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toHaveCount(0);
+
+  // Usage card stays calm: no Error badge, no red banner, no inline notice yet.
+  await openUsageFromItem(page);
+  const card = usageModal(page).getByTestId("usage-report-claude:default");
+  await expect(card).toBeVisible();
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+
+  // Hovering Refresh shows freshness + muted retry countdown.
+  const refreshButton = card.getByRole("button", { name: "Refresh Claude", exact: true });
+  await refreshButton.hover();
+  await expect(page.getByTestId("usage-freshness-tooltip")).toHaveText(
+    /^Updated 1[23]m ago · Retrying in (9|10)m$/,
+  );
+
+  // Clicking Refresh during cooldown shows subtle muted inline notice, still without red error chrome.
+  await refreshButton.click();
+  await expect(card.getByTestId("usage-notice")).toHaveText(/^Rate limited · retrying in (9|10)m$/);
+  await expect(card.getByText("Error", { exact: true })).toHaveCount(0);
+  await expect(card.getByTestId("usage-login-error")).toHaveCount(0);
+
+  // Once sustained (>30m), server promotes to error -> red Error badge, red banner, and sidebar alert.
+  mode = "sustained";
+  await refreshButton.click();
+  await expect(card.getByText("Error", { exact: true })).toBeVisible();
+  await expect(card.getByTestId("usage-login-error")).toHaveText(
+    /^Claude: Rate limited by Claude\. Retrying in (9|10)m$/,
+  );
+  await expect(card.getByTestId("usage-notice")).toHaveCount(0);
+  await closeUsage(page);
+  await expect(usageItem(page).getByTestId("sidebar-usage-error")).toBeVisible();
+});

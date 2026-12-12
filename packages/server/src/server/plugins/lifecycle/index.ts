@@ -3,6 +3,7 @@ import {
   createLifecycleRegistration,
   pluginHookRegistry,
 } from "@getpaseo/plugin/internal/lifecycle";
+import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   serializeAgentTool,
@@ -34,10 +35,11 @@ export type PluginWireBeforeRequests = Omit<PluginHookRequests, "agent.open.befo
   "agent.open.before": SessionOpenWireRequest;
 };
 
-/** Daemon-only results; ownership never crosses the plugin process boundary. */
-export type PluginBeforeResults = PluginWireBeforeRequests & {
-  "agent.open.before": SessionOpenWireRequest & { mcpServerOwners?: Record<string, string> };
-};
+/** Session opens run through the plugin runtime's session attachments, which record each plugin's contribution. */
+export type PluginLifecycleBeforeName = Exclude<
+  keyof PluginWireBeforeRequests,
+  "agent.open.before"
+>;
 
 const worktreeRequestFields = {
   repoRoot: z.string(),
@@ -55,37 +57,67 @@ const changeRequestFields = {
   pushRemoteUrl: z.string().optional(),
   trackOriginHead: z.boolean().optional(),
 };
+const worktreeBranchOffSchema = z
+  .object({
+    ...worktreeRequestFields,
+    kind: z.literal("branch-off"),
+    baseRef: z.string().min(1),
+    startPoint: z.string().min(1).optional(),
+  })
+  .strip();
+const worktreeCheckoutBranchSchema = z
+  .object({
+    ...worktreeRequestFields,
+    kind: z.literal("checkout-branch"),
+  })
+  .strip();
+const worktreeCheckoutChangeRequestSchema = z
+  .object({
+    ...worktreeRequestFields,
+    ...changeRequestFields,
+    kind: z.literal("checkout-change-request"),
+    baseRef: z.string().min(1),
+    forge: z.string(),
+    changeRequestNumber: z.number().int().positive(),
+    headRepository: z.string().optional(),
+  })
+  .strip();
+const worktreeCheckoutGithubPrSchema = z
+  .object({
+    ...worktreeRequestFields,
+    ...changeRequestFields,
+    kind: z.literal("checkout-github-pr"),
+    baseRef: z.string().min(1),
+    githubPrNumber: z.number().int().positive(),
+  })
+  .strip();
+
+const worktreeRequestSchemasByKind = {
+  "branch-off": worktreeBranchOffSchema,
+  "checkout-branch": worktreeCheckoutBranchSchema,
+  "checkout-change-request": worktreeCheckoutChangeRequestSchema,
+  "checkout-github-pr": worktreeCheckoutGithubPrSchema,
+} as const;
+
 const worktreeRequestSchema = z.discriminatedUnion("kind", [
-  z
-    .object({ ...worktreeRequestFields, kind: z.literal("branch-off"), baseRef: z.string().min(1) })
-    .strict(),
-  z
-    .object({
-      ...worktreeRequestFields,
-      kind: z.literal("checkout-branch"),
-    })
-    .strict(),
-  z
-    .object({
-      ...worktreeRequestFields,
-      ...changeRequestFields,
-      kind: z.literal("checkout-change-request"),
-      baseRef: z.string().min(1),
-      forge: z.string(),
-      changeRequestNumber: z.number().int().positive(),
-      headRepository: z.string().optional(),
-    })
-    .strict(),
-  z
-    .object({
-      ...worktreeRequestFields,
-      ...changeRequestFields,
-      kind: z.literal("checkout-github-pr"),
-      baseRef: z.string().min(1),
-      githubPrNumber: z.number().int().positive(),
-    })
-    .strict(),
+  worktreeBranchOffSchema,
+  worktreeCheckoutBranchSchema,
+  worktreeCheckoutChangeRequestSchema,
+  worktreeCheckoutGithubPrSchema,
 ]);
+
+const launchWrapSchema = z
+  .tuple([z.string().refine(isAbsolute, "wrap executable must be an absolute path")], z.string())
+  .optional();
+
+const sessionOpenCapabilitiesSchema = z
+  .object({
+    tools: z.boolean().optional(),
+    disabledTools: z.array(z.string()).optional(),
+    appendSystemPrompt: z.boolean().optional(),
+    mcpServers: z.boolean().optional(),
+  })
+  .strip();
 
 const beforeSchemas = {
   "worktree.create.before": worktreeRequestSchema,
@@ -93,7 +125,10 @@ const beforeSchemas = {
     config: true,
     env: true,
     metadata: true,
-  }).strict(),
+  })
+    // A plugin built before the field may omit it from its result; it can't change it.
+    .extend({ workspaceId: z.string().nullable().optional() })
+    .strip(),
   "agent.open.before": z
     .object({
       agentId: z.string(),
@@ -108,30 +143,158 @@ const beforeSchemas = {
       labels: z.record(z.string(), z.string()),
       // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
       metadata: z.record(z.string(), z.custom<JsonValue>()).optional(),
+      // Optional so a plugin that returns its own object keeps working; omitted means unchanged.
+      capabilities: sessionOpenCapabilitiesSchema.optional(),
       appendSystemPrompt: z.array(z.string()).optional(),
       tools: z.array(agentToolMetadataSchema),
       env: z.record(z.string(), z.string()),
       mcpServers: CreateAgentRequestMessageSchema.shape.config.shape.mcpServers.unwrap(),
+      wrap: launchWrapSchema,
     })
-    .strict(),
+    .strip(),
   "workspace.create.before": WorkspaceCreateRequestSchema.omit({
     type: true,
     requestId: true,
-  }).strict(),
+  }).strip(),
+  "terminal.create.before": z
+    .object({
+      workspaceId: z.string(),
+      cwd: z.string(),
+      source: z.enum(["client", "agent", "script", "worktree"]),
+      name: z.string().nullable(),
+      command: z.string().nullable(),
+      args: z.array(z.string()),
+      input: z.string().nullable(),
+      env: z.record(z.string(), z.string()),
+      wrap: launchWrapSchema,
+    })
+    .strip(),
+  "command.run.before": z
+    .object({
+      workspaceId: z.string().nullable(),
+      cwd: z.string(),
+      purpose: z.enum(["setup", "teardown"]),
+      command: z.string(),
+      env: z.record(z.string(), z.string()),
+      wrap: launchWrapSchema,
+    })
+    .strip(),
 };
 
-const sessionOpenLocalResultSchema = beforeSchemas["agent.open.before"].extend({
-  tools: z.array(
-    z.custom<AgentToolDefinition>(
-      (tool) =>
-        typeof tool === "object" &&
-        tool !== null &&
-        "input" in tool &&
-        "execute" in tool &&
-        typeof tool.execute === "function",
+const WORKTREE_RESULT_KEYS_BY_KIND = Object.fromEntries(
+  Object.entries(worktreeRequestSchemasByKind).map(([kind, schema]) => [
+    kind,
+    new Set(Object.keys(schema.shape)),
+  ]),
+);
+const BEFORE_RESULT_KEYS = {
+  "agent.create.before": new Set(Object.keys(beforeSchemas["agent.create.before"].shape)),
+  "agent.open.before": new Set(Object.keys(beforeSchemas["agent.open.before"].shape)),
+  "workspace.create.before": new Set(Object.keys(beforeSchemas["workspace.create.before"].shape)),
+  "terminal.create.before": new Set(Object.keys(beforeSchemas["terminal.create.before"].shape)),
+  "command.run.before": new Set(Object.keys(beforeSchemas["command.run.before"].shape)),
+};
+const CAPABILITY_RESULT_KEYS = new Set(Object.keys(sessionOpenCapabilitiesSchema.shape));
+const LAUNCH_CONTROL_HOOK_FIELDS = new Set([
+  "wrap",
+  "env",
+  "mcpServers",
+  "appendSystemPrompt",
+  "tools",
+]);
+
+function checkUnknownKeys(
+  label: string,
+  value: unknown,
+  allowedKeys: ReadonlySet<string>,
+  options: { rejectLaunchControl?: boolean } = {},
+): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  const unknown = Object.keys(value).filter((key) => !allowedKeys.has(key));
+  if (unknown.length === 0) return;
+  if (options.rejectLaunchControl) {
+    const unsupportedControl = unknown.filter((key) => LAUNCH_CONTROL_HOOK_FIELDS.has(key));
+    if (unsupportedControl.length > 0) {
+      throw new Error(`${label} does not support ${unsupportedControl.join(", ")}`);
+    }
+  }
+  console.warn(`[Plugins] ${label} ignored unknown fields: ${unknown.join(", ")}`);
+}
+
+function warnUnknownBeforeResultKeys(name: keyof PluginWireBeforeRequests, value: unknown): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  if (name === "worktree.create.before") {
+    const kind = Reflect.get(value, "kind");
+    if (typeof kind === "string" && Object.hasOwn(WORKTREE_RESULT_KEYS_BY_KIND, kind)) {
+      checkUnknownKeys(`${name} (${kind})`, value, WORKTREE_RESULT_KEYS_BY_KIND[kind], {
+        rejectLaunchControl: true,
+      });
+    }
+    return;
+  }
+  checkUnknownKeys(name, value, BEFORE_RESULT_KEYS[name], { rejectLaunchControl: true });
+  if (name === "agent.open.before") {
+    checkUnknownKeys(
+      "agent.open.before capabilities",
+      Reflect.get(value, "capabilities"),
+      CAPABILITY_RESULT_KEYS,
+    );
+  }
+}
+
+// Request fields a hook reads but can't change, with the error a changed one gets.
+const readOnlyRequestFields = {
+  "terminal.create.before": {
+    fields: ["workspaceId", "cwd", "source", "name", "command", "args", "input"],
+    message: "terminal.create.before hooks can only change env and wrap",
+  },
+  "command.run.before": {
+    fields: ["workspaceId", "cwd", "purpose", "command"],
+    message: "command.run.before hooks can only change env and wrap",
+  },
+} as const;
+
+function assertReadOnlyFields(name: string, input: unknown, result: unknown): void {
+  if (!Object.hasOwn(readOnlyRequestFields, name)) return;
+  const { fields, message } = readOnlyRequestFields[name as keyof typeof readOnlyRequestFields];
+  const previous = input as Record<string, unknown>;
+  const next = result as Record<string, unknown>;
+  if (fields.some((field) => !isDeepStrictEqual(previous[field], next[field])))
+    throw new Error(message);
+}
+
+type LaunchWrap = z.infer<typeof launchWrapSchema>;
+
+/**
+ * One wrap per operation: the first hook that selects a wrap owns it. A later hook may omit it or
+ * repeat it; a different wrap fails, so two sandboxes never silently stack or replace each other.
+ */
+function keepSelectedWrap(name: string, previous: LaunchWrap, next: LaunchWrap): LaunchWrap {
+  if (previous && next && !isDeepStrictEqual(previous, next)) {
+    throw new Error(`${name} hooks cannot change a wrap an earlier hook selected`);
+  }
+  return previous ?? next;
+}
+
+function withWrap<Result extends object>(result: Result, wrap: LaunchWrap): Result {
+  const { wrap: _replaced, ...rest } = result as Result & { wrap?: LaunchWrap };
+  return (wrap ? { ...rest, wrap } : rest) as Result;
+}
+
+const sessionOpenLocalResultSchema = beforeSchemas["agent.open.before"]
+  .extend({
+    tools: z.array(
+      z.custom<AgentToolDefinition>(
+        (tool) =>
+          typeof tool === "object" &&
+          tool !== null &&
+          "input" in tool &&
+          "execute" in tool &&
+          typeof tool.execute === "function",
+      ),
     ),
-  ),
-});
+  })
+  .strip();
 
 export interface PluginLifecycle {
   wait(
@@ -139,10 +302,10 @@ export interface PluginLifecycle {
     payload: PluginHookPayload<"worktree.create.after">,
   ): Promise<void>;
   emit<Name extends keyof PluginHookEvents>(name: Name, event: PluginHookEvents[Name]): void;
-  before<Name extends keyof PluginWireBeforeRequests>(
+  before<Name extends PluginLifecycleBeforeName>(
     name: Name,
     request: PluginWireBeforeRequests[Name],
-  ): Promise<PluginBeforeResults[Name]>;
+  ): Promise<PluginWireBeforeRequests[Name]>;
 }
 
 export function validateBeforeRequest<Name extends keyof PluginWireBeforeRequests>(
@@ -159,6 +322,7 @@ export function describeHookWorkspace(workspace: PersistedWorkspaceRecord): Plug
     cwd: workspace.cwd,
     name: workspace.title,
     archivedAt: workspace.archivedAt,
+    untrusted: Boolean(workspace.untrustedSource),
     metadata: workspace.metadata,
   };
 }
@@ -223,7 +387,30 @@ export function publishAgentStream(
 
 type SessionOpenRequest = z.infer<(typeof beforeSchemas)["agent.open.before"]>;
 
-// Omitted `background` and `metadata` mean unchanged, so a hook returning its own object keeps working.
+function capabilitiesChanged(
+  previous: SessionOpenRequest["capabilities"],
+  next: SessionOpenRequest["capabilities"],
+): boolean {
+  if (next === undefined) return false;
+  if (previous === undefined) return true;
+  if (next.tools !== undefined && next.tools !== previous.tools) return true;
+  if (
+    next.disabledTools !== undefined &&
+    !isDeepStrictEqual(previous.disabledTools, next.disabledTools)
+  ) {
+    return true;
+  }
+  if (
+    next.appendSystemPrompt !== undefined &&
+    next.appendSystemPrompt !== previous.appendSystemPrompt
+  ) {
+    return true;
+  }
+  if (next.mcpServers !== undefined && next.mcpServers !== previous.mcpServers) return true;
+  return false;
+}
+
+// Omitted `background`, `metadata`, and `capabilities` mean unchanged, so a hook returning its own object keeps working.
 function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpenRequest): boolean {
   return (
     previous.agentId !== next.agentId ||
@@ -235,8 +422,31 @@ function changesSessionOpenTarget(previous: SessionOpenRequest, next: SessionOpe
     previous.title !== next.title ||
     (next.background !== undefined && previous.background !== next.background) ||
     !isDeepStrictEqual(previous.labels, next.labels) ||
-    (next.metadata !== undefined && !isDeepStrictEqual(previous.metadata, next.metadata))
+    (next.metadata !== undefined && !isDeepStrictEqual(previous.metadata, next.metadata)) ||
+    capabilitiesChanged(previous.capabilities, next.capabilities)
   );
+}
+
+type WorktreeBeforeRequest = z.infer<(typeof beforeSchemas)["worktree.create.before"]>;
+
+function validateWorktreeBeforeResult(
+  previous: WorktreeBeforeRequest,
+  next: WorktreeBeforeRequest,
+): WorktreeBeforeRequest {
+  if (previous.repoRoot !== next.repoRoot || previous.sourceCheckout !== next.sourceCheckout) {
+    throw new Error("worktree.create.before hooks cannot change repoRoot or sourceCheckout");
+  }
+  if (previous.kind === "branch-off" && next.kind === "branch-off") {
+    if (next.startPoint !== undefined && next.startPoint !== previous.startPoint) {
+      throw new Error("worktree.create.before hooks cannot change startPoint");
+    }
+    if (next.startPoint === undefined && previous.startPoint !== undefined) {
+      return { ...next, startPoint: previous.startPoint };
+    }
+  } else if (next.kind === "branch-off" && next.startPoint !== undefined) {
+    throw new Error("worktree.create.before hooks cannot change startPoint");
+  }
+  return next;
 }
 
 export async function validateBeforeResult<Name extends keyof PluginWireBeforeRequests>(
@@ -245,18 +455,20 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
   output: unknown,
 ): Promise<PluginWireBeforeRequests[Name]> {
   const result = validateBeforeRequest(name, output);
+  warnUnknownBeforeResultKeys(name, output);
   if (name === "agent.open.before") {
     const previous = beforeSchemas["agent.open.before"].parse(input);
     const next = beforeSchemas["agent.open.before"].parse(result);
     if (changesSessionOpenTarget(previous, next)) {
       throw new Error(
-        "agent.open.before hooks can only change env, tools, mcpServers, and appendSystemPrompt",
+        "agent.open.before hooks can only change env, tools, mcpServers, appendSystemPrompt, and wrap",
       );
     }
     return {
-      ...result,
+      ...withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap)),
       background: previous.background,
       metadata: previous.metadata,
+      ...(previous.capabilities !== undefined ? { capabilities: previous.capabilities } : {}),
       ...(next.appendSystemPrompt === undefined && previous.appendSystemPrompt !== undefined
         ? { appendSystemPrompt: previous.appendSystemPrompt }
         : {}),
@@ -268,8 +480,15 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     if (previous.config.cwd !== next.config.cwd) {
       throw new Error("agent.create.before hooks cannot change the workspace directory");
     }
+    if ((next.workspaceId ?? previous.workspaceId ?? null) !== (previous.workspaceId ?? null)) {
+      throw new Error("agent.create.before hooks cannot change the workspace");
+    }
     // Omitted means unchanged: the next hook sees what this one was handed.
-    return { ...result, metadata: next.metadata ?? previous.metadata };
+    return {
+      ...result,
+      metadata: next.metadata ?? previous.metadata,
+      workspaceId: previous.workspaceId ?? null,
+    };
   }
   if (name === "workspace.create.before") {
     const previous = beforeSchemas["workspace.create.before"].parse(input);
@@ -277,12 +496,17 @@ export async function validateBeforeResult<Name extends keyof PluginWireBeforeRe
     // Omitted means unchanged; an explicit {} still replaces.
     return { ...result, metadata: next.metadata ?? previous.metadata };
   }
+  if (name === "terminal.create.before" || name === "command.run.before") {
+    assertReadOnlyFields(name, input, result);
+    const schema = beforeSchemas[name as "terminal.create.before" | "command.run.before"];
+    const previous = schema.parse(input);
+    const next = schema.parse(result);
+    return withWrap(result, keepSelectedWrap(name, previous.wrap, next.wrap));
+  }
   if (name === "worktree.create.before") {
     const previous = beforeSchemas["worktree.create.before"].parse(input);
     const next = beforeSchemas["worktree.create.before"].parse(result);
-    if (previous.repoRoot !== next.repoRoot || previous.sourceCheckout !== next.sourceCheckout) {
-      throw new Error("worktree.create.before hooks cannot change repoRoot or sourceCheckout");
-    }
+    return validateWorktreeBeforeResult(previous, next) as PluginWireBeforeRequests[Name];
   }
   return result;
 }
@@ -365,16 +589,22 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     context: PluginHookContext,
   ): Promise<SessionOpenWireRequest> {
     let request = validateBeforeRequest("agent.open.before", input);
-    this.agentTools?.detach(request.agentId);
+    // Attaching replaces the session's definitions for later calls; calls already running finish. The daemon detaches
+    // the session before an open that replaces the provider session.
     let tools: AgentToolDefinition[] = [];
     for (const handler of this.handlers.get("agent.open.before") ?? []) {
       context.signal.throwIfAborted();
-      const result = await handler(
-        { request: { ...structuredClone(request), tools: [...tools] } },
-        context,
-      );
+      const cloned = structuredClone(request);
+      if (cloned.capabilities) {
+        if (cloned.capabilities.disabledTools) {
+          Object.freeze(cloned.capabilities.disabledTools);
+        }
+        Object.freeze(cloned.capabilities);
+      }
+      const result = await handler({ request: { ...cloned, tools: [...tools] } }, context);
       if (result === undefined) continue;
       const local = sessionOpenLocalResultSchema.parse(result);
+      warnUnknownBeforeResultKeys("agent.open.before", result);
       const metadata = local.tools.map(serializeAgentTool);
       request = await validateBeforeResult("agent.open.before", request, {
         ...local,

@@ -242,6 +242,28 @@ const longEditDetail = {
   newString: "new line\n".repeat(80),
 };
 
+describe("tool detail empty state", () => {
+  it("insets the empty-state text from the disclosure edge", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToolCallDetailsContent maxHeight={200} />
+        </QueryClientProvider>,
+      ),
+    );
+    const text = view().getByText("No additional details available");
+    const style = getComputedStyle(text);
+    expect(style.paddingTop).toBe("12px");
+    expect(style.paddingRight).toBe("12px");
+    expect(style.paddingBottom).toBe("12px");
+    expect(style.paddingLeft).toBe("12px");
+    const textBox = text.getBoundingClientRect();
+    const containerBox = container.getBoundingClientRect();
+    expect(textBox.left).toBeGreaterThanOrEqual(containerBox.left);
+    expect(textBox.right).toBeLessThanOrEqual(containerBox.right);
+  });
+});
+
 describe("capped tool scrolling", () => {
   it.each([longShellDetail, longEditDetail])(
     "gives a capped $type detail one vertical scroll owner",
@@ -266,7 +288,33 @@ function renderCopyOutput() {
   return <button type="button">Copy output</button>;
 }
 
+const searchQuery = "IANA example domains";
+const queryOnlySearch = { type: "search", query: searchQuery, toolName: "web_search" } as const;
+
+function renderSearchDetails() {
+  return <ToolCallDetailsContent detail={queryOnlySearch} />;
+}
+
+function SearchBadge() {
+  const [expanded, setExpanded] = React.useState(false);
+  const toggle = React.useCallback(() => setExpanded((current) => !current), []);
+  return (
+    <ExpandableBadge
+      label="Search"
+      isExpanded={expanded}
+      onToggle={toggle}
+      renderDetails={renderSearchDetails}
+    />
+  );
+}
+
 describe("tool detail interaction", () => {
+  it("shows the query when an expanded search has no results", async () => {
+    act(() => root.render(<SearchBadge />));
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect.element(page.getByText(searchQuery, { exact: true })).toBeVisible();
+  });
+
   it("keeps detail controls in the tab order", async () => {
     function Badge() {
       const [expanded, setExpanded] = React.useState(true);
