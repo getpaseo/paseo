@@ -88,11 +88,11 @@ describe("daemon auth config", () => {
     expect(config.auth?.managedByEnv).toBe(true);
   });
 
-  test("rejects a PASEO_PASSWORD over 72 UTF-8 bytes", async () => {
+  test("accepts a PASEO_PASSWORD over 72 UTF-8 bytes", async () => {
     const paseoHome = await createPaseoHome({ version: 1 });
-    // 37 two-byte characters = 74 bytes, but only 37 characters.
-    expect(() => loadConfig(paseoHome, { env: { PASEO_PASSWORD: "é".repeat(37) } })).toThrow(
-      expect.objectContaining({ variable: "PASEO_PASSWORD", reason: "too_long" }),
-    );
+    // Long generated secrets (for example `openssl rand -hex 64`) have always been accepted.
+    const config = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "a".repeat(128) } });
+    expect(config.auth?.managedByEnv).toBe(true);
+    expect(config.auth?.password).toEqual(expect.any(String));
   });
 });

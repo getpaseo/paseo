@@ -20,7 +20,7 @@ import type {
 } from "./agent/provider-launch-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
 import { AgentProviderSchema } from "@getpaseo/protocol/provider-manifest";
-import { DAEMON_PASSWORD_MAX_UTF8_BYTES, hashDaemonPassword } from "./auth.js";
+import { hashDaemonPassword } from "./auth.js";
 import { resolveSpeechConfig } from "./speech/speech-config-resolver.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import { mergeHostnames, parseHostnamesEnv, type HostnamesConfig } from "./hostnames.js";
@@ -286,7 +286,7 @@ interface ResolvedRelay {
   publicUseTls: boolean;
 }
 
-type EnvConfigErrorReason = "invalid_boolean" | "whitespace_only" | "too_long";
+type EnvConfigErrorReason = "invalid_boolean" | "whitespace_only";
 
 class EnvConfigError extends Error {
   constructor(
@@ -526,13 +526,6 @@ function parsePasswordEnv(value: string | undefined): string | undefined {
       "PASEO_PASSWORD",
       "whitespace_only",
       "PASEO_PASSWORD contains only whitespace. Set a password, or unset PASEO_PASSWORD to run without one.",
-    );
-  }
-  if (Buffer.byteLength(password, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
-    throw new EnvConfigError(
-      "PASEO_PASSWORD",
-      "too_long",
-      `PASEO_PASSWORD must be ${DAEMON_PASSWORD_MAX_UTF8_BYTES} bytes or fewer (UTF-8).`,
     );
   }
   return password;
