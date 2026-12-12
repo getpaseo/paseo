@@ -194,6 +194,11 @@ export function curateProjectedActivityEntries(
       case "error":
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;
+      case "notification": {
+        const label = { info: "Info", warning: "Warning", error: "Error" }[item.level];
+        entries.push(activityEntry(`[${label}] ${item.message}`));
+        break;
+      }
       case "compaction":
         // A compaction opens a marker when it starts and closes it when it ends.
         if (item.status === "completed") entries.push(activityEntry("[Compacted]"));
