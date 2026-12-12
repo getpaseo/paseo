@@ -25,16 +25,22 @@ const agentNotificationSourceSchema = z.object({
   title: z.string().min(1).optional(),
   event: z.enum(["finished", "errored", "permission-required", "closed"]),
 });
+const hostInstructionSourceSchema = z.object({
+  kind: z.literal("host-instruction"),
+  serverId: z.string().min(1),
+});
 /** Senders a delivery names. A schedule fire is marked by the schedule module alone. */
 export const agentPromptSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
+  hostInstructionSourceSchema,
 ]);
 const markedSourceSchema = z.discriminatedUnion("kind", [
   changeRequestSourceSchema,
   agentMessageSourceSchema,
   agentNotificationSourceSchema,
+  hostInstructionSourceSchema,
   z.object({ kind: z.literal("schedule") }),
 ]);
 export type AgentPromptSource = z.infer<typeof agentPromptSourceSchema>;
@@ -113,6 +119,7 @@ function markerAttributes(message: AgentMessage): Array<[string, string]> {
     if (source.title) attributes.push(["source-agent-title", source.title]);
   }
   if (source?.kind === "agent-notification") attributes.push(["event", source.event]);
+  if (source?.kind === "host-instruction") attributes.push(["source-server-id", source.serverId]);
   if (source?.kind === "change-request-update") attributes.push(["source-url", source.url]);
   attributes.push(["length", String(message.text.length)]);
   return attributes;
@@ -329,6 +336,15 @@ function projectAgentMessage(
     return { ...item, text: message.text, clientMessageId: message.id };
   }
   switch (source.kind) {
+    case "host-instruction":
+      return {
+        type: "tool_call",
+        callId: `paseo-host-instruction:${message.id}`,
+        name: "host_instruction",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", text: message.text, icon: "bot" },
+      };
     case "schedule":
       return {
         type: "tool_call",

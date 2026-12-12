@@ -9,6 +9,8 @@ Paseo is a remote daemon that manages coding agents, terminals. Control it throu
 
 Call `list_hosts` to discover the calling daemon (`self`) and its registered destinations (`hosts`). Use a destination's `serverId` for tool calls; labels are display names.
 
+To send an instruction to a shared conversation on another host, call `list_instruction_targets` even if the host is absent from `list_hosts`. Call `send_host_instruction` with the target’s `destinationId` as `serverId`, its `workspaceId` and `agentId`, and your `prompt`. The receiving host sets the approval policy.
+
 `create_workspace`, `list_workspaces`, `inspect_workspace`, `update_workspace`, `create_agent`, `send_agent_prompt`, `get_agent_status`, `get_agent_activity`, and `list_agents` accept `serverId`. Omit it for the calling daemon. Other MCP tools operate on the calling daemon.
 
 Keep an agent's `{ serverId, agentId }` together. For example, call `send_agent_prompt` with:

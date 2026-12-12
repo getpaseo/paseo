@@ -79,10 +79,13 @@ function presentSender(
       preview: sender.url,
     };
   }
-  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
   // Messages written for agents open with blank lines and markup. Run them together so the
   // two preview lines carry text.
   const preview = item.text.replace(/\s+/g, " ").trim();
+  if (sender.kind === "host_instruction") {
+    return { icon: null, label: t("composer.queue.sentBy", { title: sender.serverId }), preview };
+  }
+  const title = agentTitle(sender.agentId, sender.serverId) || sender.title || sender.agentId;
   if (sender.kind === "agent_message") {
     return { icon: "agent", label: t("composer.queue.sentBy", { title }), preview };
   }
