@@ -74,6 +74,15 @@ test("a failing built-in does not stop the daemon or the next built-in", async (
     await client.connect();
     expect(await client.invokePluginRpc("internal-seam", "state", {})).toEqual({ workspaces: 0 });
     expect(await client.listPlugins()).toEqual([]);
+    expect(
+      (await client.getPluginLogs("failing-builtin")).map(({ stream, message }) => ({
+        stream,
+        message,
+      })),
+    ).toEqual([
+      { stream: "stdout", message: "[paseo] Loading plugin" },
+      { stream: "stderr", message: "[paseo] Plugin failed to load: fixture startup failure" },
+    ]);
   } finally {
     await client.close();
     await daemon.close();
