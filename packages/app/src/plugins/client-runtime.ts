@@ -11,6 +11,9 @@ import { createPluginClientStateSource } from "./client-state/source";
 import type { PluginClientRuntime } from "./evaluate";
 import { createPluginNavigation } from "./navigation";
 import { pluginButtonStore } from "./buttons";
+import { createPickImages } from "./pick-images";
+import { pickImageAttachments } from "@/hooks/use-image-attachment-picker";
+import { readPickedImageBase64 } from "@/hooks/read-picked-image";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
@@ -28,6 +31,11 @@ export function createPluginClientRuntime(
     ...capabilities,
     i18n: installation.i18n,
     playAudio: createPlayAudio(audio, installation.lifetime.signal),
+    pickImages: createPickImages({
+      pick: pickImageAttachments,
+      readBase64: readPickedImageBase64,
+      signal: installation.lifetime.signal,
+    }),
     hosts: getPluginClientApi(installation).hosts,
     lifetimeSignal: installation.lifetime.signal,
     sidebarViewStore: defaultSidebarViewSelectionStore,
