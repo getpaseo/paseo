@@ -435,6 +435,7 @@ describe("wire schema compatibility", () => {
         supportsRewindConversation: true,
         supportsRewindFiles: true,
         supportsRewindBoth: true,
+        supportsActiveTurnSteering: false,
       },
       currentModeId: null,
       availableModes: [],
@@ -485,6 +486,49 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindConversation).toBe(false);
     expect(parsed.capabilities.supportsRewindFiles).toBe(false);
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
+    expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
+  });
+
+  test("agent snapshots preserve explicit supportsActiveTurnSteering values", () => {
+    const base = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      thinkingOptionId: null,
+      effectiveThinkingOptionId: null,
+      createdAt: "2026-05-23T00:00:00.000Z",
+      updatedAt: "2026-05-23T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle" as const,
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    const baseCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    };
+
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: true },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: false },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(false);
   });
 
   test("notification timeline items parse their level and message", () => {
