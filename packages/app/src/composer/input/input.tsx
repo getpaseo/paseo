@@ -1516,7 +1516,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         if (nextText === "") {
           textInputRef.current?.reset();
         } else {
-          textInputRef.current?.replaceText(nextText, selectionRef.current);
+          textInputRef.current?.replaceText(nextText, selectionRef.current, { undoable: true });
         }
         onChangeText(nextText);
         // iOS does not emit a selection event for a programmatic text replacement.
