@@ -488,9 +488,14 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   },
 );
 
-test.each(["workspace.create", "agent.create"] as const)(
-  "%s names a workspace from an inline screenshot",
-  async (route) => {
+test.each([
+  ["workspace.create", "manual"],
+  ["agent.create", "manual"],
+  ["workspace.create", "automatic"],
+  ["agent.create", "automatic"],
+] as const)(
+  "%s names a workspace from an inline screenshot with %s metadata generation",
+  async (route, mode) => {
     const root = await mkdtemp(join(tmpdir(), "creation-image-title-"));
     const cwd = join(root, "project");
     await mkdir(cwd);
@@ -505,9 +510,11 @@ test.each(["workspace.create", "agent.create"] as const)(
       const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
       try {
         await client.connect();
-        await client.patchDaemonConfig({
-          metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
-        });
+        if (mode === "manual") {
+          await client.patchDaemonConfig({
+            metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
+          });
+        }
         const agent = {
           provider: "mock",
           cwd,

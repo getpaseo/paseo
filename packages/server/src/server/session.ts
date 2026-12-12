@@ -2000,6 +2000,18 @@ export class Session {
     };
   }
 
+  private getDirectoryNamingSelection(
+    cwd: string,
+    draft?: Pick<AgentSessionConfig, "provider" | "model" | "thinkingOptionId">,
+  ) {
+    const focused = this.getFocusedAgentSelectionForCwd(cwd);
+    if (focused || !draft) return focused;
+
+    // A new workspace can start naming before its first agent has focus.
+    const { provider, model, thinkingOptionId } = draft;
+    return { provider, model, thinkingOptionId };
+  }
+
   private readStructuredGenerationDaemonConfig(): StructuredGenerationDaemonConfig {
     return {
       metadataGeneration: this.daemonConfigStore.get().metadataGeneration,
@@ -5446,7 +5458,12 @@ export class Session {
             cwd: resolvedIntent.config.cwd,
             firstAgentContext,
           },
-          { currentSelection: this.getFocusedAgentSelectionForCwd(resolvedIntent.config.cwd) },
+          {
+            currentSelection: this.getDirectoryNamingSelection(
+              resolvedIntent.config.cwd,
+              resolvedIntent.config,
+            ),
+          },
         );
       }
       this.createAgentLifecycleDispatch.registerAutoArchiveIfRequested({
@@ -8394,7 +8411,9 @@ export class Session {
           cwd: workspace.cwd,
           firstAgentContext,
         },
-        { currentSelection: this.getFocusedAgentSelectionForCwd(workspace.cwd) },
+        {
+          currentSelection: this.getDirectoryNamingSelection(workspace.cwd, request.agent?.config),
+        },
       );
     }
     return descriptor;
