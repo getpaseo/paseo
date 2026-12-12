@@ -6,7 +6,6 @@ import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import type { ProviderProfileModel } from "@getpaseo/protocol/provider-config";
-import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -28,21 +27,19 @@ import {
 } from "./discovered-models";
 import type { ProviderEntry } from "./provider-config";
 import { ProviderRefreshButton, useCheckedLabel, type ProviderRefresh } from "./provider-refresh";
+import { rankModels } from "./rank-models";
 import { arrangeShownFirst, countShownModels } from "./shown-models";
 import { useShownModelsEditor, type ShownModelsEditor } from "./use-shown-models";
 
 const ThemedTrash = withUnistyles(Trash2);
 const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destructive });
 
-function rankModels<T>(items: T[], query: string, fields: (item: T) => string[]): T[] {
-  if (!query) return items;
-  const scored = items
-    .map((item) => ({ item, score: scoreTextFields(query, fields(item)) }))
-    .filter(
-      (entry): entry is { item: T; score: NonNullable<typeof entry.score> } => entry.score !== null,
-    );
-  scored.sort((a, b) => compareMatchScores(a.score, b.score));
-  return scored.map((entry) => entry.item);
+function discoveredModelFields(model: AgentModelDefinition): string[] {
+  return [model.label, model.id, model.description ?? ""];
+}
+
+function customModelFields(model: ProviderProfileModel): string[] {
+  return [model.label, model.id];
 }
 
 /**
@@ -107,13 +104,14 @@ export function ProviderModels({
     () =>
       q === "" && curating
         ? arrangeShownFirst(discoveredModels, arrangement.shownModels)
-        : rankModels(discoveredModels, q, (m) => [m.label, m.id, m.description ?? ""]),
+        : rankModels(discoveredModels, q, discoveredModelFields),
     [arrangement.shownModels, curating, discoveredModels, q],
   );
   const filteredCustom = useMemo(
-    () => rankModels(additionalModels, q, (m) => [m.label, m.id]),
+    () => rankModels(additionalModels, q, customModelFields),
     [additionalModels, q],
   );
+  const shownModelSet = useMemo(() => new Set(shownEditor.shownModels), [shownEditor.shownModels]);
 
   const handleOpenAddSheet = useCallback(() => setAddSheetOpen(true), []);
   const handleCloseAddSheet = useCallback(() => setAddSheetOpen(false), []);
@@ -175,7 +173,7 @@ export function ProviderModels({
           key={model.id}
           model={model}
           first={index === 0}
-          checked={shownEditor.shownModels.includes(model.id)}
+          checked={shownModelSet.has(model.id)}
           onToggle={shownEditor.toggle}
         />
       ) : (
