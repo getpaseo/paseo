@@ -20414,3 +20414,57 @@ test("provider availability caches positive and negative probes, deduplicates in
     vi.useRealTimers();
   }
 });
+
+test("exposes supportsActiveTurnSteering matching AgentManager.canSteer for steering and non-steering providers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-steering-capability-"));
+  const steeringSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const nonSteeringSession = new TestAgentSession({ provider: "copilot", cwd: workdir });
+  const steeringClient = new (class extends TestAgentClient {
+    override readonly provider = "codex" as const;
+    override async createSession(): Promise<AgentSession> {
+      return steeringSession;
+    }
+  })();
+  const nonSteeringClient = new (class extends TestAgentClient {
+    override readonly provider = "copilot" as const;
+    override async createSession(): Promise<AgentSession> {
+      return nonSteeringSession;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: steeringClient, copilot: nonSteeringClient },
+    registry: storage,
+    logger,
+  });
+
+  const steeringAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const nonSteeringAgent = await manager.createAgent(
+    { provider: "copilot", cwd: workdir },
+    undefined,
+    { workspaceId: undefined },
+  );
+  try {
+    expect(manager.canSteer(steeringAgent.id)).toBe(true);
+    expect(manager.getAgent(steeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
+    expect(
+      toAgentPayload(manager.getAgent(steeringAgent.id)!).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+
+    expect(manager.canSteer(nonSteeringAgent.id)).toBe(false);
+    expect(manager.getAgent(nonSteeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(
+      false,
+    );
+    expect(
+      toAgentPayload(manager.getAgent(nonSteeringAgent.id)!).capabilities
+        .supportsActiveTurnSteering,
+    ).toBe(false);
+  } finally {
+    await manager.closeAgent(steeringAgent.id);
+    await manager.closeAgent(nonSteeringAgent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
