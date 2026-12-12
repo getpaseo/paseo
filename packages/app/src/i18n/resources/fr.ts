@@ -1570,6 +1570,8 @@ export const fr: TranslationResources = {
         archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
+        markAsReadFailed: "Impossible de marquer l’espace de travail comme lu",
+        markAsUnreadFailed: "Impossible de marquer l’espace de travail comme non lu",
       },
     },
   },

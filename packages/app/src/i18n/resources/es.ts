@@ -1577,6 +1577,8 @@ export const es: TranslationResources = {
         archivedCount: "{{count}} espacios de trabajo archivados",
         undoArchive: "Deshacer",
         undoArchiveFailed: "No se pudo deshacer el archivado",
+        markAsReadFailed: "No se pudo marcar el espacio de trabajo como leído",
+        markAsUnreadFailed: "No se pudo marcar el espacio de trabajo como no leído",
       },
     },
   },

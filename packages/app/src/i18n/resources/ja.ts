@@ -1554,6 +1554,8 @@ export const ja: TranslationResources = {
         archivedCount: "{{count}}件のワークスペースをアーカイブしました",
         undoArchive: "元に戻す",
         undoArchiveFailed: "アーカイブを元に戻せませんでした",
+        markAsReadFailed: "ワークスペースを既読にできませんでした",
+        markAsUnreadFailed: "ワークスペースを未読にできませんでした",
       },
     },
   },

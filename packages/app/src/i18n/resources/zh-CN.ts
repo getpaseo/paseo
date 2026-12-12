@@ -1529,6 +1529,8 @@ export const zhCN: TranslationResources = {
         archivedCount: "已归档 {{count}} 个工作区",
         undoArchive: "撤销",
         undoArchiveFailed: "无法撤销归档",
+        markAsReadFailed: "无法将工作区标记为已读",
+        markAsUnreadFailed: "无法将工作区标记为未读",
       },
     },
   },

@@ -1548,6 +1548,8 @@ export const ko: TranslationResources = {
         archivedCount: "워크스페이스 {{count}}개를 보관했습니다",
         undoArchive: "실행 취소",
         undoArchiveFailed: "보관을 취소하지 못했습니다",
+        markAsReadFailed: "워크스페이스를 읽음으로 표시하지 못했습니다",
+        markAsUnreadFailed: "워크스페이스를 읽지 않음으로 표시하지 못했습니다",
       },
     },
   },

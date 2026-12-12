@@ -1566,6 +1566,8 @@ export const ru: TranslationResources = {
         archivedCount: "Архивировано рабочих пространств: {{count}}",
         undoArchive: "Отменить",
         undoArchiveFailed: "Не удалось отменить архивацию",
+        markAsReadFailed: "Не удалось отметить рабочее пространство как прочитанное",
+        markAsUnreadFailed: "Не удалось отметить рабочее пространство как непрочитанное",
       },
     },
   },
