@@ -391,6 +391,8 @@ export interface SendDirectPromptParams extends SendPromptToAgentParams {
   fingerprint?: string;
   /** Resumes a turn the daemon's restart cut off, so queued messages stay behind it. */
   resumesTurn?: boolean;
+  /** A person typed it, so providers may mark it as human input. */
+  origin?: "human";
 }
 
 export type SendDirectPromptResult = DirectSendResult<PromptDispatchResult>;
@@ -509,6 +511,7 @@ export async function sendPromptToAgent(
     resolveAttachments,
     fingerprint,
     resumesTurn,
+    origin,
     ...send
   } = params;
   return agentMessages.sendDirect(
@@ -520,6 +523,7 @@ export async function sendPromptToAgent(
       resolveAttachments,
       uploadedImages: params.uploadedImages,
       source: await resolvePromptSource(source, params.agentManager, params.agentStorage),
+      ...(origin ? { origin } : {}),
       messageId,
       sessionMode: params.sessionMode,
       activeTurnBehavior: params.activeTurnBehavior === "steer" ? "steer" : "interrupt",
@@ -536,9 +540,11 @@ export async function sendPromptToAgent(
         uploadedImages: joined.uploadedImages,
         sessionMode: joined.sessionMode,
         unarchive: joined.unarchive,
-        runOptions: joined.messageId
-          ? { ...send.runOptions, clientMessageId: joined.messageId }
-          : send.runOptions,
+        runOptions: {
+          ...send.runOptions,
+          ...(joined.messageId ? { clientMessageId: joined.messageId } : {}),
+          ...(joined.origin ? { origin: joined.origin } : {}),
+        },
       }),
   );
 }

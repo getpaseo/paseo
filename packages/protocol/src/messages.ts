@@ -1723,6 +1723,8 @@ export const SendAgentMessageRequestSchema = z.object({
   /** Opaque sender identity for agent-originated prompts. */
   sourceAgentId: z.string().min(1).optional(),
   sourceAgentServerId: z.string().min(1).optional(),
+  /** Set by the composer for text a person typed. Older hosts ignore it. */
+  origin: z.literal("human").optional(),
   sessionMode: z.string().optional(),
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
@@ -2115,6 +2117,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   callerAgentId: z.string().optional(),
   worktreeName: z.string().optional(),
   initialPrompt: z.string().optional(),
+  /** Set by the composer when a person typed the initial prompt. Older hosts ignore it. */
+  origin: z.literal("human").optional(),
   clientMessageId: z.string().optional(),
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   images: z.array(ImageAttachmentSchema).optional(),
@@ -2589,6 +2593,8 @@ export const AgentProviderSwitchRequestSchema = z.object({
   providerOptions: z.record(z.string(), z.unknown()).optional(),
   text: z.string(),
   messageId: z.string().min(1),
+  /** Set by the composer for text a person typed. Older hosts ignore it. */
+  origin: z.literal("human").optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
   // Switch when the running turn ends instead of now. Hosts before `features.agentMessageQueue`

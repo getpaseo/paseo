@@ -965,6 +965,7 @@ export class VoiceAssistantWebSocketServer {
           request.prompt,
           {
             clientMessageId: request.messageIds[0],
+            ...(request.origin ? { origin: request.origin } : {}),
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
               : {}),
@@ -1009,12 +1010,16 @@ export class VoiceAssistantWebSocketServer {
               ...send,
               providerSwitch: batch.providerSwitch,
               messageId: batch.messageIds[0]!,
+              ...(batch.origin ? { origin: batch.origin } : {}),
             })
           : await sendPreparedPromptToAgent({
               ...send,
               replaceRunning: batch.replaceRunning,
               sessionMode: batch.sessionMode,
-              runOptions: { clientMessageId: batch.messageIds[0] },
+              runOptions: {
+                clientMessageId: batch.messageIds[0],
+                ...(batch.origin ? { origin: batch.origin } : {}),
+              },
             });
         if (dispatch.disposition === "turn_started")
           await waitForQueuedRunStart(agentManager, batch.recipientId, dispatch.started);
