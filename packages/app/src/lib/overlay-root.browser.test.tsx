@@ -493,7 +493,6 @@ describe("useOverlayRegistration in the browser", () => {
     expect(document.activeElement).toBe(overlayInput);
 
     flushSync(() => root.render(<ExternalModalHarness showExternal />));
-    await nextFrame();
 
     const externalInput = document.querySelector<HTMLInputElement>(
       '[data-testid="external-modal-input"]',
@@ -501,6 +500,11 @@ describe("useOverlayRegistration in the browser", () => {
     const externalButton = document.querySelector<HTMLButtonElement>(
       '[data-testid="external-modal-action"]',
     )!;
+    // react-native-web activates the Modal's focus trap a render after it mounts, and the trap pulls
+    // focus into the modal. Focusing the input before then races the two traps.
+    const externalDialog = externalInput.closest('[role="dialog"]')!;
+    await expect.poll(() => externalDialog.contains(document.activeElement)).toBe(true);
+
     externalInput.focus();
     await nextFrame();
     expect(document.activeElement).toBe(externalInput);
