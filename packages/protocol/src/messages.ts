@@ -1,4 +1,4 @@
-import { AgentMessageSchema } from "./agent-message.js";
+import { AgentMessageSchema, DaemonAgentMessagesConfigSchema } from "./agent-message.js";
 import { AgentQueueCollection } from "./sync/resources.js";
 import {
   DAEMON_PERMISSIONS,
@@ -299,6 +299,7 @@ export const MutableDaemonConfigSchema = z
       .passthrough(),
     // COMPAT(daemonToolsConfig): added in v0.18.2, optional while older daemons omit it.
     tools: MutableDaemonToolsConfigSchema.optional(),
+    agentMessages: DaemonAgentMessagesConfigSchema.optional(),
     hostnames: z.union([z.literal(true), z.array(z.string())]).optional(),
     cors: z
       .object({

@@ -97,6 +97,28 @@ Agent providers, both the first-class ones Paseo ships with and custom entries y
 
 See [Providers](/docs/providers) for the mental model and [Supported providers](/docs/supported-providers) for the full list of agents Paseo can launch. For pointing Claude at Anthropic-compatible endpoints (Z.AI, Alibaba/Qwen), multiple profiles, custom binaries, ACP agents, and the `additionalModels` merge behavior, see [Custom providers](/docs/custom-providers). The full field reference lives on GitHub at [docs/custom-providers.md](https://github.com/getpaseo/paseo/blob/main/docs/custom-providers.md).
 
+## Agent message defaults
+
+Set `daemon.agentMessages` to choose how agent-sourced messages are admitted and
+whether agent-scoped MCP sends subscribe to completion, error and permission notifications.
+
+```json
+{
+  "daemon": {
+    "agentMessages": {
+      "defaultBehavior": "queue",
+      "defaultNotifyOnFinish": false
+    }
+  }
+}
+```
+
+`defaultBehavior` applies to agent-sourced CLI, WebSocket and MCP sends. For connected hosts,
+the recipient daemon chooses the behavior. `defaultNotifyOnFinish` applies to MCP
+subscriptions on the caller's daemon. CLI and WebSocket sends do not subscribe the sender
+to these notifications. Explicit per-send options take precedence. Without these settings,
+Paseo uses `steer` for agent messages and subscribes agent-scoped MCP senders by default.
+
 ## Idle runtimes
 
 Paseo releases resumable idle agent processes after one hour when its daemon baseline allows

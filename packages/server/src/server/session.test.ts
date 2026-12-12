@@ -28,7 +28,11 @@ import {
 } from "../services/github-service.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import type { UsageReportEntry, WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
+import type {
+  MutableDaemonConfig,
+  UsageReportEntry,
+  WorkspaceDescriptorPayload,
+} from "@getpaseo/protocol/messages";
 import {
   decodeFileTransferFrame,
   encodeFileTransferFrame,
@@ -315,6 +319,7 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 });
 
 interface SessionForTestOptions {
+  agentMessagesConfig?: MutableDaemonConfig["agentMessages"];
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
@@ -460,6 +465,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       get: vi.fn(() => ({
         mcp: { injectIntoAgents: false },
         providers: {},
+        agentMessages: options.agentMessagesConfig,
       })),
       onChange: vi.fn(() => () => {}),
     }),
@@ -6845,6 +6851,97 @@ test("deduplicates repeated command names in list_commands_response for live age
       commands: expected,
     },
   });
+});
+
+test("uses a configured agent message queue default and deduplicates across config changes", async () => {
+  const receiptDir = mkdtempSync(join(tmpdir(), "paseo-session-agent-message-default-"));
+  const messageReceipts = new MessageReceipts(receiptDir);
+  const dispatch = vi.fn(async () => "turn_started" as const);
+  const agentMessages = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    paseoHome: receiptDir,
+    isRunning: () => true,
+    canSteer: () => true,
+    dispatch,
+    onDelivered: async ({ recipientId, id, fingerprint }) => {
+      if (fingerprint)
+        await messageReceipts.complete({ agentId: recipientId, messageId: id, fingerprint });
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const messages: SessionOutboundMessage[] = [];
+  const agentMessagesConfig: NonNullable<MutableDaemonConfig["agentMessages"]> = {
+    defaultBehavior: "queue",
+  };
+  const session = createSessionForTest({
+    messages,
+    agentMessages,
+    agentMessagesConfig,
+    clientCapabilities: { [CLIENT_CAPS.agentActiveTurnBehaviors]: true },
+    messageReceipts,
+    paseoHome: receiptDir,
+    agentManager: {
+      getAgent: (id: string) =>
+        id === "agent-1"
+          ? ({ id, status: "running", config: { title: "Agent" } } as never)
+          : undefined,
+    },
+    agentStorage: {
+      get: async (id: string) => (id === "agent-1" ? ({ id } as never) : null),
+    },
+  });
+  const original = {
+    type: "send_agent_message_request" as const,
+    requestId: "first",
+    agentId: "agent-1",
+    sourceAgentId: "sender-1",
+    text: "Read the report",
+    messageId: "same-message",
+  };
+
+  try {
+    await session.handleMessage(original);
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      accepted: true,
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+    });
+    agentMessagesConfig.defaultBehavior = "steer";
+    messages.length = 0;
+    await session.handleMessage({ ...original, requestId: "retry" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "retry",
+      accepted: true,
+    });
+    messages.length = 0;
+    await session.handleMessage({
+      ...original,
+      requestId: "conflict",
+      activeTurnBehavior: "steer",
+    });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "conflict",
+      accepted: false,
+      error: "agent_request_key_conflict",
+    });
+    expect(dispatch).not.toHaveBeenCalled();
+
+    const explicit = { ...original, messageId: "explicit-message", requestId: "explicit" };
+    await session.handleMessage({ ...explicit, activeTurnBehavior: "steer" });
+    messages.length = 0;
+    agentMessagesConfig.defaultBehavior = "queue";
+    await session.handleMessage({ ...explicit, requestId: "omitted" });
+    expect(findByType(messages, "send_agent_message_response")?.payload).toMatchObject({
+      requestId: "omitted",
+      accepted: false,
+      error: "agent_request_key_conflict",
+    });
+  } finally {
+    await agentMessages.close();
+    rmSync(receiptDir, { recursive: true, force: true });
+  }
 });
 
 describe("non-agent activeTurnBehavior queue in Session", () => {

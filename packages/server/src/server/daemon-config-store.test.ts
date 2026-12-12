@@ -41,6 +41,7 @@ function reloadableConfig(
     mcp: { enabled: true, injectIntoAgents: false },
     usage: { enabled: usageEnabled(persisted) },
     browserTools: { enabled: daemon.browserTools?.enabled ?? false },
+    agentMessages: daemon.agentMessages,
     providers: (agents.providers ?? {}) as MutableDaemonConfig["providers"],
     metadataGeneration: { providers: agents.metadataGeneration?.providers ?? [] },
     autoArchiveAfterMerge: daemon.autoArchiveAfterMerge ?? false,
@@ -1696,6 +1697,25 @@ describe("DaemonConfigStore reload", () => {
     });
     expect(store.get().browserTools.enabled).toBe(true);
     expect(store.get().git).toEqual({ maxProcessesPerSecond: 12, maxProcessConcurrency: 3 });
+  });
+
+  test("reloads and removes agent message defaults without requiring a restart", async () => {
+    const { paseoHome, store, persisted } = createReloadableStore();
+    const agentMessages = { defaultBehavior: "queue", defaultNotifyOnFinish: false } as const;
+    writeConfig(paseoHome, { ...persisted, daemon: { ...persisted.daemon, agentMessages } });
+    const paths = [
+      "daemon.agentMessages.defaultBehavior",
+      "daemon.agentMessages.defaultNotifyOnFinish",
+    ];
+    expect(await store.reload()).toEqual({
+      appliedPaths: paths,
+      restartRequiredPaths: [],
+      overrideControlledPaths: [],
+    });
+    expect(store.get().agentMessages).toEqual(agentMessages);
+    writeConfig(paseoHome, persisted);
+    expect(await store.reload()).toMatchObject({ appliedPaths: paths, restartRequiredPaths: [] });
+    expect(store.get().agentMessages).toBeUndefined();
   });
 
   test("reloads idle runtime cleanup in both directions without requiring a restart", async () => {

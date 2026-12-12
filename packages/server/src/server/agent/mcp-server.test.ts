@@ -4434,6 +4434,14 @@ describe("send_agent_prompt MCP tool", () => {
     },
     { agentScoped: false, behavior: undefined, steering: "accepted", outcome: "replaced" },
     { agentScoped: false, behavior: "steer", steering: "accepted", outcome: "steered" },
+    {
+      agentScoped: false,
+      behavior: "queue",
+      steering: "accepted",
+      applied: "queue",
+      outcome: "queued",
+      guidance: "Queued, not delivered yet.",
+    },
   ] as const)(
     "$behavior from agent-scoped=$agentScoped to a working agent (steering: $steering) is $outcome",
     async (scenario) => {
@@ -4481,7 +4489,7 @@ describe("send_agent_prompt MCP tool", () => {
           },
           outcome !== "queued",
         );
-        if (agentScoped) {
+        if ("applied" in scenario) {
           expect(response.structuredContent).toMatchObject({
             success: true,
             deliveryStatus: "queued",
@@ -4852,9 +4860,7 @@ describe("send_agent_prompt MCP tool", () => {
     if (!parsed.success) {
       throw new Error("Expected caller send_agent_prompt input to parse");
     }
-    expect(parsed.data).toMatchObject({
-      notifyOnFinish: true,
-    });
+    expect(parsed.data.notifyOnFinish).toBeUndefined();
 
     const response = await tool.handler(parsed.data as Record<string, unknown>);
 
@@ -4904,48 +4910,63 @@ describe("send_agent_prompt MCP tool", () => {
     expect(spies.agentManager.waitForAgentEvent).not.toHaveBeenCalled();
   });
 
-  it("allows agent-scoped callers to opt out of finish notifications", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    const parentAgent = {
-      id: "parent-agent",
-      config: {},
-      cwd: existingCwd,
-      workspaceId: "wks_parent",
-      provider: "codex",
-      currentModeId: "full-access",
-    } as ManagedAgent;
-    const childAgent = {
-      id: "child-agent",
-      cwd: existingCwd,
-      lifecycle: "idle",
-      currentModeId: null,
-      availableModes: [],
-      config: { title: "Child" },
-    } as ManagedAgent;
-    spies.agentManager.getAgent.mockImplementation((agentId: string) => {
-      if (agentId === "parent-agent") return parentAgent;
-      if (agentId === "child-agent") return childAgent;
-      return null;
-    });
+  it.each([
+    { configured: false, explicit: undefined, subscriptions: 0 },
+    { configured: true, explicit: false, subscriptions: 0 },
+    { configured: false, explicit: true, subscriptions: 1 },
+  ])(
+    "resolves agent send defaults ($configured / $explicit)",
+    async ({ configured, explicit, subscriptions }) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      const parentAgent = {
+        id: "parent-agent",
+        config: {},
+        cwd: existingCwd,
+        workspaceId: "wks_parent",
+        provider: "codex",
+        currentModeId: "full-access",
+      } as ManagedAgent;
+      const childAgent = {
+        id: "child-agent",
+        cwd: existingCwd,
+        lifecycle: "idle",
+        currentModeId: null,
+        availableModes: [],
+        config: { title: "Child" },
+      } as ManagedAgent;
+      spies.agentManager.getAgent.mockImplementation((agentId: string) => {
+        if (agentId === "parent-agent") return parentAgent;
+        if (agentId === "child-agent") return childAgent;
+        return null;
+      });
 
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      callerAgentId: "parent-agent",
-      logger,
-    });
+      const initialConfig = daemonConfigStoreStub().get();
+      let config = initialConfig;
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        daemonConfigStore: { get: () => config },
+        logger,
+      });
 
-    const tool = registeredTool(server, "send_agent_prompt");
-    await invokeToolWithParsedInput(tool, {
-      agentId: "child-agent",
-      prompt: "Follow up",
-      notifyOnFinish: false,
-    });
+      config = {
+        ...initialConfig,
+        agentMessages: { defaultBehavior: "queue", defaultNotifyOnFinish: configured },
+      };
+      const tool = registeredTool(server, "send_agent_prompt");
+      const response = await invokeToolWithParsedInput(tool, {
+        agentId: "child-agent",
+        prompt: "Follow up",
+        ...(explicit !== undefined ? { notifyOnFinish: explicit } : {}),
+      });
 
-    expect(serverSubscriptionRecords.get(server)!.size).toBe(0);
-    expect(spies.agentManager.waitForAgentEvent).not.toHaveBeenCalled();
-  });
+      expect(response.structuredContent).toMatchObject({ activeTurnBehavior: "queue" });
+      expect(serverSubscriptionRecords.get(server)!.size).toBe(subscriptions);
+      expect(spies.agentManager.waitForAgentEvent).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     { immediateFinish: false, failure: false },

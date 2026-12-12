@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
+import { DaemonAgentMessagesConfigSchema } from "@getpaseo/protocol/agent-message";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -308,6 +309,7 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        agentMessages: DaemonAgentMessagesConfigSchema.strict().optional(),
         usage: z.object({ enabled: z.boolean().optional() }).optional(),
         // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         browserTools: z

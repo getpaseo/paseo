@@ -97,6 +97,19 @@
           },
           "additionalProperties": false
         },
+        "agentMessages": {
+          "type": "object",
+          "properties": {
+            "defaultBehavior": {
+              "type": "string",
+              "enum": ["queue", "steer"]
+            },
+            "defaultNotifyOnFinish": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
         "usage": {
           "type": "object",
           "properties": {
