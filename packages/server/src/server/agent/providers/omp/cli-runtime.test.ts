@@ -240,18 +240,20 @@ describe("OMP CLI runtime", () => {
     expect(launches).toEqual([]);
   });
 
-  test("sends the prompt streamingBehavior only when one is given", async () => {
+  test("sends an explicit prompt streamingBehavior and followUp otherwise", async () => {
     const child = createOmpChild();
     const session = await createRuntime(child, []).startSession({ cwd: "/workspace/project" });
 
-    for (const streamingBehavior of ["followUp", undefined] as const) {
+    for (const streamingBehavior of ["steer", undefined] as const) {
       const pending = capturePendingCommand(child, "prompt");
       const result = session.prompt({ message: "after this, update the docs", streamingBehavior });
       const command = await pending;
+      // A bare prompt is rejected with "Agent is already processing" while OMP runs a
+      // turn it started itself, so every prompt carries a queueing behavior.
       expect(withoutRequestId(command)).toEqual({
         type: "prompt",
         message: "after this, update the docs",
-        ...(streamingBehavior ? { streamingBehavior } : {}),
+        streamingBehavior: streamingBehavior ?? "followUp",
       });
       child.stdout.write(
         `${JSON.stringify({ id: command.id, type: "response", command: "prompt", success: true })}\n`,

@@ -184,7 +184,9 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       type: "prompt",
       message,
       ...(images?.length ? { images } : {}),
-      ...(streamingBehavior ? { streamingBehavior: streamingBehavior } : {}),
+      // OMP starts runs on its own (background job results, subagent reports) before Paseo
+      // sees them and rejects a bare prompt then; followUp queues it. Idle OMP ignores it.
+      streamingBehavior: streamingBehavior ?? "followUp",
     });
     const ack = OmpPromptAckSchema.parse(await promise) ?? {};
     return { requestId, ...ack };
