@@ -1579,7 +1579,11 @@ export class ACPAgentClient implements AgentClient {
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
-    const sortedEnv = Object.entries(env).sort(([a], [b]) => a.localeCompare(b));
+    // The daemon environment can change on every boot. Only what Paseo sets for the provider differs
+    // from it; the binary fingerprint covers upgrades.
+    const sortedEnv = Object.entries(env)
+      .filter(([key, value]) => process.env[key] !== value)
+      .sort(([a], [b]) => a.localeCompare(b));
     let command: string;
     let args: string[];
     try {

@@ -210,7 +210,11 @@ export interface AcpTransformer {
 
 function buildDefaultAcpCatalogCacheKey(options: ProviderCatalogOptions): string {
   if (!options.launch) return "acp:connector";
-  const env = Object.entries(options.launch.env).sort(([a], [b]) => a.localeCompare(b));
+  // The daemon forks this process with its own environment, which can change on every boot. Only
+  // what Paseo sets for the provider differs from it; the binary fingerprint covers upgrades.
+  const env = Object.entries(options.launch.env)
+    .filter(([key, value]) => process.env[key] !== value)
+    .sort(([a], [b]) => a.localeCompare(b));
   return createHash("sha256")
     .update(JSON.stringify(["acp:global/1", options.launch.command, options.launch.args, env]))
     .digest("hex");
