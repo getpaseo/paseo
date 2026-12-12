@@ -40,7 +40,10 @@ describe("OpenAISTT", () => {
     });
   });
 
-  test("passes transcription prompt to OpenAI REST STT", async () => {
+  test.each([
+    { language: "pt", prompt: "Only transcribe the speaker." },
+    { language: undefined, prompt: "" },
+  ])("sends only configured transcription hints: %o", async ({ language, prompt }) => {
     transcriptionsCreateMock.mockImplementation(
       async (request: { file: NodeJS.ReadableStream }) => {
         await new Promise<void>((resolve, reject) => {
@@ -58,8 +61,8 @@ describe("OpenAISTT", () => {
     );
     const session = provider.createSession({
       logger: pino({ level: "silent" }),
-      language: "en",
-      prompt: "Only transcribe the speaker.",
+      language,
+      prompt,
     });
 
     const transcript = new Promise<string>((resolve, reject) => {
@@ -80,11 +83,17 @@ describe("OpenAISTT", () => {
     await expect(transcript).resolves.toBe("hello");
     expect(transcriptionsCreateMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        language: "en",
         model: "gpt-4o-transcribe",
-        prompt: "Only transcribe the speaker.",
         response_format: "json",
       }),
     );
+    const request = transcriptionsCreateMock.mock.calls[0][0];
+    if (language) {
+      expect(request.language).toBe(language);
+      expect(request.prompt).toBe(prompt);
+    } else {
+      expect(request).not.toHaveProperty("language");
+      expect(request).not.toHaveProperty("prompt");
+    }
   });
 });
