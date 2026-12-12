@@ -1,6 +1,7 @@
 /** One workspace's file tree state, driven from inside and outside React. */
 import {
   loadExplorerDirectory,
+  updateExplorerWorkspaceEntry,
   type DirectoryListingResult,
 } from "@/file-explorer/directory-listings";
 import { clearFileFilter } from "@/file-explorer/filter";
@@ -20,20 +21,6 @@ export interface WorkspaceFileTree {
   serverId: string;
   stateKey: string;
   workspaceRoot: string | null;
-}
-
-function createExplorerState(): AgentFileExplorerState {
-  return {
-    listingGeneration: 0,
-    directories: new Map(),
-    isLoading: false,
-    lastError: null,
-    pendingRequest: null,
-    currentPath: ".",
-    history: ["."],
-    lastVisitedPath: ".",
-    selectedEntryPath: null,
-  };
 }
 
 export function normalizeWorkspaceValue(value: string | null | undefined): string | null {
@@ -62,10 +49,8 @@ export function updateWorkspaceExplorerState(
 ): AgentFileExplorerState | null {
   let updated: AgentFileExplorerState | null = null;
   useSessionStore.getState().setFileExplorer(tree.serverId, (prev) => {
-    const next = new Map(prev);
-    const current = next.get(tree.stateKey) ?? createExplorerState();
-    updated = updater(current);
-    next.set(tree.stateKey, updated);
+    const next = updateExplorerWorkspaceEntry(prev, tree.stateKey, updater);
+    updated = next.get(tree.stateKey)!;
     return next;
   });
   return updated;

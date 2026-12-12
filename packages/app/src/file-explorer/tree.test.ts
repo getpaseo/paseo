@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ExplorerDirectory, ExplorerEntry } from "@/stores/session-store";
 import {
   MAX_AUTO_EXPANDED_DIRECTORY_DEPTH,
-  flattenExplorerTree,
+  indexExplorerTree,
   reconcileRestoredExpandedPaths,
   refreshExplorerDirectories,
   restoreExpandedDirectories,
@@ -11,6 +11,11 @@ import {
   setExpandedDirectoryPath,
   showHiddenFilesAndRestoreExpandedDirectories,
 } from "./tree";
+
+function flattenExplorerTree(input: Parameters<typeof indexExplorerTree>[0]) {
+  const rows = indexExplorerTree(input);
+  return Array.from({ length: rows.length }, (_, index) => rows.at(index));
+}
 
 function makeDirectoryEntry(name: string, path: string): ExplorerEntry {
   return {
@@ -23,6 +28,125 @@ function makeDirectoryEntry(name: string, path: string): ExplorerEntry {
 }
 
 describe("file explorer tree", () => {
+  it("sorts modified time within each entry kind and preserves ties", () => {
+    const older = { ...makeDirectoryEntry("a", "a"), kind: "file" as const };
+    const newer = { ...older, name: "z", path: "z", modifiedAt: "2026-06-01T10:00:00-02:00" };
+    const tie = { ...newer, name: "y", path: "y", modifiedAt: "2026-06-01T12:00:00Z" };
+    const folder = makeDirectoryEntry("src", "src");
+    const input = {
+      directories: new Map([[".", { path: ".", entries: [older, newer, tie, folder] }]]),
+      expandedPaths: new Set<string>(),
+      showHiddenFiles: true,
+    };
+    expect(
+      flattenExplorerTree({ ...input, sortOption: "name" }).map(({ entry }) => entry.name),
+    ).toEqual(["src", "a", "y", "z"]);
+    expect(
+      flattenExplorerTree({ ...input, sortOption: "modified" }).map(({ entry }) => entry.name),
+    ).toEqual(["src", "z", "y", "a"]);
+  });
+
+  it("reuses unchanged rows when expanding a directory and updates them for new listings", () => {
+    const directory = makeDirectoryEntry("src", "src");
+    const listing = { path: ".", entries: [directory] };
+    const childListing = { path: "src", entries: [makeDirectoryEntry("lib", "src/lib")] };
+    const input = {
+      directories: new Map([
+        [".", listing],
+        ["src", childListing],
+      ]),
+      sortOption: "name" as const,
+      showHiddenFiles: true,
+    };
+    const collapsed = flattenExplorerTree({ ...input, expandedPaths: new Set() });
+    const expanded = flattenExplorerTree({ ...input, expandedPaths: new Set(["src"]) });
+    expect(expanded).toHaveLength(2);
+    expect(expanded[0]).toBe(collapsed[0]);
+
+    const refreshed = { path: ".", entries: [makeDirectoryEntry("test", "test")] };
+    const rows = flattenExplorerTree({
+      ...input,
+      directories: new Map([[".", refreshed]]),
+      expandedPaths: new Set(),
+    });
+    expect(rows[0]?.entry).toBe(refreshed.entries[0]);
+  });
+
+  it("finds rows at range boundaries after expanded descendants", () => {
+    const rows = indexExplorerTree({
+      directories: new Map([
+        [".", { path: ".", entries: [makeDirectoryEntry("a", "a"), makeDirectoryEntry("b", "b")] }],
+        ["a", { path: "a", entries: [makeDirectoryEntry("child", "a/child")] }],
+        ["b", { path: "b", entries: [makeDirectoryEntry("child", "b/child")] }],
+      ]),
+      expandedPaths: new Set(["b", "a"]),
+      sortOption: "name",
+      showHiddenFiles: true,
+    });
+
+    expect(rows.length).toBe(4);
+    expect(rows.at(2).entry.path).toBe("b");
+    expect(rows.indexOfPath("a/child")).toBe(1);
+    expect(rows.indexOfPath("b/child")).toBe(3);
+    expect(rows.indexOfPath("missing")).toBe(-1);
+  });
+
+  it.each(["size", "modified"] as const)(
+    "reveals an entry after an unrelated expanded directory in %s order",
+    (sortOption) => {
+      const rows = indexExplorerTree({
+        directories: new Map([
+          [
+            ".",
+            { path: ".", entries: [makeDirectoryEntry("a", "a"), makeDirectoryEntry("b", "b")] },
+          ],
+          ["a", { path: "a", entries: [makeDirectoryEntry("first", "a/first")] }],
+          ["b", { path: "b", entries: [makeDirectoryEntry("other", "b/other")] }],
+        ]),
+        expandedPaths: new Set(["a", "b"]),
+        sortOption,
+        showHiddenFiles: true,
+      });
+
+      expect(rows.indexOfPath("b/other")).toBe(3);
+      expect(rows.indexOfPath("b/missing")).toBe(-1);
+    },
+  );
+
+  it("matches exact paths among equivalent names and handles legacy spelling", () => {
+    const names = ["e\u0301", "é", "trailing "];
+    const entries = names.map((name) =>
+      Object.assign(makeDirectoryEntry(name, name.trimEnd()), { kind: "file" as const }),
+    );
+    const rows = indexExplorerTree({
+      directories: new Map([[".", { path: ".", entries }]]),
+      expandedPaths: new Set(["."]),
+      sortOption: "name",
+      showHiddenFiles: true,
+    });
+    expect(rows.indexOfPath("é")).toBe(1);
+    expect(rows.indexOfPath("e\u0301")).toBe(0);
+    expect(rows.at(rows.indexOfPath("trailing")).entry.name).toBe("trailing ");
+  });
+
+  it("expands a directory when the path differs from its name sort key", () => {
+    const rows = indexExplorerTree({
+      directories: new Map([
+        [".", { path: ".", entries: [makeDirectoryEntry("trailing ", "trailing")] }],
+        [
+          "trailing",
+          { path: "trailing", entries: [makeDirectoryEntry("child", "trailing/child")] },
+        ],
+      ]),
+      expandedPaths: new Set([".", "trailing"]),
+      sortOption: "name",
+      showHiddenFiles: true,
+    });
+
+    expect(rows.length).toBe(2);
+    expect(rows.at(1).entry.path).toBe("trailing/child");
+  });
+
   it("flattens a deeply expanded tree without consuming the call stack", () => {
     const depth = 10_000;
     const directories = new Map<string, { path: string; entries: ExplorerEntry[] }>();
