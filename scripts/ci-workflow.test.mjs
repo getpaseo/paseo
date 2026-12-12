@@ -20,6 +20,7 @@ import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 const repoRoot = new URL("../", import.meta.url);
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
 const dockerWorkflowPath = new URL(".github/workflows/docker.yml", repoRoot);
+const dockerfilePath = new URL("docker/base/Dockerfile", repoRoot);
 const nixWorkflowPath = new URL(".github/workflows/nix.yml", repoRoot);
 const desktopPackagesWorkflowPath = new URL(".github/workflows/desktop-packages.yml", repoRoot);
 const filtersPath = new URL(".github/ci-paths.yml", repoRoot);
@@ -413,6 +414,31 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
     "packages/app/package.json",
     "packages/react-native-enriched-markdown/**",
   ]);
+});
+
+test("Docker image installs the daemon closure traced from the lockfile tree", () => {
+  const dockerfile = readFileSync(dockerfilePath, "utf8").replace(/\\\n/g, " ");
+  const stages = dockerfile.split(/^FROM /m).slice(1);
+  const finalStage = stages.at(-1);
+
+  assert.doesNotMatch(dockerfile, /npm install\b/, "no install resolves dependencies afresh");
+  assert.doesNotMatch(dockerfile, /npm pack\b|paseo-packs/, "no workspace tarballs");
+  assert.match(dockerfile, /^RUN .*\bnpm ci\b/m, "dependencies come from package-lock.json");
+  assert.match(
+    dockerfile,
+    /scripts\/trace-daemon\.mjs/,
+    "the closure is traced like the Nix package",
+  );
+  const closureStage = stages.find((stage) => /\bAS closure\b/.test(stage.split("\n", 1)[0]));
+  assert.ok(closureStage, "a closure stage assembles the runtime tree");
+  assert.doesNotMatch(
+    closureStage.split("\n", 1)[0],
+    /--platform=\$BUILDPLATFORM/,
+    "native packages resolve for the target architecture",
+  );
+  assert.doesNotMatch(finalStage, /\bnpm\b/, "the final stage never talks to the npm registry");
+  assert.match(finalStage, /COPY --from=\S+ \/opt\/paseo \/opt\/paseo/);
+  assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
 });
 
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
