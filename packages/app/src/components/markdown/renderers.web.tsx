@@ -19,7 +19,10 @@ import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
-import { MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE } from "@/assistant-selection-copy/markup";
+import {
+  MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
+  MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE,
+} from "@/assistant-selection-copy/markup";
 import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
@@ -211,7 +214,14 @@ function InteractiveWebLink({ link, anchorProps, plainText, children }: LinkRend
   // Selection copy pastes a link Paseo recognized as the text the reply showed.
   const recognized = isRecognizedLink(link);
   const copyAnchorProps = useMemo(() => {
-    const base = hasTooltipContent ? { ...anchorProps, title: undefined } : anchorProps;
+    const base =
+      hasTooltipContent && anchorProps.title !== undefined
+        ? {
+            ...anchorProps,
+            title: undefined,
+            [MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE]: anchorProps.title,
+          }
+        : anchorProps;
     return recognized ? { ...base, [MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE]: "true" } : base;
   }, [anchorProps, hasTooltipContent, recognized]);
   const openLinkMenu = useOpenLinkMenu();
