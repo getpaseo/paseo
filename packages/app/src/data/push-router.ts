@@ -24,6 +24,7 @@ import {
   providersSnapshotQueryRoot,
 } from "@/data/providers-snapshot";
 import { normalizeWorkspacePath } from "@/utils/workspace-identity";
+import { checkoutDiffQueryKey } from "@/git/query-keys";
 
 type ProvidersSnapshotUpdateMessage = Extract<
   SessionOutboundMessage,
@@ -233,6 +234,13 @@ export async function applyProvidersSnapshotUpdate(input: {
 export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   const activeCheckoutDiffSubscriptions = new Map<string, CheckoutDiffRegistration>();
   const activeTerminalSubscriptions = new Map<string, WorkspaceTerminalsRegistration>();
+  const queryCache = input.queryClient.getQueryCache();
+  const observedQueries = new Set<Query>();
+  const diffQueries = new CheckoutDiffQueries(input.serverId);
+  for (const query of queryCache.getAll()) {
+    if (query.getObserversCount() > 0) observedQueries.add(query);
+    diffQueries.update(query);
+  }
   let disposed = false;
 
   function reconcileSubscriptions(
@@ -247,11 +255,8 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
 
     const desiredCheckoutDiffSubscriptions = new Map<string, CheckoutDiffRoute>();
     const desiredTerminalSubscriptions = new Map<string, WorkspaceTerminalsRoute>();
-    for (const query of input.queryClient.getQueryCache().getAll()) {
-      const route = getActiveServerDataRoute(query, input.serverId, {
-        checkoutDiff: fallbackActive.checkoutDiff,
-        workspaceTerminals: fallbackActive.workspaceTerminals,
-      });
+    for (const query of observedQueries) {
+      const route = getActiveServerDataRoute(query, input.serverId, fallbackActive);
       if (!route) {
         continue;
       }
@@ -266,6 +271,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
       active: activeCheckoutDiffSubscriptions,
       client: input.client,
       desired: desiredCheckoutDiffSubscriptions,
+      queries: diffQueries,
       serverId: input.serverId,
       queryClient: input.queryClient,
     });
@@ -277,6 +283,7 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
         applyTerminalsChanged({
           activeCheckoutDiffSubscriptions,
           activeTerminalSubscriptions,
+          queries: Array.from(observedQueries),
           queryClient: input.queryClient,
           serverId: input.serverId,
           route,
@@ -285,7 +292,19 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
     });
   }
 
-  const unsubscribeQueryCache = input.queryClient.getQueryCache().subscribe((event) => {
+  const unsubscribeQueryCache = queryCache.subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "fetch") {
+      diffQueries.update(event.query);
+      return;
+    }
+    if (!canEventChangeDesiredSubscriptions(event.type)) return;
+    if (event.type === "removed") diffQueries.remove(event.query);
+    else diffQueries.update(event.query);
+    if (event.type !== "removed" && event.query.getObserversCount() > 0) {
+      observedQueries.add(event.query);
+    } else {
+      observedQueries.delete(event.query);
+    }
     if (
       !shouldReconcileSubscriptionsForCacheEvent(event, input.serverId, {
         checkoutDiff: activeCheckoutDiffSubscriptions,
@@ -327,6 +346,8 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   return () => {
     disposed = true;
     unsubscribeQueryCache();
+    observedQueries.clear();
+    diffQueries.clear();
     void events.release().catch(console.error);
     for (const current of activeCheckoutDiffSubscriptions.values()) {
       void current.subscription.release().catch(console.error);
@@ -343,6 +364,7 @@ function reconcileCheckoutDiffSubscriptions(input: {
   active: Map<string, CheckoutDiffRegistration>;
   client: ServerDataPushClient;
   desired: Map<string, CheckoutDiffRoute>;
+  queries: CheckoutDiffQueries;
   serverId: string;
   queryClient: QueryClient;
 }): void {
@@ -373,8 +395,8 @@ function reconcileCheckoutDiffSubscriptions(input: {
         setCheckoutDiffPayload({
           activeCheckoutDiffSubscriptions: input.active,
           queryClient: input.queryClient,
-          serverId: input.serverId,
-          subscriptionId: key,
+          queries: input.queries.matching(desired),
+          desired,
           payload: { ...snapshot, files: orderCheckoutDiffFiles(snapshot.files) },
         });
       },
@@ -442,30 +464,106 @@ function applyDaemonConfigStatus(input: {
   });
 }
 
+class CheckoutDiffQueries {
+  private readonly buckets = new Map<string, Query | Set<Query>>();
+  private readonly keysByQuery = new WeakMap<Query, string[]>();
+
+  constructor(private readonly serverId: string) {}
+
+  update(query: Query): void {
+    const keys: string[] = [];
+    const [kind, serverId, cwd, mode, baseRef, ignoreWhitespace] = query.queryKey;
+    if (
+      kind === "checkoutDiff" &&
+      serverId === this.serverId &&
+      typeof cwd === "string" &&
+      (mode === "uncommitted" || mode === "base" || mode === "all") &&
+      typeof baseRef === "string" &&
+      typeof ignoreWhitespace === "boolean"
+    ) {
+      keys.push(
+        `key:${JSON.stringify(checkoutDiffQueryKey(serverId, cwd, mode, baseRef, ignoreWhitespace))}`,
+      );
+    }
+    const route = getServerDataRoute(query.meta);
+    if (route?.domain === "checkoutDiff" && route.serverId === this.serverId) {
+      keys.push(`id:${route.subscriptionId}`);
+    }
+    const previous = this.keysByQuery.get(query);
+    if (previous?.length === keys.length && keys.every((key, index) => key === previous[index])) {
+      return;
+    }
+    if (previous) this.remove(query);
+    if (keys.length === 0) return;
+    this.keysByQuery.set(query, keys);
+    for (const key of keys) {
+      const bucket = this.buckets.get(key);
+      if (bucket instanceof Set) bucket.add(query);
+      else this.buckets.set(key, bucket ? new Set([bucket, query]) : query);
+    }
+  }
+
+  remove(query: Query): void {
+    for (const key of this.keysByQuery.get(query) ?? []) {
+      const bucket = this.buckets.get(key);
+      if (bucket instanceof Set) {
+        bucket.delete(query);
+        if (bucket.size === 0) this.buckets.delete(key);
+      } else if (bucket === query) {
+        this.buckets.delete(key);
+      }
+    }
+    this.keysByQuery.delete(query);
+  }
+
+  matching(route: CheckoutDiffRoute): Set<Query> {
+    const { mode, baseRef, ignoreWhitespace } = route.compare;
+    const key = checkoutDiffQueryKey(route.serverId, route.cwd, mode, baseRef, ignoreWhitespace);
+    const queries = new Set<Query>();
+    for (const bucket of [
+      this.buckets.get(`key:${JSON.stringify(key)}`),
+      this.buckets.get(`id:${route.subscriptionId}`),
+    ]) {
+      if (bucket instanceof Set) {
+        for (const query of bucket) queries.add(query);
+      } else if (bucket) {
+        queries.add(bucket);
+      }
+    }
+    return queries;
+  }
+
+  clear(): void {
+    this.buckets.clear();
+  }
+}
+
 function setCheckoutDiffPayload(input: {
   activeCheckoutDiffSubscriptions: Map<string, CheckoutDiffRoute>;
   queryClient: QueryClient;
-  serverId: string;
-  subscriptionId: string;
+  queries: Iterable<Query>;
+  desired: CheckoutDiffRoute;
   payload: CheckoutDiffCachePayload;
 }): void {
-  for (const query of input.queryClient.getQueryCache().getAll()) {
+  for (const query of input.queries) {
     const route =
-      getServerDataRoute(query) ??
+      getServerDataRoute(query.meta) ??
       getActiveCheckoutDiffRouteForQueryKey({
         active: input.activeCheckoutDiffSubscriptions,
         queryKey: query.queryKey,
-        serverId: input.serverId,
+        serverId: input.desired.serverId,
       });
     if (
       !route ||
       route.domain !== "checkoutDiff" ||
-      route.serverId !== input.serverId ||
-      route.subscriptionId !== input.subscriptionId
+      route.serverId !== input.desired.serverId ||
+      route.subscriptionId !== input.desired.subscriptionId
     ) {
       continue;
     }
-    query.setOptions({ ...query.options, structuralSharing: shareCheckoutDiff });
+    if (query.options.structuralSharing !== shareCheckoutDiff) {
+      query.setOptions({ ...query.options, structuralSharing: shareCheckoutDiff });
+    }
     input.queryClient.setQueryData<CheckoutDiffCachePayload>(query.queryKey, input.payload);
   }
 }
@@ -473,12 +571,13 @@ function setCheckoutDiffPayload(input: {
 function applyTerminalsChanged(input: {
   activeCheckoutDiffSubscriptions: Map<string, CheckoutDiffRoute>;
   activeTerminalSubscriptions: Map<string, WorkspaceTerminalsRoute>;
+  queries: readonly Query[];
   queryClient: QueryClient;
   serverId: string;
   message: TerminalsChangedMessage;
   route: WorkspaceTerminalsRoute;
 }): void {
-  for (const query of input.queryClient.getQueryCache().getAll()) {
+  for (const query of input.queries) {
     const route = getActiveServerDataRoute(query, input.serverId, {
       checkoutDiff: input.activeCheckoutDiffSubscriptions,
       workspaceTerminals: input.activeTerminalSubscriptions,
@@ -513,13 +612,15 @@ function getActiveServerDataRoute(
   }
   // Query metadata belongs to the last observer that updated its options. A
   // retained hidden panel must not cancel demand from another visible panel.
-  const observerRoutes = query.observers
-    .map((observer) => getServerDataRoute({ meta: observer.options.meta }))
-    .filter((route): route is ServerDataRoute => route !== null);
-  if (observerRoutes.length > 0) {
-    return observerRoutes.find((route) => route.enabled && route.serverId === serverId) ?? null;
+  let hasObserverRoute = false;
+  for (const observer of query.observers) {
+    const route = getServerDataRoute(observer.options.meta);
+    if (!route) continue;
+    if (route.enabled && route.serverId === serverId) return route;
+    hasObserverRoute = true;
   }
-  const route = getServerDataRoute(query);
+  if (hasObserverRoute) return null;
+  const route = getServerDataRoute(query.meta);
   if (route) {
     return route.enabled && route.serverId === serverId ? route : null;
   }
@@ -589,10 +690,7 @@ function shouldReconcileSubscriptionsForCacheEvent(
   serverId: string,
   active: ActiveServerDataSubscriptions,
 ): boolean {
-  if (!canEventChangeDesiredSubscriptions(event.type)) {
-    return false;
-  }
-  const route = getServerDataRoute(event.query);
+  const route = getServerDataRoute(event.query.meta);
   if (route?.serverId === serverId) {
     return true;
   }
@@ -615,8 +713,7 @@ function canEventChangeDesiredSubscriptions(type: QueryCacheNotifyEvent["type"])
   );
 }
 
-function getServerDataRoute(query: Pick<Query, "meta">): ServerDataRoute | null {
-  const meta = query.meta;
+function getServerDataRoute(meta: Query["meta"]): ServerDataRoute | null {
   if (!isRecord(meta) || !isRecord(meta.serverData)) {
     return null;
   }
