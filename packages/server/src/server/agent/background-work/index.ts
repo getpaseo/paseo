@@ -154,13 +154,13 @@ export class AgentBackgroundWorkStore {
     return items;
   }
 
-  summary(agentId: string): AgentBackgroundWorkSummary | undefined {
+  summary(agentId: string, countProviderWork = true): AgentBackgroundWorkSummary | undefined {
     const items = this.providerItems.get(agentId);
     const daemonItems = this.daemonItems.get(agentId);
     if (!items && !daemonItems) return undefined;
 
     const count = (items?.length ?? 0) + (daemonItems?.size ?? 0);
-    let runningCount = items?.length ?? 0;
+    let runningCount = countProviderWork ? (items?.length ?? 0) : 0;
     let heartbeatCount = 0;
     for (const work of daemonItems?.values() ?? []) {
       if (work.countsAsRunning) runningCount++;

@@ -754,6 +754,11 @@ export class OmpAgentSession implements AgentSession {
   private activeTurnTerminalAssistantMessage: OmpAgentMessage | null = null;
   // Set while the run has ended to wait on async work; holds what completes the turn.
   private messagesAwaitingAsyncWork: OmpAgentMessage[] | null = null;
+  private retryPending = false;
+
+  get idleDuringBackgroundWork(): boolean {
+    return this.runtimeSettings?.idleDuringBackgroundWork === true;
+  }
   private activeTurnStarted = false;
   private outOfBandTurnStartAnnounced = false;
   private activeTurnHasUserMessage = false;
@@ -1300,19 +1305,37 @@ export class OmpAgentSession implements AgentSession {
 
   // Before 18.21.0, OMP sends no further event when cancelling work leaves a waiting run with
   // nothing to resume it.
-  private async completeTurnLeftWaiting(): Promise<void> {
+  private async completeTurnLeftWaiting(backgroundYield = false): Promise<void> {
     const turnId = this.activeTurnId;
     const messages = this.messagesAwaitingAsyncWork;
-    if (!turnId || !messages) return;
+    if ((!turnId && !backgroundYield) || !messages) return;
     try {
       const state = await this.runtimeSession.getState();
       // The run resumed, ended, or was interrupted while the state check was in flight.
       if (this.activeTurnId !== turnId || this.messagesAwaitingAsyncWork !== messages) return;
       this.installState(state);
-      if (isOmpSessionSettled(state)) this.completeTurn(turnId, messages);
+      if (backgroundYield) {
+        if (
+          this.closed ||
+          !this.activeTurnStarted ||
+          this.manualCompactionRunning ||
+          this.retryPending ||
+          this.pendingExtensionUiRequests.size ||
+          this.activeToolCalls.size ||
+          this.pendingClientMessages.length ||
+          state.isStreaming ||
+          state.isCompacting ||
+          state.queuedMessageCount !== 0 ||
+          state.hasPendingAsyncWork !== true ||
+          state.isSettled !== false ||
+          !this.backgroundWorkItems?.length
+        ) return;
+      } else if (!isOmpSessionSettled(state)) {
+        return;
+      }
+      this.completeTurn(turnId ?? undefined, messages);
     } catch (error) {
-      // The job is stopped either way, so this must not surface as a failed Stop.
-      this.logger.warn({ err: error }, "OMP state unavailable after stopping a background job");
+      this.logger.warn({ err: error }, "OMP state unavailable while checking background work");
     }
   }
 
@@ -1461,6 +1484,7 @@ export class OmpAgentSession implements AgentSession {
     if (terminalizeWork) this.terminalizeActiveWork();
     this.activeTurnId = null;
     this.activeAssistantMessageId = null;
+    this.retryPending = false;
     this.activeTurnTerminalAssistantMessage = null;
     this.messagesAwaitingAsyncWork = null;
     this.activeTurnStarted = false;
@@ -2129,6 +2153,17 @@ export class OmpAgentSession implements AgentSession {
       }
       return;
     }
+    // Retry and auto-compaction notices are consumed by the timeline mapper below.
+    if (this.idleDuringBackgroundWork) {
+      if (event.type === "auto_retry_start" || event.type === "auto_compaction_start") {
+        this.retryPending = true;
+        this.messagesAwaitingAsyncWork = null;
+      } else if (event.type === "auto_retry_end") {
+        this.retryPending = false;
+      } else if (event.type === "auto_compaction_end") {
+        this.retryPending = !("willRetry" in event) || event.willRetry !== false;
+      }
+    }
     if (this.handleExtraRuntimeEvent(event)) {
       return;
     }
@@ -2183,6 +2218,9 @@ export class OmpAgentSession implements AgentSession {
     }
     const awaitsAsyncWork = event.isTerminal === false && event.awaitingAsyncWork === true;
     this.messagesAwaitingAsyncWork = awaitsAsyncWork ? terminalMessages : null;
+    if (awaitsAsyncWork && this.idleDuringBackgroundWork) {
+      void this.completeTurnLeftWaiting(true);
+    }
     // OMP reports a turn that has a queued continuation or async delivery
     // as non-terminal. The final end owns the idle wait; starting the
     // failure clock here would fail a turn that is still running.
@@ -2217,6 +2255,7 @@ export class OmpAgentSession implements AgentSession {
         return;
       case "turn_start":
         this.messagesAwaitingAsyncWork = null;
+        this.retryPending = false;
         this.activeTurnStarted = true;
         this.clearNoTurnBuffers();
         if (this.outOfBandTurnStartAnnounced) {

@@ -813,6 +813,18 @@ describe("DaemonConfigStore", () => {
     });
   });
 
+  test("persists OMP background idle independently of provider availability", async () => {
+    const { store, paseoHome } = storeWithProfile();
+    await store.patch({ providers: { omp: { enabled: true } } });
+    for (const idleDuringBackgroundWork of [true, false]) {
+      await store.patch({ providers: { omp: { idleDuringBackgroundWork } } });
+      expect(loadPersistedConfig(paseoHome).agents?.providers?.omp).toEqual({
+        enabled: true,
+        idleDuringBackgroundWork,
+      });
+    }
+  });
+
   test("patch persists provider enabled flags into config.json", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

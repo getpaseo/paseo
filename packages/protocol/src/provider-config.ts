@@ -23,6 +23,7 @@ export const ProviderCommandSchema = z.discriminatedUnion("mode", [
 ]);
 
 export const ProviderRuntimeSettingsSchema = z.object({
+  idleDuringBackgroundWork: z.boolean().optional(),
   command: ProviderCommandSchema.optional(),
   env: z.record(z.string(), z.string()).optional(),
   disallowedTools: z.array(z.string()).optional(),
@@ -49,6 +50,7 @@ export const ProviderProfileModelSchema = z.object({
 });
 
 export const ProviderOverrideSchema = z.object({
+  idleDuringBackgroundWork: z.boolean().optional(),
   extends: z.string().optional(),
   label: z.string().optional(),
   description: z.string().optional(),

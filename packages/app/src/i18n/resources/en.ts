@@ -3816,6 +3816,8 @@ export const en = {
       detail: {
         backToProviders: "Back to providers",
         notOnHost: "This provider isn't on this host",
+        runBehavior: "Run behavior",
+        idleDuringBackgroundWork: "Go idle when only background jobs are running",
         enabled: "Enabled",
         unavailableTitle: "{{name}} isn't available",
         troubleshooting: "Troubleshooting",

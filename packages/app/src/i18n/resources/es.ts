@@ -3726,6 +3726,8 @@ export const es: TranslationResources = {
       detail: {
         backToProviders: "Volver a proveedores",
         notOnHost: "Este proveedor no está en este host",
+        runBehavior: "Ejecución",
+        idleDuringBackgroundWork: "Pasar a inactivo cuando solo queden tareas en segundo plano",
         enabled: "Activado",
         unavailableTitle: "{{name}} no está disponible",
         troubleshooting: "Solución de problemas",

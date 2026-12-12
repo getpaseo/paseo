@@ -599,6 +599,101 @@ describe("OMP agent client and session", () => {
   const SLEEP_JOB = { id: "bg_1", type: "bash", label: "sleep 45", command: "sleep 45" };
   const WATCH_JOB = { id: "bg_2", type: "bash", label: "npm run watch" };
 
+  test("opt-in releases the foreground turn once and keeps the job stoppable", async () => {
+    const omp = new OmpHarness({ idleDuringBackgroundWork: true });
+    await omp.start({ modeId: "ask" }, createToolCatalog());
+    await omp.startTurnWaitingOnJobs("start a job", [SLEEP_JOB]);
+    expect(omp.completedTurnCount()).toBe(1);
+    expect(omp.backgroundWorkUpdates().at(-1)).toEqual([expect.objectContaining({ id: "bg_1" })]);
+    await omp.stopBackgroundWork("bg_1");
+    expect(omp.completedTurnCount()).toBe(1);
+    await omp.requireStartTurn("follow up");
+  });
+
+  test.each([false, undefined])("keeps the original wait when opt-in is %s", async (enabled) => {
+    const omp = new OmpHarness({ idleDuringBackgroundWork: enabled });
+    await omp.start();
+    await omp.startTurnWaitingOnJobs("start a job", [SLEEP_JOB]);
+    expect(omp.completedTurnCount()).toBe(0);
+  });
+
+  test.each([{ queuedMessageCount: 1 }, { isCompacting: true }])(
+    "does not release a background yield with pending foreground work: %j",
+    async (state) => {
+      const omp = new OmpHarness({ idleDuringBackgroundWork: true });
+      await omp.start();
+      const native = omp.runtime();
+      await omp.requireStartTurn("start a job");
+      native.beginTurn();
+      native.acceptPrompt("start a job");
+      Object.assign(native.state, state);
+      native.pauseForBackgroundJobs([SLEEP_JOB]);
+      await waitForImmediate();
+      expect(omp.completedTurnCount()).toBe(0);
+    },
+  );
+
+  test("a follow-up and the eventual job delivery each complete once", async () => {
+    const omp = new OmpHarness({ idleDuringBackgroundWork: true });
+    await omp.start();
+    await omp.startTurnWaitingOnJobs("start a job", [SLEEP_JOB]);
+    expect(omp.completedTurnCount()).toBe(1);
+    await omp.runPrompt("independent question", "answer");
+    expect(omp.completedTurnCount()).toBe(2);
+    const native = omp.runtime();
+    native.publishBackgroundJobs([]);
+    native.state.hasPendingAsyncWork = false;
+    native.state.isSettled = true;
+    native.beginTurn();
+    native.streamAssistantText("job finished");
+    native.finishTurn();
+    await waitForImmediate();
+    expect(omp.completedTurnCount()).toBe(3);
+  });
+
+  test.each(["approval", "retry", "state error"])(
+    "keeps a background yield open on %s",
+    async (condition) => {
+      const omp = new OmpHarness({ idleDuringBackgroundWork: true });
+      await omp.start({ modeId: "ask" }, createToolCatalog());
+      const native = omp.runtime();
+      await omp.requireStartTurn("start a job");
+      native.beginTurn();
+      native.acceptPrompt("start a job");
+      if (condition === "approval") {
+        omp.requestToolApproval({ id: "pending", tool: "bash", detail: "echo hello" });
+      } else if (condition === "retry") {
+        native.emit({
+          type: "auto_retry_start",
+          attempt: 1,
+          maxAttempts: 2,
+          delayMs: 100,
+          errorMessage: "busy",
+        });
+      } else {
+        native.getStateError = new Error("unavailable");
+      }
+      native.pauseForBackgroundJobs([SLEEP_JOB]);
+      await waitForImmediate();
+      expect(omp.completedTurnCount()).toBe(0);
+    },
+  );
+
+  test("a resumed turn wins over a late background state reply", async () => {
+    const omp = new OmpHarness({ idleDuringBackgroundWork: true });
+    await omp.start();
+    const native = omp.runtime();
+    const release = native.holdStateRequests();
+    await omp.startTurnWaitingOnJobs("start a job", [SLEEP_JOB]);
+    native.beginTurn();
+    release();
+    await waitForImmediate();
+    expect(omp.completedTurnCount()).toBe(0);
+    native.finishTurn();
+    await waitForImmediate();
+    expect(omp.completedTurnCount()).toBe(1);
+  });
+
   test("completes the turn waiting on a background job when Stop leaves nothing pending", async () => {
     const omp = new OmpHarness();
     await omp.start({ modeId: "ask" }, createToolCatalog());

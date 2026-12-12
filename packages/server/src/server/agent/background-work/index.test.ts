@@ -6,6 +6,24 @@ const T0 = "2026-10-06T10:00:00.000Z";
 const T1 = "2026-10-06T10:05:00.000Z";
 
 describe("AgentBackgroundWorkStore", () => {
+  test("uncounted provider jobs keep Stop and do not discount daemon work", () => {
+    const store = new AgentBackgroundWorkStore();
+    const [job] = store.apply("a", [{ id: "j", kind: "shell", description: null, canStop: true }])!;
+    store.setDaemonBackgroundWork({
+      agentId: "a",
+      id: "watch",
+      namespace: "change-request-watch",
+      kind: "watch",
+      description: null,
+      startedAt: T0,
+      countsAsRunning: true,
+      stop: async () => {},
+    });
+    expect(store.summary("a")).toEqual({ count: 2 });
+    expect(store.summary("a", false)).toEqual({ count: 2, runningCount: 1 });
+    expect(store.authorizeProviderStop("a", job.id, job.stopToken!)).toBe("j");
+  });
+
   test("stamps new items and keeps their start time across replacements", () => {
     const store = new AgentBackgroundWorkStore();
 

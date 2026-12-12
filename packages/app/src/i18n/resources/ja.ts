@@ -3688,6 +3688,8 @@ export const ja: TranslationResources = {
       detail: {
         backToProviders: "プロバイダーに戻る",
         notOnHost: "このホストにはこのプロバイダーがありません",
+        runBehavior: "実行時の動作",
+        idleDuringBackgroundWork: "バックグラウンド作業だけになったら待機状態にする",
         enabled: "有効",
         unavailableTitle: "{{name}} は利用できません",
         troubleshooting: "トラブルシューティング",

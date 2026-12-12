@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Alert as NativeAlert, View } from "react-native";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useHostFeature } from "@/runtime/host-features";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
 import { useProviderInstallation } from "@/components/provider-installation";
 import {
@@ -134,6 +136,7 @@ export function ProviderDetail({
           refresh={listsModels ? providerRefresh : null}
         />
       ) : null}
+      {provider === "omp" ? <OmpRunBehavior serverId={serverId} /> : null}
       <Troubleshooting
         serverId={serverId}
         entry={entry}
@@ -169,6 +172,39 @@ function ProviderErrorAlert({ label, error }: { label: string; error: string }) 
         testID="provider-error"
       />
     </View>
+  );
+}
+
+function OmpRunBehavior({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const supported = useHostFeature(serverId, "ompBackgroundIdle");
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const [saving, setSaving] = useState(false);
+  if (!supported || !config) return null;
+
+  function save(idleDuringBackgroundWork: boolean) {
+    setSaving(true);
+    void patchConfig({ providers: { omp: { idleDuringBackgroundWork } } })
+      .catch((error: unknown) => {
+        NativeAlert.alert(
+          t("settings.providers.updateErrorTitle"),
+          error instanceof Error ? error.message : String(error),
+        );
+      })
+      .finally(() => setSaving(false));
+  }
+
+  return (
+    <SettingsSection title={t("settings.providers.detail.runBehavior")}>
+      <SettingsCard>
+        <SettingsSwitch
+          label={t("settings.providers.detail.idleDuringBackgroundWork")}
+          value={config.providers.omp?.idleDuringBackgroundWork === true}
+          onValueChange={save}
+          disabled={saving}
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 

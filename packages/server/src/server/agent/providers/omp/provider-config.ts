@@ -227,6 +227,7 @@ export function mergeOmpRuntimeSettings(
   if (!base && !override) return undefined;
   return {
     command: override?.command ?? base?.command,
+    idleDuringBackgroundWork: override?.idleDuringBackgroundWork ?? base?.idleDuringBackgroundWork,
     env: base?.env || override?.env ? { ...base?.env, ...override?.env } : undefined,
     disallowedTools:
       base?.disallowedTools || override?.disallowedTools

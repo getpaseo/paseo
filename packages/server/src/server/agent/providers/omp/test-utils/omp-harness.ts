@@ -78,11 +78,15 @@ export class OmpHarness {
       usagePollScheduler?: OmpUsagePollScheduler;
       providerIdleDeadlineMs?: number;
       runtimeEnv?: Record<string, string>;
+      idleDuringBackgroundWork?: boolean;
     } = {},
   ) {
     this.client = new OmpAgentClient({
       logger: pino({ level: "silent" }),
-      runtimeSettings: { env: options.runtimeEnv },
+      runtimeSettings: {
+        env: options.runtimeEnv,
+        idleDuringBackgroundWork: options.idleDuringBackgroundWork,
+      },
       runtime: this.omp,
       providerIdleScheduler: options.providerIdleScheduler,
       noTurnScheduler: options.noTurnScheduler,

@@ -3723,6 +3723,8 @@ export const ru: TranslationResources = {
       detail: {
         backToProviders: "Назад к провайдерам",
         notOnHost: "Этого провайдера нет на этом хосте",
+        runBehavior: "Режим работы",
+        idleDuringBackgroundWork: "Переходить в режим ожидания, когда остаются только фоновые задачи",
         enabled: "Включён",
         unavailableTitle: "{{name}} недоступен",
         troubleshooting: "Диагностика",

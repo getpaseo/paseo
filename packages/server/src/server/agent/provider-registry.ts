@@ -239,7 +239,12 @@ function getProviderClientFactory(provider: string): ProviderClientFactory {
 }
 
 function toRuntimeSettings(override?: ProviderOverride): ProviderRuntimeSettings | undefined {
-  if (!override?.command && !override?.env && !override?.disallowedTools) {
+  if (
+    !override?.command &&
+    !override?.env &&
+    !override?.disallowedTools &&
+    override?.idleDuringBackgroundWork === undefined
+  ) {
     return undefined;
   }
 
@@ -252,6 +257,7 @@ function toRuntimeSettings(override?: ProviderOverride): ProviderRuntimeSettings
       : undefined,
     env: override.env,
     disallowedTools: override.disallowedTools,
+    idleDuringBackgroundWork: override.idleDuringBackgroundWork,
   };
 }
 
@@ -265,6 +271,7 @@ function mergeRuntimeSettings(
 
   return {
     command: override?.command ?? base?.command,
+    idleDuringBackgroundWork: override?.idleDuringBackgroundWork ?? base?.idleDuringBackgroundWork,
     env:
       base?.env || override?.env
         ? {
@@ -469,6 +476,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     stopBackgroundWork: inner.stopBackgroundWork?.bind(inner),
     close: () => inner.close(),
     canStopRuntime: inner.canStopRuntime?.bind(inner),
+    idleDuringBackgroundWork: inner.idleDuringBackgroundWork,
     hasPendingWakeup: inner.hasPendingWakeup?.bind(inner),
     listCommands: inner.listCommands?.bind(inner),
     setModel: inner.setModel?.bind(inner),

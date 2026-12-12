@@ -2304,7 +2304,8 @@ export class AgentManager {
   }
 
   getAgentBackgroundWorkSummary(agentId: string) {
-    return this.backgroundWork.summary(agentId);
+    const session = this.agents.get(agentId)?.session;
+    return this.backgroundWork.summary(agentId, !session?.idleDuringBackgroundWork);
   }
 
   /**
@@ -2313,7 +2314,7 @@ export class AgentManager {
    */
   getAgentWaitingOn(agentId: string): number {
     return (
-      countedBackgroundWork(this.backgroundWork.summary(agentId)) +
+      countedBackgroundWork(this.getAgentBackgroundWorkSummary(agentId)) +
       (this.awaitedAgents?.awaitedCount(agentId) ?? 0)
     );
   }

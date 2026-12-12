@@ -902,6 +902,9 @@ export interface AgentSession {
    * An optional additional veto: missing methods use daemon baseline eligibility;
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
+
+  /** Provider jobs remain visible and stoppable without counting toward waitingOn. */
+  readonly idleDuringBackgroundWork?: boolean;
   /**
    * True while work this session started will start another turn by itself, such as a
    * background task that reports back when it ends. Recurring triggers do not count.
