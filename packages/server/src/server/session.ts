@@ -1195,9 +1195,10 @@ export class Session {
         this.workspaceRegistry.waitForDeferredPublication?.(workspaceId) ?? Promise.resolve(false),
       isCheckoutUntrusted: (checkoutPath) =>
         isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
-      syncCheckoutWorktreeManager: async ({
+      syncCheckoutWorktreeOwnership: async ({
         worktreeRoot,
         worktreeManagerPluginId,
+        preserveWorktreeProjectDirectory,
         excludeWorkspaceId,
       }) => {
         const matchesCheckout = createRealpathAwarePathMatcher(worktreeRoot);
@@ -1206,11 +1207,18 @@ export class Session {
         for (const candidate of workspaces) {
           if (candidate.workspaceId === excludeWorkspaceId) continue;
           if (!matchesCheckout(candidate.worktreeRoot ?? candidate.cwd)) continue;
-          if ((candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId) continue;
+          if (
+            (candidate.worktreeManagerPluginId ?? null) === worktreeManagerPluginId &&
+            candidate.preserveWorktreeProjectDirectory === preserveWorktreeProjectDirectory
+          )
+            continue;
           const { worktreeManagerPluginId: _previous, ...withoutManager } = candidate;
-          const updated: PersistedWorkspaceRecord = worktreeManagerPluginId
-            ? { ...withoutManager, worktreeManagerPluginId, updatedAt: timestamp }
-            : { ...withoutManager, updatedAt: timestamp };
+          const updated: PersistedWorkspaceRecord = {
+            ...withoutManager,
+            ...(worktreeManagerPluginId ? { worktreeManagerPluginId } : {}),
+            preserveWorktreeProjectDirectory,
+            updatedAt: timestamp,
+          };
           await this.workspaceRegistry.upsert(updated);
         }
       },

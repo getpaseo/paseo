@@ -1167,13 +1167,14 @@ test("git fallback restore clears manager ownership across sibling workspaces sh
   await writeFile(
     path.join(pluginDir, "index.server.ts"),
     `import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 export default function contribute(server) {
   return server.registerWorktreeManager({
     async create(request) {
-      const target = path.join(path.dirname(request.repoRoot), "managed-" + request.branch);
+      const target = request.path;
+      mkdirSync(path.dirname(target), { recursive: true });
       execFileSync("git", ["worktree", "add", "-b", request.branch, target, request.baseRef], {
         cwd: request.repoRoot,
         stdio: "pipe",
@@ -1206,6 +1207,7 @@ export default function contribute(server) {
     expect(created.error).toBeNull();
     const firstWorkspaceId = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
+    const projectDirectory = path.dirname(worktreePath);
 
     // Create a second workspace on a subdirectory of the same managed checkout, sharing ownership.
     const secondCreated = await client.createWorkspace({
@@ -1219,6 +1221,7 @@ export default function contribute(server) {
     const archived = await client.archivePaseoWorktree({ worktreePath, scope: "worktree" });
     expect(archived.success).toBe(true);
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
 
     // First restore recreates via Git fallback; second restore joins the existing checkout.
     await client.restoreWorkspace(firstWorkspaceId);
@@ -1230,6 +1233,12 @@ export default function contribute(server) {
     expect((await client.archiveWorkspace(firstWorkspaceId)).error).toBeNull();
     expect((await client.archiveWorkspace(secondWorkspaceId)).error).toBeNull();
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
+    // A sibling can recreate the checkout on the next restore.
+    await client.restoreWorkspace(secondWorkspaceId);
+    expect((await client.archiveWorkspace(secondWorkspaceId)).error).toBeNull();
+    await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
     await expect(readFile(removeCallsFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await client.close();

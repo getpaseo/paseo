@@ -90,6 +90,7 @@ const PersistedWorkspaceRecordSchema = z.object({
   isPaseoOwnedWorktree: z.boolean().default(false),
   mainRepoRoot: z.string().nullable().default(null),
   worktreeManagerPluginId: z.string().min(1).optional(),
+  preserveWorktreeProjectDirectory: z.literal(true).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -944,6 +945,7 @@ export function createPersistedWorkspaceRecord(input: {
   isPaseoOwnedWorktree?: boolean;
   mainRepoRoot?: string | null;
   worktreeManagerPluginId?: string | null;
+  preserveWorktreeProjectDirectory?: true;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
