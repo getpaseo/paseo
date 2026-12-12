@@ -632,4 +632,41 @@ it("applies manual order only when requested without mutating the automatic base
     "h:b",
     "h:a",
   ]);
+  expect(composeWorkspaceStructure(input).projects).toBe(input.projects);
 });
+
+it.skipIf(process.env.PASEO_BENCH_WORKSPACE_COMPOSE !== "1")(
+  "measures automatic composition across one million projects",
+  () => {
+    const projects = Array.from({ length: 1_000_000 }, (_, index) => ({
+      viewKey: String(index),
+      projectKey: "fixture",
+      projectName: "Fixture",
+      projectKind: "git" as const,
+      iconWorkingDir: "/fixture",
+      hosts: [],
+      workspaceKeys: [],
+    }));
+    const input = { projects, projectOrder: [] };
+    const manual = { ...input, workspaceOrderByProject: {} };
+    const arrayCopy: number[] = [];
+    const reuse: number[] = [];
+    for (let iteration = 0; iteration < 100; iteration++) {
+      let start = performance.now();
+      const copied = composeWorkspaceStructure(manual);
+      arrayCopy.push(performance.now() - start);
+      start = performance.now();
+      const reused = composeWorkspaceStructure(input);
+      reuse.push(performance.now() - start);
+      expect(copied.projects.length).toBe(projects.length);
+      expect(reused.projects).toBe(projects);
+    }
+    for (const [path, samples] of Object.entries({ arrayCopy, reuse })) {
+      samples.sort((a, b) => a - b);
+      process.stdout.write(
+        JSON.stringify({ path, medianMs: samples[50], p95Ms: samples[94] }) + "\n",
+      );
+    }
+  },
+  30_000,
+);
