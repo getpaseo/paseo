@@ -77,7 +77,7 @@ describe("daemon auth config", () => {
     async (value) => {
       const paseoHome = await createPaseoHome({ version: 1 });
       expect(() => loadConfig(paseoHome, { env: { PASEO_PASSWORD: value } })).toThrow(
-        /PASEO_PASSWORD.*whitespace/,
+        expect.objectContaining({ variable: "PASEO_PASSWORD", reason: "whitespace_only" }),
       );
     },
   );
@@ -92,7 +92,7 @@ describe("daemon auth config", () => {
     const paseoHome = await createPaseoHome({ version: 1 });
     // 37 two-byte characters = 74 bytes, but only 37 characters.
     expect(() => loadConfig(paseoHome, { env: { PASEO_PASSWORD: "é".repeat(37) } })).toThrow(
-      /PASEO_PASSWORD.*72 bytes/,
+      expect.objectContaining({ variable: "PASEO_PASSWORD", reason: "too_long" }),
     );
   });
 });

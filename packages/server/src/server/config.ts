@@ -286,25 +286,41 @@ interface ResolvedRelay {
   publicUseTls: boolean;
 }
 
-function resolveTlsFromEnv(
-  name: string,
-  envValue: string | undefined,
-  persistedValue: boolean | undefined,
-  fallback: boolean,
-): boolean {
-  const envTls = parseTlsEnv(name, envValue);
-  return envTls ?? persistedValue ?? fallback;
+type EnvConfigErrorReason = "invalid_boolean" | "whitespace_only" | "too_long";
+
+class EnvConfigError extends Error {
+  constructor(
+    readonly variable: string,
+    readonly reason: EnvConfigErrorReason,
+    message: string,
+  ) {
+    super(message);
+    this.name = "EnvConfigError";
+  }
+}
+
+function resolveTlsFromEnv(input: {
+  name: string;
+  envValue: string | undefined;
+  persistedValue: boolean | undefined;
+  fallback: boolean;
+}): boolean {
+  const envTls = parseTlsEnv({ name: input.name, value: input.envValue });
+  return envTls ?? input.persistedValue ?? input.fallback;
 }
 
 // Blank means unset. An unrecognized value throws: reading it as "false" would silently
 // downgrade a TLS connection that the persisted config asked for.
-function parseTlsEnv(name: string, value: string | undefined): boolean | undefined {
+function parseTlsEnv(input: { name: string; value: string | undefined }): boolean | undefined {
+  const { name, value } = input;
   if (value === undefined || value.trim() === "") {
     return undefined;
   }
   const parsed = parseBooleanEnv(value);
   if (parsed === undefined) {
-    throw new Error(
+    throw new EnvConfigError(
+      name,
+      "invalid_boolean",
       `Invalid ${name} value ${JSON.stringify(value)}. Use true, false, 1, 0, yes, no, on, or off.`,
     );
   }
@@ -338,18 +354,18 @@ function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
   const { endpoint, publicEndpoint } = resolveRelayEndpoints(input);
   const useTls =
     input.cliRelayUseTls ??
-    resolveTlsFromEnv(
-      "PASEO_RELAY_USE_TLS",
-      input.env.PASEO_RELAY_USE_TLS,
-      input.persisted.daemon?.relay?.useTls,
-      endpoint === DEFAULT_RELAY_ENDPOINT,
-    );
-  const publicUseTls = resolveTlsFromEnv(
-    "PASEO_RELAY_PUBLIC_USE_TLS",
-    input.env.PASEO_RELAY_PUBLIC_USE_TLS,
-    input.persisted.daemon?.relay?.publicUseTls,
-    useTls,
-  );
+    resolveTlsFromEnv({
+      name: "PASEO_RELAY_USE_TLS",
+      envValue: input.env.PASEO_RELAY_USE_TLS,
+      persistedValue: input.persisted.daemon?.relay?.useTls,
+      fallback: endpoint === DEFAULT_RELAY_ENDPOINT,
+    });
+  const publicUseTls = resolveTlsFromEnv({
+    name: "PASEO_RELAY_PUBLIC_USE_TLS",
+    envValue: input.env.PASEO_RELAY_PUBLIC_USE_TLS,
+    persistedValue: input.persisted.daemon?.relay?.publicUseTls,
+    fallback: useTls,
+  });
   return {
     enabled,
     enabledMutable: input.cliRelayEnabled === undefined && environmentEnabled === undefined,
@@ -506,12 +522,16 @@ function parsePasswordEnv(value: string | undefined): string | undefined {
   }
   const password = value.trim();
   if (password === "") {
-    throw new Error(
+    throw new EnvConfigError(
+      "PASEO_PASSWORD",
+      "whitespace_only",
       "PASEO_PASSWORD contains only whitespace. Set a password, or unset PASEO_PASSWORD to run without one.",
     );
   }
   if (Buffer.byteLength(password, "utf8") > DAEMON_PASSWORD_MAX_UTF8_BYTES) {
-    throw new Error(
+    throw new EnvConfigError(
+      "PASEO_PASSWORD",
+      "too_long",
       `PASEO_PASSWORD must be ${DAEMON_PASSWORD_MAX_UTF8_BYTES} bytes or fewer (UTF-8).`,
     );
   }
@@ -839,11 +859,14 @@ function resolveRelayOverridePaths(
   }
   if (
     cli?.relayUseTls !== undefined ||
-    parseTlsEnv("PASEO_RELAY_USE_TLS", env.PASEO_RELAY_USE_TLS) !== undefined
+    parseTlsEnv({ name: "PASEO_RELAY_USE_TLS", value: env.PASEO_RELAY_USE_TLS }) !== undefined
   ) {
     paths.push("daemon.relay.useTls");
   }
-  if (parseTlsEnv("PASEO_RELAY_PUBLIC_USE_TLS", env.PASEO_RELAY_PUBLIC_USE_TLS) !== undefined) {
+  if (
+    parseTlsEnv({ name: "PASEO_RELAY_PUBLIC_USE_TLS", value: env.PASEO_RELAY_PUBLIC_USE_TLS }) !==
+    undefined
+  ) {
     paths.push("daemon.relay.publicUseTls");
   }
   return paths;

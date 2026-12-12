@@ -164,14 +164,17 @@ describe("daemon relay config", () => {
   test("rejects an unrecognized PASEO_RELAY_USE_TLS instead of disabling TLS", async () => {
     const home = await createPaseoHome({ version: 1, daemon: { relay: { useTls: true } } });
     expect(() => loadConfig(home, { env: { PASEO_RELAY_USE_TLS: "ture" } })).toThrow(
-      /PASEO_RELAY_USE_TLS.*"ture"/,
+      expect.objectContaining({ variable: "PASEO_RELAY_USE_TLS", reason: "invalid_boolean" }),
     );
   });
 
   test("rejects an unrecognized PASEO_RELAY_PUBLIC_USE_TLS instead of disabling TLS", async () => {
     const home = await createPaseoHome({ version: 1, daemon: { relay: { useTls: true } } });
     expect(() => loadConfig(home, { env: { PASEO_RELAY_PUBLIC_USE_TLS: "ture" } })).toThrow(
-      /PASEO_RELAY_PUBLIC_USE_TLS.*"ture"/,
+      expect.objectContaining({
+        variable: "PASEO_RELAY_PUBLIC_USE_TLS",
+        reason: "invalid_boolean",
+      }),
     );
   });
 
