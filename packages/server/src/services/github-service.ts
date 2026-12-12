@@ -507,7 +507,7 @@ const PullRequestCheckoutTargetSchema = z.object({
           number: z.number(),
           baseRefName: z.string().catch(""),
           headRefName: z.string().catch(""),
-          isCrossRepository: z.boolean().catch(false),
+          isCrossRepository: z.boolean(),
           headRepositoryOwner: z
             .object({
               login: z.string().catch(""),
