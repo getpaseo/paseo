@@ -30,6 +30,7 @@ import {
 } from "@agentclientprotocol/sdk";
 import { z } from "zod";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import {
   createBoundedNdJsonStream,
   ProviderStreamLimitError,
@@ -2893,8 +2894,9 @@ function toAcpPrompt(
     return [{ type: "text", text: `/${prompt.input.name}${suffix}` }];
   }
   return prompt.input.content.map((content) => {
-    if (content.type === "text" || content.type === "image") return content;
-    return { type: "text", text: JSON.stringify(content) };
+    if (content.type === "image") return content;
+    if (content.type === "text") return { type: "text", text: content.text };
+    return { type: "text", text: renderPromptAttachmentAsText(content) };
   });
 }
 
