@@ -78,9 +78,10 @@ test("the docs footer shows each sponsor's logo and tagline below the page", asy
     await expect(logo).toHaveCount(1);
     await expect(sponsors.getByText(sponsor.description, { exact: true })).toBeVisible();
   }
+  // The source link closes the article, so the sponsors must come after all of its content.
   const articleBottom = await main
-    .getByRole("heading", { level: 1 })
-    .evaluate((heading) => heading.getBoundingClientRect().bottom);
+    .getByRole("link", { name: "View on GitHub" })
+    .evaluate((link) => link.getBoundingClientRect().bottom);
   const sponsorsTop = await sponsors.evaluate((region) => region.getBoundingClientRect().top);
   expect(sponsorsTop).toBeGreaterThan(articleBottom);
 });
