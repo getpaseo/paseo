@@ -8,7 +8,9 @@ import Layers from "lucide-react-native/icons/layers";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
+import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
 import {
+  MODEL_PICKER_HEADING_HEIGHT,
   MODEL_PICKER_ROW_HEIGHT,
   ModelBrowserLoadingState,
   ModelBrowserNoProviders,
@@ -47,7 +49,10 @@ import {
   FlatList as SheetFlatList,
   ScrollView as SheetScrollView,
 } from "@/components/ui/scroll-view";
-import { useInitialFlatListScroll } from "@/components/ui/scroll-reveal";
+import {
+  useInitialFlatListScroll,
+  useRevealActiveFlatListRow,
+} from "@/components/ui/scroll-reveal";
 import { SearchField } from "@/components/ui/search-field";
 import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard, type KeyboardInputEvent } from "@/keyboard";
@@ -110,6 +115,7 @@ export function handleMobileModelPageKeyDown(
     return true;
   }
   if (event.key !== "Enter") return false;
+  if (focusedModelBrowserControlOwnsEnter()) return false;
   const items = getMobileModelNavigableItems(page.projection);
   const targetKey =
     page.activeKey ?? (page.projection.kind === "search" ? (items[0]?.key ?? null) : null);
@@ -328,6 +334,31 @@ export function MobileModelPageView({
     entries.push(...projection.models.map(toEntry));
     return entries;
   }, [projection, t]);
+  const searchListRef = useRef<FlatList<SearchEntry>>(null);
+  const searchEntryLayout = useMemo(() => computeSearchEntryLayout(searchEntries), [searchEntries]);
+  const getSearchItemLayout = useCallback(
+    (_data: ArrayLike<SearchEntry> | null | undefined, index: number) => ({
+      length: searchEntryLayout.lengths[index] ?? MODEL_PICKER_ROW_HEIGHT,
+      offset: searchEntryLayout.offsets[index] ?? index * MODEL_PICKER_ROW_HEIGHT,
+      index,
+    }),
+    [searchEntryLayout],
+  );
+  const activeSearchTarget = useMemo(() => {
+    if (projection.kind !== "search" || page.activeKey === null) return null;
+    const index = searchEntries.findIndex(
+      (entry) => entry.kind === "item" && entry.item.key === page.activeKey,
+    );
+    if (index < 0) return null;
+    const firstItem = searchEntries.findIndex((entry) => entry.kind === "item");
+    return index === firstItem ? ("top" as const) : index;
+  }, [page.activeKey, projection.kind, searchEntries]);
+  const searchReveal = useRevealActiveFlatListRow({
+    listRef: searchListRef,
+    itemCount: searchEntries.length,
+    activeIndex: activeSearchTarget,
+    listKey: page.query,
+  });
   const renderSearchEntry = useCallback(
     ({ item }: { item: SearchEntry }) =>
       item.kind === "heading" ? (
@@ -371,14 +402,22 @@ export function MobileModelPageView({
     return (
       <SheetListCard>
         <SheetFlatList
+          ref={searchListRef}
           data={searchEntries}
+          extraData={page.activeKey}
           renderItem={renderSearchEntry}
           keyExtractor={getSearchEntryKey}
+          getItemLayout={getSearchItemLayout}
           style={SHEET_LIST_CARD_LIST}
           contentContainerStyle={LIST_CONTENT}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={KEYBOARD_DISMISS_MODE}
           showsVerticalScrollIndicator={false}
+          viewabilityConfig={searchReveal.viewabilityConfig}
+          onViewableItemsChanged={searchReveal.onViewableItemsChanged}
+          onScrollToIndexFailed={searchReveal.onScrollToIndexFailed}
+          onContentSizeChange={searchReveal.onContentSizeChange}
+          onLayout={searchReveal.onLayout}
           testID="mobile-model-search-results"
         />
       </SheetListCard>
@@ -391,6 +430,7 @@ export function MobileModelPageView({
           <SectionBody
             body={projection.body}
             selectedIndex={projection.selectedIndex}
+            activeKey={page.activeKey}
             renderItem={renderItem}
             fill
             onRetryProvider={actions.onRetryProvider}
@@ -416,6 +456,7 @@ export function MobileModelPageView({
             section={section}
             body={section.expanded ? projection.body : null}
             selectedIndex={section.expanded ? projection.selectedIndex : null}
+            activeKey={section.expanded ? page.activeKey : null}
             serverId={serverId}
             actions={actions}
             renderItem={renderItem}
@@ -517,6 +558,7 @@ function AccordionSectionCard({
   section,
   body,
   selectedIndex,
+  activeKey,
   serverId,
   actions,
   renderItem,
@@ -525,6 +567,7 @@ function AccordionSectionCard({
   section: MobileModelSection;
   body: MobileModelBody<AgentProfilePickerRow> | null;
   selectedIndex: number | null;
+  activeKey: string | null;
   serverId: string | null;
   actions: ModelPickerActions;
   renderItem: ModelItemRenderer;
@@ -554,6 +597,7 @@ function AccordionSectionCard({
         <SectionBody
           body={body}
           selectedIndex={selectedIndex}
+          activeKey={activeKey}
           renderItem={renderItem}
           fill={false}
           onRetryProvider={actions.onRetryProvider}
@@ -597,6 +641,22 @@ function getItemKey(item: ModelPickerListItem<AgentProfilePickerRow>): string {
 
 function getSearchEntryKey(entry: SearchEntry): string {
   return entry.key;
+}
+
+function computeSearchEntryLayout(entries: readonly SearchEntry[]): {
+  lengths: number[];
+  offsets: number[];
+} {
+  const lengths: number[] = [];
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const length = entry.kind === "heading" ? MODEL_PICKER_HEADING_HEIGHT : MODEL_PICKER_ROW_HEIGHT;
+    lengths.push(length);
+    offsets.push(offset);
+    offset += length;
+  }
+  return { lengths, offsets };
 }
 
 function computeBoundedListHeight(itemCount: number): number {
@@ -782,6 +842,7 @@ type ModelItemRenderer = ({
 function SectionBody({
   body,
   selectedIndex,
+  activeKey,
   renderItem,
   fill,
   onRetryProvider,
@@ -789,6 +850,7 @@ function SectionBody({
 }: {
   body: MobileModelBody<AgentProfilePickerRow>;
   selectedIndex: number | null;
+  activeKey: string | null;
   renderItem: ModelItemRenderer;
   /** A lone provider's list fills the page; an open section keeps its fixed height. */
   fill: boolean;
@@ -824,8 +886,10 @@ function SectionBody({
     <SectionItemList
       // Each section is a new list, which opens directly at its top or at the selected model.
       key={listKey}
+      listKey={listKey}
       items={body.items}
       selectedIndex={selectedIndex}
+      activeKey={activeKey}
       renderItem={renderItem}
       fill={fill}
       viewportHeight={viewportHeight}
@@ -852,27 +916,43 @@ function modelItemOffset(index: number): number {
 
 /** Opens with the selected model already in view via `getItemLayout` + `initialScrollIndex`. */
 function SectionItemList({
+  listKey,
   items,
   selectedIndex,
+  activeKey = null,
   renderItem,
   fill,
   viewportHeight,
   testID = "compact-model-list",
 }: {
+  listKey?: string;
   items: ModelPickerListItem<AgentProfilePickerRow>[];
   selectedIndex: number | null;
+  activeKey?: string | null;
   renderItem: ModelItemRenderer;
   fill: boolean;
   viewportHeight: number;
   testID?: string;
 }) {
   const listRef = useRef<FlatList<ModelPickerListItem<AgentProfilePickerRow>>>(null);
-  const { initialScrollIndex, contentOffset } = useInitialFlatListScroll({
+  const { initialScrollIndex, contentOffset, initialVisibleRange } = useInitialFlatListScroll({
     listRef,
     selectedIndex,
     itemCount: items.length,
     visibleCount: Math.max(1, Math.floor(viewportHeight / MODEL_PICKER_ROW_HEIGHT)),
     offsetForIndex: modelItemOffset,
+  });
+  const activeIndex = useMemo(() => {
+    if (activeKey === null) return null;
+    const index = items.findIndex((item) => item.key === activeKey);
+    return index >= 0 ? index : null;
+  }, [activeKey, items]);
+  const reveal = useRevealActiveFlatListRow({
+    listRef,
+    itemCount: items.length,
+    activeIndex,
+    initialVisibleRange,
+    listKey,
   });
 
   const boxStyle = useMemo(() => {
@@ -889,6 +969,7 @@ function SectionItemList({
     <ListComponent
       ref={listRef}
       data={items}
+      extraData={activeKey}
       renderItem={renderItem}
       keyExtractor={getItemKey}
       getItemLayout={getModelItemLayout}
@@ -900,6 +981,11 @@ function SectionItemList({
       keyboardDismissMode={KEYBOARD_DISMISS_MODE}
       showsVerticalScrollIndicator
       nestedScrollEnabled={!fill}
+      viewabilityConfig={reveal.viewabilityConfig}
+      onViewableItemsChanged={reveal.onViewableItemsChanged}
+      onScrollToIndexFailed={reveal.onScrollToIndexFailed}
+      onContentSizeChange={reveal.onContentSizeChange}
+      onLayout={reveal.onLayout}
       testID={testID}
     />
   );

@@ -139,11 +139,32 @@ function mount(node: ReactNode) {
   });
 }
 
+const MANY_PROVIDERS: ProviderSelectorProvider[] = [
+  {
+    id: "claude",
+    label: "Claude",
+    modelSelection: {
+      kind: "models",
+      rows: Array.from({ length: 24 }, (_, index) => ({
+        favoriteKey: `claude:model-${index + 1}`,
+        provider: "claude",
+        providerLabel: "Claude",
+        modelId: `model-${index + 1}`,
+        modelLabel: `Claude Match ${index + 1}`,
+      })),
+    },
+  },
+];
+
 function FoldedHarness({
+  providers = PROVIDERS,
+  selectedModel = "claude-opus-4",
   onSelectModel = () => {},
   onSelectThinking = () => {},
   onSelectMode = () => {},
 }: {
+  providers?: ProviderSelectorProvider[];
+  selectedModel?: string;
   onSelectModel?: (provider: string, modelId: string) => void;
   onSelectThinking?: (thinkingId: string) => void;
   onSelectMode?: (modeId: string) => void;
@@ -182,9 +203,9 @@ function FoldedHarness({
   );
   return (
     <CompactModelSheet
-      providers={PROVIDERS}
+      providers={providers}
       selectedProvider="claude"
-      selectedModel="claude-opus-4"
+      selectedModel={selectedModel}
       thinkingLabel="Extra high"
       effortKeys={null}
       onSelect={onSelectModel}
@@ -286,12 +307,35 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     // Picking a model returns to Home.
     expect(queryTestId("agent-controls-model")).not.toBeNull();
 
-    // Re-enter Model page and verify Escape returns to Home, then closes the drawer.
+    // Re-enter Model page: focusing Back and pressing Enter must not hijack Enter to pick a model.
     const modelButtonAgain = requireTestId("agent-controls-model").querySelector('[role="button"]');
     act(() => (modelButtonAgain as HTMLElement).click());
     await nextPaint();
     expect(queryTestId("mobile-model-page")).not.toBeNull();
+    const searchInputAgain = requireTestId("model-search-all-input") as HTMLInputElement;
+    act(() => {
+      fireEvent.change(searchInputAgain, { target: { value: "4" } });
+    });
+    await nextPaint();
+    const backButton = requireTestId("sheet-header-back");
+    act(() => backButton.focus());
+    const enterEvent = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      backButton.dispatchEvent(enterEvent);
+    });
+    await nextPaint();
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(onSelectModel).toHaveBeenCalledTimes(1);
 
+    // Clear search and verify Escape returns to Home, then closes the drawer.
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    await nextPaint();
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
@@ -304,6 +348,45 @@ describe("CompactModelSheet on wide viewports (iPad / narrow desktop split pane)
     await nextPaint();
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(queryTestId("agent-controls-model-sheet")).toBeNull();
+  });
+
+  it("scrolls the search results list to keep the keyboard-active row visible", async () => {
+    await page.viewport(820, 640);
+    mount(<FoldedHarness providers={MANY_PROVIDERS} selectedModel="model-1" />);
+    await nextPaint();
+
+    act(() => requireTestId("combined-model-selector").click());
+    await nextPaint();
+    const modelButton = requireTestId("agent-controls-model").querySelector('[role="button"]');
+    act(() => (modelButton as HTMLElement).click());
+    await nextPaint();
+
+    const searchInput = requireTestId("model-search-all-input") as HTMLInputElement;
+    act(() => {
+      fireEvent.change(searchInput, { target: { value: "Match" } });
+    });
+    await nextPaint();
+
+    const results = requireTestId("mobile-model-search-results");
+    expect(results.scrollHeight).toBeGreaterThan(results.clientHeight);
+    expect(results.scrollTop).toBe(0);
+
+    // Step past the visible viewport so FlatList scroll-reveal scrolls down.
+    for (let step = 0; step < 18; step += 1) {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+    }
+    await nextPaint();
+    await nextPaint();
+
+    expect(results.scrollTop).toBeGreaterThan(0);
+    const activeRow = results.querySelector<HTMLElement>('[data-active="true"]');
+    expect(activeRow).not.toBeNull();
+    const listRect = results.getBoundingClientRect();
+    const activeRect = activeRow!.getBoundingClientRect();
+    expect(activeRect.bottom).toBeLessThanOrEqual(listRect.bottom + 2);
+    expect(activeRect.top).toBeGreaterThanOrEqual(listRect.top - 2);
   });
 
   it("gates SheetSearchDock auto-focus on keyboard capability", async () => {
