@@ -65,8 +65,22 @@ export async function linkVerifiedProjects(page: Page, count: number): Promise<v
     .click();
 }
 
-export async function unlinkProject(page: Page, { serverId, projectId }: ProjectLinkPlacementRef) {
-  await page.getByTestId(`project-unlink-${JSON.stringify([serverId, projectId])}`).click();
+function unlinkProjectButton(page: Page, { serverId, projectId }: ProjectLinkPlacementRef) {
+  return page.getByTestId(`project-unlink-${JSON.stringify([serverId, projectId])}`);
+}
+
+export async function unlinkProject(page: Page, member: ProjectLinkPlacementRef) {
+  await unlinkProjectButton(page, member).click();
+}
+
+export async function expectSavedProjectMembers(
+  page: Page,
+  members: readonly ProjectLinkPlacementRef[],
+): Promise<void> {
+  await expect(
+    projectLinksDialog(page).getByRole("button", { name: "Unlink", exact: true }),
+  ).toHaveCount(members.length);
+  for (const member of members) await expect(unlinkProjectButton(page, member)).toBeVisible();
 }
 
 export async function expectNoProjectLinkMatches(page: Page): Promise<void> {

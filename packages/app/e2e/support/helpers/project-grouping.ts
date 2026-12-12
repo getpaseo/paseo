@@ -44,6 +44,12 @@ export async function openProjectDirectory(page: Page): Promise<void> {
   await waitForSidebarHydration(page);
 }
 
+export async function openProjectDirectoryInAnotherTab(page: Page): Promise<Page> {
+  const otherTab = await page.context().newPage();
+  await openProjectDirectory(otherTab);
+  return otherTab;
+}
+
 export async function openProjectDirectoryWithHosts(
   page: Page,
   input: {

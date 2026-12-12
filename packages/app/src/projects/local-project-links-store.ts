@@ -1,8 +1,9 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
-import { persist, type PersistStorage } from "zustand/middleware";
 import { z } from "zod";
-import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import {
+  createLocalProjectLinksStorage,
+  type LocalProjectLinksStorage,
+} from "./local-project-links-storage";
 import {
   findLocalProjectLink,
   isValidLocalProjectLink,
@@ -49,8 +50,6 @@ interface LocalProjectLinksStoreState {
   }) => Promise<void>;
   unlinkProject: (placement: ProjectLinkPlacementRef) => Promise<void>;
 }
-
-export type LocalProjectLinksPersistedState = z.infer<typeof LocalProjectLinksPersistedStateSchema>;
 
 export function createLocalProjectLinkId(): string {
   return `local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -121,86 +120,72 @@ export function unlinkLocalProject(input: {
   });
 }
 
-export function createLocalProjectLinksStore(
-  storage: PersistStorage<LocalProjectLinksPersistedState>,
-) {
-  let hydrationError: unknown;
-  let resolveHydration: () => void;
-  let mutationTail = Promise.resolve();
-  const hydration = new Promise<void>((resolve) => {
-    resolveHydration = resolve;
-  });
+const LocalProjectLinksEnvelopeSchema = z.strictObject({
+  state: LocalProjectLinksPersistedStateSchema,
+  version: z.number().int().nonnegative().optional(),
+});
 
-  return create<LocalProjectLinksStoreState>()(
-    persist(
-      (set, get) => {
-        const updateLinks = async (
-          update: (links: readonly LocalProjectLink[]) => LocalProjectLink[],
-        ): Promise<void> => {
-          const operation = mutationTail.then(async () => {
-            // Validated storage deliberately skips writes during its initial read. Wait until that
-            // read has settled so this update applies to the saved links and can be acknowledged.
-            await hydration;
-            // A write after a failed read would replace saved links that were never loaded.
-            if (hydrationError != null) throw hydrationError;
-            const previousLinks = get().links;
-            const nextLinks = update(previousLinks);
-            try {
-              // Zustand's persist middleware returns the storage write from this wrapped set call.
-              // Await it so callers do not acknowledge a device-local link before it is durable.
-              await Promise.resolve(set({ links: nextLinks }));
-            } catch (error) {
-              // The storage still holds the prior value when its write rejects. Restore the in-memory
-              // view as well, and ignore a second storage failure while preserving the original error.
-              await Promise.resolve(set({ links: previousLinks })).catch(() => undefined);
-              throw error;
-            }
-            return undefined;
-          });
-          // Every mutation must observe a settled predecessor. Otherwise a failed earlier write can
-          // restore stale links over a later mutation that already reported success.
-          mutationTail = operation.catch(() => undefined);
-          return operation;
-        };
+function readProjectLinks(saved: string | null): LocalProjectLink[] {
+  if (saved === null) return [];
+  try {
+    const parsed = LocalProjectLinksEnvelopeSchema.parse(JSON.parse(saved));
+    return parsed.version === undefined || parsed.version === 0 ? parsed.state.links : [];
+  } catch {
+    return [];
+  }
+}
 
-        return {
-          links: [],
-          linkProjects: (input) =>
-            updateLinks((links) => {
-              const nextLinks = linkLocalProjects({ ...input, links });
-              const linked = findSatisfiedLocalProjectLink({ ...input, links: nextLinks });
-              const placementsByKey = new Map(
-                input.placements.map((placement) => [
-                  projectLinkPlacementKey(placement),
-                  placement,
-                ]),
-              );
-              // Hydration can reveal a saved member that the suggestion did not include. Verify
-              // the whole resulting link against current Git facts before reporting success.
-              if (!linked || !isValidLocalProjectLink(linked, placementsByKey)) {
-                throw new Error("The selected projects can no longer be linked.");
-              }
-              return nextLinks;
-            }),
-          unlinkProject: (placement) =>
-            updateLinks((links) => unlinkLocalProject({ links, placement })),
-        };
-      },
-      {
-        name: LOCAL_PROJECT_LINKS_STORAGE_KEY,
-        storage,
-        partialize: (state) => ({ links: state.links }),
-        onRehydrateStorage: () => (_state, error) => {
-          hydrationError = error;
-          resolveHydration();
-        },
-      },
-    ),
-  );
+export function createLocalProjectLinksStore(storage: LocalProjectLinksStorage) {
+  let pending = Promise.resolve();
+  const enqueue = (operation: () => Promise<void>) => {
+    const next = pending.then(operation);
+    pending = next.catch(() => undefined);
+    return next;
+  };
+  const updateLinks = (update: (links: readonly LocalProjectLink[]) => LocalProjectLink[]) =>
+    enqueue(async () => {
+      const saved = await storage.update((current) => {
+        const links = update(readProjectLinks(current));
+        const state = LocalProjectLinksPersistedStateSchema.parse({ links });
+        return JSON.stringify({ state, version: 0 });
+      });
+      // A rejected save leaves the last known links visible and can be retried.
+      store.setState({ links: readProjectLinks(saved) });
+    });
+
+  const store = create<LocalProjectLinksStoreState>()(() => ({
+    links: [],
+    linkProjects: (input) =>
+      updateLinks((links) => {
+        const nextLinks = linkLocalProjects({ ...input, links });
+        const linked = findSatisfiedLocalProjectLink({ ...input, links: nextLinks });
+        const placementsByKey = new Map(
+          input.placements.map((placement) => [projectLinkPlacementKey(placement), placement]),
+        );
+        // Another window may have added a member that the suggestion did not include.
+        // Verify the entire resulting link against current Git facts before saving.
+        if (!linked || !isValidLocalProjectLink(linked, placementsByKey)) {
+          throw new Error("The selected projects can no longer be linked.");
+        }
+        return nextLinks;
+      }),
+    unlinkProject: (placement) => updateLinks((links) => unlinkLocalProject({ links, placement })),
+  }));
+
+  // Read the current value when notified. A queued event can describe a write that
+  // this window has already superseded.
+  const refresh = () => {
+    void enqueue(async () => {
+      store.setState({ links: readProjectLinks(await storage.read()) });
+    }).catch(() => undefined);
+  };
+  storage.subscribe?.(refresh);
+  refresh();
+  return store;
 }
 
 export const useLocalProjectLinksStore = createLocalProjectLinksStore(
-  createValidatedPersistStorage(AsyncStorage, LocalProjectLinksPersistedStateSchema),
+  createLocalProjectLinksStorage(LOCAL_PROJECT_LINKS_STORAGE_KEY),
 );
 
 function normalizeMembers(members: readonly ProjectLinkPlacementRef[]): ProjectLinkPlacementRef[] {

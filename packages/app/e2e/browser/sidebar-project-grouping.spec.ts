@@ -22,6 +22,7 @@ import {
   switchSidebarHost,
   toggleSidebarProjectFilters,
   openProjectDirectory,
+  openProjectDirectoryInAnotherTab,
   openProjectDirectoryWithHosts,
   renameProject,
   selectWorkspaceHost,
@@ -43,6 +44,7 @@ import {
   expectLinkedProjects,
   expectNoProjectLinkMatches,
   expectProjectLinkDetails,
+  expectSavedProjectMembers,
   expectVerifiedProjectMatches,
   linkVerifiedProjects,
   openHostProjectLinksFromSettings,
@@ -124,6 +126,7 @@ const test = base.extend<{
   crossHostProject: CrossHostProjectScenario;
   unrelatedProject: SeededWorkspace;
   unrelatedSecondaryProject: SeededWorkspace;
+  otherLinkCandidate: { primary: SeededWorkspace; secondary: SeededWorkspace };
   reconciledCrossHostProject: ProjectDirectoryScenario;
   rootAndSubdirectoryProjects: ProjectDirectoryScenario;
   crossHostSubdirectoryProject: ProjectDirectoryScenario;
@@ -209,6 +212,28 @@ const test = base.extend<{
       await provide(workspace);
     } finally {
       await workspace.cleanup();
+    }
+  },
+
+  otherLinkCandidate: async ({ crossHostProject }, provide) => {
+    const [secondaryHost] = crossHostProject.hosts;
+    const primary = await seedWorkspace({
+      repoPrefix: "other-link-primary-",
+      repo: { originUrl: "https://github.com/paseo-e2e/other-link.git" },
+    });
+    try {
+      const secondary = await seedWorkspace({
+        port: secondaryHost.port,
+        repoPrefix: "other-link-secondary-",
+        repo: { originUrl: "ssh://git@ssh.github.com:443/paseo-e2e/other-link.git" },
+      });
+      try {
+        await provide({ primary, secondary });
+      } finally {
+        await secondary.cleanup();
+      }
+    } finally {
+      await primary.cleanup();
     }
   },
 
@@ -479,6 +504,50 @@ test.describe("Sidebar project grouping", () => {
   test.describe("Project links in the sidebar menu", () => {
     test.use({
       crossHostSecondaryRemote: "ssh://git@ssh.github.com:443/paseo-e2e/grouped-project.git",
+    });
+
+    test("keeps independent link changes from two open tabs", async ({
+      page,
+      crossHostProject,
+      otherLinkCandidate,
+    }) => {
+      await openScenario(page, crossHostProject);
+      const otherTab = await openProjectDirectoryInAnotherTab(page);
+      const serverId = getServerId();
+      const original = localProjectLinkFor(crossHostProject);
+      try {
+        await openGroupedProjectSettings(page, { serverId, projectName: GROUPED_PROJECT_NAME });
+        await openProjectLinksFromSettings(page);
+        await openGroupedProjectSettings(otherTab, {
+          serverId,
+          projectName: otherLinkCandidate.primary.projectDisplayName,
+        });
+        await openProjectLinksFromSettings(otherTab);
+        await expectVerifiedProjectMatches(page);
+        await expectVerifiedProjectMatches(otherTab);
+
+        await Promise.all([linkVerifiedProjects(page, 2), linkVerifiedProjects(otherTab, 2)]);
+        await expectLinkedProjects(page);
+        await expectLinkedProjects(otherTab);
+        await closeProjectLinks(page);
+        await returnToProjectsList(page);
+        await openHostProjectLinksFromSettings(page);
+        const otherPrimary = { serverId, projectId: otherLinkCandidate.primary.projectId };
+        await expectSavedProjectMembers(page, [
+          ...original.members,
+          otherPrimary,
+          {
+            serverId: crossHostProject.hosts[0].serverId,
+            projectId: otherLinkCandidate.secondary.projectId,
+          },
+        ]);
+
+        await unlinkProject(otherTab, otherPrimary);
+        await expectVerifiedProjectMatches(otherTab);
+        await expectSavedProjectMembers(page, original.members);
+      } finally {
+        await otherTab.close();
+      }
     });
 
     test("links from the desktop context menu and unlinks from compact project settings", async ({

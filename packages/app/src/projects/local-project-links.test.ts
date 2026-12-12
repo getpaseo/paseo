@@ -419,6 +419,33 @@ describe("local project links", () => {
     ).toBeNull();
   });
 
+  test("rejects stale checkout facts after the selected project root becomes non-Git", () => {
+    const snapshots = hosts();
+    const originalPlacements = buildProjectLinkPlacements({ hosts: snapshots });
+    expect(buildProjectLinkSuggestions({ placements: originalPlacements, links: [] })).toHaveLength(
+      1,
+    );
+    const link = {
+      id: "previously-linked",
+      members: originalPlacements.map(({ serverId, projectId }) => ({ serverId, projectId })),
+      identity: { repository: "github.com/acme/app", subdirectory: "packages/web" },
+    };
+    const host = snapshots[0]!;
+    // The project update changes the root kind while the workspace still carries its old checkout.
+    host.projects[0] = { ...host.projects[0]!, projectKind: "non_git" };
+    host.workspaces[0] = { ...host.workspaces[0]!, projectKind: "non_git" };
+
+    const placements = buildProjectLinkPlacements({ hosts: snapshots });
+
+    expect(placements[0]?.identity).toBeNull();
+    expect(buildProjectLinkSuggestions({ placements, links: [] })).toEqual([]);
+    expect(buildProjectLinkGroupingOverrides({ placements, links: [link] })).toEqual(
+      new Map(
+        placements.map((placement) => [projectLinkPlacementKey(placement), { kind: "blocked" }]),
+      ),
+    );
+  });
+
   test.each([null, "file:///repos/mirror/app.git"])(
     "blocks project links when the selected checkout reports origin %s alongside a stale URL",
     (remoteUrl) => {

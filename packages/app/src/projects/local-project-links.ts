@@ -103,6 +103,9 @@ export function resolveProjectGitIdentity(input: {
   project: ProjectDescriptor;
   workspaces: Iterable<WorkspaceDescriptor>;
 }): ProjectGitIdentity | null {
+  // The project root can be refreshed ahead of its workspaces' cached checkout facts.
+  if (input.project.projectKind === "non_git") return null;
+
   let resolved: ProjectGitIdentity | null = null;
   const { projectRootPath } = input.project;
 

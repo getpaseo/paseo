@@ -1,18 +1,25 @@
 import { describe, expect, test, vi } from "vitest";
-import type { PersistStorage, StateStorage } from "zustand/middleware";
-import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import {
   createLocalProjectLinksStore,
   LocalProjectLinksPersistedStateSchema,
-  type LocalProjectLinksPersistedState,
 } from "./local-project-links-store";
+import type { LocalProjectLinksStorage } from "./local-project-links-storage";
 import type { ProjectLinkPlacement } from "./local-project-links";
 
-function storageThat(write: () => Promise<void>): PersistStorage<LocalProjectLinksPersistedState> {
+function storageWithWrites(
+  write: () => Promise<void>,
+  initialRead?: () => Promise<string | null>,
+): LocalProjectLinksStorage {
+  let saved: string | null = null;
+  const read = async () => saved ?? (await initialRead?.()) ?? null;
   return {
-    getItem: () => null,
-    setItem: async () => write(),
-    removeItem: () => undefined,
+    read,
+    update: async (change) => {
+      const next = change(await read());
+      await write();
+      saved = next;
+      return next;
+    },
   };
 }
 
@@ -32,17 +39,13 @@ function storageWithPendingRead() {
     failRead = reject;
   });
   const setItem = vi.fn(async () => undefined);
-  const storage: StateStorage = {
-    getItem: () => {
-      signalReadStarted();
-      return read;
-    },
-    setItem,
-    removeItem: () => undefined,
-  };
+  const storage = storageWithWrites(setItem, () => {
+    signalReadStarted();
+    return read;
+  });
 
   return {
-    storage: createValidatedPersistStorage(storage, LocalProjectLinksPersistedStateSchema),
+    storage,
     readStarted,
     finishRead,
     failRead,
@@ -64,11 +67,7 @@ function storageWithPendingFirstWrite() {
   });
 
   return {
-    storage: {
-      getItem: () => null,
-      setItem,
-      removeItem: () => undefined,
-    } satisfies PersistStorage<LocalProjectLinksPersistedState>,
+    storage: storageWithWrites(setItem),
     failFirstWrite,
     setItem,
   };
@@ -231,7 +230,7 @@ describe("local project links store", () => {
     const pendingWrite = new Promise<void>((resolve) => {
       finishWrite = resolve;
     });
-    const store = createLocalProjectLinksStore(storageThat(() => pendingWrite));
+    const store = createLocalProjectLinksStore(storageWithWrites(() => pendingWrite));
     const save = store.getState().linkProjects(input);
     const onComplete = vi.fn();
     void save.then(onComplete);
@@ -252,7 +251,7 @@ describe("local project links store", () => {
     const persisted = {
       links: [{ id: "local-legacy", members, identity: input.identity }],
     };
-    const store = createLocalProjectLinksStore(storageThat(async () => undefined));
+    const store = createLocalProjectLinksStore(storageWithWrites(async () => undefined));
 
     expect(LocalProjectLinksPersistedStateSchema.parse(persisted)).toEqual(persisted);
     await expect(
@@ -265,7 +264,7 @@ describe("local project links store", () => {
 
   test("exposes a local write failure to the caller", async () => {
     const store = createLocalProjectLinksStore(
-      storageThat(async () => {
+      storageWithWrites(async () => {
         throw new Error("storage unavailable");
       }),
     );
@@ -302,7 +301,7 @@ describe("local project links store", () => {
   test("keeps a saved link available for retry when its removal cannot be persisted", async () => {
     let failWrites = false;
     const store = createLocalProjectLinksStore(
-      storageThat(async () => {
+      storageWithWrites(async () => {
         if (failWrites) throw new Error("storage unavailable");
       }),
     );

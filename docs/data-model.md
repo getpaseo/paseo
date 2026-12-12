@@ -23,7 +23,7 @@ writes a daemon record or changes `projectId`, `projectKey`, workspace membershi
 files. Git facts must belong to the selected checkout because a linked worktree can override
 `origin` independently of the main checkout. A missing or changed cached Git fact disables the
 link's grouping instead of falling back to automatic grouping; users can review or remove it.
-This deliberately does not make links available to other clients or devices.
+Windows that share the same app storage see each other's changes. Links stay on that device.
 
 The workspace registry model defines placement once: initial directory/worktree construction,
 mutable reconciliation fields, and the persisted-to-wire checkout projection. Its update policy
