@@ -1,6 +1,6 @@
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve as resolvePath } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -2029,6 +2029,120 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     } finally {
       oldRead.resolve(worktrees);
       await service.dispose();
+    }
+  });
+
+  test("listWorktrees re-reads after the repository's worktree administration directory changes", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
+    execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "pipe" });
+    const listPaseoWorktrees = vi.fn(async () => []);
+    const service = createService({
+      getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
+      getCheckoutStatus: getCheckoutStatusUncached as never,
+      listPaseoWorktrees,
+    });
+    const child = join(root, ".git", "worktrees", "x");
+    try {
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(1);
+      mkdirSync(child, { recursive: true });
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(2);
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(2);
+      rmdirSync(child);
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(3);
+    } finally {
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("listWorktrees re-reads on directory changes when facts carry no common dir", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
+    execFileSync("git", ["init", "-b", "main"], { cwd: root, stdio: "pipe" });
+    const listPaseoWorktrees = vi.fn(async () => []);
+    const runGitCommand = vi.fn(runGitCommandReal);
+    const getCheckoutSnapshotFacts = vi.fn(
+      async (...args: Parameters<typeof getCheckoutSnapshotFactsUncached>) => {
+        const facts = await getCheckoutSnapshotFactsUncached(...args);
+        return facts.isGit ? { ...facts, gitCommonDir: null } : facts;
+      },
+    );
+    const service = createService({
+      getCheckoutSnapshotFacts,
+      getCheckoutStatus: getCheckoutStatusUncached as never,
+      listPaseoWorktrees,
+      runGitCommand,
+    });
+    const child = join(root, ".git", "worktrees", "x");
+    try {
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(1);
+      mkdirSync(child, { recursive: true });
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(2);
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(2);
+      rmdirSync(child);
+      await service.listWorktrees(root);
+      expect(listPaseoWorktrees).toHaveBeenCalledTimes(3);
+      expect(
+        runGitCommand.mock.calls.filter(
+          ([args]) => args.join(" ") === "rev-parse --git-common-dir",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("listWorktrees keeps other repositories cached when one repository's worktrees change", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
+    const a = join(root, "a");
+    const b = join(root, "b");
+    mkdirSync(a);
+    mkdirSync(b);
+    for (const cwd of [a, b]) execFileSync("git", ["init", "-b", "main"], { cwd, stdio: "pipe" });
+    const listPaseoWorktrees = vi.fn(async (_options: { cwd: string }) => []);
+    const service = createService({
+      getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
+      getCheckoutStatus: getCheckoutStatusUncached as never,
+      listPaseoWorktrees,
+    });
+    try {
+      await service.listWorktrees(a);
+      await service.listWorktrees(b);
+      mkdirSync(join(a, ".git", "worktrees", "x"), { recursive: true });
+      await service.listWorktrees(a);
+      await service.listWorktrees(b);
+      expect(
+        listPaseoWorktrees.mock.calls.filter(
+          ([options]) => options.cwd === realpathSync.native(b).replace(/\\/g, "/"),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("listWorktrees rejects a non-git directory instead of degrading", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "worktree-cache-")));
+    writeFileSync(join(root, ".git"), "gitdir: missing\n");
+    const service = createService({
+      getCheckoutSnapshotFacts: getCheckoutSnapshotFactsUncached as never,
+      getCheckoutStatus: getCheckoutStatusUncached as never,
+    });
+    try {
+      await expect(service.listWorktrees(root)).rejects.toThrow(
+        "Create worktree requires a git repository",
+      );
+    } finally {
+      await service.dispose();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
