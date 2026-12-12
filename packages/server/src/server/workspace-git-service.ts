@@ -4553,14 +4553,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private restoreRetainedForgeState(target: WorkspaceGitTarget, remoteUrl: string): boolean {
     const retained = target.retainedSnapshot;
-    if (!retained?.snapshot || !retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
+    const published = retained?.publishedForgeStatus;
+    // A missing directory can discard the Git snapshot while retaining the PR observation.
+    const snapshot = retained?.snapshot ?? published?.snapshot;
+    if (!retained || !snapshot || !retainedSnapshotMatchesGit(snapshot, target.latestGit)) {
       return false;
     }
 
-    target.latestForge = retained.snapshot.forge;
-    const published = retained.publishedForgeStatus;
+    target.latestForge = snapshot.forge;
     target.latestForgeLoadedAtMs =
-      published?.snapshot.forge === retained.snapshot.forge
+      published?.snapshot.forge === snapshot.forge
         ? (published.updatedAtMs ?? target.latestGitLoadedAtMs)
         : null;
     this.restoreRetainedForgeWeb(target, remoteUrl, retained);

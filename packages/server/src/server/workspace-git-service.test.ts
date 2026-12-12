@@ -3305,6 +3305,72 @@ describe("WorkspaceGitServiceImpl with workspace folders that no longer exist", 
     },
   );
 
+  test("a restored workspace retains PR status and freshness during a slow, failing lookup", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const lookupStarted = createDeferred<void>();
+    const lookupResult = createDeferred<PullRequestStatusResult>();
+    const getPullRequestStatus = vi
+      .fn(async () => createPullRequestStatusResult({ status: null }))
+      .mockResolvedValueOnce(createPullRequestStatusResult())
+      .mockImplementationOnce(() => {
+        lookupStarted.resolve();
+        return lookupResult.promise;
+      });
+    const service = createService({ ...git.deps, getPullRequestStatus });
+    try {
+      await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+        outcome: "completed",
+        error: null,
+      });
+      const previous = service.readPrStatus(workspace);
+      expect(previous).toMatchObject({
+        state: "ready",
+        status: { state: "open" },
+        updatedAt: new Date().toISOString(),
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await rm(workspace, { recursive: true, force: true });
+      await expect(service.refreshPrStatus(workspace)).resolves.toMatchObject({
+        outcome: "failed",
+        error: "Workspace directory is unavailable.",
+      });
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+
+      await mkdir(workspace);
+      const refresh = service.refreshPrStatus(workspace);
+      await lookupStarted.promise;
+      expect(service.readPrStatus(workspace)).toEqual({ ...previous, refreshing: true });
+
+      const error = "Forge lookup failed after directory restoration";
+      lookupResult.reject(new Error(error));
+      await expect(refresh).resolves.toEqual({ outcome: "failed", error });
+      expect(service.readPrStatus(workspace)).toEqual({
+        ...previous,
+        state: "error",
+        stale: true,
+        error,
+      });
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(service.refreshPrStatus(workspace)).resolves.toEqual({
+        outcome: "completed",
+        error: null,
+      });
+      expect(service.readPrStatus(workspace)).toEqual({
+        ...previous,
+        status: null,
+        updatedAt: new Date().toISOString(),
+      });
+      expect(getPullRequestStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      lookupResult.resolve(createPullRequestStatusResult({ status: null }));
+      await service.dispose();
+    }
+  });
+
   test("directory-unavailability stays cached after target release and clears when the folder returns", async () => {
     const workspace = await createTemporaryFolder();
     const git = createFolderBackedGit();
