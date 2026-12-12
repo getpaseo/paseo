@@ -79,6 +79,13 @@ into filter regions, as no length. Without it, a repository `logo.svg` containin
 renders. `SvgLengthTest` covers it. Run it with `--tests com.horcrux.svg.SvgLengthTest` in place of the
 class argument above. Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
 
+It also makes `PathParser.parse` stop at the first malformed segment or number and keep the segments
+before it. Without it, a repository or provider SVG whose `<path d>` has a truncated command or a
+non-numeric token (the parser's `Invalid number formating character` error) throws on the Android UI
+thread inside `PathView.setD` and closes the app. `SvgPathTest` covers it; run it with
+`--tests com.horcrux.svg.SvgPathTest`. Remove the hunk when the installed `react-native-svg` ignores
+malformed path data.
+
 The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
 It backports
 [Expo's Activity-result launcher fix](https://github.com/expo/expo/pull/49634): changing
