@@ -2093,6 +2093,23 @@ test(
       "send_agent_message_request",
     ]);
     expect(requests[1]).not.toHaveProperty("sessionMode");
+    const queued = await mcp.callTool({
+      name: "send_agent_prompt",
+      arguments: {
+        serverId,
+        agentId: agent.id,
+        prompt: "Queued human task",
+        activeTurnBehavior: "queue",
+      },
+    });
+    expect(queued.isError).not.toBe(true);
+    expect(queued.structuredContent).toMatchObject({
+      success: true,
+      deliveryStatus: "queued",
+      guidance: expect.stringContaining(
+        "A separate steer or interrupt sends its own prompt and leaves this prompt queued.",
+      ),
+    });
   },
 );
 
