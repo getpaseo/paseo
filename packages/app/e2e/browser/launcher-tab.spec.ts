@@ -195,8 +195,11 @@ test.describe("Tab creation", () => {
 
   test("the Command Center's New terminal row replaces a focused New tab", async ({ page }) => {
     await gotoWorkspace(page, workspace.workspaceId);
+    await expect.poll(async () => (await getTabTestIds(page)).length).toBeGreaterThan(0);
+    const initialTabs = (await getTabTestIds(page)).length;
     await openNewTabMenuWithShortcut(page);
-    const tabs = (await getTabTestIds(page)).length;
+    await expect.poll(async () => (await getTabTestIds(page)).length).toBe(initialTabs + 1);
+    const tabs = initialTabs + 1;
 
     await runCommandCenterItem(page, "New terminal");
 

@@ -21,7 +21,7 @@ test("keeps the diagram source when the Mermaid runtime fails to load, then rend
   test.setTimeout(120_000);
   let runtimeChunkReachable = false;
   let blockedRequests = 0;
-  await page.route(/html\.gen/, async (route) => {
+  await page.route(/html\.gen|\/_expo\/static\/js\/web\/html-[a-f0-9]+\.js/, async (route) => {
     if (runtimeChunkReachable) {
       await route.continue();
       return;

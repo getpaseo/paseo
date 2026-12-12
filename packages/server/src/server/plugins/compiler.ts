@@ -1,6 +1,4 @@
 import { type ChildProcess, fork } from "node:child_process";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
@@ -36,7 +34,17 @@ const workerUrl = new URL(
   import.meta.url,
 );
 const workerExecArgv = source
-  ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
+  ? [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(
+        [
+          'import { register } from "node:module";',
+          'import { pathToFileURL } from "node:url";',
+          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
+        ].join(" "),
+      )}`,
+    ]
   : [];
 
 interface CompilerProcess {
