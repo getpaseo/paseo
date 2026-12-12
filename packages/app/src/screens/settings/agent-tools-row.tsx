@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { Fragment, useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -69,6 +69,8 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  // COMPAT(restrictAgentCreation): added after v0.20.1, remove gate after 2027-06-07.
+  const supportsRestrictAgentCreation = useHostFeature(serverId, "restrictAgentCreation");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const state = useMemo(
     () => resolveAgentToolsState({ config, supportsToolsConfig }),
@@ -101,7 +103,15 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
     [mutation, supportsToolsConfig],
   );
 
+  const handleRestrictAgentCreationChange = useCallback(
+    (restrictAgentCreation: boolean) => {
+      mutation.mutate({ tools: { restrictAgentCreation } });
+    },
+    [mutation],
+  );
+
   if (!isConnected) return null;
+  const restrictionValue = config ? (config.tools?.restrictAgentCreation ?? false) : null;
 
   return (
     <AgentToolsRow
@@ -110,6 +120,8 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       supportsGroupControls={state.supportsGroupControls}
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
+      restrictAgentCreation={supportsRestrictAgentCreation ? restrictionValue : undefined}
+      onRestrictAgentCreationChange={handleRestrictAgentCreationChange}
       isPending={mutation.isPending}
       error={mutation.error ? toErrorMessage(mutation.error) : null}
     />
@@ -149,6 +161,8 @@ export function AgentToolsRow({
   supportsGroupControls,
   onEnabledChange,
   onGroupChange,
+  restrictAgentCreation,
+  onRestrictAgentCreationChange,
   disabled,
   isPending,
   error,
@@ -158,6 +172,8 @@ export function AgentToolsRow({
   supportsGroupControls: boolean;
   onEnabledChange: (enabled: boolean) => void;
   onGroupChange: (group: AgentToolGroupId, enabled: boolean) => void;
+  restrictAgentCreation?: boolean | null;
+  onRestrictAgentCreationChange: (enabled: boolean) => void;
   disabled?: boolean;
   isPending?: boolean;
   error?: string | null;
@@ -192,14 +208,42 @@ export function AgentToolsRow({
       testID="host-page-tools-row"
     >
       {visibleGroups.map((group) => (
-        <ToolGroupSwitchRow
-          key={group}
-          group={group}
-          value={groups[group]}
-          disabled={controlsDisabled || !enabled}
-          dimmed={!enabled}
-          onGroupChange={onGroupChange}
-        />
+        <Fragment key={group}>
+          <ToolGroupSwitchRow
+            group={group}
+            value={groups[group]}
+            disabled={controlsDisabled || !enabled}
+            dimmed={!enabled}
+            onGroupChange={onGroupChange}
+          />
+          {group === "orchestration" && restrictAgentCreation !== undefined && (
+            <View
+              style={[
+                styles.restrictionRow,
+                !enabled || !groups.orchestration ? styles.disabledGroup : undefined,
+              ]}
+            >
+              <SettingsRow
+                label={t("settings.host.tools.restrictAgentCreation.title")}
+                hint={t("settings.host.tools.restrictAgentCreation.hint")}
+                testID="host-page-restrict-agent-creation-row"
+              >
+                <Switch
+                  value={restrictAgentCreation}
+                  onValueChange={onRestrictAgentCreationChange}
+                  disabled={
+                    controlsDisabled ||
+                    !enabled ||
+                    !groups.orchestration ||
+                    restrictAgentCreation === null
+                  }
+                  accessibilityLabel={t("settings.host.tools.restrictAgentCreation.title")}
+                  testID="host-page-restrict-agent-creation-switch"
+                />
+              </SettingsRow>
+            </View>
+          )}
+        </Fragment>
       ))}
       <View style={styles.noteRow}>
         <Text style={styles.noteText}>
@@ -263,6 +307,9 @@ function ToolGroupSwitchRow({
 const styles = StyleSheet.create((theme) => ({
   disabledGroup: {
     opacity: theme.opacity[50],
+  },
+  restrictionRow: {
+    paddingStart: theme.spacing[4],
   },
   noteRow: {
     paddingHorizontal: theme.spacing[4],

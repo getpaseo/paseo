@@ -8,6 +8,14 @@ import { expect, test } from "vitest";
 import { z } from "zod";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import { OpenCodeBridge } from "../bridge.js";
+import { AgentManager } from "../../../agent-manager.js";
+import { AgentStorage } from "../../../agent-storage.js";
+import { ProviderSnapshotManager } from "../../../provider-snapshot-manager.js";
+import {
+  createPaseoAgentToolManifest,
+  createPaseoToolCatalog,
+} from "../../../tools/paseo-tools.js";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 
 interface Binding {
   sessionID: string;
@@ -650,4 +658,66 @@ test("a refused connection is the only probe failure that clears a binding", asy
   expect(isRefused(bunShape)).toBe(true);
   expect(isRefused(inconclusive)).toBe(false);
   expect(isRefused(undefined)).toBe(false);
+});
+
+test("native Paseo tool definitions remain compatible across a live orchestration restriction toggle", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-restriction-"));
+  const logger = createTestLogger();
+  const bridge = new OpenCodeBridge({ paseoHome: home, logger });
+  const agentManager = new AgentManager({ logger });
+  const agentStorage = new AgentStorage(home, logger);
+  const providerSnapshotManager = new ProviderSnapshotManager({ logger });
+  let config = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: true },
+    tools: { enabled: true, restrictAgentCreation: false },
+  });
+  const deps = {
+    agentManager,
+    agentStorage,
+    providerSnapshotManager,
+    logger,
+    daemonConfigStore: { get: () => config },
+  };
+  let location: Awaited<ReturnType<typeof registerAtLocation>> | undefined;
+  try {
+    await bridge.start();
+    bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(deps));
+    bridge.bindSession({
+      sessionId: "unrestricted",
+      env: {},
+      tools: createPaseoToolCatalog({ ...deps, callerAgentId: "first" }),
+    });
+    location = await registerAtLocation(bridge, home);
+    await location.bind(bridge, "unrestricted");
+    const first = await location.visible("unrestricted");
+    expect(first).toHaveProperty("paseo_create_agent");
+    config = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: true },
+      tools: { enabled: true, restrictAgentCreation: true },
+    });
+    bridge.setManifestCatalogFactory(() => createPaseoAgentToolManifest(deps));
+    bridge.bindSession({
+      sessionId: "restricted",
+      env: {},
+      tools: createPaseoToolCatalog({ ...deps, callerAgentId: "second" }),
+    });
+    await expect(location.bind(bridge, "restricted")).resolves.toEqual(BOUND_WITHOUT_MCP);
+    expect(await location.visible("restricted")).toEqual(first);
+    expect(await location.visible("unrestricted")).toEqual(first);
+    config = MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: true },
+      tools: { enabled: true, restrictAgentCreation: false },
+    });
+    bridge.bindSession({
+      sessionId: "unrestricted-again",
+      env: {},
+      tools: createPaseoToolCatalog({ ...deps, callerAgentId: "third" }),
+    });
+    await expect(location.bind(bridge, "unrestricted-again")).resolves.toEqual(BOUND_WITHOUT_MCP);
+    expect(await location.visible("unrestricted-again")).toEqual(first);
+  } finally {
+    await location?.dispose();
+    await bridge.close();
+    await rm(home, { recursive: true, force: true });
+  }
 });

@@ -2542,6 +2542,8 @@ export class VoiceAssistantWebSocketServer {
         usageSources: true,
         // COMPAT(daemonToolsConfig): added in v0.18.2, remove gate after 2027-06-01.
         daemonToolsConfig: true,
+        // COMPAT(restrictAgentCreation): added after v0.20.1, remove gate after 2027-06-07.
+        restrictAgentCreation: true,
         providerInstallation: true,
         ownedSubscriptions: true,
         providerOptionControls: true,

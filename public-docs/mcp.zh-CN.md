@@ -13,6 +13,7 @@ nav: MCP 参考
 | 设置                                 | 默认值  | 用途                                        |
 | ------------------------------------ | ------- | ------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
+| `daemon.tools.restrictAgentCreation` | `false` | 将委派给 Agent 的任务限定在调用会话内。     |
 | `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
 | `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
 | `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
@@ -20,7 +21,9 @@ nav: MCP 参考
 
 在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
 
-根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
+开启 **将新子 Agent 限制在父会话中**，即可将委派的任务保留在调用会话的工作区中。Agent 只能在该工作区创建子 Agent、查找自己的子 Agent 并与其协作，也可以直接向同一工作区中的父 Agent 汇报。Daemon 会立即强制执行此限制，包括已有的 Agent 会话。HTTP MCP 工具列表不再显示位置选择参数；Provider 原生工具保留稳定的参数定义，并在执行时拒绝不允许的请求。外部 MCP 调用方、CLI 命令和独立的工作区管理不受影响。
+
+根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent，以刷新工具列表。
 
 如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
 
@@ -75,7 +78,7 @@ nav: MCP 参考
 工作区决定工作在哪里进行；Agent 的父子关系决定工作归谁所有。
 
 - 不带 `workspaceId` 调用 `create_agent` 的 Agent，会在它自己的工作区中得到一个子 Agent。
-- 传入 `workspaceId` 会把子 Agent 放到另一个工作区，但不会让它脱离父 Agent。
+- 未限制位置时，传入 `workspaceId` 会把子 Agent 放到另一个工作区，但不会让它脱离父 Agent。
 - 没有工作区的顶层 MCP 调用方会得到一个新的本地工作区。
 - 需要 worktree 隔离、特定分支或 Pull Request 检出时，请先创建工作区。
 
@@ -85,18 +88,18 @@ MCP 不提供解除 Agent 父子关系的工具。解除关系是用户在应用
 
 ### Agent {#agents}
 
-| 工具                 | 功能                                                                                                                                                                                                                                                                        |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_agent`       | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；你仍会收到它的完成通知。省略时继承你自己的设置。                                            |
-| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                                                               |
-| `get_agent_status`   | 返回 Agent 的最新快照。                                                                                                                                                                                                                                                     |
-| `list_agents`        | 以紧凑行形式跨主机列出 Agent（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`workspaceId`、`cwd`、`statuses`、`labels`、`includeArchived` 或 `includeBackground: true` 过滤。省略 `cwd` 时搜索整台主机，且已移除 `sinceHours`。 |
-| `cancel_agent`       | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                                                                     |
-| `archive_agent`      | 软删除 Agent，并把它从活动列表中移除。                                                                                                                                                                                                                                      |
-| `kill_agent`         | 永久终止 Agent 会话。                                                                                                                                                                                                                                                       |
-| `update_agent`       | 更新 Agent 的名称、标签或运行时设置，例如模式、模型、思考选项和功能。                                                                                                                                                                                                       |
-| `get_agent_activity` | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                                                                 |
-| `set_agent_mode`     | 切换 Agent 的会话模式。                                                                                                                                                                                                                                                     |
+| 工具                 | 功能                                                                                                                                                                                                                                                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_agent`       | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；你仍会收到它的完成通知。省略时继承你自己的设置。                                                          |
+| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                                                                             |
+| `get_agent_status`   | 返回 Agent 的最新快照。                                                                                                                                                                                                                                                                   |
+| `list_agents`        | 以紧凑行形式跨主机列出 Agent（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`workspaceId`、`cwd`、`statuses`、`labels`、`includeArchived` 或 `includeBackground: true` 过滤。关闭会话限制时，省略 `cwd` 会搜索整台主机。`sinceHours` 已移除。 |
+| `cancel_agent`       | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                                                                                   |
+| `archive_agent`      | 软删除 Agent，并把它从活动列表中移除。                                                                                                                                                                                                                                                    |
+| `kill_agent`         | 永久终止 Agent 会话。                                                                                                                                                                                                                                                                     |
+| `update_agent`       | 更新 Agent 的名称、标签或运行时设置，例如模式、模型、思考选项和功能。                                                                                                                                                                                                                     |
+| `get_agent_activity` | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                                                                               |
+| `set_agent_mode`     | 切换 Agent 的会话模式。                                                                                                                                                                                                                                                                   |
 
 Paseo Agent 默认会收到完成、错误和权限通知；设置 `notifyOnFinish: false` 可以关闭它们。外部 MCP 客户端使用 `get_agent_status` 和 `get_agent_activity` 查看结果。
 

@@ -4920,6 +4920,7 @@ test("createAgent passes native Paseo tools through launch context without inter
       throw new Error("No tools registered in test catalog");
     },
   };
+  const catalogsByCaller = new Map<string | undefined, PaseoToolCatalog>();
 
   class NativeToolsClient extends TestAgentClient {
     override readonly capabilities = {
@@ -4948,7 +4949,11 @@ test("createAgent passes native Paseo tools through launch context without inter
     registry: storage,
     logger,
     mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
-    paseoToolCatalogFactory: () => paseoTools,
+    paseoToolCatalogFactory: ({ callerAgentId }) => {
+      const catalog = { ...paseoTools };
+      catalogsByCaller.set(callerAgentId, catalog);
+      return catalog;
+    },
     idFactory: () => "00000000-0000-4000-8000-000000000106",
   });
 
@@ -4964,10 +4969,16 @@ test("createAgent passes native Paseo tools through launch context without inter
       },
     },
     undefined,
-    { workspaceId: undefined },
+    { workspaceId: "ws-shared" },
   );
 
-  expect(client.lastLaunchContext?.paseoTools).toBe(paseoTools);
+  const firstCatalog = catalogsByCaller.get(snapshot.id);
+  expect(firstCatalog).toBeDefined();
+  expect(client.lastLaunchContext?.paseoTools).toBe(firstCatalog);
+  expect(client.lastLaunchContext?.env).toMatchObject({
+    PASEO_AGENT_ID: snapshot.id,
+    PASEO_WORKSPACE_ID: "ws-shared",
+  });
   expect(client.lastConfig?.mcpServers).toEqual({
     custom: {
       type: "stdio",
@@ -4987,6 +4998,18 @@ test("createAgent passes native Paseo tools through launch context without inter
       type: "stdio",
       command: "custom-mcp",
     },
+  });
+  const other = await manager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000109",
+    { workspaceId: "ws-shared" },
+  );
+  expect([...catalogsByCaller.keys()]).toEqual([snapshot.id, other.id]);
+  expect(client.lastLaunchContext?.paseoTools).toBe(catalogsByCaller.get(other.id));
+  expect(client.lastLaunchContext?.paseoTools).not.toBe(firstCatalog);
+  expect(client.lastLaunchContext?.env).toMatchObject({
+    PASEO_AGENT_ID: other.id,
+    PASEO_WORKSPACE_ID: "ws-shared",
   });
 });
 

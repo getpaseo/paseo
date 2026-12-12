@@ -20,6 +20,7 @@ import { withTimeout } from "../../utils/promise-timeout.js";
 import { hashDaemonPassword } from "../auth.js";
 import { readLocalCredential } from "../local-credential.js";
 import { createPaseoDaemon, type PaseoDaemonConfig } from "../bootstrap.js";
+import { resolveDaemonToolsFromConfigOptions } from "../tools-config.js";
 import type { SpeechService } from "../speech/speech-runtime.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -99,6 +100,14 @@ async function createMcpClient(url: string, authToken?: string): Promise<McpClie
   const rawClient = await experimental_createMCPClient({ transport });
   const boundCallTool: McpClient["callTool"] = Reflect.get(rawClient, "callTool").bind(rawClient);
   return { callTool: boundCallTool, close: () => rawClient.close() };
+}
+
+async function connectInjectedAgentMcp(config: AgentSessionConfig | undefined): Promise<McpClient> {
+  const connection = config?.mcpServers?.paseo;
+  if (connection?.type !== "http") throw new Error("Expected an injected HTTP connection");
+  const token = connection.headers?.Authorization?.match(/^Bearer (.+)$/)?.[1];
+  if (!token) throw new Error("Expected an injected MCP credential");
+  return createMcpClient(connection.url, token);
 }
 
 interface OfflineDaemon {
@@ -1263,6 +1272,122 @@ describe("agent MCP end-to-end (offline)", () => {
 });
 
 describe("agent MCP protocol negotiation", () => {
+  test("injected HTTP connections keep restricted delegation attached to the calling session", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-scoped-mcp-"));
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-scoped-workspace-"));
+    const launches = new Map<string, AgentSessionConfig>();
+    const daemon = await createPaseoDaemon(
+      {
+        listen: "127.0.0.1:0",
+        paseoHome,
+        corsAllowedOrigins: [],
+        hostnames: true,
+        mcpEnabled: true,
+        tools: resolveDaemonToolsFromConfigOptions({ tools: { restrictAgentCreation: true } }),
+        staticDir: paseoHome,
+        agentStoragePath: path.join(paseoHome, "agents"),
+        agentClients: createTestAgentClients({
+          supportsMcpServers: true,
+          beforeCreateSession: async (config) => {
+            if (config.title) launches.set(config.title, config);
+          },
+        }),
+      },
+      pino({ level: "silent" }),
+    );
+    const clients: McpClient[] = [];
+    try {
+      await daemon.start();
+      const target = daemon.getListenTarget();
+      if (target?.type !== "tcp") throw new Error("Expected TCP listen target");
+      const external = await createMcpClient(
+        `http://${target.host}:${target.port}/mcp/agents`,
+        readLocalCredential(paseoHome)!,
+      );
+      clients.push(external);
+      const workspace = await createLocalWorkspace(external, agentCwd);
+      if (!("workspaceId" in workspace) || typeof workspace.workspaceId !== "string") {
+        throw new Error("Expected a workspace ID");
+      }
+      const workspaceId = workspace.workspaceId;
+      const parents: Array<{ id: string; client: McpClient }> = [];
+      for (const title of ["Parent A", "Parent B"]) {
+        const result = await external.callTool({
+          name: "create_agent",
+          args: {
+            title,
+            provider: "claude/haiku",
+            settings: { modeId: "bypassPermissions" },
+            initialPrompt: "Reply with done",
+            workspaceId,
+          },
+        });
+        const id = getStructuredContent(result)?.agentId;
+        if (typeof id !== "string") throw new Error("Expected a parent agent ID");
+        const client = await connectInjectedAgentMcp(launches.get(title));
+        clients.push(client);
+        parents.push({ id, client });
+      }
+
+      const childByParent = new Map<string, string>();
+      for (const parent of parents.toReversed()) {
+        const input = {
+          title: "Cross-provider child",
+          provider: "codex/gpt-5.4",
+          settings: { modeId: "full-access" },
+          initialPrompt: "Reply with done",
+          notifyOnFinish: false,
+        };
+        const rejected = await parent.client.callTool({
+          name: "create_agent",
+          args: { ...input, workspaceId },
+        });
+        expect(rejected.isError).toBe(true);
+
+        const result = await parent.client.callTool({ name: "create_agent", args: input });
+        const childId = getStructuredContent(result)?.agentId;
+        if (typeof childId !== "string") throw new Error("Expected a child agent ID");
+        childByParent.set(parent.id, childId);
+        expect(daemon.agentManager.getAgent(childId)).toMatchObject({
+          workspaceId,
+          provider: "codex",
+          labels: { "paseo.parent-agent-id": parent.id },
+        });
+      }
+      for (const parent of parents) {
+        const ownChild = childByParent.get(parent.id)!;
+        const other = parents.find((candidate) => candidate.id !== parent.id)!;
+        const otherChild = childByParent.get(other.id)!;
+        const result = await parent.client.callTool({ name: "list_agents", args: {} });
+        const agents = getStructuredContent(result)?.agents;
+        expect(Array.isArray(agents)).toBe(true);
+        expect(agents).toHaveLength(2);
+        expect(agents).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ agentId: parent.id }),
+            expect.objectContaining({ agentId: ownChild }),
+          ]),
+        );
+        const wrong = await parent.client.callTool({
+          name: "send_agent_prompt",
+          args: { agentId: otherChild, prompt: "Wrong session", notifyOnFinish: false },
+        });
+        expect(wrong.isError).toBe(true);
+        const own = await parent.client.callTool({
+          name: "send_agent_prompt",
+          args: { agentId: ownChild, prompt: "Continue your task", notifyOnFinish: false },
+        });
+        expect(own.isError).not.toBe(true);
+      }
+      expect(daemon.agentManager.listAgents()).toHaveLength(4);
+    } finally {
+      await Promise.all(clients.map((client) => client.close()));
+      await daemon.stop();
+      await rm(paseoHome, { recursive: true, force: true });
+      await rm(agentCwd, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test("a client pinned to 2026-07-28 lists and calls tools", async () => {
     const daemon = await startOfflineDaemon();
     try {

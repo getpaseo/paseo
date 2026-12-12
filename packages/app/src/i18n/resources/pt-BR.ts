@@ -3451,6 +3451,10 @@ export const ptBR: TranslationResources = {
       tools: {
         instructionsTitle: "Instruções",
         toolsTitle: "Ferramentas de agentes",
+        restrictAgentCreation: {
+          title: "Restringir novos subagentes à sessão pai",
+          hint: "Novos subagentes permanecem no espaço de trabalho da sessão que os criou. Os agentes só podem trabalhar com seus próprios subagentes e reportar ao agente pai.",
+        },
         pluginNote: "Ferramentas adicionadas por plugins também seguem Ativar ferramentas",
         updateHostForGroups: "Atualize este host para configurar grupos de ferramentas",
         groups: {

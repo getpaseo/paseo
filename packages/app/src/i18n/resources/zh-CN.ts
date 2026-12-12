@@ -3361,6 +3361,10 @@ export const zhCN: TranslationResources = {
       tools: {
         instructionsTitle: "指令",
         toolsTitle: "代理工具",
+        restrictAgentCreation: {
+          title: "将新子 Agent 限制在父会话中",
+          hint: "新子 Agent 留在调用会话的工作区中。Agent 只能与自己的子 Agent 协作，并向父 Agent 汇报。",
+        },
         pluginNote: "插件提供的工具同样受“启用工具”开关控制",
         updateHostForGroups: "更新此 Host 以单独配置各个工具组",
         groups: {

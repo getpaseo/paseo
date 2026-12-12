@@ -913,6 +913,7 @@ describe("daemon tools config wire compatibility", () => {
   };
   const tools = {
     enabled: true,
+    restrictAgentCreation: true,
     groups: {
       orchestration: true,
       schedules: true,
@@ -928,9 +929,10 @@ describe("daemon tools config wire compatibility", () => {
     const serverInfo = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
       serverId: "srv_1",
-      features: { daemonToolsConfig: true },
+      features: { daemonToolsConfig: true, restrictAgentCreation: true },
     });
     expect(serverInfo.features?.daemonToolsConfig).toBe(true);
+    expect(serverInfo.features?.restrictAgentCreation).toBe(true);
   });
 
   test("new apps accept configs from older daemons that omit tools and daemonToolsConfig", () => {
@@ -943,9 +945,9 @@ describe("daemon tools config wire compatibility", () => {
   test("patches accept both unified tools patches and legacy mcp/browserTools patches", () => {
     expect(
       MutableDaemonConfigPatchSchema.parse({
-        tools: { enabled: false, groups: { browser: true } },
+        tools: { enabled: false, groups: { browser: true }, restrictAgentCreation: true },
       }).tools,
-    ).toEqual({ enabled: false, groups: { browser: true } });
+    ).toEqual({ enabled: false, groups: { browser: true }, restrictAgentCreation: true });
 
     expect(
       MutableDaemonConfigPatchSchema.parse({

@@ -566,6 +566,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     tools: {
       enabled: tools.enabled,
       groups: { ...tools.groups },
+      restrictAgentCreation: tools.restrictAgentCreation,
     },
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy fields synced for older clients.
     mcp: {

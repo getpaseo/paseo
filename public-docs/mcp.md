@@ -15,6 +15,7 @@ category: Orchestration
 | Setting                              | Default | Purpose                                                       |
 | ------------------------------------ | ------- | ------------------------------------------------------------- |
 | `daemon.tools.enabled`               | `true`  | Give agents launched by Paseo access to its tools.            |
+| `daemon.tools.restrictAgentCreation` | `false` | Scope delegated agent work to the calling session.            |
 | `daemon.tools.groups.orchestration`  | `true`  | Hosts, workspaces, agents, providers, scripts, and terminals. |
 | `daemon.tools.groups.schedules`      | `true`  | Schedules and heartbeats.                                     |
 | `daemon.tools.groups.changeRequests` | `true`  | Watching pull requests and merge requests.                    |
@@ -22,7 +23,9 @@ category: Orchestration
 
 In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable tools**, then expand it to turn each group on or off. Tools added by plugins follow **Enable tools**.
 
-Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings.
+Enable **Restrict new sub agents to parent session** to keep delegated work in the calling session's workspace. Agents can create subagents only in that workspace, discover and work with their own subagents, and explicitly report to their own parent in the same workspace. The daemon enforces the restriction immediately, including in existing agent sessions. HTTP MCP tool lists omit placement selectors; provider-native tools keep stable schemas and reject disallowed requests at execution time. External MCP callers, CLI commands, and standalone workspace management are unchanged.
+
+Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings to refresh the advertised tools.
 
 If `daemon.tools` is absent, Paseo reads the older `daemon.mcp.injectIntoAgents` and `daemon.browserTools.enabled` settings.
 
@@ -83,7 +86,7 @@ that can access the host through a shell.
 Workspaces decide where work happens; agent parentage decides who owns the work.
 
 - An agent that calls `create_agent` without a `workspaceId` gets a subagent in its own workspace.
-- Passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
+- When placement restrictions are off, passing a `workspaceId` places that subagent in another workspace without detaching it from its parent.
 - A top-level MCP caller without a workspace gets a new local workspace.
 - Create a workspace first when you need worktree isolation, a specific branch, or a pull request checkout.
 
@@ -93,18 +96,18 @@ MCP does not expose an agent-detach tool. Detaching is a manual user action in t
 
 ### Agents
 
-| Tool                 | Function                                                                                                                                                                                                                                                                                                                             |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `create_agent`       | Create an agent, optionally placing it in an existing workspace with `workspaceId`. Use `initialPrompt` to start work; returns without waiting for completion. `background: true` hides it from tabs, default lists, your subagent track and notifications; you still get its finish notification. Omission inherits your own value. |
-| `send_agent_prompt`  | Send a prompt using `agentId` and `prompt`; returns without waiting for completion. From an agent, the prompt waits for a running turn to end unless `activeTurnBehavior` is `steer` or `interrupt`.                                                                                                                                 |
-| `get_agent_status`   | Return the latest snapshot for an agent.                                                                                                                                                                                                                                                                                             |
-| `list_agents`        | List agents across the host as compact rows (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `workspaceId`, `cwd`, `statuses`, `labels`, `includeArchived`, or `includeBackground: true`. Omitting `cwd` searches the whole host, and `sinceHours` is removed.                          |
-| `cancel_agent`       | Abort an agent's current run but keep the agent alive.                                                                                                                                                                                                                                                                               |
-| `archive_agent`      | Soft-delete an agent and remove it from the active list.                                                                                                                                                                                                                                                                             |
-| `kill_agent`         | Terminate an agent session permanently.                                                                                                                                                                                                                                                                                              |
-| `update_agent`       | Update an agent name, labels, or runtime settings such as mode/model/thinking/features.                                                                                                                                                                                                                                              |
-| `get_agent_activity` | Return recent agent timeline entries as a curated summary.                                                                                                                                                                                                                                                                           |
-| `set_agent_mode`     | Switch an agent's session mode.                                                                                                                                                                                                                                                                                                      |
+| Tool                 | Function                                                                                                                                                                                                                                                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_agent`       | Create an agent, optionally placing it in an existing workspace with `workspaceId`. Use `initialPrompt` to start work; returns without waiting for completion. `background: true` hides it from tabs, default lists, your subagent track and notifications; you still get its finish notification. Omission inherits your own value.   |
+| `send_agent_prompt`  | Send a prompt using `agentId` and `prompt`; returns without waiting for completion. From an agent, the prompt waits for a running turn to end unless `activeTurnBehavior` is `steer` or `interrupt`.                                                                                                                                   |
+| `get_agent_status`   | Return the latest snapshot for an agent.                                                                                                                                                                                                                                                                                               |
+| `list_agents`        | List agents across the host as compact rows (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `workspaceId`, `cwd`, `statuses`, `labels`, `includeArchived`, or `includeBackground: true`. With session restrictions off, omitting `cwd` searches the whole host. `sinceHours` is removed. |
+| `cancel_agent`       | Abort an agent's current run but keep the agent alive.                                                                                                                                                                                                                                                                                 |
+| `archive_agent`      | Soft-delete an agent and remove it from the active list.                                                                                                                                                                                                                                                                               |
+| `kill_agent`         | Terminate an agent session permanently.                                                                                                                                                                                                                                                                                                |
+| `update_agent`       | Update an agent name, labels, or runtime settings such as mode/model/thinking/features.                                                                                                                                                                                                                                                |
+| `get_agent_activity` | Return recent agent timeline entries as a curated summary.                                                                                                                                                                                                                                                                             |
+| `set_agent_mode`     | Switch an agent's session mode.                                                                                                                                                                                                                                                                                                        |
 
 Paseo agents receive finish, error, and permission notifications by default; set `notifyOnFinish: false` to disable them. External MCP clients use `get_agent_status` and `get_agent_activity` to check results.
 

@@ -544,6 +544,7 @@ function resolveToolsConfig(
   const enabled = resolveToolsEnabledFromCli(cli) ?? resolveToolsEnabledFromPersisted(persisted);
   return {
     enabled,
+    restrictAgentCreation: persisted.daemon?.tools?.restrictAgentCreation ?? false,
     groups: normalizeDaemonToolGroups(
       persisted.daemon?.tools?.groups,
       persisted.daemon?.browserTools?.enabled,

@@ -31,6 +31,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
 
     expect(config.tools).toEqual({
       enabled: true,
+      restrictAgentCreation: false,
       groups: {
         orchestration: true,
         schedules: true,
@@ -48,6 +49,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
       daemon: {
         tools: {
           enabled: true,
+          restrictAgentCreation: true,
           groups: {
             orchestration: false,
             schedules: false,
@@ -61,6 +63,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
 
     expect(config.tools).toEqual({
       enabled: true,
+      restrictAgentCreation: true,
       groups: {
         orchestration: false,
         schedules: false,
@@ -100,6 +103,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
 
     expect(config.tools).toEqual({
       enabled: true,
+      restrictAgentCreation: false,
       groups: {
         orchestration: true,
         schedules: true,
@@ -126,6 +130,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
 
     expect(config.tools).toEqual({
       enabled: true,
+      restrictAgentCreation: false,
       groups: {
         orchestration: true,
         schedules: true,
@@ -173,9 +178,12 @@ describe("daemon.tools config resolution and backward compatibility", () => {
 
     expect(browserPolicy.isEnabled()).toBe(false);
 
-    await store.patch({ tools: { groups: { browser: true, schedules: false } } });
+    await store.patch({
+      tools: { restrictAgentCreation: true, groups: { browser: true, schedules: false } },
+    });
     expect(store.get().tools).toEqual({
       enabled: true,
+      restrictAgentCreation: true,
       groups: {
         orchestration: true,
         schedules: false,
@@ -190,6 +198,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
     await store.patch({ tools: { enabled: false } });
     expect(store.get().tools).toEqual({
       enabled: false,
+      restrictAgentCreation: true,
       groups: {
         orchestration: true,
         schedules: false,
@@ -212,11 +221,15 @@ describe("daemon.tools config resolution and backward compatibility", () => {
     expect(browserPolicy.isEnabled()).toBe(true);
     expect(loadPersistedConfig(home).daemon?.tools).toEqual({
       enabled: true,
+      restrictAgentCreation: true,
       groups: {
         schedules: false,
         browser: true,
       },
     });
+    await store.patch({ tools: { restrictAgentCreation: false } });
+    expect(store.get().tools?.restrictAgentCreation).toBe(false);
+    expect(loadPersistedConfig(home).daemon?.tools?.restrictAgentCreation).toBe(false);
   });
 
   test("legacy patches update tools and live reload applies daemon.tools changes without restart", async () => {
@@ -253,6 +266,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
     await store.patch({ mcp: { injectIntoAgents: false }, browserTools: { enabled: true } });
     expect(store.get().tools).toEqual({
       enabled: false,
+      restrictAgentCreation: false,
       groups: {
         orchestration: true,
         schedules: true,
@@ -271,6 +285,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
           ...persistedAfterPatch.daemon,
           tools: {
             enabled: true,
+            restrictAgentCreation: true,
             groups: { orchestration: false, schedules: true, changeRequests: false, browser: true },
           },
         },
@@ -283,9 +298,11 @@ describe("daemon.tools config resolution and backward compatibility", () => {
       "daemon.tools.enabled",
       "daemon.tools.groups.changeRequests",
       "daemon.tools.groups.orchestration",
+      "daemon.tools.restrictAgentCreation",
     ]);
     expect(store.get().tools).toEqual({
       enabled: true,
+      restrictAgentCreation: true,
       groups: {
         orchestration: false,
         schedules: true,

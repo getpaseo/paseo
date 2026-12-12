@@ -3430,6 +3430,10 @@ export const ja: TranslationResources = {
       tools: {
         instructionsTitle: "指示",
         toolsTitle: "エージェントツール",
+        restrictAgentCreation: {
+          title: "新しいサブエージェントを親セッションに制限する",
+          hint: "新しいサブエージェントは呼び出し元セッションのワークスペースに留まります。エージェントは自身のサブエージェントとの作業と親への報告のみが可能です。",
+        },
         pluginNote: "プラグインが追加するツールもこのスイッチに従います",
         updateHostForGroups: "ツールグループを個別に設定するにはホストを更新してください",
         groups: {

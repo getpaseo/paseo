@@ -296,6 +296,7 @@ export const PersistedConfigSchema = z
         tools: z
           .object({
             enabled: z.boolean().optional(),
+            restrictAgentCreation: z.boolean().optional(),
             groups: z
               .object({
                 orchestration: z.boolean().optional(),
