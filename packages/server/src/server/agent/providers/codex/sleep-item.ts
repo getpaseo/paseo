@@ -13,15 +13,19 @@ export function mapCodexSleepItem(
     return null;
   }
   const duration = readSleepDuration(item.durationMs);
+  const inFlight = options?.inFlight === true;
+  const verb = inFlight ? "Sleeping" : "Slept";
   return {
     type: "tool_call",
     callId: item.id,
     name: "sleep",
-    status: options?.inFlight ? "running" : "completed",
+    status: inFlight ? "running" : "completed",
     error: null,
     detail: {
       type: "plain_text",
+      // The label is the row's summary; the text is what opening the row shows.
       ...(duration ? { label: duration } : {}),
+      text: duration ? `${verb} for ${duration}` : verb,
     },
   };
 }

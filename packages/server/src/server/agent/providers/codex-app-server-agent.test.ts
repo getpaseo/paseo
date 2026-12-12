@@ -7846,7 +7846,11 @@ describe("Codex app-server provider", () => {
         name: "sleep",
         status,
         error: null,
-        detail: { type: "plain_text", label: "5m" },
+        detail: {
+          type: "plain_text",
+          label: "5m",
+          text: status === "running" ? "Sleeping for 5m" : "Slept for 5m",
+        },
       },
     });
     expect(events).toEqual([sleepCall("running"), sleepCall("completed")]);
@@ -7868,7 +7872,11 @@ describe("Codex app-server provider", () => {
                   {
                     id: "turn-active",
                     completedAt: null,
-                    items: [{ type: "sleep", id: "sleep-active", durationMs: 3_600_000 }],
+                    items: [
+                      { type: "sleep", id: "sleep-woke", durationMs: 60_000 },
+                      { type: "agentMessage", id: "after-sleep", text: "Back." },
+                      { type: "sleep", id: "sleep-active", durationMs: 3_600_000 },
+                    ],
                   },
                 ],
               },
@@ -7889,20 +7897,25 @@ describe("Codex app-server provider", () => {
           : [],
       ),
     ).toEqual([
-      ["sleep-done", "completed", { type: "plain_text", label: "1m 30s" }],
-      ["sleep-active", "running", { type: "plain_text", label: "1h" }],
+      [
+        "sleep-done",
+        "completed",
+        { type: "plain_text", label: "1m 30s", text: "Slept for 1m 30s" },
+      ],
+      ["sleep-woke", "completed", { type: "plain_text", label: "1m", text: "Slept for 1m" }],
+      ["sleep-active", "running", { type: "plain_text", label: "1h", text: "Sleeping for 1h" }],
     ]);
   });
 
   test.each([
-    [{ durationMs: 30_000 }, "30s"],
-    [{ durationMs: 900 }, "<1s"],
-    [{ durationMs: 3_599_000 }, "59m 59s"],
-    [{ durationMs: 9_000_000 }, "2h 30m"],
-    [{ durationMs: 7_200_000 }, "2h"],
-    [{ durationMs: 0 }, undefined],
-    [{}, undefined],
-  ])("labels a Codex sleep item %j as %s", async (fields, label) => {
+    [{ durationMs: 30_000 }, { label: "30s", text: "Slept for 30s" }],
+    [{ durationMs: 900 }, { label: "<1s", text: "Slept for <1s" }],
+    [{ durationMs: 3_599_000 }, { label: "59m 59s", text: "Slept for 59m 59s" }],
+    [{ durationMs: 9_000_000 }, { label: "2h 30m", text: "Slept for 2h 30m" }],
+    [{ durationMs: 7_200_000 }, { label: "2h", text: "Slept for 2h" }],
+    [{ durationMs: 0 }, { text: "Slept" }],
+    [{}, { text: "Slept" }],
+  ])("describes a Codex sleep item %j as %j", async (fields, expected) => {
     const timelineItem = await threadItemToTimeline({ type: "sleep", id: "sleep-1", ...fields });
 
     expect(timelineItem).toMatchObject({
@@ -7913,7 +7926,7 @@ describe("Codex app-server provider", () => {
     });
     expect(timelineItem?.type === "tool_call" && timelineItem.detail).toEqual({
       type: "plain_text",
-      ...(label ? { label } : {}),
+      ...expected,
     });
   });
 

@@ -2446,7 +2446,7 @@ async function projectCodexThreadHistory(
     }
     for (const timelineItem of await threadItemToTimelineEntries(item, {
       cwd: params.cwd,
-      inFlight: row.completedAt == null,
+      inFlight: row.inFlight,
     })) {
       const timestamp =
         readCodexHistoryTimestamp(item) ?? readCodexHistoryRowTimestamp(row, timelineItem);
