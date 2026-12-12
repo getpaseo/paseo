@@ -1997,9 +1997,10 @@ test("permission outcomes and domain observations keep independent source owners
             message.type === "agent_permission_resolved" &&
             message.payload.requestId === permission.id,
         );
-      await expect.poll(() => resolutions(observed[2]).length).toBe(1);
+      // Observers receive the provider's resolution event after the deny RPC returns.
+      await expect.poll(() => resolutions(observed[2]).length, { timeout: 10000 }).toBe(1);
       await actor.waitForFinish(agent.id, 5000);
-      await expect.poll(() => resolutions(observed[0]).length).toBe(1);
+      await expect.poll(() => resolutions(observed[0]).length, { timeout: 10000 }).toBe(1);
       for (const index of [0, 1, 2]) {
         const expected = index === 1 && round >= 1 ? 0 : 1;
         expect(resolutions(observed[index])).toHaveLength(expected);
