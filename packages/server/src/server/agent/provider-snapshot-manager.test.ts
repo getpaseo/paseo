@@ -522,6 +522,9 @@ describe("ProviderSnapshotManager public surface", () => {
     try {
       expect(manager.hasProvider("claude")).toBe(true);
       expect(manager.hasProvider("zai-claude")).toBe(true);
+      expect(manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry)).toContainEqual(
+        expect.objectContaining({ provider: "zai-claude", baseProvider: "claude" }),
+      );
       expect(manager.hasProvider("not-a-provider" as AgentProvider)).toBe(false);
     } finally {
       manager.destroy();

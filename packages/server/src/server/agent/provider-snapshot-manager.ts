@@ -1266,6 +1266,9 @@ export class ProviderSnapshotManager {
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
+          ...(definition.derivedFromProviderId
+            ? { baseProvider: definition.derivedFromProviderId }
+            : {}),
           docsUrl: definition.docsUrl,
           defaultModeId: definition.defaultModeId ?? null,
           ...(definition.supportsLaunchWrap ? { launchWrap: true } : {}),

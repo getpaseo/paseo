@@ -95,3 +95,12 @@ it("updates collection consumers when their host snapshot arrives", () => {
   act(() => replaceProviderSnapshotIcons(serverId, [{ provider, iconSvg: svg }]));
   expect(renderIcon(result.current(provider))).toMatchObject({ props: { xml: svg } });
 });
+
+it("falls back to the base provider mark on the matching host only", () => {
+  const provider = "work-claude";
+  replaceProviderSnapshotIcons("work", [{ provider, baseProvider: "claude" }]);
+  const builtin = renderHook(() => useProviderIcon("claude")).result.current;
+  expect(renderHook(() => useProviderIcon(provider, "work")).result.current).toBe(builtin);
+  expect(renderHook(() => useProviderIcons("work")).result.current(provider)).toBe(builtin);
+  expect(renderHook(() => useProviderIcon(provider, "other")).result.current).toBe(Bot);
+});
