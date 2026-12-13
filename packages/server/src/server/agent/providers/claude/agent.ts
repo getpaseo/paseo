@@ -5,7 +5,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
 import type { ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { promises } from "node:fs";
 import path from "node:path";
@@ -494,6 +494,34 @@ type ClaudeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
   provider: "claude";
   providerOptions: ClaudeProviderOptions;
 };
+
+/**
+ * What Claude Code's recorded system prompt holds for one native session. Claude Code records the
+ * prompt, append included, on a conversation's first request and reuses it on resume. A session
+ * that once sent `snapshot: false` is detached: the record keeps an append Paseo replaced.
+ */
+type ClaudePromptSnapshotReceipt =
+  | { sessionId: string; appendHash: string }
+  | { sessionId: string; detached: true };
+
+interface ClaudePromptSnapshotPlan {
+  /** Leave `systemPrompt.snapshot` at the SDK default so Claude Code reuses its record. */
+  keepRecord: boolean;
+  receipt: ClaudePromptSnapshotReceipt | null;
+  unboundAppendHash: string | null;
+}
+
+function readClaudePromptSnapshot(
+  value: unknown,
+  sessionId: string,
+): ClaudePromptSnapshotReceipt | null {
+  if (!isObjectRecord(value) || value.sessionId !== sessionId) return null;
+  if (value.detached === true) return { sessionId, detached: true };
+  if (typeof value.appendHash === "string" && /^[a-f0-9]{64}$/.test(value.appendHash)) {
+    return { sessionId, appendHash: value.appendHash };
+  }
+  return null;
+}
 
 export interface ClaudeContentChunk {
   type: string;
@@ -2738,6 +2766,9 @@ class ClaudeAgentSession implements AgentSession {
   private readonly rewindTurnAnchors: ClaudeRewindTurnAnchor[] = [];
   private readonly rewindSdk: ClaudeRewindSdk;
   private pendingFreshSessionId: string | null = null;
+  private promptSnapshot: ClaudePromptSnapshotReceipt | null = null;
+  // The append of a new conversation whose session id Claude Code has not reported yet.
+  private unboundAppendHash: string | null = null;
   private recentStderr = "";
   private closed = false;
   readonly openOptionsPatch: Record<string, unknown> = {};
@@ -2770,6 +2801,10 @@ class ClaudeAgentSession implements AgentSession {
       this.claudeSessionId = handle.sessionId;
       this.persistence = handle;
       this.historySessionId = handle.sessionId;
+      this.promptSnapshot = readClaudePromptSnapshot(
+        handle.metadata?.claudePromptSnapshot,
+        handle.sessionId,
+      );
     } else {
       this.claudeSessionId = null;
       this.persistence = null;
@@ -3462,16 +3497,24 @@ class ClaudeAgentSession implements AgentSession {
     if (!this.claudeSessionId) {
       return null;
     }
+    // A resumed session's config carries the handle's metadata, receipt included. Only the
+    // session's own receipt describes the current conversation.
     const {
       providerOptions: _providerOptions,
       pluginAppendSystemPrompt: _pluginAppendSystemPrompt,
+      claudePromptSnapshot: _configPromptSnapshot,
       ...persistedConfig
-    } = this.config;
+    } = this.config as ClaudeAgentConfig & { claudePromptSnapshot?: unknown };
+    const promptSnapshot =
+      this.promptSnapshot?.sessionId === this.claudeSessionId ? this.promptSnapshot : null;
     this.persistence = {
       provider: "claude",
       sessionId: this.claudeSessionId,
       nativeHandle: this.claudeSessionId,
-      metadata: { ...persistedConfig },
+      metadata: {
+        ...persistedConfig,
+        ...(promptSnapshot ? { claudePromptSnapshot: { ...promptSnapshot } } : {}),
+      },
     };
     return this.persistence;
   }
@@ -3832,6 +3875,10 @@ class ClaudeAgentSession implements AgentSession {
       const oldSessionId = this.claudeSessionId;
       this.claudeSessionId = sessionId;
       this.pendingFreshSessionId = null;
+      // A fork copies the transcript, Claude Code's prompt record included.
+      if (this.promptSnapshot && this.promptSnapshot.sessionId === oldSessionId) {
+        this.promptSnapshot = { ...this.promptSnapshot, sessionId };
+      }
       this.persistence = null;
       this.cachedRuntimeInfo = null;
       this.queryRestartNeeded = true;
@@ -3882,6 +3929,8 @@ class ClaudeAgentSession implements AgentSession {
     const sessionId = randomUUID();
     this.claudeSessionId = sessionId;
     this.pendingFreshSessionId = sessionId;
+    this.promptSnapshot = null;
+    this.unboundAppendHash = null;
     this.persistence = null;
     this.cachedRuntimeInfo = null;
     this.queryRestartNeeded = true;
@@ -4070,6 +4119,12 @@ class ClaudeAgentSession implements AgentSession {
       if (this.closed) {
         throw new Error("Claude session is closed");
       }
+      // A launch publishes its query before applying its flag settings. Share the whole
+      // launch, so no caller uses that query before its setup finished or after it failed.
+      if (this.queryStart) {
+        await this.queryStart;
+        continue;
+      }
       // Controls use the running turn's query. Pending launch settings take effect
       // after that turn finishes, when its active query handle has been cleared.
       if (this.query && (!this.queryRestartNeeded || this.activeForegroundQuery === this.query)) {
@@ -4082,7 +4137,7 @@ class ClaudeAgentSession implements AgentSession {
       //
       // Re-check after awaiting: if a model, thinking, or rewind change marked a restart while
       // this launch was preparing options, the loop retires the stale query and relaunches once.
-      await (this.queryStart ?? this.startQueryLaunch(launchMode));
+      await this.startQueryLaunch(launchMode);
     }
   }
 
@@ -4112,9 +4167,14 @@ class ClaudeAgentSession implements AgentSession {
     // options, and only a change after it makes ensureQuery retire and relaunch.
     this.queryRestartNeeded = false;
     this.queryStarting = true;
+    const previousPromptSnapshot = this.promptSnapshot;
+    const previousUnboundAppendHash = this.unboundAppendHash;
     let query: Query;
+    let promptSnapshot: ClaudePromptSnapshotPlan;
     try {
-      const options = await this.buildOptions(launchMode);
+      const built = await this.buildOptions(launchMode);
+      const { options } = built;
+      promptSnapshot = built.promptSnapshot;
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(options) }, "claude query");
@@ -4138,6 +4198,9 @@ class ClaudeAgentSession implements AgentSession {
         },
       );
       this.query = query;
+      // A new conversation's append waits for the session id Claude Code reports, which the
+      // query pump started below can read first.
+      if (promptSnapshot.unboundAppendHash !== null) this.commitPromptSnapshot(promptSnapshot);
     } finally {
       // Clear on every exit path, including a throwing queryFactory or rejected options,
       // so applyOptions does not treat the session as live-only forever.
@@ -4154,11 +4217,30 @@ class ClaudeAgentSession implements AgentSession {
 
     const fastMode = this.resolveFastModeSetting();
     const ultracode = this.independentUltracode ? this.resolveUltracodeSetting() : undefined;
-    if (fastMode !== null || ultracode !== undefined) {
-      await query.applyFlagSettings({
-        ...(fastMode === null ? {} : { fastMode }),
-        ...(ultracode === undefined ? {} : { ultracode }),
-      });
+    try {
+      if (fastMode !== null || ultracode !== undefined) {
+        await query.applyFlagSettings({
+          ...(fastMode === null ? {} : { fastMode }),
+          ...(ultracode === undefined ? {} : { ultracode }),
+        });
+      }
+    } catch (error) {
+      // A half-set-up query must not serve the next attempt, which would skip this setup and
+      // the receipt commit below.
+      if (this.query === query) await this.retireQuery();
+      // The launch failed before any prompt reached Claude Code, so its record is unchanged.
+      if (
+        promptSnapshot.unboundAppendHash !== null &&
+        this.unboundAppendHash === promptSnapshot.unboundAppendHash
+      ) {
+        this.promptSnapshot = previousPromptSnapshot;
+        this.unboundAppendHash = previousUnboundAppendHash;
+      }
+      throw error;
+    }
+    // Only a launch whose setup finished changes what Claude Code's record holds.
+    if (promptSnapshot.unboundAppendHash === null && this.query === query) {
+      this.commitPromptSnapshot(promptSnapshot);
     }
     // Do not kick off background control-plane queries here. Methods like
     // supportedCommands()/setPermissionMode() may execute immediately after
@@ -4250,6 +4332,56 @@ class ClaudeAgentSession implements AgentSession {
     );
   }
 
+  /**
+   * Decides whether a launch may leave `systemPrompt.snapshot` at the SDK default, which reuses
+   * the prompt Claude Code recorded on the conversation's first request, and the receipt that
+   * holds once the launch starts. A resume keeps the record only while its receipt shows the
+   * same append. Otherwise it sends `snapshot: false` from then on: Claude Code records nothing
+   * in that mode, so its record keeps the old append. Reads state only; launchQuery commits.
+   */
+  private planPromptSnapshot(
+    appendedSystemPrompt: string,
+    binding: Pick<ClaudeOptions, "resume" | "sessionId">,
+  ): ClaudePromptSnapshotPlan {
+    const appendHash = createHash("sha256").update(appendedSystemPrompt).digest("hex");
+    if (binding.sessionId) {
+      return {
+        keepRecord: true,
+        receipt: { sessionId: binding.sessionId, appendHash },
+        unboundAppendHash: null,
+      };
+    }
+    if (!binding.resume) {
+      // Claude Code reports the new conversation's session id once it starts.
+      return { keepRecord: true, receipt: null, unboundAppendHash: appendHash };
+    }
+    const receipt = this.promptSnapshot?.sessionId === binding.resume ? this.promptSnapshot : null;
+    if (receipt && "appendHash" in receipt && receipt.appendHash === appendHash) {
+      return { keepRecord: true, receipt, unboundAppendHash: null };
+    }
+    return {
+      keepRecord: false,
+      receipt: { sessionId: binding.resume, detached: true },
+      unboundAppendHash: null,
+    };
+  }
+
+  private commitPromptSnapshot(plan: ClaudePromptSnapshotPlan): void {
+    if (this.promptSnapshot === plan.receipt && this.unboundAppendHash === plan.unboundAppendHash) {
+      return;
+    }
+    this.promptSnapshot = plan.receipt;
+    this.unboundAppendHash = plan.unboundAppendHash;
+    this.persistence = null;
+  }
+
+  /** The first session id Claude Code reports belongs to the conversation Paseo just started. */
+  private bindNewConversationPromptSnapshot(sessionId: string): void {
+    if (this.unboundAppendHash === null) return;
+    this.promptSnapshot = { sessionId, appendHash: this.unboundAppendHash };
+    this.unboundAppendHash = null;
+  }
+
   usageSession() {
     if (this.closed) return null;
     return {
@@ -4274,7 +4406,9 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
-  private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+  private async buildOptions(
+    permissionMode: PermissionMode,
+  ): Promise<{ options: ClaudeOptions; promptSnapshot: ClaudePromptSnapshotPlan }> {
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const {
@@ -4303,6 +4437,7 @@ class ClaudeAgentSession implements AgentSession {
     } else if (this.claudeSessionId) {
       sessionBinding.resume = this.claudeSessionId;
     }
+    const promptSnapshot = this.planPromptSnapshot(appendedSystemPrompt, sessionBinding);
 
     const base: ClaudeOptions = {
       cwd: this.config.cwd,
@@ -4321,8 +4456,9 @@ class ClaudeAgentSession implements AgentSession {
         type: "preset",
         preset: "claude_code",
         append: appendedSystemPrompt,
-        // Rebuild on resume so the current launch can replace or remove plugin instructions.
-        ...(sessionBinding.resume ? { snapshot: false } : {}),
+        // Keep Claude Code's recorded prompt unless this launch must replace or remove the
+        // append it holds. A changed prompt invalidates the cached prefix and earlier thinking.
+        ...(promptSnapshot.keepRecord ? {} : { snapshot: false }),
       },
       settingSources: CLAUDE_SETTING_SOURCES,
       stderr: (data: string) => {
@@ -4376,7 +4512,7 @@ class ClaudeAgentSession implements AgentSession {
         ...this.runtimeSettings.disallowedTools,
       ];
     }
-    return base;
+    return { options: base, promptSnapshot };
   }
 
   private async buildSettingsOptions(
@@ -5863,6 +5999,7 @@ class ClaudeAgentSession implements AgentSession {
     if (this.claudeSessionId === null) {
       this.claudeSessionId = sessionId;
       this.pendingFreshSessionId = null;
+      this.bindNewConversationPromptSnapshot(sessionId);
       this.persistence = null;
       return { threadStartedSessionId: sessionId, notice: null };
     }
@@ -5911,6 +6048,7 @@ class ClaudeAgentSession implements AgentSession {
     if (existingSessionId === null) {
       this.claudeSessionId = newSessionId;
       this.pendingFreshSessionId = null;
+      this.bindNewConversationPromptSnapshot(newSessionId);
       threadStartedSessionId = newSessionId;
       this.logger.debug({ sessionId: newSessionId }, "Claude session ID set for the first time");
     } else if (existingSessionId === newSessionId) {

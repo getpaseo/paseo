@@ -104,6 +104,7 @@ import {
   isStoredAgentProviderAvailable,
   resolveStoredAgentUpdatedAt,
   toAgentPersistenceHandle,
+  withStoredClaudePromptSnapshot,
 } from "./persistence-hooks.js";
 import {
   ensureAgentLoaded,
@@ -5553,7 +5554,7 @@ export class Session {
       let snapshot: ManagedAgent;
       try {
         snapshot = await this.agentManager.resumeAgentFromPersistence(
-          handle,
+          withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
           effectiveOverrides,
           undefined,
           {
