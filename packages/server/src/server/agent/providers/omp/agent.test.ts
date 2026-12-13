@@ -1013,6 +1013,39 @@ describe("OMP agent client and session", () => {
     await expect(outcome).resolves.toBe("resolved");
   });
 
+  test("does not fail a turn while OMP runs the tools its last reply asked for", async () => {
+    const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
+    await omp.start();
+    const session = omp.requireSession();
+    const runtime = omp.runtime();
+    const promptStarted = runtime.nextPrompt();
+    const outcome = session.run("run the build").then(
+      () => "resolved",
+      (error: unknown) => String(error),
+    );
+    await promptStarted;
+    runtime.beginTurn();
+    runtime.acceptPrompt("run the build", "user-1");
+    runtime.emit({
+      type: "message_end",
+      message: {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: {} }],
+      },
+    });
+
+    // OMP sends nothing while the tool runs, longer than the deadline.
+    await delay(120);
+    expect(omp.eventTypes()).not.toContain("turn_failed");
+    expect(omp.wasAborted()).toBe(false);
+
+    runtime.emit({ type: "turn_start" });
+    runtime.streamAssistantText("built");
+    runtime.finishTurn();
+    await expect(outcome).resolves.toBe("resolved");
+  });
+
   test("fails a prompt that gets no provider event within the idle deadline", async () => {
     const omp = new OmpHarness({ providerIdleDeadlineMs: 50 });
     await omp.start();

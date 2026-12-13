@@ -802,6 +802,9 @@ export class OmpAgentSession implements AgentSession {
   private live: boolean;
   private lastProviderActivityAt = Date.now();
   private providerSilenceTimer: NodeJS.Timeout | null = null;
+  // True from an assistant message that ended in tool calls until the next turn starts. OMP sends
+  // no events while those tools run, so that silence is the tools working, not a hung provider.
+  private awaitingToolResults = false;
   private readonly extensionUiWaiters = new Set<() => void>();
   private readonly emittedUserMessageIds = new Set<string>();
 
@@ -1477,6 +1480,7 @@ export class OmpAgentSession implements AgentSession {
     this.flushActiveAssistantContent(turnId ?? this.currentTurnIdForEvent());
     if (terminalizeWork) this.terminalizeActiveWork();
     this.clearProviderSilenceWatchdog();
+    this.awaitingToolResults = false;
     this.activeTurnId = null;
     this.activeAssistantMessageId = null;
     this.activeTurnTerminalAssistantMessage = null;
@@ -2148,6 +2152,7 @@ export class OmpAgentSession implements AgentSession {
     // The idle deadline measures provider silence. Any event, including a
     // non-terminal agent_end or a subagent update, proves OMP is still alive.
     this.lastProviderActivityAt = Date.now();
+    this.trackAwaitingToolResults(event);
     this.armProviderSilenceWatchdogIfActive();
     if (isExtensionUiRequestEvent(event)) {
       this.handleExtensionUiRequest(event);
@@ -2684,7 +2689,19 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private armProviderSilenceWatchdogIfActive(): void {
-    if (this.activeTurnId) this.armProviderSilenceWatchdog(this.activeTurnId);
+    if (this.activeTurnId && !this.awaitingToolResults) {
+      this.armProviderSilenceWatchdog(this.activeTurnId);
+    } else {
+      this.clearProviderSilenceWatchdog();
+    }
+  }
+
+  private trackAwaitingToolResults(event: OmpRuntimeEvent): void {
+    if (event.type === "message_end" && event.message.role === "assistant") {
+      this.awaitingToolResults = event.message.stopReason?.toLowerCase() === "tooluse";
+    } else if (event.type === "agent_start" || event.type === "turn_start") {
+      this.awaitingToolResults = false;
+    }
   }
 
   /**
