@@ -16,6 +16,7 @@ afterEach(async () => {
 });
 
 async function openArchivedAgents(host: ArchiveDaemon, workspace: string) {
+  const openId = host.idOf(workspace);
   const client = await connectDaemonClient(host.syncHost, undefined);
   cleanups.push(() => client.close());
   const heads = new Map<string, AgentHeadStore>();
@@ -37,6 +38,7 @@ async function openArchivedAgents(host: ArchiveDaemon, workspace: string) {
             client,
             canList: true,
             headOf,
+            isBackgroundWorkspace: (id) => id === openId && host.isBackground(workspace),
           },
         ],
       }),
@@ -44,7 +46,7 @@ async function openArchivedAgents(host: ArchiveDaemon, workspace: string) {
     debounceMs: 0,
   });
   cleanups.push(() => session.close());
-  const scope = { agentsOf: { serverId: SERVER_ID, workspaceId: host.idOf(workspace) } };
+  const scope = { agentsOf: { serverId: SERVER_ID, workspaceId: openId } };
   // Held as the app holds the open workspace's head, before anything is typed.
   const head = headOf(scope.agentsOf.workspaceId);
   cleanups.push(head.subscribe(() => {}));
@@ -61,6 +63,11 @@ async function openArchivedAgents(host: ArchiveDaemon, workspace: string) {
     shows: () => session.getSnapshot().rows.map((row) => row.value.title),
     isSearching: () => session.getSnapshot().pending,
     hasMore: () => session.getSnapshot().hasMore,
+    async loadsMore() {
+      session.loadMore();
+      await vi.waitFor(() => expect(session.getSnapshot().loadingMore).toBe(false));
+      await settle();
+    },
     historyRequests: () => host.syncHost.received("fetch_agent_history_request"),
   };
 }
@@ -105,4 +112,18 @@ test("a cut head answers at once and asks the host only for what it cannot hold"
   expect(agents.shows()).toContain("Chat 7");
   await settle();
   expect(agents.historyRequests()).toMatchObject([{ search: "Chat 7" }]);
+}, 60_000);
+
+test("a background workspace pages past its cut head to its older archived agents", async () => {
+  const host = await startHost();
+  const titles = Array.from({ length: 101 }, (_, index) => `Night run ${index + 1}`);
+  await host.archive("nightly", { background: true, agents: titles });
+  const agents = await openArchivedAgents(host, "nightly");
+
+  await agents.clear();
+  expect(agents.shows()).toHaveLength(100);
+  await agents.loadsMore();
+
+  expect(agents.shows()).toHaveLength(101);
+  expect(agents.historyRequests()).toMatchObject([{ filter: { includeBackground: true } }]);
 }, 60_000);

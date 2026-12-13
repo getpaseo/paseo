@@ -51,6 +51,8 @@ export interface ArchiveDaemon {
   archiveAgent(workspace: string, agent: string): Promise<void>;
   /** The ID the host gave the workspace, as a client holds it from its workspace list. */
   idOf(workspace: string): string;
+  /** Whether the workspace was archived as a background workspace. */
+  isBackground(workspace: string): boolean;
   /** The transport a real `DaemonClient` connects through. */
   readonly syncHost: SyncTestHost<undefined>;
   close(): Promise<void>;
@@ -228,7 +230,9 @@ export function startArchiveDaemon(
 
   const historyRoute = answer("fetch_agent_history_request", (request) => {
     const { workspace, agents } = archivedAgentsOf(request.filter?.workspaceId ?? "");
-    const found = agents.filter((agent) => matches(request.search, agent.title));
+    // As the server does, a background workspace's agents are listed only when asked for.
+    const visible = workspace && (!workspace.background || request.filter?.includeBackground);
+    const found = visible ? agents.filter((agent) => matches(request.search, agent.title)) : [];
     const start = Number(request.page?.cursor ?? 0);
     const limit = request.page?.limit ?? found.length;
     const end = start + limit;
@@ -255,7 +259,11 @@ export function startArchiveDaemon(
       listRoute,
       historyRoute,
     ],
-    features: options.features ?? { workspaceArchiveList: true, archiveHeads: true },
+    features: options.features ?? {
+      workspaceArchiveList: true,
+      archiveHeads: true,
+      backgroundWorkspaces: true,
+    },
   });
 
   async function changed(workspace: Workspace): Promise<void> {
@@ -325,6 +333,7 @@ export function startArchiveDaemon(
     },
 
     idOf: (name) => named(name).id,
+    isBackground: (name) => named(name).background,
 
     async close() {
       await syncHost.close();

@@ -12,7 +12,7 @@ import {
   type HostSyncStore,
 } from "@/sync";
 import { toErrorMessage } from "@/utils/error-messages";
-import { fetchArchivedAgentsPage, type ArchivedAgent } from "./fetch";
+import { fetchArchivedAgentsPage, isBackgroundWorkspace, type ArchivedAgent } from "./fetch";
 import { useCanListArchivedAgents, type WorkspaceRef } from "./use-archived-agents";
 
 // A workspace's latest archived agents, synced and held while the workspace is open and the app
@@ -169,6 +169,7 @@ function useFetchedArchivedAgents(
         client,
         serverId,
         workspaceId,
+        inBackgroundWorkspace: isBackgroundWorkspace(serverId, workspaceId),
         search: "",
         limit,
         cursor: null,

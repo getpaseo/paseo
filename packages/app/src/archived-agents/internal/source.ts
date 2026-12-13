@@ -10,6 +10,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   fetchArchivedAgentsPage,
+  isBackgroundWorkspace,
   type ArchivedAgent,
   type ArchivedAgentsClient,
   type ArchivedAgentsPage,
@@ -33,6 +34,8 @@ export interface ArchivedAgentsHost {
   canList: boolean;
   /** Null when the host keeps no head. */
   headOf(workspaceId: string): AgentHeadStore | null;
+  /** A background workspace's agents are listed only when the host is asked for them. */
+  isBackgroundWorkspace(workspaceId: string): boolean;
 }
 
 export interface ArchivedAgentSourceOptions {
@@ -54,6 +57,7 @@ function connectedHost(serverId: string): ArchivedAgentsHost | null {
     headOf: selectHostFeature(state, serverId, "archiveHeads")
       ? (workspaceId) => agentHeadOf({ serverId, workspaceId })
       : () => null,
+    isBackgroundWorkspace: (workspaceId) => isBackgroundWorkspace(serverId, workspaceId),
   };
 }
 
@@ -141,6 +145,7 @@ export function createArchivedAgentSource(
             client: host!.client,
             serverId: workspace!.serverId,
             workspaceId: workspace!.workspaceId,
+            inBackgroundWorkspace: host!.isBackgroundWorkspace(workspace!.workspaceId),
             search,
             limit,
             cursor,
