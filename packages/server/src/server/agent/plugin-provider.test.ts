@@ -5021,7 +5021,7 @@ lines.on("line", (line) => {
 });
 
 test("extending a plugin provider launches the plugin command with the override env", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-extends-"));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-extends-")));
   const logger = createTestLogger();
   const recordedLaunches: Array<ProviderLaunch | undefined> = [];
   const baseHarness = createProviderHarness();
