@@ -106,7 +106,7 @@ export class ProviderLogins {
       const prompt = await this.waitForPrompt(login);
       // The person sees the link already; a failure only needs what the command says after it.
       login.output = "";
-      this.logger.debug({ provider, loginId: login.id, url: prompt.url }, "Provider login prompt");
+      this.logger.debug({ provider, loginId: login.id }, "Provider login prompt");
       return {
         id: login.id,
         provider,
@@ -151,7 +151,9 @@ export class ProviderLogins {
     if (login.stopReason && !login.codeTimedOut)
       return { loggedIn: false, error: login.stopReason };
 
-    const status = await this.readStatus(login.command);
+    const status = login.command.definition.statusArgs
+      ? await this.readStatus(login.command, login.command.definition.statusArgs)
+      : { exitCode: exit.code, stdout: "", stderr: "" };
     const loggedIn = login.command.definition.isLoggedIn(status);
     this.logger.info(
       { provider: login.provider, loginId, exitCode: exit.code, loggedIn },
@@ -321,13 +323,15 @@ export class ProviderLogins {
     );
   }
 
-  private async readStatus(command: AgentClientLoginCommand): Promise<ProviderLoginStatusOutput> {
+  private async readStatus(
+    command: AgentClientLoginCommand,
+    args: string[],
+  ): Promise<ProviderLoginStatusOutput> {
     try {
-      const { stdout, stderr } = await execCommand(
-        command.command,
-        [...command.args, ...command.definition.statusArgs],
-        { ...command.env, timeout: this.statusTimeoutMs },
-      );
+      const { stdout, stderr } = await execCommand(command.command, [...command.args, ...args], {
+        ...command.env,
+        timeout: this.statusTimeoutMs,
+      });
       return { exitCode: 0, stdout, stderr };
     } catch (error) {
       const failure = error as { code?: unknown; stdout?: unknown; stderr?: unknown };

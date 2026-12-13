@@ -4163,7 +4163,7 @@ export class AgentManager {
     }) =>
       !agent.internal &&
       agent.provider === provider &&
-      isProviderAuthRequiredError(agent.lastError);
+      isProviderAuthRequiredError(agent.provider, agent.lastError);
     for (const agentId of Array.from(this.agents.keys())) {
       const agent = this.agents.get(agentId);
       if (!agent || !needsClearing(agent)) continue;

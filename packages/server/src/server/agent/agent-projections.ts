@@ -184,7 +184,8 @@ export function toAgentPayload(
 
   if (agent.lastError !== undefined) {
     payload.lastError = agent.lastError;
-    if (isProviderAuthRequiredError(agent.lastError)) payload.lastErrorAuthRequired = true;
+    if (isProviderAuthRequiredError(agent.provider, agent.lastError))
+      payload.lastErrorAuthRequired = true;
   }
 
   // Handle attention state
@@ -333,7 +334,9 @@ export function buildStoredAgentPayload(
     labels: normalizeLabels(record.labels),
     metadata: record.metadata,
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
-    ...(isProviderAuthRequiredError(record.lastError) ? { lastErrorAuthRequired: true } : {}),
+    ...(isProviderAuthRequiredError(record.provider, record.lastError)
+      ? { lastErrorAuthRequired: true }
+      : {}),
     ...projectSessionMetrics(record.sessionMetrics),
     ...(providerAvailable ? {} : { providerUnavailable: true }),
   };

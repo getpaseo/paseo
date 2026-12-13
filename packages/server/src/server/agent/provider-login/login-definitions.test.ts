@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { ANTIGRAVITY_LOGIN } from "./login-definitions.js";
 import { isProviderAuthRequiredError } from "./auth-error.js";
 import { CLAUDE_LOGIN, CODEX_LOGIN, stripTerminalEscapes } from "./login-definitions.js";
 
@@ -74,11 +75,13 @@ describe("isProviderAuthRequiredError", () => {
   test("matches Claude's expired-login error", () => {
     expect(
       isProviderAuthRequiredError(
+        "claude",
         "Failed to authenticate: this login reached its time limit ... Run `claude auth login`",
       ),
     ).toBe(true);
     expect(
       isProviderAuthRequiredError(
+        "claude",
         "Failed to authenticate: this login reached its time limit and has expired. Run `claude auth login` to sign in again.",
       ),
     ).toBe(true);
@@ -87,16 +90,46 @@ describe("isProviderAuthRequiredError", () => {
   test("matches Claude's rejected-credentials API error", () => {
     expect(
       isProviderAuthRequiredError(
+        "claude",
         'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired."}}',
       ),
     ).toBe(true);
-    expect(isProviderAuthRequiredError("Invalid API key · Please run /login")).toBe(true);
+    expect(isProviderAuthRequiredError("claude", "Invalid API key · Please run /login")).toBe(true);
   });
 
   test("leaves other failures alone", () => {
-    expect(isProviderAuthRequiredError("Claude Code process exited with code 1")).toBe(false);
-    expect(isProviderAuthRequiredError("API Error: 529 Overloaded")).toBe(false);
-    expect(isProviderAuthRequiredError("You've hit your usage limit")).toBe(false);
-    expect(isProviderAuthRequiredError(undefined)).toBe(false);
+    expect(isProviderAuthRequiredError("claude", "Claude Code process exited with code 1")).toBe(
+      false,
+    );
+    expect(isProviderAuthRequiredError("claude", "API Error: 529 Overloaded")).toBe(false);
+    expect(isProviderAuthRequiredError("claude", "You've hit your usage limit")).toBe(false);
+    expect(isProviderAuthRequiredError("claude", undefined)).toBe(false);
   });
+});
+
+test("recognizes Codex refresh failures on Codex agents", () => {
+  for (const message of [
+    "refresh_token_expired",
+    "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
+  ]) {
+    expect(isProviderAuthRequiredError("codex", message)).toBe(true);
+    expect(isProviderAuthRequiredError("claude", message)).toBe(false);
+  }
+  expect(isProviderAuthRequiredError("codex", "unexpected status 401 Unauthorized")).toBe(false);
+});
+
+test("reads the complete Antigravity ACP terminal login prompt", () => {
+  const start =
+    "Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/example\n";
+  expect(ANTIGRAVITY_LOGIN.parsePrompt(start)).toBeNull();
+  expect(
+    ANTIGRAVITY_LOGIN.parsePrompt(
+      start +
+        "Then paste the authorization code, or the full URL of the page you land on, and press Enter:",
+    ),
+  ).toEqual({ url: "https://accounts.google.com/example" });
+  expect(isProviderAuthRequiredError("antigravity", "Run agy acp --login in a terminal")).toBe(
+    true,
+  );
+  expect(isProviderAuthRequiredError("antigravity", "Resource exhausted")).toBe(false);
 });
