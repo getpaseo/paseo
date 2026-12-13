@@ -3823,6 +3823,7 @@ describe("deferTurnOnRunningTools", () => {
     let promptCount = 0;
     let cancelCount = 0;
     let holdFirstPrompt: (() => void) | null = null;
+    let finishFollowUp: (() => void) | null = null;
     const { connector, instances } = connectorHarness({
       handleMessage(_instance, message) {
         if ("method" in message && message.method === "session/cancel") {
@@ -3852,7 +3853,7 @@ describe("deferTurnOnRunningTools", () => {
           sessionId: "connector-session",
           update: textChunk("Steered ACK"),
         });
-        instance.respond(request, { stopReason: "end_turn" });
+        finishFollowUp = () => instance.respond(request, { stopReason: "end_turn" });
         return true;
       },
     });
@@ -3866,7 +3867,7 @@ describe("deferTurnOnRunningTools", () => {
     });
     const connection = await registration.connect({
       versions: [1],
-      capabilities: ["prompt.message", "prompt.steer"],
+      capabilities: ["prompt.message", "prompt.steer", "prompt.steer_if_deferred"],
     });
     expect(connection.capabilities).toContain("prompt.steer");
     const events: ProviderEvent[] = [];
@@ -3911,7 +3912,11 @@ describe("deferTurnOnRunningTools", () => {
 
       // Resolve the wire prompt so the turn enters deferred mode.
       holdFirstPrompt!();
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.deferred_prompt" && event.turnId === "acp:turn-1" && event.ready,
+      );
 
       // Steering while deferred succeeds in-turn without sending session/cancel.
       await connection.send({
@@ -3919,7 +3924,7 @@ describe("deferTurnOnRunningTools", () => {
         sessionId: "session-1",
         prompt: {
           clientMessageId: "steer-1",
-          delivery: "steer",
+          delivery: "steer_if_deferred",
           input: { type: "message", content: [{ type: "text", text: "status?" }] },
         },
       });
@@ -3939,7 +3944,39 @@ describe("deferTurnOnRunningTools", () => {
           event.item.text === "Steered ACK",
       );
       expect(cancelCount).toBe(0);
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "steer-while-model-active",
+          delivery: "steer_if_deferred",
+          input: { type: "message", content: [{ type: "text", text: "too soon" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.prompt_result" &&
+          event.clientMessageId === "steer-while-model-active" &&
+          event.result.type === "failed",
+      );
+      expect(promptCount).toBe(2);
+      expect(events).toContainEqual({
+        type: "session.deferred_prompt",
+        sessionId: "session-1",
+        turnId: "acp:turn-1",
+        ready: false,
+      });
+      const beforeFollowUpEnd = events.length;
+      finishFollowUp!();
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.deferred_prompt" &&
+          event.turnId === "acp:turn-1" &&
+          event.ready &&
+          events.indexOf(event) >= beforeFollowUpEnd,
+      );
       expect(
         events.some(
           (event) =>
@@ -6101,9 +6138,15 @@ describe("deferTurnOnRunningTools", () => {
   });
 
   it("defers the turn when a running tool completes immediately after end_turn in the same batch", async () => {
+    let promptCount = 0;
     const { connector, instances } = connectorHarness({
       handleRequest(instance, request) {
         if (request.method !== "session/prompt") return false;
+        promptCount += 1;
+        if (promptCount > 1) {
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
         instance.notify("session/update", {
           sessionId: "connector-session",
           update: {
@@ -6133,14 +6176,14 @@ describe("deferTurnOnRunningTools", () => {
       connector,
       acpOptions: {
         deferTurnOnRunningTools: {
-          settleDelayMs: 30,
+          settleDelayMs: 1_000,
           quietLimitMs: 1_500,
         },
       },
     });
     const connection = await registration.connect({
       versions: [1],
-      capabilities: ["prompt.message"],
+      capabilities: ["prompt.message", "prompt.steer", "prompt.steer_if_deferred", "permission"],
     });
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -6175,22 +6218,90 @@ describe("deferTurnOnRunningTools", () => {
         ),
       ).toBe(false);
 
-      // Post-tool reply + usage_update arrive and settle the deferred turn.
-      instances[1].notify("session/update", {
-        sessionId: "connector-session",
-        update: textChunk("Background job finished."),
+      const notify = (update: unknown) =>
+        instances[1]!.notify("session/update", { sessionId: "connector-session", update });
+      const closeReply = () => notify({ sessionUpdate: "usage_update", used: 250, size: 1000 });
+      const guardedSteer = async (clientMessageId: string) => {
+        await connection.send({
+          type: "session.prompt",
+          sessionId: "session-1",
+          prompt: {
+            clientMessageId,
+            delivery: "steer_if_deferred",
+            input: { type: "message", content: [{ type: "text", text: "follow up" }] },
+          },
+        });
+        const result = await waitForEvent(
+          events,
+          (event) =>
+            event.type === "session.prompt_result" && event.clientMessageId === clientMessageId,
+        );
+        return result.type === "session.prompt_result" ? result.result.type : null;
+      };
+      const answer = async (kind: "tool" | "question") => {
+        const asked = await waitForEvent(
+          events,
+          (event) => event.type === "session.permission" && event.request.kind === kind,
+        );
+        if (asked.type !== "session.permission") throw new Error("Expected a permission");
+        await connection.send({
+          type: "session.permission",
+          sessionId: "session-1",
+          permissionId: asked.request.id,
+          response: { behavior: "deny" },
+        });
+      };
+
+      // Sent in the same tick as the reply chunk, so admission has to apply it first.
+      notify(textChunk("Background job finished."));
+      await expect(guardedSteer("during-reply")).resolves.toBe("failed");
+      expect(events.findLast((event) => event.type === "session.deferred_prompt")).toMatchObject({
+        ready: false,
       });
-      instances[1].notify("session/update", {
-        sessionId: "connector-session",
-        update: { sessionUpdate: "usage_update", used: 250, size: 1000 },
+      closeReply();
+
+      notify({
+        sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: "Checking the output." },
       });
+      await expect(guardedSteer("during-thought")).resolves.toBe("failed");
+      closeReply();
+
+      void instances[1]!.request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall: { toolCallId: "ask", title: "Run tool", kind: "execute", status: "pending" },
+        options: [{ optionId: "no", name: "Reject", kind: "reject_once" }],
+      });
+      await expect(guardedSteer("during-permission")).resolves.toBe("failed");
+      await answer("tool");
+
+      void instances[1]!.request("elicitation/create", {
+        sessionId: "connector-session",
+        message: "Pick one",
+        mode: "form",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            q1: { type: "string", title: "Question", oneOf: [{ const: "1", title: "alpha" }] },
+          },
+        },
+      });
+      await expect(guardedSteer("during-elicitation")).resolves.toBe("failed");
+      await answer("question");
+
+      notify({ sessionUpdate: "compaction_update", compactionId: "c1", status: "in_progress" });
+      await expect(guardedSteer("during-compaction")).resolves.toBe("failed");
+      expect(promptCount).toBe(1);
+      notify({ sessionUpdate: "compaction_update", compactionId: "c1", status: "completed" });
+
+      await expect(guardedSteer("once-settled")).resolves.toBe("steer");
+      await expect.poll(() => promptCount).toBe(2);
       await waitForEvent(
         events,
         (event) =>
           event.type === "session.turn" &&
           event.turnId === "acp:race-turn" &&
           event.state === "completed",
-        400,
       );
       expect(
         events.some(
@@ -6200,6 +6311,12 @@ describe("deferTurnOnRunningTools", () => {
             event.item.text === "Background job finished.",
         ),
       ).toBe(true);
+      // Readiness is published only when it changes.
+      const readiness = events.flatMap((event) =>
+        event.type === "session.deferred_prompt" ? [event.ready] : [],
+      );
+      expect(readiness.filter((ready, index) => ready === readiness[index - 1])).toEqual([]);
+      expect(readiness.at(-1)).toBe(false);
     } finally {
       await connection.close();
     }

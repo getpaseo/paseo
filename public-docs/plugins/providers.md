@@ -402,6 +402,8 @@ All user input arrives through `session.prompt`:
 - `input.type: "message"` carries text, images, and attachments;
 - `input.type: "command"` carries a selected command and its arguments;
 - `delivery: "steer"` asks you to add input to the active turn;
+- `delivery: "steer_if_deferred"` asks you to add input only while the active turn waits on
+  background work;
 - `delivery: "auto"` lets you start a turn or complete a command without one.
 
 Publish `session.commands` to add structured commands to the composer. A command can start a normal
@@ -409,6 +411,29 @@ turn or finish as a side effect with a `completed` prompt result.
 
 Advertise only capabilities you implement. If steering is unsupported, omit `prompt.steer`; Paseo
 can replace the active turn instead.
+
+### Accept messages while a turn waits
+
+Some agents keep a turn open for a background task while the model waits. To let Paseo deliver queued
+messages then, advertise `prompt.steer` and `prompt.steer_if_deferred` on the connection and in the
+session's `session.opened` capabilities. Report when the turn can take a message:
+
+```ts
+emit({ type: "session.deferred_prompt", sessionId, turnId, ready: true });
+```
+
+- Publish the event only if `prompt.steer_if_deferred` was negotiated.
+- Readiness belongs to the named turn, and every turn starts as not ready.
+- Publish only when the value changes.
+- Publish `ready: true` only while the turn waits on background work and the native session can take a
+  prompt: no reply, permission request, or other prompt is in progress.
+- Publish `ready: false` as soon as that stops being true. This includes the moment you start
+  stopping the turn, and before the turn's terminal event.
+
+Check readiness again when a `steer_if_deferred` prompt arrives, because the model can resume after
+your last event. Accept it with a `steer` prompt result that names the active turn. Otherwise return a
+`failed` result without sending the input, and Paseo keeps the message queued. The input can be a
+command, as with `auto`.
 
 ## Permit idle runtime cleanup
 

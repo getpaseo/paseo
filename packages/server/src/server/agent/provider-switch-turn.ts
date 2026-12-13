@@ -125,6 +125,7 @@ export async function runQueuedProviderSwitch(
     if (error instanceof AgentAlreadyOnProviderError) {
       return sendPreparedPromptToAgent({
         ...send,
+        allowDeferredSteer: false,
         runOptions: { clientMessageId: messageId },
         beforeDispatch: () => applySettings(queued.agentManager, queued.agentId, providerSwitch),
       });
