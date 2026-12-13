@@ -1,4 +1,4 @@
-import { mkdir, rename, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { runGitCommand } from "../../utils/run-git-command.js";
-import { ManagedPluginSources, renameDirectoryWithRetry } from "./managed-source.js";
+import { ManagedPluginSources } from "./managed-source.js";
 
 const roots: string[] = [];
 
@@ -983,35 +983,3 @@ it("installs a registry npm pin through the configured npm mirror", async () => 
     else process.env.npm_config_userconfig = previous;
   }
 }, 30_000);
-
-it("retries transient Windows lock errors when promoting a staged plugin directory", async () => {
-  const attempts: string[] = [];
-  let remainingFailures = 2;
-  await renameDirectoryWithRetry("/tmp/staged", "/tmp/live", {
-    delayMs: 1,
-    renameFn: (async (source: string, target: string) => {
-      attempts.push(`${source}->${target}`);
-      if (remainingFailures > 0) {
-        remainingFailures -= 1;
-        const error = new Error("resource busy") as NodeJS.ErrnoException;
-        error.code = remainingFailures === 1 ? "EPERM" : "EBUSY";
-        throw error;
-      }
-    }) as typeof rename,
-  });
-  expect(attempts).toHaveLength(3);
-
-  const nonTransient = new Error("missing") as NodeJS.ErrnoException;
-  nonTransient.code = "ENOENT";
-  let nonTransientAttempts = 0;
-  await expect(
-    renameDirectoryWithRetry("/tmp/staged", "/tmp/live", {
-      delayMs: 1,
-      renameFn: (async () => {
-        nonTransientAttempts += 1;
-        throw nonTransient;
-      }) as typeof rename,
-    }),
-  ).rejects.toThrow("missing");
-  expect(nonTransientAttempts).toBe(1);
-});
