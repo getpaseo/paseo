@@ -14,22 +14,23 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { getCommandCenterIcon } from "@/command-center/icon";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { formatCompactTimeAgo } from "@/utils/time";
+import { ARCHIVED_AGENTS_PREVIEW_LIMIT } from "../limits";
 import type { ArchivedAgent } from "./fetch";
 import { useLatestArchivedAgents } from "./head";
 import { openArchivedAgent } from "./open";
 import { useCanListArchivedAgents, type WorkspaceRef } from "./use-archived-agents";
 
-/** How many of the latest archived agents the menu lists before Show all. */
-export const ARCHIVED_AGENTS_MENU_LIMIT = 5;
 const PAGE_ID = "archived-agents";
 const ThemedArchiveRestore = withUnistyles(ArchiveRestore);
 const TRIGGER_ICON = (
   <ThemedArchiveRestore size={16} uniProps={(theme) => ({ color: theme.colors.foregroundMuted })} />
 );
 
-/** Opens Command Center on the unified Archived tab. */
+/** Opens Command Center on the unified Archived tab, already listing every archived agent. */
 export function showAllArchivedAgents(): void {
-  useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" });
+  useKeyboardShortcutsStore
+    .getState()
+    .setCommandCenterOpen(true, { tab: "archived", archivedAgentsExpanded: true });
 }
 
 function ArchivedAgentRow({ agent }: { agent: ArchivedAgent }) {
@@ -60,7 +61,7 @@ function ArchivedAgentRow({ agent }: { agent: ArchivedAgent }) {
 function ArchivedAgentsPage({ serverId, workspaceId }: WorkspaceRef) {
   const { t } = useTranslation();
   const workspace = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
-  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_MENU_LIMIT);
+  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_PREVIEW_LIMIT);
   if (list.error) {
     return (
       <DropdownMenuHint testID="archived-agents-menu-error">

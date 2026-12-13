@@ -2,11 +2,13 @@ import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { Dimensions } from "react-native";
+import { Dimensions, View } from "react-native";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import { page, userEvent } from "vitest/browser";
 
 const routerState = vi.hoisted(() => ({ pathname: "/" }));
@@ -18,24 +20,29 @@ vi.mock("expo-router", async (importActual) => {
     useLocalSearchParams: () => ({}),
   };
 });
+import { showAllArchivedAgents } from "@/archived-agents";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { queryClient } from "@/data/query-client";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
   type HostRuntimeSnapshot,
 } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { clearUnarchiveAgentPending, isAgentUnarchiving } from "@/stores/unarchive-agent-store";
-import { keepArchiveHead } from "@/test/archive-head";
+import { keepArchiveHead, type KeptArchiveHead } from "@/test/archive-head";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
-import { CommandCenterProvider } from "./provider";
+import type { CommandCenterContribution } from "./contributions";
+import { CommandCenterProvider, useCommandCenterActions } from "./provider";
 
 interface PendingRequest {
   query?: string;
@@ -49,6 +56,7 @@ interface PendingRequest {
 const SERVER_ID = "srv-cc-search-browser";
 const SECOND_SERVER_ID = "srv-cc-search-browser-2";
 const ZERO_INSETS = { top: 0, bottom: 0, left: 0, right: 0 };
+const PHONE_FRAME = { position: "relative" as const, width: 390, height: 844 };
 
 function syncTestHosts(serverIds: readonly string[]) {
   const store = getHostRuntimeStore() as unknown as {
@@ -285,14 +293,29 @@ function unarchivedAgent(id: string, title: string): Agent {
 }
 
 // The archive search reads the app's query cache, as the app provides it.
-function mountCommandCenter() {
+function mountCommandCenter(screen?: ReactNode, options: { compactBottomSheet?: boolean } = {}) {
+  const commandCenter = options.compactBottomSheet ? (
+    // A phone app's bottom sheet: it rides the keyboard and fills the phone's frame.
+    <ViewportProvider>
+      <KeyboardProvider>
+        <KeyboardShiftProvider>
+          <View style={PHONE_FRAME}>
+            <CommandCenter compactBottomSheet />
+          </View>
+        </KeyboardShiftProvider>
+      </KeyboardProvider>
+    </ViewportProvider>
+  ) : (
+    <CommandCenter compactBottomSheet={false} />
+  );
   return render(
     <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
           <CoreRegistriesProvider>
             <CommandCenterProvider>
-              <CommandCenter />
+              {screen}
+              {commandCenter}
             </CommandCenterProvider>
           </CoreRegistriesProvider>
         </QueryClientProvider>
@@ -999,6 +1022,9 @@ describe("CommandCenter jank-free search", () => {
       });
     });
     await view.findByTestId("command-center-archived-agent-agent-0");
+    // The list shows the latest five until the user expands it; then its end pages older agents.
+    await userEvent.click(view.getByTestId("command-center-show-all-archived-agents"));
+    await view.findByTestId("command-center-archived-agent-agent-5");
     const results = view.getByTestId("command-center-results");
 
     scrollResults(results, "end");
@@ -1170,8 +1196,9 @@ async function connectHost(
   serverId: string,
   requests: PendingRequest[],
   extra: Record<string, unknown> = {},
+  active: WorkspaceDescriptor[] = serverId === SERVER_ID ? [activeWorkspaceDescriptor()] : [],
 ) {
-  const client = createFakeArchiveClient(requests);
+  const client = createFakeArchiveClient(requests, active);
   Object.assign(client, extra);
   setHostRuntimeState(serverId, {
     client,
@@ -1186,10 +1213,7 @@ async function connectHost(
     version: "0.21.0",
     features: { workspaceArchiveList: true, archivedAgentsFilter: true },
   });
-  seedSessionWorkspaces(
-    serverId,
-    new Map(serverId === SERVER_ID ? [["active-1", activeWorkspaceDescriptor()]] : []),
-  );
+  seedSessionWorkspaces(serverId, new Map(active.map((workspace) => [workspace.id, workspace])));
   useSessionStore.getState().setHasHydratedWorkspaces(serverId, true);
   useSessionStore.getState().setAgents(serverId, new Map());
 }
@@ -1487,5 +1511,363 @@ describe.each([
     });
 
     expectEveryPlacedRowHeld(geometry);
+  });
+});
+
+const NEW_AGENT: CommandCenterContribution = {
+  id: "test.new-agent",
+  group: "actions",
+  groupRank: 0,
+  rank: 0,
+  keywords: [],
+  visibility: "always",
+  presentation: { kind: "action", title: "New agent", testId: "command-center-test-new-agent" },
+  run: () => {},
+};
+const SCREEN_ACTIONS = [NEW_AGENT];
+
+/** The screen beneath Command Center, offering one action as a workspace screen would. */
+function ScreenWithActions() {
+  useCommandCenterActions({ sourceId: "test-screen", enabled: true, actions: SCREEN_ACTIONS });
+  return null;
+}
+
+function recentWorkspace(id: string, name: string, at: string): WorkspaceDescriptor {
+  return { ...activeWorkspaceDescriptor(), id, name, statusEnteredAt: new Date(at) };
+}
+
+/** Five archived workspaces, latest first. */
+const ARCHIVED_HEAD = [
+  archivedPayload("arch-1", "Billing cleanup", "2026-12-05T10:00:00.000Z"),
+  archivedPayload("arch-2", "Receipt export", "2026-12-04T10:00:00.000Z"),
+  archivedPayload("arch-3", "Docs refresh", "2026-12-03T10:00:00.000Z"),
+  archivedPayload("arch-4", "Old spike", "2026-12-02T10:00:00.000Z"),
+  archivedPayload("arch-5", "Older spike", "2026-12-01T10:00:00.000Z"),
+];
+
+/** Eight archived agents, latest first. */
+const ARCHIVED_AGENTS = Array.from({ length: 8 }, (_, index) =>
+  archivedAgentEntry(`agent-${index}`, `Agent ${index}`),
+);
+
+async function hostSends(head: KeptArchiveHead, workspaces: ArchivedWorkspacePayload[]) {
+  act(() => {
+    head.sends(workspaces);
+  });
+}
+
+/** The host lists archived agents when the test answers, and the user is inside `active-1`. */
+async function connectAgentHistory(requests: PendingRequest[]): Promise<AgentHistoryPageRequest[]> {
+  const pages: AgentHistoryPageRequest[] = [];
+  await connectHost(SERVER_ID, requests, { fetchAgentHistory: recordAgentHistoryPages(pages) });
+  routerState.pathname = buildHostWorkspaceRoute(SERVER_ID, "active-1");
+  return pages;
+}
+
+async function answerAgents(pages: AgentHistoryPageRequest[], hasMore = false) {
+  await waitFor(() => expect(pages.length).toBeGreaterThan(0));
+  await act(async () => {
+    pages.at(-1)!.resolve({
+      entries: ARCHIVED_AGENTS,
+      pageInfo: { hasMore, nextCursor: hasMore ? "page-2" : null, prevCursor: null },
+    });
+  });
+}
+
+function agentRow(view: ReturnType<typeof mountCommandCenter>, index: number) {
+  return view.queryByTestId(`command-center-archived-agent-agent-${index}`);
+}
+
+async function waitForAgentRow(view: ReturnType<typeof mountCommandCenter>, index: number) {
+  await waitFor(() => expect(agentRow(view, index)).toBeTruthy());
+}
+
+function topOf(element: Element) {
+  return element.getBoundingClientRect().top;
+}
+
+describe.each([
+  { name: "desktop", width: 1280, height: 800, direction: "top-down" as const },
+  { name: "phone", width: 390, height: 844, direction: "bottom-up" as const },
+])("Command Center archived previews on $name", ({ width, height, direction }) => {
+  let requests: PendingRequest[];
+  let restores: { workspaceId: string; finish(): void }[];
+
+  beforeEach(async () => {
+    await page.viewport(width, height);
+    await expect.poll(() => Dimensions.get("window").width).toBe(width);
+    requests = [];
+    restores = [];
+    syncTestHosts([SERVER_ID]);
+    await waitFor(() =>
+      expect(useSessionStore.getState().sessions[SERVER_ID]?.hasRestoredCachedDirectory).toBe(true),
+    );
+    const active = new Map([
+      ["active-1", activeWorkspaceDescriptor()],
+      ["active-2", recentWorkspace("active-2", "Payments", "2026-12-02T09:00:00.000Z")],
+      ["active-3", recentWorkspace("active-3", "Onboarding", "2026-12-02T08:00:00.000Z")],
+      ["active-4", recentWorkspace("active-4", "Search", "2026-12-02T07:00:00.000Z")],
+    ]);
+    await connectHost(
+      SERVER_ID,
+      requests,
+      {
+        // Restoring answers when the test says; the host then reports the workspace active.
+        restoreWorkspace: (workspaceId: string) =>
+          new Promise<void>((resolve) => {
+            restores.push({
+              workspaceId,
+              finish: () => {
+                const restored = ARCHIVED_HEAD.find((each) => each.workspaceId === workspaceId)!;
+                active.set(
+                  workspaceId,
+                  recentWorkspace(workspaceId, restored.name, "2026-12-01T00:00:00.000Z"),
+                );
+                seedSessionWorkspaces(SERVER_ID, new Map(active));
+                resolve();
+              },
+            });
+          }),
+      },
+      [...active.values()],
+    );
+    useSidebarViewStore.setState({ showBackground: false });
+    useKeyboardShortcutsStore.setState({
+      commandCenterOpen: false,
+      commandCenterTab: "all",
+      commandCenterSublist: null,
+    });
+  });
+
+  afterEach(() => {
+    routerState.pathname = "/";
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
+    useKeyboardShortcutsStore.setState({ commandCenterTab: "all", commandCenterSublist: null });
+    useSidebarViewStore.setState({ showBackground: false });
+    syncTestHosts([]);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    cleanup();
+    queryClient.clear();
+  });
+
+  /**
+   * The app keeps Command Center mounted, so the heads are in memory before the user opens it. A
+   * phone shows it as the bottom sheet, its rows nearest the thumb.
+   */
+  async function mountClosed() {
+    const view = mountCommandCenter(<ScreenWithActions />, {
+      compactBottomSheet: direction === "bottom-up",
+    });
+    await frames(3);
+    return view;
+  }
+
+  function openOn(tab: "all" | "workspaces" | "archived") {
+    act(() => {
+      useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab });
+    });
+  }
+
+  function restoredIds() {
+    return restores.map((each) => each.workspaceId);
+  }
+
+  /** Each element is further from the field than the one before it. */
+  function expectAwayFromField(elements: Element[]) {
+    const tops = elements.map(topOf);
+    const sorted = [...tops].sort((a, b) => (direction === "top-down" ? a - b : b - a));
+    expect(tops).toEqual(sorted);
+  }
+
+  it("All opens on the two latest archived workspaces with Unarchive, then Show all archived, before the actions", async () => {
+    keepArchiveHead(SERVER_ID, ARCHIVED_HEAD);
+    const view = await mountClosed();
+    openOn("all");
+
+    // In the frame Command Center opens.
+    const latest = view.getByTestId(rowTestId(SERVER_ID, "arch-1"));
+    const second = view.getByTestId(rowTestId(SERVER_ID, "arch-2"));
+    const showAll = view.getByTestId("command-center-show-all-archived");
+    const newAgent = view.getByTestId("command-center-test-new-agent");
+    expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-3"))).toBeNull();
+    expect(view.getByText("Recently archived")).toBeTruthy();
+    expect(view.getByTestId(`command-center-unarchive-${SERVER_ID}:arch-1`)).toBeTruthy();
+    expect(view.getByTestId(`command-center-unarchive-${SERVER_ID}:arch-2`)).toBeTruthy();
+    expect(showAll.textContent).toContain("Show all archived");
+
+    const recent = view.getByTestId(rowTestId(SERVER_ID, "active-2"));
+    expectAwayFromField([recent, latest, second, showAll, newAgent]);
+    // Show all is an action row's height.
+    expect(second.getBoundingClientRect().height).toBe(latest.getBoundingClientRect().height);
+    expect(showAll.getBoundingClientRect().height).toBe(newAgent.getBoundingClientRect().height);
+    if (direction === "top-down") {
+      expect(latest.getBoundingClientRect().height).toBe(46);
+      expect(showAll.getBoundingClientRect().height).toBe(32);
+    }
+  });
+
+  it("a workspace archived elsewhere while Command Center is open does not enter, and no row moves", async () => {
+    const head = keepArchiveHead(SERVER_ID, ARCHIVED_HEAD.slice(1));
+    const view = await mountClosed();
+    openOn("all");
+    const newAgent = view.getByTestId("command-center-test-new-agent");
+    const newAgentTop = topOf(newAgent);
+
+    const geometry = await recordRowGeometry(() => hostSends(head, ARCHIVED_HEAD));
+
+    expectEveryPlacedRowHeld(geometry);
+    expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-1"))).toBeNull();
+    expect(topOf(newAgent)).toBe(newAgentTop);
+
+    // Clearing the field takes the latest again.
+    const input = view.getByTestId("command-center-input");
+    await userEvent.fill(input, "x");
+    await userEvent.clear(input);
+    await view.findByTestId(rowTestId(SERVER_ID, "arch-1"));
+  });
+
+  it("Unarchive from All restores in the row, then the next older one takes the last slot and the actions keep their place", async () => {
+    keepArchiveHead(SERVER_ID, ARCHIVED_HEAD);
+    const view = await mountClosed();
+    openOn("all");
+    const showAll = view.getByTestId("command-center-show-all-archived");
+    const newAgent = view.getByTestId("command-center-test-new-agent");
+    const showAllTop = topOf(showAll);
+    const newAgentTop = topOf(newAgent);
+
+    const button = view.getByTestId(`command-center-unarchive-${SERVER_ID}:arch-1`);
+    await userEvent.click(button);
+    await waitFor(() => expect(restoredIds()).toEqual(["arch-1"]));
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(view.getByTestId("command-center-panel")).toBeTruthy();
+
+    act(() => {
+      restores[0]!.finish();
+    });
+    await waitFor(() => expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-1"))).toBeNull());
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-2"))).toBeTruthy();
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-3"))).toBeTruthy();
+    expect(topOf(view.getByTestId("command-center-show-all-archived"))).toBe(showAllTop);
+    expect(topOf(view.getByTestId("command-center-test-new-agent"))).toBe(newAgentTop);
+  });
+
+  it("Workspaces ends on the three latest archived workspaces, and Show all archived switches to Archived", async () => {
+    keepArchiveHead(SERVER_ID, ARCHIVED_HEAD);
+    const view = await mountClosed();
+    openOn("workspaces");
+
+    for (const id of ["arch-1", "arch-2", "arch-3"]) {
+      expect(view.getByTestId(rowTestId(SERVER_ID, id))).toBeTruthy();
+    }
+    expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-4"))).toBeNull();
+    expect(view.getByText("Archived workspaces")).toBeTruthy();
+
+    await userEvent.click(view.getByTestId("command-center-show-all-archived"));
+    expect(useKeyboardShortcutsStore.getState().commandCenterTab).toBe("archived");
+    expect(view.getByTestId("command-center-panel")).toBeTruthy();
+  });
+
+  it("a host that keeps no archive heads adds no archived section", async () => {
+    const view = await mountClosed();
+    openOn("all");
+    await view.findByTestId("command-center-test-new-agent");
+    expect(view.queryByText("Recently archived")).toBeNull();
+    expect(view.queryByTestId("command-center-show-all-archived")).toBeNull();
+  });
+
+  it("background workspaces appear only when the sidebar shows background workspaces", async () => {
+    keepArchiveHead(SERVER_ID, [
+      { ...ARCHIVED_HEAD[0]!, background: true },
+      ...ARCHIVED_HEAD.slice(1),
+    ]);
+    const view = await mountClosed();
+    openOn("all");
+    expect(view.queryByTestId(rowTestId(SERVER_ID, "arch-1"))).toBeNull();
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-2"))).toBeTruthy();
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-3"))).toBeTruthy();
+
+    act(() => {
+      useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
+    });
+    act(() => {
+      useSidebarViewStore.setState({ showBackground: true });
+    });
+    openOn("all");
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-1"))).toBeTruthy();
+    expect(view.getByTestId(rowTestId(SERVER_ID, "arch-2"))).toBeTruthy();
+  });
+
+  it("Archived lists the latest five agents, expands in place, and collapses again on reopen", async () => {
+    const pages = await connectAgentHistory(requests);
+    const view = await mountClosed();
+    openOn("archived");
+    await answerLatestLists(requests);
+    await answerAgents(pages);
+
+    await waitForAgentRow(view, 4);
+    expect(agentRow(view, 5)).toBeNull();
+    const showAll = view.getByTestId("command-center-show-all-archived-agents");
+    expect(showAll.textContent).toContain("Show all archived agents");
+    expectAwayFromField([agentRow(view, 0)!, agentRow(view, 4)!, showAll]);
+
+    await userEvent.click(showAll);
+    await waitForAgentRow(view, 5);
+    expect(view.queryByTestId("command-center-show-all-archived-agents")).toBeNull();
+    expect(view.getByTestId("command-center-panel")).toBeTruthy();
+
+    act(() => {
+      useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
+    });
+    openOn("archived");
+    await answerLatestLists(requests);
+    await answerAgents(pages);
+    await view.findByTestId("command-center-show-all-archived-agents");
+    expect(agentRow(view, 5)).toBeNull();
+  });
+
+  it("Archived pages older agents only once the user expanded the list", async () => {
+    const pages = await connectAgentHistory(requests);
+    const view = await mountClosed();
+    openOn("archived");
+    await answerLatestLists(requests);
+    await answerAgents(pages, true);
+    await waitForAgentRow(view, 4);
+    const results = view.getByTestId("command-center-results");
+
+    scrollResults(results, "end");
+    await frames(3);
+    expect(askedCursors(pages)).toEqual([undefined]);
+
+    await userEvent.click(view.getByTestId("command-center-show-all-archived-agents"));
+    scrollResults(results, "start");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    scrollResults(results, "end");
+    await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2"]));
+  });
+
+  it("Show all in the workspace header menu opens Archived already expanded", async () => {
+    const pages = await connectAgentHistory(requests);
+    const view = await mountClosed();
+    act(() => {
+      showAllArchivedAgents();
+    });
+    expect(useKeyboardShortcutsStore.getState().commandCenterTab).toBe("archived");
+    await answerLatestLists(requests);
+    await answerAgents(pages);
+    await waitForAgentRow(view, 5);
+    expect(view.queryByTestId("command-center-show-all-archived-agents")).toBeNull();
+  });
+
+  it("a typed query on Archived lists every matching agent", async () => {
+    const pages = await connectAgentHistory(requests);
+    const view = await mountClosed();
+    openOn("archived");
+    await answerLatestLists(requests);
+    await answerAgents(pages);
+    await waitForAgentRow(view, 4);
+
+    await userEvent.fill(view.getByTestId("command-center-input"), "Agent");
+    await waitForAgentRow(view, 5);
+    expect(view.queryByTestId("command-center-show-all-archived-agents")).toBeNull();
   });
 });

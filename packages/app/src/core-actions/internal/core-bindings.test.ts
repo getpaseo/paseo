@@ -198,6 +198,24 @@ describe("keyboard-shortcuts", () => {
       action: "paseo/command-center.files",
     },
     {
+      name: "matches Cmd+Y to show archived on mac",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: false },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Cmd+Y to show archived while the command center is open",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: true },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Ctrl+Y to show archived on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, commandCenterOpen: true, focusScope: "other" },
+      action: "paseo/command-center.archived",
+    },
+    {
       name: "matches question-mark shortcut to toggle the shortcuts dialog",
       event: { key: "?", code: "Slash", shiftKey: true },
       context: { focusScope: "other" },
@@ -530,6 +548,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not switch project with Cmd+P while the command center is open",
       event: { key: "p", code: "KeyP", metaKey: true },
       context: { isMac: true, commandCenterOpen: true },
+    },
+    {
+      name: "leaves Ctrl+Y to the terminal on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, focusScope: "terminal" },
     },
     {
       name: "does not close tab with Ctrl+W on mac desktop (Cmd+W only)",

@@ -72,7 +72,8 @@ export interface SearchSession<TScope, T> {
   subscribe(listener: () => void): () => void;
   /** Synchronous: on return the snapshot holds every source's `now` rows for this query. */
   ask(query: string, scope: TScope): void;
-  loadMore(): void;
+  /** Pages older rows from the first of `from` that has more; every source by default. */
+  loadMore(from?: readonly string[]): void;
   close(): void;
 }
 

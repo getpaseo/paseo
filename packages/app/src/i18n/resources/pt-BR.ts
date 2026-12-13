@@ -110,6 +110,9 @@ export const ptBR: TranslationResources = {
       archivedWorkspaces: "Espaços de trabalho arquivados",
       moreArchivedAgents: "Mais agentes arquivados",
       moreArchivedWorkspaces: "Mais espaços de trabalho arquivados",
+      recentlyArchived: "Arquivados recentemente",
+      showAllArchived: "Mostrar todos os arquivados",
+      showAllArchivedAgents: "Mostrar todos os agentes arquivados",
       archivedPlaceholder: "Pesquisar arquivados...",
       noArchivedWorkspaces: "Nenhum workspace arquivado",
       tabs: {
@@ -3300,6 +3303,7 @@ export const ptBR: TranslationResources = {
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
         toggleCommandCenter: "Alternar central de comandos",
+        showArchived: "Mostrar arquivados",
         showKeyboardShortcuts: "Mostrar atalhos de teclado",
         toggleLeftSidebar: "Alternar barra lateral esquerda",
         toggleRightSidebar: "Alternar painel lateral",

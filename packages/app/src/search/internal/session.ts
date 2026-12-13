@@ -39,8 +39,17 @@ interface Ask<T> {
   gone: Set<string>;
   debounce: ReturnType<typeof setTimeout> | null;
   pulling: boolean;
-  /** `loadMore()` was called while `later` streams were still running. */
-  pullWhenSettled: boolean;
+  /** `loadMore()` was called while `later` streams were still running: the sources it named. */
+  pullWhenSettled: Paged | null;
+}
+
+/** The sources a `loadMore()` pages. */
+interface Paged {
+  from?: readonly string[];
+}
+
+function pages(run: { source: { id: string } }, paged: Paged): boolean {
+  return !paged.from || paged.from.includes(run.source.id);
 }
 
 const EMPTY_SNAPSHOT: SearchSnapshot<never> = {
@@ -171,9 +180,10 @@ export function createSearchSession<TScope, T>(options: {
     if (ask !== current) return;
     run.laterStream.state = "ended";
     releaseLater(ask);
-    if (ask.pullWhenSettled && !ask.runs.some((each) => each.laterStream.state !== "ended")) {
-      ask.pullWhenSettled = false;
-      void pullOlder(ask);
+    const paged = ask.pullWhenSettled;
+    if (paged && !ask.runs.some((each) => each.laterStream.state !== "ended")) {
+      ask.pullWhenSettled = null;
+      void pullOlder(ask, paged);
     }
     publish();
   }
@@ -185,12 +195,12 @@ export function createSearchSession<TScope, T>(options: {
     }
   }
 
-  /** Pulls one batch from the first source whose `older` has not ended. */
-  async function pullOlder(ask: Ask<T>) {
+  /** Pulls one batch from the first paged source whose `older` has not ended. */
+  async function pullOlder(ask: Ask<T>, paged: Paged) {
     ask.pulling = true;
     publish();
     for (const run of ask.runs) {
-      if (!run.older || run.olderEnded) continue;
+      if (!run.older || run.olderEnded || !pages(run, paged)) continue;
       try {
         const next = await run.older.next();
         if (ask !== current) return;
@@ -247,7 +257,7 @@ export function createSearchSession<TScope, T>(options: {
       gone: new Set(),
       debounce: null,
       pulling: false,
-      pullWhenSettled: false,
+      pullWhenSettled: null,
     };
     const nowRows: PlacedRow<T>[] = [];
     const nowKeys = new Set<string>();
@@ -301,15 +311,16 @@ export function createSearchSession<TScope, T>(options: {
       startAsk(query, scope, "carry still matching");
     },
 
-    loadMore() {
+    loadMore(from) {
       const ask = current;
       if (closed || !ask || ask.pulling) return;
-      if (!ask.runs.some((run) => run.older && !run.olderEnded)) return;
+      const paged: Paged = { from };
+      if (!ask.runs.some((run) => run.older && !run.olderEnded && pages(run, paged))) return;
       if (ask.runs.some((run) => run.laterStream.state !== "ended")) {
-        ask.pullWhenSettled = true;
+        ask.pullWhenSettled = paged;
         return;
       }
-      void pullOlder(ask);
+      void pullOlder(ask, paged);
     },
 
     close() {

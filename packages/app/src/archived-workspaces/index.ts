@@ -5,6 +5,7 @@ export {
   type ArchiveScope,
   type ArchivedWorkspaceHit,
 } from "./internal/source";
+export { holdLatestArchivedWorkspaces, type HeldArchivedWorkspaces } from "./internal/preview";
 export { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "./internal/lookup";
 export {
   openArchivedWorkspace,

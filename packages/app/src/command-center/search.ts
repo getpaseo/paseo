@@ -7,8 +7,11 @@ import {
 } from "@/archived-agents";
 import {
   createArchivedWorkspaceSource,
+  holdLatestArchivedWorkspaces,
   type ArchiveScope,
+  type ArchivedWorkspace,
   type ArchivedWorkspaceHit,
+  type HeldArchivedWorkspaces,
 } from "@/archived-workspaces";
 import { createSearchSession, type SearchSession, type SearchSnapshot } from "@/search";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -22,6 +25,11 @@ export interface CommandCenterArchiveSearch {
   /** The view lists archived results. Otherwise the rest is stale and not shown. */
   asked: boolean;
   snapshot: SearchSnapshot<ArchiveHit>;
+  /**
+   * The latest archived workspaces All and Workspaces end with before anything is typed. Taken
+   * when the user opens Command Center, switches tab or clears the field, and held until then.
+   */
+  preview: readonly ArchivedWorkspace[];
 }
 
 interface View {
@@ -36,7 +44,15 @@ interface OpenContext {
   showBackground: boolean;
 }
 
+/** What the list end pages. Without archived agents, it pages only archived workspaces. */
+export interface LoadMore {
+  archivedAgents: boolean;
+}
+
+const NO_PREVIEW: readonly ArchivedWorkspace[] = [];
+
 const IDLE: CommandCenterArchiveSearch = {
+  preview: NO_PREVIEW,
   asked: false,
   snapshot: {
     query: "",
@@ -66,6 +82,12 @@ function scopeFor(view: View, context: OpenContext): CommandCenterSearchScope | 
   return null;
 }
 
+/** The view that ends with the archived preview, or null when it shows none. */
+function previewOf(view: View): CommandCenterTab | null {
+  if (view.inSublist || view.query.trim() !== "") return null;
+  return view.tab === "all" || view.tab === "workspaces" ? view.tab : null;
+}
+
 function scopeKey(scope: CommandCenterSearchScope): string {
   const workspace = scope.agentsOf;
   return `${scope.includeBackground}:${workspace ? `${workspace.serverId}:${workspace.workspaceId}` : ""}`;
@@ -79,18 +101,37 @@ function createCommandCenterSearch() {
   let context: OpenContext = { workspace: null, showBackground: false };
   let asked = false;
   let lastAsk: { query: string; scope: string } | null = null;
+  let held: HeldArchivedWorkspaces | null = null;
+  let heldFor: CommandCenterTab | null = null;
+  let workspaceSourceId: string | null = null;
 
   function refresh() {
     if (!session) return;
     const snapshot = session.getSnapshot();
-    if (asked === state.asked && snapshot === state.snapshot) return;
-    state = { asked, snapshot };
+    const preview = held?.get() ?? NO_PREVIEW;
+    if (asked === state.asked && snapshot === state.snapshot && preview === state.preview) return;
+    state = { asked, snapshot, preview };
     for (const listener of listeners) listener();
+  }
+
+  /** Takes the preview again when the user arrives at a view that ends with it. */
+  function holdPreview(view: View) {
+    const next = previewOf(view);
+    if (next === heldFor) return;
+    heldFor = next;
+    held?.release();
+    held = next
+      ? holdLatestArchivedWorkspaces({
+          includeBackground: context.showBackground,
+          onChange: refresh,
+        })
+      : null;
   }
 
   /** Asks for what the view lists, in the same tick as the input that changed it. */
   function show(view: View) {
     if (!session) return;
+    holdPreview(view);
     const scope = scopeFor(view, context);
     if (!scope) {
       asked = false;
@@ -116,19 +157,25 @@ function createCommandCenterSearch() {
     },
     open(openContext: OpenContext, view: View) {
       context = openContext;
+      const workspaceSource = createArchivedWorkspaceSource();
+      workspaceSourceId = workspaceSource.id;
       session = createSearchSession<CommandCenterSearchScope, ArchiveHit>({
-        sources: [createArchivedAgentSource(), createArchivedWorkspaceSource()],
+        sources: [createArchivedAgentSource(), workspaceSource],
       });
       session.subscribe(refresh);
       show(view);
     },
     show,
-    loadMore() {
-      if (asked) session?.loadMore();
+    loadMore(input: LoadMore) {
+      if (!asked || !session || !workspaceSourceId) return;
+      session.loadMore(input.archivedAgents ? undefined : [workspaceSourceId]);
     },
     close() {
       session?.close();
       session = null;
+      held?.release();
+      held = null;
+      heldFor = null;
       asked = false;
       lastAsk = null;
       state = IDLE;
@@ -155,7 +202,7 @@ export function useCommandCenterArchiveSearch(input: {
   interaction: CommandCenterInteraction;
   workspace: WorkspaceRef | null;
   showBackground: boolean;
-}): { search: CommandCenterArchiveSearch; loadMore(): void } {
+}): { search: CommandCenterArchiveSearch; loadMore(input: LoadMore): void } {
   const [model] = useState(createCommandCenterSearch);
   const context = useRef<OpenContext>({ workspace: null, showBackground: false });
   const { open, interaction, workspace, showBackground } = input;

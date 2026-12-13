@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import type { ArchivedAgent } from "./fetch";
 import { useLatestArchivedAgents } from "./head";
-import { ARCHIVED_AGENTS_MENU_LIMIT } from "./menu";
+import { ARCHIVED_AGENTS_PREVIEW_LIMIT } from "../limits";
 import type { WorkspaceRef } from "./use-archived-agents";
 
 /** Maximum archived agents shown on the empty new-tab launcher. */
@@ -19,7 +19,7 @@ export interface ArchivedAgentsLauncher {
  * either surface warms the other, then caps display at 3 rows. No workspace lists none.
  */
 export function useArchivedAgentsLauncher(workspace: WorkspaceRef | null): ArchivedAgentsLauncher {
-  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_MENU_LIMIT);
+  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_PREVIEW_LIMIT);
   const agents = useMemo(() => list.agents.slice(0, ARCHIVED_AGENTS_LAUNCHER_LIMIT), [list.agents]);
   return {
     agents,

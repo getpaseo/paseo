@@ -109,6 +109,9 @@ export const ko: TranslationResources = {
       archivedWorkspaces: "보관된 워크스페이스",
       moreArchivedAgents: "보관된 에이전트 더 보기",
       moreArchivedWorkspaces: "보관된 워크스페이스 더 보기",
+      recentlyArchived: "최근 보관됨",
+      showAllArchived: "보관된 항목 모두 보기",
+      showAllArchivedAgents: "보관된 에이전트 모두 보기",
       archivedPlaceholder: "보관함 검색...",
       noArchivedWorkspaces: "보관된 워크스페이스가 없습니다",
       tabs: {
@@ -3329,6 +3332,7 @@ export const ko: TranslationResources = {
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
         toggleCommandCenter: "명령 센터 토글",
+        showArchived: "보관된 항목 보기",
         showKeyboardShortcuts: "키보드 단축키 표시",
         toggleLeftSidebar: "왼쪽 사이드바 토글",
         toggleRightSidebar: "사이드 패널 토글",

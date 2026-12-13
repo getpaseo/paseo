@@ -295,6 +295,11 @@ async function mountFullscreenCommandCenter() {
   );
 }
 
+function centerOf(element: Element) {
+  const box = element.getBoundingClientRect();
+  return box.top + box.height / 2;
+}
+
 async function resolveArchiveRequest(
   requests: PendingRequest[],
   query: string | undefined,
@@ -466,9 +471,10 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     // Inverted list: active row sits closest to the bottom bar, warm above it, footer at far end above warm.
     // The warm row's section appearing grows the Workspaces label from sectionTitle to sectionTitle +
     // sectionDivider, and LegendList moves the warm row a frame later. Read the baseline only once the
-    // gap matches the metrics.
+    // gap matches the metrics. Centers, because the archived row's test ID is on its whole slot and
+    // the active row's on the content centered in it.
     await waitFor(() => {
-      expect(activeRow.getBoundingClientRect().top - warmRow.getBoundingClientRect().top).toBe(
+      expect(centerOf(activeRow) - centerOf(warmRow)).toBe(
         LIST_METRICS.twoLineRow + LIST_METRICS.sectionTitle + LIST_METRICS.sectionDivider,
       );
       expect(footer.getBoundingClientRect().top).toBeLessThan(warmRow.getBoundingClientRect().top);

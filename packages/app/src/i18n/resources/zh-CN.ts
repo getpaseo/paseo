@@ -109,6 +109,9 @@ export const zhCN: TranslationResources = {
       archivedWorkspaces: "已归档的工作区",
       moreArchivedAgents: "更多已归档的智能体",
       moreArchivedWorkspaces: "更多已归档的工作区",
+      recentlyArchived: "最近归档",
+      showAllArchived: "显示全部已归档",
+      showAllArchivedAgents: "显示全部已归档的智能体",
       archivedPlaceholder: "搜索归档...",
       noArchivedWorkspaces: "没有已归档的工作区",
       tabs: {
@@ -3211,6 +3214,7 @@ export const zhCN: TranslationResources = {
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
         toggleCommandCenter: "切换命令中心",
+        showArchived: "显示已归档",
         showKeyboardShortcuts: "显示键盘快捷键",
         toggleLeftSidebar: "切换左侧边栏",
         toggleRightSidebar: "切换侧边面板",

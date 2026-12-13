@@ -107,6 +107,9 @@ export const en = {
       archivedWorkspaces: "Archived workspaces",
       moreArchivedAgents: "More archived agents",
       moreArchivedWorkspaces: "More archived workspaces",
+      recentlyArchived: "Recently archived",
+      showAllArchived: "Show all archived",
+      showAllArchivedAgents: "Show all archived agents",
       archivedPlaceholder: "Search archived...",
       noArchivedWorkspaces: "No archived workspaces",
       tabs: {
@@ -3410,6 +3413,7 @@ export const en = {
         newTerminal: "New terminal",
         searchFiles: "Search files",
         toggleCommandCenter: "Toggle command center",
+        showArchived: "Show archived",
         showKeyboardShortcuts: "Show keyboard shortcuts",
         toggleLeftSidebar: "Toggle left sidebar",
         toggleRightSidebar: "Toggle Explorer sidebar",

@@ -1,5 +1,8 @@
 import {
+  displayKeysFor,
+  getDisplayPlatform,
   useHardwareKeyboardPresent,
+  useKeybindings,
   useOverlayRegistration,
   type KeyboardInputEvent,
 } from "@/keyboard";
@@ -32,7 +35,9 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Archive from "lucide-react-native/icons/archive";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
@@ -44,6 +49,7 @@ import {
   unarchiveWorkspace,
   useHoldArchivedWorkspaceHeads,
   useWorkspaceUnarchiving,
+  type ArchivedWorkspace,
   type ArchivedWorkspaceHit,
 } from "@/archived-workspaces";
 import {
@@ -123,12 +129,18 @@ import {
   type CommandCenterListDirection,
   type CommandCenterListRow,
   type CommandCenterResult,
+  type CommandCenterShowAllResult,
   type CommandCenterWorkspaceAgent,
   type CommandCenterWorkspaceResult,
 } from "./results";
-import { buildCommandCenterSections } from "./sections";
+import {
+  buildCommandCenterSections,
+  listsEveryArchivedAgent,
+  type CommandCenterSectionsInput,
+} from "./sections";
+import { getCommandCenterIcon } from "./icon";
 import { useCommandCenterArchiveSearch, type CommandCenterArchiveSearch } from "./search";
-import type { CommandCenterSublist } from "./contributions";
+import type { CommandCenterActionPresentation, CommandCenterSublist } from "./contributions";
 import { resolveCommandCenterSublist } from "./sublist";
 import {
   availableCommandCenterTabs,
@@ -624,10 +636,16 @@ function useCommandCenterNavigation(input: {
         enterSublist(result.contribution.sublist.id);
         return;
       }
+      if (result.kind === "show-all") {
+        result.run();
+        // The list changed under the field; typing goes on there.
+        getInputHandle()?.focus();
+        return;
+      }
       setOpen(false);
       void result.run?.();
     },
-    [enterSublist, setOpen],
+    [enterSublist, getInputHandle, setOpen],
   );
 
   const selectTab = useCallback(
@@ -726,6 +744,61 @@ function useArchivedRows(input: {
 
 const NO_ROWS: readonly PlacedRow<CommandCenterResult>[] = [];
 
+/** The held archived preview as workspace rows. A workspace keeps its row while it is held. */
+function useArchivedPreviewRows(
+  preview: readonly ArchivedWorkspace[],
+  workspaceResult: (hit: ArchivedWorkspaceHit) => CommandCenterWorkspaceResult,
+): readonly CommandCenterWorkspaceResult[] {
+  const [hits] = useState(() => new WeakMap<ArchivedWorkspace, ArchivedWorkspaceHit>());
+  return useMemo(
+    () =>
+      preview.map((workspace) => {
+        let hit = hits.get(workspace);
+        if (!hit) {
+          hit = { kind: "archived-workspace", workspace, matchedAgent: null };
+          hits.set(workspace, hit);
+        }
+        return workspaceResult(hit);
+      }),
+    [hits, preview, workspaceResult],
+  );
+}
+
+const SHOW_ALL_ARCHIVED_ICON = getCommandCenterIcon(Archive);
+const SHOW_ALL_ARCHIVED_AGENTS_ICON = getCommandCenterIcon(ChevronDown);
+
+function useShowAllRows(): CommandCenterSectionsInput["showAll"] {
+  const { t } = useTranslation();
+  const bindings = useKeybindings();
+  const archivedKeys = useMemo(
+    () =>
+      displayKeysFor(bindings, "paseo/command-center.archived", getDisplayPlatform()) ?? undefined,
+    [bindings],
+  );
+  return useMemo(
+    () => ({
+      archived: {
+        kind: "show-all",
+        id: "show-all-archived",
+        title: t("shell.commandCenter.showAllArchived"),
+        icon: SHOW_ALL_ARCHIVED_ICON,
+        shortcutKeys: archivedKeys,
+        testId: "command-center-show-all-archived",
+        run: () => useKeyboardShortcutsStore.getState().showCommandCenterTab("archived"),
+      },
+      archivedAgents: {
+        kind: "show-all",
+        id: "show-all-archived-agents",
+        title: t("shell.commandCenter.showAllArchivedAgents"),
+        icon: SHOW_ALL_ARCHIVED_AGENTS_ICON,
+        testId: "command-center-show-all-archived-agents",
+        run: () => useKeyboardShortcutsStore.getState().expandCommandCenterArchivedAgents(),
+      },
+    }),
+    [archivedKeys, t],
+  );
+}
+
 function useCommandCenterState(
   listMetrics: CommandCenterListMetrics,
   listDirection: CommandCenterListDirection,
@@ -739,6 +812,9 @@ function useCommandCenterState(
   const setOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
   const setTab = useKeyboardShortcutsStore((state) => state.setCommandCenterTab);
   const setSublist = useKeyboardShortcutsStore((state) => state.setCommandCenterSublist);
+  const archivedAgentsExpanded = useKeyboardShortcutsStore(
+    (state) => state.commandCenterArchivedAgentsExpanded,
+  );
   const snapshot = useCommandCenterContributions();
   // Only the query: rows read the active row and hover themselves (see `./row-state`), so moving
   // the active row does not re-render the command center.
@@ -761,12 +837,19 @@ function useCommandCenterState(
   const listsWorkspaces = !activeSublist && (tab === "all" || tab === "workspaces");
   const isFileSublist = activeSublist?.kind === "workspace-files";
   const isArchivedTab = !activeSublist && tab === "archived";
-  const { search: archive, loadMore } = useCommandCenterArchiveSearch({
+  const { search: archive, loadMore: loadMoreArchived } = useCommandCenterArchiveSearch({
     open,
     interaction,
     workspace: activeWorkspace,
     showBackground,
   });
+  // Archived agents cut to the latest few page no further: the list end pages workspaces.
+  const pagesArchivedAgents =
+    !isArchivedTab || listsEveryArchivedAgent({ query: deferredQuery, archivedAgentsExpanded });
+  const loadMore = useCallback(
+    () => loadMoreArchived({ archivedAgents: pagesArchivedAgents }),
+    [loadMoreArchived, pagesArchivedAgents],
+  );
   // The archived rows render with the workspaces ranked for the same query. While typing runs
   // ahead of the deferred query, that is the deferred search; otherwise the live one, so opening
   // Archived paints its skeleton and its rows in the frames they are ready.
@@ -801,6 +884,8 @@ function useCommandCenterState(
       })),
     [fileSearchEntries, openFile],
   );
+  const archivedPreview = useArchivedPreviewRows(archive.preview, workspaceRows.archivedResult);
+  const showAll = useShowAllRows();
   const archivedRows = useArchivedRows({
     archive: shownArchive,
     archivedTab: isArchivedTab,
@@ -817,6 +902,9 @@ function useCommandCenterState(
             rankWorkspaces,
             workspaces: workspaceRows.active,
             archived: archivedRows,
+            archivedPreview,
+            archivedAgentsExpanded,
+            showAll,
             showBackground,
             currentWorkspaceId,
             contributions: snapshot.contributions,
@@ -829,18 +917,22 @@ function useCommandCenterState(
               archivedWorkspaces: t("shell.commandCenter.archivedWorkspaces"),
               moreArchivedAgents: t("shell.commandCenter.moreArchivedAgents"),
               moreArchivedWorkspaces: t("shell.commandCenter.moreArchivedWorkspaces"),
+              recentlyArchived: t("shell.commandCenter.recentlyArchived"),
               files: t("shell.commandCenter.files"),
             },
           })
         : [],
     [
       activeSublist,
+      archivedAgentsExpanded,
+      archivedPreview,
       archivedRows,
       currentWorkspaceId,
       deferredQuery,
       files,
       open,
       rankWorkspaces,
+      showAll,
       showBackground,
       snapshot.contributions,
       t,
@@ -950,17 +1042,15 @@ interface ResultRowProps {
   result: CommandCenterResult;
   height: number;
   onSelect(result: CommandCenterResult): void;
-  showUnarchiveAction?: boolean;
 }
 
 export const CommandCenterResultRow = memo(function ResultRow({
   result,
   height,
   onSelect,
-  showUnarchiveAction = false,
 }: ResultRowProps) {
   recordRenderProfileReasons(`CommandCenterResultRow:${result.id}`, ["render"]);
-  if (showUnarchiveAction && result.kind === "workspace" && result.archived && result.unarchive) {
+  if (result.kind === "workspace" && result.archived && result.unarchive) {
     return (
       <ArchivedWorkspaceResultRow
         result={result}
@@ -970,13 +1060,13 @@ export const CommandCenterResultRow = memo(function ResultRow({
       />
     );
   }
-  if (showUnarchiveAction && result.kind === "archived-agent") {
+  if (result.kind === "archived-agent") {
     return <ArchivedAgentResultRow result={result} height={height} onSelect={onSelect} />;
   }
   return <PlainResultRow result={result} height={height} onSelect={onSelect} />;
 });
 
-function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "showUnarchiveAction">) {
+function PlainResultRow({ result, height, onSelect }: ResultRowProps) {
   const active = useIsActiveCommandCenterRow(result.id);
   const pointerHoverEnabled = useCommandCenterPointerHover();
   const press = useCallback(() => onSelect(result), [onSelect, result]);
@@ -1006,7 +1096,9 @@ function PlainResultRow({ result, height, onSelect }: Omit<ResultRowProps, "show
     [active, height, pointerHoverEnabled],
   );
   let testID = presentation?.testId;
-  if (result.kind === "file") {
+  if (result.kind === "show-all") {
+    testID = result.testId;
+  } else if (result.kind === "file") {
     testID = `command-center-file-row-${result.filePath}`;
   } else if (result.kind === "archived-agent") {
     testID = `command-center-archived-agent-${result.agentId}`;
@@ -1464,11 +1556,39 @@ function ActionResultContent({
 }: {
   result: Extract<CommandCenterResult, { kind: "contribution" }>;
 }) {
-  const shortcutsAvailable = useHardwareKeyboardPresent();
   const presentation = result.contribution.presentation;
   if (presentation.kind !== "action") return null;
+  return (
+    <ActionRowContent
+      presentation={presentation}
+      hasSublist={Boolean(result.contribution.sublist)}
+    />
+  );
+}
+
+function ShowAllResultContent({ result }: { result: CommandCenterShowAllResult }) {
+  const presentation = useMemo<CommandCenterActionPresentation>(
+    () => ({
+      kind: "action",
+      title: result.title,
+      icon: result.icon,
+      shortcutKeys: result.shortcutKeys,
+    }),
+    [result],
+  );
+  return <ActionRowContent presentation={presentation} hasSublist={false} />;
+}
+
+/** An action-shaped row: icon, title, optional subtitle, then its value and shortcut. */
+function ActionRowContent({
+  presentation,
+  hasSublist,
+}: {
+  presentation: CommandCenterActionPresentation;
+  hasSublist: boolean;
+}) {
+  const shortcutsAvailable = useHardwareKeyboardPresent();
   const Icon = presentation.icon;
-  const hasSublist = Boolean(result.contribution.sublist);
   const hasSubtitle = Boolean(presentation.subtitle);
   const hasShortcut = Boolean(shortcutsAvailable && presentation.shortcutKeys);
   const hasTrailing = Boolean(presentation.value || hasShortcut);
@@ -1594,6 +1714,9 @@ function ResultContent({
       </View>
     );
   }
+  if (result.kind === "show-all") {
+    return <ShowAllResultContent result={result} />;
+  }
   if (result.contribution.presentation.kind === "action") {
     return <ActionResultContent result={result} />;
   }
@@ -1714,20 +1837,14 @@ export function CommandCenter({
     },
     [interaction],
   );
-  const showUnarchiveAction = state.tab === "archived" && !state.activeSublist;
   const renderRow = useCallback(
     (row: CommandCenterListRow) =>
       row.kind === "section" ? (
         <SectionRow title={row.title} divider={row.divider} height={row.height} />
       ) : (
-        <CommandCenterResultRow
-          result={row.result}
-          height={row.height}
-          onSelect={state.select}
-          showUnarchiveAction={showUnarchiveAction}
-        />
+        <CommandCenterResultRow result={row.result} height={row.height} onSelect={state.select} />
       ),
-    [showUnarchiveAction, state.select],
+    [state.select],
   );
   const renderItem = useCallback(
     ({ item }: ListRenderItemInfo<CommandCenterListRow>) => renderRow(item),
