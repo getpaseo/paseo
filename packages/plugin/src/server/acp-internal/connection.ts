@@ -24,6 +24,7 @@ import {
   type SessionInfo,
   type SessionNotification,
   type SessionUpdate,
+  type Usage,
   type ToolCall,
   type ToolCallUpdate,
   type Stream,
@@ -2900,15 +2901,14 @@ class AcpRuntime {
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
   }
 
-  private recordTurnUsage(
-    turnId: string,
-    usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
-  ): void {
+  private recordTurnUsage(turnId: string, usage: Usage): void {
     this.lastUsage = {
       ...this.lastUsage,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       cachedInputTokens: usage.cachedReadTokens ?? undefined,
+      cacheWriteTokens: usage.cachedWriteTokens ?? undefined,
+      reasoningTokens: usage.thoughtTokens ?? undefined,
     };
     this.emit({
       type: "session.usage",
