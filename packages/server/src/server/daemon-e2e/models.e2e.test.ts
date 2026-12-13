@@ -10,8 +10,9 @@ import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { execFileSync } from "node:child_process";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
 function isBinaryInstalled(binary: string): boolean {
   try {
@@ -285,7 +286,15 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
 
 test("answers a directory the client never asked about with a hash it already holds", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-known-hashes-"));
-  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const agentClients = createTestAgentClients();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    agentClients,
+    // Keep host-installed provider CLIs out of a snapshot test that only checks hash reuse.
+    providerOverrides: Object.fromEntries(
+      BUILTIN_PROVIDER_IDS.map((id) => [id, { enabled: id in agentClients }]),
+    ),
+  });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   const settled = (cwd: string) =>
     vi.waitFor(
