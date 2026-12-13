@@ -14,6 +14,8 @@ interface WorkspaceSelectionPressInput {
   onNavigatePressIn?: (event: GestureResponderEvent) => boolean;
   /** The row's normal press-in: start the long-press drag gesture. */
   onPressIn?: (event: GestureResponderEvent) => void;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  rangeEnabled?: boolean;
 }
 
 /**
@@ -39,6 +41,7 @@ export function useWorkspaceSelectionPress({
   onNavigate,
   onNavigatePressIn,
   onPressIn,
+  rangeEnabled = true,
 }: WorkspaceSelectionPressInput) {
   const openedOnPressDown = useRef(false);
 
@@ -54,9 +57,9 @@ export function useWorkspaceSelectionPress({
         return;
       }
       event.preventDefault?.();
-      store.pressWorkspace(workspaceKey, { range: modifiers.shift });
+      store.pressWorkspace(workspaceKey, { range: rangeEnabled && modifiers.shift });
     },
-    [onNavigate, workspaceKey],
+    [onNavigate, rangeEnabled, workspaceKey],
   );
 
   const handlePressIn = useCallback(

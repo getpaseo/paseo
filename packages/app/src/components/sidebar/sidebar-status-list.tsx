@@ -326,6 +326,36 @@ export function SidebarStatusWorkspaceList({
       }),
     [renderPinnedWorkspaceRow],
   );
+  // Recents duplicates rows from above, so Shift-click there toggles one row
+  // instead of walking the main list's range.
+  const renderRecentWorkspaceRow = useCallback(
+    (workspace: SidebarWorkspaceEntry) => (
+      <StatusWorkspaceRow
+        key={workspace.workspaceKey}
+        workspace={workspace}
+        {...buildStatusRowProjectPresentation({
+          workspace,
+          projectIconByProjectViewKey,
+          hostBadgeByServerId,
+        })}
+        shortcutNumber={statusShortcutIndex.get(workspace.workspaceKey) ?? null}
+        showShortcutBadge={showShortcutBadges}
+        canPin={supportsPinningByServerId.get(workspace.serverId) === true}
+        onToggleWorkspacePin={onToggleWorkspacePin}
+        onWorkspacePress={onWorkspacePress}
+        disableRangeSelect
+      />
+    ),
+    [
+      hostBadgeByServerId,
+      onToggleWorkspacePin,
+      onWorkspacePress,
+      projectIconByProjectViewKey,
+      showShortcutBadges,
+      statusShortcutIndex,
+      supportsPinningByServerId,
+    ],
+  );
   const groupList = sidebarFilterEmpty ? (
     <SidebarFilterEmptyState />
   ) : (
@@ -415,7 +445,7 @@ export function SidebarStatusWorkspaceList({
           />
           {recentsCollapsed ? null : (
             <SidebarSectionBody first="row" last="row">
-              {recentWorkspaces.map((workspace) => renderPinnedWorkspaceRow(workspace))}
+              {recentWorkspaces.map((workspace) => renderRecentWorkspaceRow(workspace))}
             </SidebarSectionBody>
           )}
         </View>
@@ -691,6 +721,7 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   drag,
   isDragging = false,
   dragHandleProps,
+  disableRangeSelect,
 }: {
   workspace: SidebarWorkspaceEntry;
   hostBadge: HostBadgeModel | null;
@@ -705,6 +736,8 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  disableRangeSelect?: boolean;
 }) {
   const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const selected =
@@ -732,6 +765,7 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
       drag={drag}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
+      disableRangeSelect={disableRangeSelect}
     />
   );
 });
@@ -751,6 +785,7 @@ function StatusWorkspaceRowWithMenu({
   drag,
   isDragging = false,
   dragHandleProps,
+  disableRangeSelect,
 }: {
   workspace: SidebarWorkspaceEntry;
   hostBadge: HostBadgeModel | null;
@@ -766,6 +801,8 @@ function StatusWorkspaceRowWithMenu({
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  disableRangeSelect?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -870,6 +907,7 @@ function StatusWorkspaceRowWithMenu({
         drag={drag}
         isDragging={isDragging}
         dragHandleProps={dragHandleProps}
+        disableRangeSelect={disableRangeSelect}
       />
       {rename.modal}
     </>
@@ -906,6 +944,8 @@ interface StatusWorkspaceRowInnerProps {
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  disableRangeSelect?: boolean;
 }
 
 function StatusWorkspaceRowInner(props: StatusWorkspaceRowInnerProps) {
@@ -954,6 +994,7 @@ function StatusWorkspaceRowInnerContent({
   isDragging = false,
   dragHandleProps,
   dragInteraction,
+  disableRangeSelect,
 }: StatusWorkspaceRowInnerProps & {
   dragInteraction?: ReturnType<typeof useLongPressDragInteraction>;
 }) {
@@ -1003,6 +1044,7 @@ function StatusWorkspaceRowInnerContent({
     onNavigate: handleNavigatePress,
     onNavigatePressIn: handleNavigatePressIn,
     onPressIn: startDragPress,
+    rangeEnabled: !disableRangeSelect,
   });
 
   return (

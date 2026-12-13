@@ -315,11 +315,20 @@ export function SidebarModelProvider({
       }),
     [filteredWorkspaceEntriesByKey, pinnedKeys, t],
   );
+  // Project rows re-read entries from the store, so a stable reference keeps
+  // the list from rebuilding when a status pulse leaves the recent order
+  // untouched. Grouped rows render cached entries directly, so they always
+  // take the fresh payload.
   const stableRecentGroupsRef = useRef(recentGroups);
-  if (!haveSameRecentKeys(stableRecentGroupsRef.current, recentGroups)) {
+  let recentGroupsStable = recentGroups;
+  if (groupMode === "project") {
+    if (!haveSameRecentKeys(stableRecentGroupsRef.current, recentGroups)) {
+      stableRecentGroupsRef.current = recentGroups;
+    }
+    recentGroupsStable = stableRecentGroupsRef.current;
+  } else {
     stableRecentGroupsRef.current = recentGroups;
   }
-  const recentGroupsStable = stableRecentGroupsRef.current;
   const shortcutModel = useMemo(
     () =>
       buildSidebarShortcutModel({

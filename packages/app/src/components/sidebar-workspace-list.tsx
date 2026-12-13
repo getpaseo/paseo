@@ -314,6 +314,8 @@ interface WorkspaceRowInnerProps {
   isPinned?: boolean;
   onTogglePin?: () => void;
   reserveIdleStatusIndicatorSpace?: boolean;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  disableRangeSelect?: boolean;
 }
 
 export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }) {
@@ -999,6 +1001,7 @@ function WorkspaceRowInner({
   isPinned,
   onTogglePin,
   reserveIdleStatusIndicatorSpace = true,
+  disableRangeSelect,
 }: WorkspaceRowInnerProps) {
   const [isHighlighted, setIsHighlighted] = useState(false);
   const isSelectionMode = useIsSidebarSelectionMode();
@@ -1034,6 +1037,7 @@ function WorkspaceRowInner({
     onNavigate: handleNavigatePress,
     onNavigatePressIn: handleNavigatePressIn,
     onPressIn: interaction.handlePressIn,
+    rangeEnabled: !disableRangeSelect,
   });
 
   const rowSelected = isSelectionMode ? isBulkSelected : selected;
@@ -1181,6 +1185,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
+  disableRangeSelect,
 }: {
   workspace: SidebarWorkspaceEntry;
   hostBadge?: HostBadgeModel | null;
@@ -1198,6 +1203,7 @@ function WorkspaceRowWithMenu({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
+  disableRangeSelect?: boolean;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
@@ -1303,6 +1309,7 @@ function WorkspaceRowWithMenu({
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+        disableRangeSelect={disableRangeSelect}
       />
       {rename.modal}
     </>
@@ -1328,6 +1335,8 @@ interface WorkspaceRowItemProps {
   drag?: () => void;
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
+  /** Recents rows toggle one row; the main list walks a Finder-style range. */
+  disableRangeSelect?: boolean;
 }
 
 function WorkspaceRowItem({
@@ -1348,6 +1357,7 @@ function WorkspaceRowItem({
   drag,
   isDragging = false,
   dragHandleProps,
+  disableRangeSelect,
 }: WorkspaceRowItemProps) {
   const handlePress = useCallback(() => {
     if (!workspace.serverId) {
@@ -1379,6 +1389,7 @@ function WorkspaceRowItem({
       drag={drag}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
+      disableRangeSelect={disableRangeSelect}
     />
   );
 }
@@ -1415,6 +1426,7 @@ function areRowItemSharedPropsEqual(
     previous.drag === next.drag &&
     previous.isDragging === next.isDragging &&
     previous.dragHandleProps === next.dragHandleProps &&
+    previous.disableRangeSelect === next.disableRangeSelect &&
     previousSelected === nextSelected
   );
 }
@@ -1530,6 +1542,7 @@ function WorkspaceRow({
   reserveIdleStatusIndicatorSpace = true,
   isCreating = false,
   selected,
+  disableRangeSelect,
 }: {
   workspaceEntry: SidebarWorkspaceEntry | null;
   hostBadge?: HostBadgeModel | null;
@@ -1547,6 +1560,7 @@ function WorkspaceRow({
   reserveIdleStatusIndicatorSpace?: boolean;
   isCreating?: boolean;
   selected: boolean;
+  disableRangeSelect?: boolean;
 }) {
   if (!workspaceEntry) {
     return null;
@@ -1570,6 +1584,7 @@ function WorkspaceRow({
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
       isCreating={isCreating}
+      disableRangeSelect={disableRangeSelect}
     />
   );
 }
@@ -2584,6 +2599,47 @@ function ProjectModeList({
     [renderLabelledRow],
   );
 
+  // Recents duplicates rows from above, so Shift-click there toggles one row
+  // instead of walking the main list's range (which would also select C
+  // when Workspaces is A,C,B and Recents is A,B,C).
+  const renderRecentRow = useCallback(
+    (workspace: SidebarWorkspacePlacement) => (
+      <MemoLabelledWorkspaceRowItem
+        key={workspace.workspaceKey}
+        workspace={workspace}
+        entriesStore={entriesStore}
+        hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
+        leadingProjectName={workspace.projectName}
+        leadingProjectIconDataUri={
+          projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null
+        }
+        shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
+        showShortcutBadge={showShortcutBadges}
+        canCopyBranchName={workspace.projectKind === "git"}
+        canPin={supportsPinningByServerId.get(workspace.serverId) === true}
+        onToggleWorkspacePin={onToggleWorkspacePin}
+        isCreating={creatingWorkspaceIds.has(workspace.workspaceId)}
+        selectionEnabled={selectionEnabled}
+        activeWorkspaceSelection={activeWorkspaceSelection}
+        onWorkspacePress={onWorkspacePress}
+        disableRangeSelect
+      />
+    ),
+    [
+      activeWorkspaceSelection,
+      creatingWorkspaceIds,
+      hostBadgeByServerId,
+      onWorkspacePress,
+      selectionEnabled,
+      shortcutIndexByWorkspaceKey,
+      showShortcutBadges,
+      supportsPinningByServerId,
+      onToggleWorkspacePin,
+      projectIconByProjectViewKey,
+      entriesStore,
+    ],
+  );
+
   const projectBody =
     projects.length === 0 ? (
       <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
@@ -2692,7 +2748,7 @@ function ProjectModeList({
           />
           {recentsCollapsed ? null : (
             <SidebarSectionBody first="row" last="row">
-              {recentWorkspaces.map((workspace) => renderLabelledRow(workspace))}
+              {recentWorkspaces.map((workspace) => renderRecentRow(workspace))}
             </SidebarSectionBody>
           )}
         </View>
