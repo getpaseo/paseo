@@ -113,6 +113,7 @@ describe("fetchArchivedAgentsPage", () => {
     expect(first).toEqual({
       agents: [
         {
+          kind: "archived-agent",
           serverId: "srv",
           workspaceId: "ws-1",
           id: "newer",

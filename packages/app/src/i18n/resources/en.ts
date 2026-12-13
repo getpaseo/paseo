@@ -105,6 +105,8 @@ export const en = {
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
       archivedWorkspaces: "Archived workspaces",
+      moreArchivedAgents: "More archived agents",
+      moreArchivedWorkspaces: "More archived workspaces",
       archivedPlaceholder: "Search archived...",
       noArchivedWorkspaces: "No archived workspaces",
       archivedCut: "Latest {{count}} shown. Type to search all.",

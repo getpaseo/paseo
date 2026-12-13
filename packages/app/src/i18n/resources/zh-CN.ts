@@ -107,6 +107,8 @@ export const zhCN: TranslationResources = {
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
       archivedWorkspaces: "已归档的工作区",
+      moreArchivedAgents: "更多已归档的智能体",
+      moreArchivedWorkspaces: "更多已归档的工作区",
       archivedPlaceholder: "搜索归档...",
       noArchivedWorkspaces: "没有已归档的工作区",
       archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",

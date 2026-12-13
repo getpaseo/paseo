@@ -1,4 +1,4 @@
-import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { matchArchivedWorkspace } from "@getpaseo/protocol/search/archived-workspace-match";
 import type { ArchivedWorkspacePayload, WorkspaceArchiveListRequest } from "./messages.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import {
@@ -54,22 +54,6 @@ async function listWorkspaceAgents(
   return records
     .filter((agent) => !agent.internal && (workspace.background || !agent.background))
     .sort((left, right) => lastUsedAt(right).localeCompare(lastUsedAt(left)));
-}
-
-/**
- * Matches the names people recall, as agent history search does: the workspace's own, or those
- * together with one agent's title. Null when the workspace does not match.
- */
-function matchArchivedWorkspace(input: {
-  query: string;
-  names: string[];
-  agents: readonly StoredAgentRecord[];
-}): { agents: StoredAgentRecord[] } | null {
-  const matches = (fields: string[]) =>
-    scoreTextFields(input.query, fields, { typoTolerant: true }) !== null;
-  if (matches(input.names)) return { agents: [] };
-  const agents = input.agents.filter((agent) => matches([...input.names, agent.title ?? ""]));
-  return agents.length > 0 ? { agents } : null;
 }
 
 function toPayload(input: {

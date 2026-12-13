@@ -2,13 +2,10 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useMemo } from "react";
 import { useShallow } from "zustand/shallow";
 import { useFetchQueries } from "@/data/query";
-import { useDebouncedSearchQuery } from "@/hooks/use-debounced-value";
 import { useSessionStore } from "@/stores/session-store";
 import { toArchiveErrorMessage } from "./errors";
 import { mergeHostArchives, type ArchivedWorkspace, type HostArchive } from "./hosts";
 import { archivedWorkspacesQueryKey, useArchiveHosts } from "./live-hosts";
-
-const SEARCH_DEBOUNCE_MS = 200;
 
 export interface ArchiveSearchHost {
   serverId: string;
@@ -31,17 +28,14 @@ function useStableItems<T>(items: T[]): T[] {
 export function useHostArchives(
   hosts: readonly ArchiveSearchHost[],
   request: HostArchiveRequest,
-  options: { retainPerHost?: boolean } = {},
 ): {
   archives: HostArchive[];
   pending: boolean;
-  isPlaceholderData: boolean;
   error: string | null;
   failed: boolean;
 } {
   const results = useFetchQueries(
     hosts.map(({ serverId, client }) => ({
-      ...(options.retainPerHost ? { retainKey: serverId } : {}),
       queryKey: [...archivedWorkspacesQueryKey(serverId), request],
       queryFn: async ({ signal }): Promise<HostArchive> => {
         const response = await client.listArchivedWorkspaces({ ...request, signal });
@@ -60,7 +54,6 @@ export function useHostArchives(
   return {
     archives,
     pending: results.some((result) => result.isLoading || result.isPlaceholderData),
-    isPlaceholderData: results.some((result) => result.isPlaceholderData),
     error: failure ? toArchiveErrorMessage(failure) : null,
     // `error` clears while a host is asked again; this holds until it answers.
     failed: results.some((result) => result.data === undefined && result.errorUpdatedAt > 0),
@@ -79,62 +72,6 @@ export function useStillArchived(workspaces: ArchivedWorkspace[]): ArchivedWorks
       ),
     ),
   );
-}
-
-export interface ArchivedWorkspaceList {
-  /** Latest archive first. */
-  workspaces: ArchivedWorkspace[];
-  /** The hosts hold more than `limit`. */
-  hasMore: boolean;
-  /** Still loading the current query, debounce included. */
-  pending: boolean;
-  /** The hosts answered for `query` (or `query` is empty and the unqueried list settled). */
-  matchedByHost: boolean;
-  /** Why a host did not answer. Its workspaces are missing from the list. */
-  error: string | null;
-}
-
-/**
- * The latest archived workspaces across every connected host that can list them, or those
- * matching `query`. A query is matched on the host, against everything it has archived.
- */
-export function useArchivedWorkspaces(input: {
-  limit: number;
-  query?: string;
-  includeBackground: boolean;
-  enabled: boolean;
-  hosts?: readonly ArchiveSearchHost[];
-}): ArchivedWorkspaceList {
-  const typed = input.query?.trim() ?? "";
-  const query = useDebouncedSearchQuery(typed, SEARCH_DEBOUNCE_MS);
-  const runtimeConnected = useArchiveHosts();
-  const connected = input.hosts ?? runtimeConnected;
-  // Someone searching for a workspace wants it whether or not it ran in the background.
-  const { archives, pending, isPlaceholderData, error } = useHostArchives(
-    input.enabled ? connected : NO_HOSTS,
-    {
-      limit: input.limit,
-      ...(query ? { query } : {}),
-      includeBackground: input.includeBackground || query.length > 0,
-    },
-    { retainPerHost: input.query !== undefined },
-  );
-  const merged = useMemo(
-    () => mergeHostArchives({ hosts: archives, limit: input.limit }),
-    [archives, input.limit],
-  );
-  const workspaces = useStillArchived(merged.workspaces);
-  const listPending = input.enabled && connected.length > 0 && (pending || query !== typed);
-  const matchedByHost =
-    input.enabled &&
-    (connected.length === 0 || (query === typed && !pending && !isPlaceholderData));
-  return {
-    workspaces,
-    hasMore: merged.hasMore,
-    pending: listPending,
-    matchedByHost,
-    error,
-  };
 }
 
 export interface ArchivedWorkspaceLookup {

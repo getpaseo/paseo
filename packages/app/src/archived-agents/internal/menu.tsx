@@ -65,7 +65,6 @@ function ArchivedAgentsPage({ serverId, workspaceId }: WorkspaceRef) {
   const workspace = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
   const list = useArchivedAgents({
     workspace,
-    query: "",
     pageSize: ARCHIVED_AGENTS_MENU_LIMIT,
     enabled: true,
   });

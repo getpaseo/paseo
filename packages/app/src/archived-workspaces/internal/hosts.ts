@@ -34,7 +34,10 @@ export function latestArchiveFirst(left: ArchivedWorkspace, right: ArchivedWorks
   );
 }
 
-function fromPayload(serverId: string, payload: ArchivedWorkspacePayload): ArchivedWorkspace {
+export function fromPayload(
+  serverId: string,
+  payload: ArchivedWorkspacePayload,
+): ArchivedWorkspace {
   return {
     key: `${serverId}:${payload.workspaceId}`,
     serverId,
