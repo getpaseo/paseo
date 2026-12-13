@@ -40,6 +40,7 @@ import {
 } from "./acp-agent.js";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { AgentManager } from "../agent-manager.js";
+import { MissingProviderSessionError } from "../missing-provider-session-error.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import {
@@ -60,6 +61,7 @@ import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import type {
   AgentCapabilityFlags,
   AgentPersistenceHandle,
+  AgentResumePurpose,
   AgentSession,
   ProviderRefreshContext,
 } from "../agent-sdk-types.js";
@@ -5492,6 +5494,8 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
     handle: AgentPersistenceHandle;
     loadSession?: ReturnType<typeof vi.fn>;
     unstableResumeSession?: ReturnType<typeof vi.fn>;
+    resumePurpose?: AgentResumePurpose;
+    terminateProcess?: ProcessTerminator;
   }) {
     const loadSession =
       args.loadSession ??
@@ -5542,11 +5546,80 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
           ...args.capabilities,
         },
         handle: args.handle,
+        resumePurpose: args.resumePurpose,
+        terminateProcess: args.terminateProcess,
       },
     );
 
     return { session, loadSession, unstableResumeSession };
   }
+
+  // Cursor answers session/load for a session it never saved this way.
+  const cursorSessionNotFound = (sessionId: string) => ({
+    code: -32602,
+    message: "Invalid params",
+    data: { message: `Session "${sessionId}" not found` },
+  });
+
+  test("a session/load that finds no saved session raises MissingProviderSessionError", async () => {
+    const { session } = makeTestSession({
+      capabilities: { loadSession: true },
+      handle: { sessionId: "session-1", provider: "claude-acp" },
+      terminateProcess: new FakeTerminator().terminate,
+      loadSession: vi.fn().mockRejectedValue(cursorSessionNotFound("session-1")),
+    });
+
+    const failure = session.initializeResumedSession();
+
+    await expect(failure).rejects.toBeInstanceOf(MissingProviderSessionError);
+    await expect(failure).rejects.toThrow(
+      'Session session-1 could not be reopened: the provider has no saved copy (Invalid params: Session "session-1" not found).',
+    );
+  });
+
+  test("a session/resume answered with resource-not-found raises MissingProviderSessionError", async () => {
+    const { session } = makeTestSession({
+      capabilities: { sessionCapabilities: { resume: {} } },
+      handle: { sessionId: "session-1", provider: "claude-acp" },
+      terminateProcess: new FakeTerminator().terminate,
+      unstableResumeSession: vi
+        .fn()
+        .mockRejectedValue({ code: -32002, message: "Resource not found: session-1" }),
+    });
+
+    await expect(session.initializeResumedSession()).rejects.toBeInstanceOf(
+      MissingProviderSessionError,
+    );
+  });
+
+  test("other session/load failures keep the provider's error", async () => {
+    const { session } = makeTestSession({
+      capabilities: { loadSession: true },
+      handle: { sessionId: "session-1", provider: "claude-acp" },
+      terminateProcess: new FakeTerminator().terminate,
+      loadSession: vi.fn().mockRejectedValue(cursorSessionNotFound("another-session")),
+    });
+
+    const failure = session.initializeResumedSession();
+
+    await expect(failure).rejects.not.toBeInstanceOf(MissingProviderSessionError);
+    await expect(failure).rejects.toThrow('Invalid params: Session "another-session" not found');
+  });
+
+  test("a history load of a missing session keeps the provider's error", async () => {
+    const { session } = makeTestSession({
+      capabilities: { loadSession: true },
+      handle: { sessionId: "session-1", provider: "claude-acp" },
+      terminateProcess: new FakeTerminator().terminate,
+      loadSession: vi.fn().mockRejectedValue(cursorSessionNotFound("session-1")),
+      resumePurpose: "history",
+    });
+
+    const failure = session.initializeResumedSession();
+
+    await expect(failure).rejects.not.toBeInstanceOf(MissingProviderSessionError);
+    await expect(failure).rejects.toThrow('Invalid params: Session "session-1" not found');
+  });
 
   test("loadSession is always called with sessionId, cwd, and mcpServers even when mcpServers is empty", async () => {
     const { session, loadSession } = makeTestSession({

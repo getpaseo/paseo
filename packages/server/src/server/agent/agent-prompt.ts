@@ -13,6 +13,7 @@ import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from ".
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
+import { isMissingProviderSessionError } from "./missing-provider-session-error.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 
 export type AgentUnarchiveController = Pick<AgentManager, "notifyAgentState" | "unarchiveSnapshot">;
@@ -318,6 +319,8 @@ async function startAgentRunInner(
         "agent.session.iterator.error",
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
+      // The stale session's reopen found nothing saved; the sender sees why and what to do next.
+      if (isMissingProviderSessionError(error)) promptStart.end(error);
     } finally {
       promptStart.end();
     }

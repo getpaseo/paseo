@@ -126,6 +126,7 @@ import {
   resolveDefaultAgentCreateConfig,
 } from "../create-agent-mode.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
+import { MissingProviderSessionError } from "../missing-provider-session-error.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import {
   defaultProviderExecutableError,
@@ -209,6 +210,21 @@ function isACPError(value: unknown): value is ACPError {
 
 function isACPInvalidParams(error: unknown): boolean {
   return isACPError(error) && error.code === -32602;
+}
+
+// session/load or session/resume found nothing under the id: ACP's resource-not-found code, or
+// Cursor's invalid params with `Session "<id>" not found`.
+function isACPMissingSessionError(error: unknown, sessionId: string): boolean {
+  if (!isACPError(error)) {
+    return false;
+  }
+  if (error.code === -32002) {
+    return true;
+  }
+  return (
+    error.code === -32602 &&
+    summarizeACPRequestError(error).message.includes(`"${sessionId}" not found`)
+  );
 }
 
 function extractACPErrorDataMessage(data: unknown): string | null {
@@ -2264,7 +2280,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
           }),
-        );
+        ).catch((error: unknown) => {
+          throw this.toMissingSessionError(error, handle.sessionId);
+        });
         this.deliverTranslatedEvents(this.flushPendingUserMessage());
         this.replayingHistory = false;
         this.historyPending = this.persistedHistory.length > 0;
@@ -2276,7 +2294,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
           }),
-        );
+        ).catch((error: unknown) => {
+          throw this.toMissingSessionError(error, handle.sessionId);
+        });
         this.applySessionState(response);
       } else {
         throw new Error(`${this.provider} does not support ACP session resume`);
@@ -2290,6 +2310,16 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     } catch (error) {
       await this.closeAfterInitializationFailure(error);
     }
+  }
+
+  // Only the load or resume request's own answer can say the session does not exist.
+  private toMissingSessionError(error: unknown, sessionId: string): unknown {
+    if (this.resumePurpose === "history" || !isACPMissingSessionError(error, sessionId)) {
+      return error;
+    }
+    return new MissingProviderSessionError(sessionId, summarizeACPRequestError(error).message, {
+      cause: error,
+    });
   }
 
   // History resumes exist to replay persisted events into the canonical

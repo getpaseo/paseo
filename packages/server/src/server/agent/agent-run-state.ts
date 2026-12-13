@@ -448,12 +448,18 @@ export class ForegroundPromptStart {
     this.promptPublished = ready;
   }
 
-  /** The prompt's dispatch is over; no further run will be created for it. */
-  end(): void {
-    this.settle(this.run, { ended: true });
+  /**
+   * The prompt's dispatch is over; no further run will be created for it. `failure` is why the
+   * retry of a stale run never started, and replaces the stale run's error.
+   */
+  end(failure?: unknown): void {
+    this.settle(this.run, { ended: true, failure });
   }
 
-  private settle(run: PendingForegroundRun | null, { ended }: { ended: boolean }): void {
+  private settle(
+    run: PendingForegroundRun | null,
+    { ended, failure }: { ended: boolean; failure?: unknown },
+  ): void {
     if (this.done || this.settling || run !== this.run) return;
     if (run?.start.status === "started") {
       const ready = this.promptPublished;
@@ -478,6 +484,10 @@ export class ForegroundPromptStart {
     // A stale-session failure is retried with a new run; wait for it unless dispatch ended.
     if (run?.start.status === "failed" && run.start.stale && !ended) return;
     this.done = true;
+    if (run?.start.status === "failed" && run.start.stale && failure instanceof Error) {
+      this.rejectStarted(failure);
+      return;
+    }
     this.rejectStarted(new Error(this.describeUnstarted(run)));
   }
 
