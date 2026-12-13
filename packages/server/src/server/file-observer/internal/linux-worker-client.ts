@@ -21,7 +21,10 @@ const RESPAWN_COOLDOWN_MS = 30_000;
 /** The part of a worker thread the client uses; tests substitute their own. */
 export interface LinuxWatchWorkerHandle {
   postMessage(message: ToLinuxWatchWorker): void;
-  on(event: "message", listener: (message: FromLinuxWatchWorker) => void): unknown;
+  on(
+    event: "message",
+    listener: (message: FromLinuxWatchWorker) => void
+  ): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
   on(event: "exit", listener: (code: number) => void): unknown;
   terminate(): Promise<number>;
@@ -49,8 +52,12 @@ function createDefaultWorker(): LinuxWatchWorkerHandle {
   // own type stripping rejects parameter properties.
   const entry = new URL("./linux-worker.ts", import.meta.url).href;
   const tsx = import.meta.resolve("tsx/esm/api");
-  const bootstrap = `import { tsImport } from ${JSON.stringify(tsx)}; await tsImport(${JSON.stringify(entry)}, ${JSON.stringify(entry)});`;
-  return new Worker(new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`));
+  const bootstrap = `import { tsImport } from ${JSON.stringify(
+    tsx
+  )}; await tsImport(${JSON.stringify(entry)}, ${JSON.stringify(entry)});`;
+  return new Worker(
+    new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`)
+  );
 }
 
 const EMPTY_DIAGNOSTICS: BackendDiagnostics = {
@@ -85,7 +92,8 @@ export class LinuxWatchWorkerClient {
     this.now = options.now ?? Date.now;
   }
 
-  readonly createBackend: CreateObservationBackend = (host) => new WorkerBackend(this, host);
+  readonly createBackend: CreateObservationBackend = (host) =>
+    new WorkerBackend(this, host);
 
   /** Whether a watcher thread is running. */
   get running(): boolean {
@@ -102,7 +110,9 @@ export class LinuxWatchWorkerClient {
     return this.options.maxWatchedDirectories;
   }
 
-  request(message: DistributiveOmit<ToLinuxWatchWorker, "requestId">): Promise<void> {
+  request(
+    message: DistributiveOmit<ToLinuxWatchWorker, "requestId">
+  ): Promise<void> {
     const worker = this.ensureWorker();
     const requestId = this.nextRequestId++;
     return new Promise<void>((resolve, reject) => {
@@ -118,7 +128,8 @@ export class LinuxWatchWorkerClient {
   }
 
   private stopWhenIdle(): void {
-    if (this.backends.size > 0 || this.requests.size > 0 || !this.worker) return;
+    if (this.backends.size > 0 || this.requests.size > 0 || !this.worker)
+      return;
     const worker = this.worker;
     this.worker = null;
     void worker.terminate().catch(() => undefined);
@@ -128,7 +139,7 @@ export class LinuxWatchWorkerClient {
     if (this.worker) return this.worker;
     if (this.now() < this.unavailableUntil) {
       throw new LinuxWatchWorkerUnavailableError(
-        "File watcher thread exited recently; not restarting it yet",
+        "File watcher thread exited recently; not restarting it yet"
       );
     }
     const worker = this.createWorker();
@@ -140,7 +151,10 @@ export class LinuxWatchWorkerClient {
     });
     worker.on("error", (error) => this.handleExit(worker, error));
     worker.on("exit", (code) =>
-      this.handleExit(worker, new Error(`File watcher thread exited with code ${code}`)),
+      this.handleExit(
+        worker,
+        new Error(`File watcher thread exited with code ${code}`)
+      )
     );
     return worker;
   }
@@ -164,6 +178,8 @@ export class LinuxWatchWorkerClient {
       case "failed":
         backend?.fail(deserializeError(message.error));
         return;
+      case "sync":
+        return;
     }
   }
 
@@ -174,7 +190,7 @@ export class LinuxWatchWorkerClient {
     this.unavailableUntil = this.now() + RESPAWN_COOLDOWN_MS;
     void worker.terminate().catch(() => undefined);
     const error = new LinuxWatchWorkerUnavailableError(
-      `File watcher thread failed: ${cause.message}`,
+      `File watcher thread failed: ${cause.message}`
     );
     const requests = [...this.requests.values()];
     this.requests.clear();
@@ -185,7 +201,9 @@ export class LinuxWatchWorkerClient {
   }
 }
 
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
 
 class WorkerBackend implements ObservationBackend {
   private id: number | null = null;
@@ -196,7 +214,7 @@ class WorkerBackend implements ObservationBackend {
 
   constructor(
     private readonly client: LinuxWatchWorkerClient,
-    private readonly host: ObservationHost,
+    private readonly host: ObservationHost
   ) {}
 
   async start(): Promise<void> {
@@ -240,7 +258,9 @@ class WorkerBackend implements ObservationBackend {
 
   sync(message: LinuxWatchWorkerSync): void {
     const metrics = this.host.metrics;
-    for (const key of Object.keys(message.metrics) as Array<keyof ObserverMetrics>) {
+    for (const key of Object.keys(message.metrics) as Array<
+      keyof ObserverMetrics
+    >) {
       const next = message.metrics[key];
       if (key === "lastReconciliationDurationMs") {
         if (next !== this.lastMetrics[key]) metrics[key] = next;
@@ -254,7 +274,9 @@ class WorkerBackend implements ObservationBackend {
     this.diagnostics = message.diagnostics;
   }
 
-  deliver(events: Array<{ type: "create" | "update" | "delete"; path: string }>): void {
+  deliver(
+    events: Array<{ type: "create" | "update" | "delete"; path: string }>
+  ): void {
     for (const event of events) this.host.queueEvent(event.type, event.path);
   }
 

@@ -15,7 +15,12 @@ export type ToLinuxWatchWorker =
       ignoredRoots: readonly string[];
       maxWatchedDirectories?: number;
     }
-  | { type: "updateIgnore"; requestId: number; id: number; ignoredRoots: readonly string[] }
+  | {
+      type: "updateIgnore";
+      requestId: number;
+      id: number;
+      ignoredRoots: readonly string[];
+    }
   | { type: "close"; requestId: number; id: number };
 
 export interface LinuxWatchWorkerSync {
@@ -34,7 +39,9 @@ export type FromLinuxWatchWorker =
       type: "events";
       events: Array<{ type: FileChangeType; path: string }>;
     } & LinuxWatchWorkerSync)
-  | ({ type: "failed"; error: SerializedError } & LinuxWatchWorkerSync);
+  | ({ type: "failed"; error: SerializedError } & LinuxWatchWorkerSync)
+  // Diagnostics or metrics moved without an event or a reply, e.g. a reconciliation finished.
+  | ({ type: "sync" } & LinuxWatchWorkerSync);
 
 export interface SerializedError {
   name: string;
@@ -46,11 +53,21 @@ export interface SerializedError {
 
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof FileObservationDirectoryLimitError) {
-    return { name: error.name, message: error.message, root: error.root, limit: error.limit };
+    return {
+      name: error.name,
+      message: error.message,
+      root: error.root,
+      limit: error.limit,
+    };
   }
-  if (!(error instanceof Error)) return { name: "Error", message: String(error) };
+  if (!(error instanceof Error))
+    return { name: "Error", message: String(error) };
   const code = (error as NodeJS.ErrnoException).code;
-  return { name: error.name, message: error.message, ...(code ? { code } : {}) };
+  return {
+    name: error.name,
+    message: error.message,
+    ...(code ? { code } : {}),
+  };
 }
 
 export function deserializeError(error: SerializedError): Error {

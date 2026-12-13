@@ -10,24 +10,33 @@ import {
   LinuxWatchWorkerUnavailableError,
   type LinuxWatchWorkerHandle,
 } from "./linux-worker-client.js";
-import type { FromLinuxWatchWorker, ToLinuxWatchWorker } from "./linux-worker-protocol.js";
+import type {
+  FromLinuxWatchWorker,
+  ToLinuxWatchWorker,
+} from "./linux-worker-protocol.js";
 import { createObserverPaths } from "./paths.js";
 import { createObserverMetrics, FileObserverService } from "./service.js";
 
 const roots: string[] = [];
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  for (const root of roots.splice(0))
+    await rm(root, { recursive: true, force: true });
 });
 
 async function makeRoot(): Promise<string> {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "linux-worker-client-")));
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "linux-worker-client-"))
+  );
   roots.push(root);
   return root;
 }
 
 function createService(client: LinuxWatchWorkerClient): FileObserverService {
-  return new FileObserverService(client.createBackend, createObserverPaths(process.platform));
+  return new FileObserverService(
+    client.createBackend,
+    createObserverPaths(process.platform)
+  );
 }
 
 class FakeWorker extends EventEmitter implements LinuxWatchWorkerHandle {
@@ -82,10 +91,14 @@ test("the worker thread reports changes and stops once the last observation clos
     expect(client.running).toBe(true);
     await writeFile(join(root, "created.txt"), "x");
     await vi.waitFor(
-      () => expect(changes).toContainEqual({ path: join(root, "created.txt"), type: "create" }),
+      () =>
+        expect(changes).toContainEqual({
+          path: join(root, "created.txt"),
+          type: "create",
+        }),
       {
         timeout: 5_000,
-      },
+      }
     );
   } finally {
     await subscription.unsubscribe();
@@ -101,7 +114,7 @@ test("a tree over the directory limit fails with the typed error from the worker
   const service = createService(client);
   const error = await service.subscribe(root, vi.fn()).then(
     () => null,
-    (reason: unknown) => reason,
+    (reason: unknown) => reason
   );
   expect(error).toBeInstanceOf(FileObservationDirectoryLimitError);
   expect(client.running).toBe(false);
@@ -127,13 +140,16 @@ test("a crashed worker fails its observations and is not restarted during the co
 
   workers[0]?.emit("exit", 1);
 
-  expect(callback).toHaveBeenCalledWith(expect.any(LinuxWatchWorkerUnavailableError), []);
+  expect(callback).toHaveBeenCalledWith(
+    expect.any(LinuxWatchWorkerUnavailableError),
+    []
+  );
   expect(workers[0]?.terminated).toBe(true);
   expect(client.running).toBe(false);
 
   // Within the cooldown a new observation fails without starting a thread
   await expect(service.subscribe(root, vi.fn())).rejects.toBeInstanceOf(
-    LinuxWatchWorkerUnavailableError,
+    LinuxWatchWorkerUnavailableError
   );
   expect(workers).toHaveLength(1);
 
@@ -155,7 +171,9 @@ test("a worker crash rejects a pending start", async () => {
 
   worker.emit("error", new Error("boom"));
 
-  await expect(pending).rejects.toBeInstanceOf(LinuxWatchWorkerUnavailableError);
+  await expect(pending).rejects.toBeInstanceOf(
+    LinuxWatchWorkerUnavailableError
+  );
   await service.close();
 });
 
@@ -170,7 +188,9 @@ test("closing the observer closes every observation in the worker and terminates
 
   await service.close();
 
-  expect(worker.messages.filter((message) => message.type === "close")).toHaveLength(2);
+  expect(
+    worker.messages.filter((message) => message.type === "close")
+  ).toHaveLength(2);
   expect(worker.terminated).toBe(true);
   expect(client.running).toBe(false);
 });
@@ -200,9 +220,59 @@ test("worker events and metrics reach the observation", async () => {
   });
 
   await vi.waitFor(() =>
-    expect(callback).toHaveBeenCalledWith(null, [{ path: join(root, "file.ts"), type: "create" }]),
+    expect(callback).toHaveBeenCalledWith(null, [
+      { path: join(root, "file.ts"), type: "create" },
+    ])
   );
-  expect(service.getDiagnostics()).toMatchObject({ nativeEventCount: 3, nativeHandleCount: 5 });
+  expect(service.getDiagnostics()).toMatchObject({
+    nativeEventCount: 3,
+    nativeHandleCount: 5,
+  });
+  await subscription.unsubscribe();
+  await service.close();
+});
+
+test("a sync from the worker replaces stale diagnostics without any events", async () => {
+  const root = await makeRoot();
+  const worker = new FakeWorker();
+  const client = new LinuxWatchWorkerClient({ createWorker: () => worker });
+  const service = createService(client);
+  const subscription = await service.subscribe(root, vi.fn());
+  const start = worker.messages[0];
+  if (start?.type !== "start") throw new Error("expected a start message");
+  const diagnostics = {
+    nativeHandleCount: 1,
+    nativeTrackedFileCount: 0,
+    pendingReconciliationWorkCount: 1,
+    pendingClassificationCount: 0,
+    reconciliationInFlight: true,
+  };
+  worker.send({
+    type: "sync",
+    id: start.id,
+    metrics: createObserverMetrics(),
+    diagnostics,
+  });
+  expect(service.getDiagnostics()).toMatchObject({
+    reconciliationInFlightCount: 1,
+  });
+
+  worker.send({
+    type: "sync",
+    id: start.id,
+    metrics: { ...createObserverMetrics(), reconciliationCount: 1 },
+    diagnostics: {
+      ...diagnostics,
+      pendingReconciliationWorkCount: 0,
+      reconciliationInFlight: false,
+    },
+  });
+
+  expect(service.getDiagnostics()).toMatchObject({
+    reconciliationInFlightCount: 0,
+    pendingReconciliationWorkCount: 0,
+    reconciliationCount: 1,
+  });
   await subscription.unsubscribe();
   await service.close();
 });

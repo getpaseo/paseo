@@ -5,7 +5,11 @@
 // this thread.
 import { parentPort } from "node:worker_threads";
 import type { FileChangeType } from "../index.js";
-import type { ObservationBackend, ObservationHost, ObserverMetrics } from "./contracts.js";
+import type {
+  ObservationBackend,
+  ObservationHost,
+  ObserverMetrics,
+} from "./contracts.js";
 import { createLinuxBackend } from "./linux.js";
 import {
   serializeError,
@@ -33,10 +37,12 @@ class WorkerObservation implements ObservationHost {
     readonly root: string,
     readonly precision: "exact" | "changes",
     ignoredRoots: readonly string[],
-    maxWatchedDirectories: number | undefined,
+    maxWatchedDirectories: number | undefined
   ) {
     this.matcher = paths.createIgnoreMatcher([...ignoredRoots]);
-    this.backend = createLinuxBackend(this, paths, undefined, { maxWatchedDirectories });
+    this.backend = createLinuxBackend(this, paths, undefined, {
+      maxWatchedDirectories,
+    });
   }
 
   setIgnoredRoots(ignoredRoots: readonly string[]): void {
@@ -88,22 +94,54 @@ class WorkerObservation implements ObservationHost {
     return this.backend.close();
   }
 
+  private lastPosted = "";
+
   sync() {
-    return {
+    const state = {
       id: this.id,
       metrics: { ...this.metrics },
       diagnostics: this.backend.getDiagnostics(),
     };
+    this.lastPosted = JSON.stringify(state);
+    return state;
+  }
+
+  /** Posts the current diagnostics and metrics if they moved since the last message. */
+  syncIfChanged(): void {
+    if (!this.isActive()) return;
+    const state = {
+      id: this.id,
+      metrics: { ...this.metrics },
+      diagnostics: this.backend.getDiagnostics(),
+    };
+    const signature = JSON.stringify(state);
+    if (signature === this.lastPosted) return;
+    this.lastPosted = signature;
+    post({ type: "sync", ...state });
   }
 }
 
 const observations = new Map<number, WorkerObservation>();
 
+// Reconciliation and classification progress changes diagnostics without producing events, and
+// the daemon reads diagnostics synchronously. Push any change on a short cadence while an
+// observation exists, so an idle observation does not keep reporting work in flight.
+const SYNC_INTERVAL_MS = 50;
+const syncTimer = setInterval(() => {
+  for (const observation of observations.values()) observation.syncIfChanged();
+}, SYNC_INTERVAL_MS);
+syncTimer.unref();
+
 function post(message: FromLinuxWatchWorker): void {
   port?.postMessage(message);
 }
 
-function reply(requestId: number, id: number, error: unknown, observation?: WorkerObservation) {
+function reply(
+  requestId: number,
+  id: number,
+  error: unknown,
+  observation?: WorkerObservation
+) {
   const sync = observation?.sync() ?? {
     id,
     metrics: createObserverMetrics(),
@@ -131,7 +169,7 @@ async function handle(message: ToLinuxWatchWorker): Promise<void> {
         message.root,
         message.precision,
         message.ignoredRoots,
-        message.maxWatchedDirectories,
+        message.maxWatchedDirectories
       );
       observations.set(message.id, observation);
       try {
