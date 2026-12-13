@@ -1,7 +1,8 @@
 import React from "react";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "@/data/query-client";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import X from "lucide-react-native/icons/x";
 import { I18nextProvider } from "react-i18next";
@@ -252,13 +253,8 @@ function renderLegacyRow(row: CommandCenterListRow) {
   );
 }
 
-function EnvironmentProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: React.ReactNode;
-}) {
+/** The archive search reads the app's query cache, so the tests provide the app's own client. */
+function EnvironmentProviders({ children }: { children: React.ReactNode }) {
   return (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={queryClient}>
@@ -272,15 +268,9 @@ function EnvironmentProviders({
   );
 }
 
-function FullscreenProviders({
-  queryClient,
-  children,
-}: {
-  queryClient: QueryClient;
-  children: React.ReactNode;
-}) {
+function FullscreenProviders({ children }: { children: React.ReactNode }) {
   return (
-    <EnvironmentProviders queryClient={queryClient}>
+    <EnvironmentProviders>
       <KeyboardShiftProvider>
         <CoreRegistriesProvider>
           <CommandCenterProvider>{children}</CommandCenterProvider>
@@ -293,11 +283,8 @@ function FullscreenProviders({
 async function mountFullscreenCommandCenter() {
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
   return render(
-    <FullscreenProviders queryClient={queryClient}>
+    <FullscreenProviders>
       <View style={PHONE_FRAME}>
         <CommandCenter compactBottomSheet />
       </View>
@@ -360,6 +347,7 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     syncTestHosts([]);
     useSessionStore.getState().clearSession(SERVER_ID);
     cleanup();
+    queryClient.clear();
   });
 
   it("places row 0 right above the floating search bar (~12px) with zero scrim dim", async () => {
@@ -456,7 +444,7 @@ describe("CommandCenterFullscreen layout and inverted search", () => {
     await captureFullscreen("mobile-fullscreen-before-bottom-gap.png");
   });
 
-  it("shows warm hits at near end, Searching archived at far end, no No matches, and 0px shift on deep arrival", async () => {
+  it("shows cached archived matches at the near end, Searching archived at the far end, no No matches, and 0px shift when the host answers", async () => {
     const view = await mountFullscreenCommandCenter();
     await resolveArchiveRequest(requests, undefined, {
       workspaces: [archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z")],

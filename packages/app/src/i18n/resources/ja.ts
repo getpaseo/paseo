@@ -108,6 +108,8 @@ export const ja: TranslationResources = {
       workspaces: "ワークスペース",
       recentWorkspaces: "最近のワークスペース",
       archivedWorkspaces: "アーカイブ済みのワークスペース",
+      moreArchivedAgents: "その他のアーカイブ済みエージェント",
+      moreArchivedWorkspaces: "その他のアーカイブ済みワークスペース",
       archivedPlaceholder: "アーカイブを検索...",
       noArchivedWorkspaces: "アーカイブ済みのワークスペースはありません",
       archivedCut: "最新{{count}}件を表示中。入力してすべて検索。",

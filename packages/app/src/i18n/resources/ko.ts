@@ -107,6 +107,8 @@ export const ko: TranslationResources = {
       workspaces: "워크스페이스",
       recentWorkspaces: "최근 워크스페이스",
       archivedWorkspaces: "보관된 워크스페이스",
+      moreArchivedAgents: "보관된 에이전트 더 보기",
+      moreArchivedWorkspaces: "보관된 워크스페이스 더 보기",
       archivedPlaceholder: "보관함 검색...",
       noArchivedWorkspaces: "보관된 워크스페이스가 없습니다",
       archivedCut: "최근 {{count}}개 표시 중. 입력하여 전체 검색.",

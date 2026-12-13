@@ -108,6 +108,8 @@ export const ptBR: TranslationResources = {
       workspaces: "Espaços de trabalho",
       recentWorkspaces: "Espaços de trabalho recentes",
       archivedWorkspaces: "Espaços de trabalho arquivados",
+      moreArchivedAgents: "Mais agentes arquivados",
+      moreArchivedWorkspaces: "Mais espaços de trabalho arquivados",
       archivedPlaceholder: "Pesquisar arquivados...",
       noArchivedWorkspaces: "Nenhum workspace arquivado",
       archivedCut: "Os {{count}} mais recentes. Digite para pesquisar.",

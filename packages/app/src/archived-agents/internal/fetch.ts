@@ -3,6 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 export type ArchivedAgentsClient = Pick<DaemonClient, "fetchAgentHistory">;
 
 export interface ArchivedAgent {
+  kind: "archived-agent";
   serverId: string;
   workspaceId: string;
   id: string;
@@ -37,6 +38,7 @@ export async function fetchArchivedAgentsPage(input: {
   });
   return {
     agents: payload.entries.map(({ agent }) => ({
+      kind: "archived-agent" as const,
       serverId: input.serverId,
       workspaceId: input.workspaceId,
       id: agent.id,
