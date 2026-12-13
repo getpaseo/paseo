@@ -1,17 +1,14 @@
 export const WORKSPACE_TAB_DRAG_DISTANCE = 8;
 
-const INITIAL_MOUSE_SAMPLE_MS = 16;
-const LARGE_MOUSE_JUMP_PX = 128;
-
 /**
- * Electron on macOS can report an isolated, large move immediately after a stationary tab press.
- * Require a second moving sample before passing a jump like that to the document-level drag sensor.
+ * Electron on macOS can report an isolated, large move after a stationary tab press.
+ * Its timing can vary, so confirm continued movement before passing a jump to the drag sensor.
  */
 export function guardWorkspaceTabMouseDrag(ownerWindow: Window, down: PointerEvent): () => void {
   const controller = new AbortController();
   const stop = () => controller.abort();
   const { signal } = controller;
-  let awaitingConfirmation = false;
+  let firstMove: PointerEvent | undefined;
 
   ownerWindow.addEventListener(
     "pointermove",
@@ -20,17 +17,12 @@ export function guardWorkspaceTabMouseDrag(ownerWindow: Window, down: PointerEve
 
       const distance = Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY);
       if (distance <= WORKSPACE_TAB_DRAG_DISTANCE) {
-        awaitingConfirmation = false;
+        firstMove = undefined;
         return;
       }
 
-      if (
-        (!awaitingConfirmation &&
-          distance >= LARGE_MOUSE_JUMP_PX &&
-          move.timeStamp - down.timeStamp <= INITIAL_MOUSE_SAMPLE_MS) ||
-        (awaitingConfirmation && move.movementX === 0 && move.movementY === 0)
-      ) {
-        awaitingConfirmation = true;
+      if (!firstMove) firstMove = move;
+      if (move.clientX === firstMove.clientX && move.clientY === firstMove.clientY) {
         move.stopPropagation();
         return;
       }

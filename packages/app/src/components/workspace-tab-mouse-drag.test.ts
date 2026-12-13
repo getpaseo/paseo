@@ -26,28 +26,30 @@ function target() {
 }
 
 describe("macOS workspace tab mouse drag guard", () => {
-  it("ignores the stationary-click jump and keeps the genuine release", () => {
+  it.each([
+    { movementX: -659, movementY: 42, time: 5 },
+    { movementX: -42, movementY: 0, time: 35 },
+    { movementX: -269, movementY: 17, time: 21 },
+  ])("ignores a stationary-click jump at $time ms and keeps the release", (jump) => {
     const dispatch = target();
     expect(
       dispatch(
         pointer("pointermove", {
-          x: 996.45,
-          y: 59.26,
-          time: 5,
-          movementX: -659,
-          movementY: 42,
+          ...jump,
+          x: 1655.45 + jump.movementX,
+          y: 17.26 + jump.movementY,
         }),
       ),
     ).toBe(true);
-    expect(dispatch(pointer("pointerup", { time: 67 }))).toBe(false);
-    expect(dispatch(pointer("pointermove", { x: 1400, time: 70 }))).toBe(false);
+    expect(dispatch(pointer("pointerup", { time: 120 }))).toBe(false);
+    expect(dispatch(pointer("pointermove", { x: 1400, time: 123 }))).toBe(false);
   });
 
-  it("lets an ordinary drag start as soon as it crosses the drag threshold", () => {
+  it("starts an ordinary drag after two distinct positions outside the threshold", () => {
     const dispatch = target();
     expect(dispatch(pointer("pointermove", { x: 1660, time: 2 }))).toBe(false);
-    expect(dispatch(pointer("pointermove", { x: 1666, time: 4, movementX: 6 }))).toBe(false);
-    expect(dispatch(pointer("pointermove", { x: 1855, time: 8 }))).toBe(false);
+    expect(dispatch(pointer("pointermove", { x: 1666, time: 4, movementX: 6 }))).toBe(true);
+    expect(dispatch(pointer("pointermove", { x: 1668, time: 8 }))).toBe(false);
   });
 
   it("lets a rapid drag start once the movement continues", () => {
@@ -77,6 +79,7 @@ describe("macOS workspace tab mouse drag guard", () => {
     const dispatch = target();
     expect(dispatch(pointer("pointermove", { x: 996.45, time: 5, movementX: -659 }))).toBe(true);
     expect(dispatch(pointer("pointermove", { x: 1655.45, time: 8, movementX: 659 }))).toBe(false);
-    expect(dispatch(pointer("pointermove", { x: 1667.45, time: 20, movementX: 12 }))).toBe(false);
+    expect(dispatch(pointer("pointermove", { x: 1667.45, time: 20, movementX: 12 }))).toBe(true);
+    expect(dispatch(pointer("pointermove", { x: 1669.45, time: 22, movementX: 2 }))).toBe(false);
   });
 });
