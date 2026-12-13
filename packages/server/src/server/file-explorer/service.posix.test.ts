@@ -1,6 +1,6 @@
 // POSIX-only: symlink fixtures
 /* eslint-disable max-nested-callbacks */
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -76,6 +76,61 @@ describe.skipIf(isPlatform("win32"))("service POSIX-only", () => {
       await rm(outsideRoot, { recursive: true, force: true });
     }
   });
+
+  it("lists symlinks to directories as directories", async () => {
+    const root = await createTempDir("paseo-file-explorer-");
+
+    try {
+      await mkdir(path.join(root, "private", "tmp"), { recursive: true });
+      await writeFile(path.join(root, "private", "tmp", "inside.txt"), "inside\n", "utf-8");
+      await writeFile(path.join(root, "notes.txt"), "notes\n", "utf-8");
+      await symlink("private/tmp", path.join(root, "tmp"));
+      await symlink("notes.txt", path.join(root, "notes-link.txt"));
+
+      const result = await listDirectoryEntries({ root });
+      const kinds = Object.fromEntries(result.entries.map((entry) => [entry.name, entry.kind]));
+
+      expect(kinds.tmp).toBe("directory");
+      expect(kinds["notes-link.txt"]).toBe("file");
+      expect(kinds.private).toBe("directory");
+
+      const nested = await listDirectoryEntries({ root, relativePath: "tmp" });
+      expect(nested.entries.map((entry) => entry.name)).toEqual(["inside.txt"]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "lists readable siblings when a child cannot be resolved",
+    async () => {
+      const root = await createTempDir("paseo-file-explorer-");
+      const locked = path.join(root, "locked");
+      try {
+        await mkdir(locked);
+        await mkdir(path.join(locked, "child"));
+        await mkdir(path.join(root, "normal"));
+        await writeFile(path.join(root, "visible.txt"), "readable");
+        // POSIX realpath can resolve the locked directory itself, but cannot traverse it.
+        await symlink("locked/child", path.join(root, "denied"));
+        await chmod(locked, 0o000);
+
+        const result = await listDirectoryEntries({ root });
+
+        expect(result.entries.map((entry) => entry.name).sort()).toEqual([
+          "locked",
+          "normal",
+          "visible.txt",
+        ]);
+        await expect(listDirectoryEntries({ root, relativePath: "locked" })).rejects.toMatchObject({
+          code: "EACCES",
+        });
+      } finally {
+        await chmod(locked, 0o700);
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("uses canonical paths for downloadable symlink targets inside the workspace", async () => {
     const root = await createTempDir("paseo-file-explorer-");

@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import type { Theme } from "@/styles/theme";
 import {
   useWorkspaceTabLaunchCatalog,

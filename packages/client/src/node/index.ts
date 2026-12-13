@@ -8,6 +8,7 @@ export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export { createLeanHostClient } from "./lean.js";
 
+import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonClient, type DaemonClientConfig } from "../daemon-client.js";
 import { HostTransportBudget } from "./buffering.js";
@@ -22,6 +23,7 @@ export function createHostClient(
   const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
   return new DaemonClient({
     ...clientConfig,
+    frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
     transportFactory:

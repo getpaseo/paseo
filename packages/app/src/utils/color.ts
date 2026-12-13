@@ -184,3 +184,25 @@ export function mixHexColors(hex: string, toward: string, amount: number): strin
   );
   return `#${channels.join("")}`;
 }
+
+function hexAlpha(hex: string): number {
+  if (/^#[0-9a-fA-F]{4}$/.test(hex)) {
+    return Number.parseInt(`${hex[4]}${hex[4]}`, 16) / 255;
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(hex)) {
+    return Number.parseInt(hex.slice(7, 9), 16) / 255;
+  }
+  return 1;
+}
+
+/** Whether a hex colour carries a non-opaque alpha channel (`< 1`). */
+export function isTranslucentHexColor(hex: string): boolean {
+  return hexAlpha(hex) < 1;
+}
+
+/** Paints a hex colour with optional alpha over an opaque `surface`. */
+export function paintHexOver(surface: string, hex: string): string {
+  const alpha = hexAlpha(hex);
+  if (alpha >= 1) return hex;
+  return mixHexColors(surface, hex, alpha);
+}

@@ -32,6 +32,12 @@ export function createToolCallExpansion() {
   return {
     isCallExpanded: (callId: string, defaultExpanded: boolean) =>
       calls.get(callId) ?? defaultExpanded,
+    hasManuallyExpandedCall: (callIds: Iterable<string>) => {
+      for (const callId of callIds) {
+        if (calls.get(callId) === true) return true;
+      }
+      return false;
+    },
     subscribeCall(callId: string, listener: Listener) {
       let listeners = callListeners.get(callId);
       if (!listeners) {

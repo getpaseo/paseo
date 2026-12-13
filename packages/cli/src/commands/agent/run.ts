@@ -54,7 +54,10 @@ export function addRunOptions(cmd: Command): Command {
       )
       .option("--worktree-slug <slug>", "Managed worktree path slug")
       .option("--new-branch <name>", "New branch name for branch-off mode")
-      .option("--base <ref>", "Base ref for branch-off mode")
+      .option(
+        "--base <ref>",
+        "Base ref for branch-off mode. A bare branch resolves remote-first; use refs/heads/<name> for local commits",
+      )
       .option("--branch <name>", "Existing branch for checkout-branch mode")
       .option("--pr-number <n>", "Pull request or change request number for checkout-pr mode")
       .option("--forge <forge>", "Forge for checkout-pr mode")

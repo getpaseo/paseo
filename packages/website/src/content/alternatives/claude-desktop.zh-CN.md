@@ -94,31 +94,31 @@ Claude 在其自己的移动端和应用界面中支持语音。Claude Code 本�
 
 ## 对比 {#comparison}
 
-|                                | Paseo                                                                              | Claude Desktop                           |
-| ------------------------------ | ---------------------------------------------------------------------------------- | ---------------------------------------- |
-| 许可证                         | 开源（Apache-2.0）                                                                 | 未以开源形式发布                         |
-| 需要账号                       | 否                                                                                 | Claude 账号                              |
-| 桌面应用                       | 是（一键安装，内置 daemon）                                                        | 是（macOS、Linux、Windows）              |
-| 移动应用                       | 是（原生，与桌面端功能一致）                                                       | Claude 应用（Dispatch 和 Cowork）        |
-| CLI                            | 是（应用能做的都能做）                                                             | 是（Claude Code CLI）                    |
-| 远程机器                       | 是（daemon 可以安装在任何地方）                                                    | 是（SSH 主机、Anthropic 托管的云端会话） |
-| 内置中继                       | 是（需手动开启，端到端加密，无需账号）                                             | Anthropic Remote                         |
-| 直接网络访问                   | 是（局域网、Tailscale、VPN）                                                       | -                                        |
-| SSH 访问                       | 是                                                                                 | 是                                       |
-| Provider                       | Claude Code、Codex、OpenCode、Pi、Antigravity、Muse Code，另有 30 多个             | Claude Code                              |
-| 并行 Agent                     | 是（隔离的 worktree，可跨机器）                                                    | 是（Git worktree）                       |
-| 终端 Agent                     | 是（在终端中运行任意 Agent，完成时收到通知）                                       | -                                        |
-| Agent 编排                     | 是（Agent 可以创建 worktree 并启动其他 Agent，可跨 Provider）                      | -                                        |
-| 编辑器                         | 是                                                                                 | 是（文件编辑器）                         |
-| 终端                           | 是                                                                                 | 是                                       |
-| Diff 审查                      | 是（评论会发送给 Agent）                                                           | 是                                       |
-| 应用内拉取请求                 | GitHub、GitLab、Gitea、Forgejo、Codeberg                                           | PR 监控和合并工作流                      |
-| 应用内浏览器                   | 是（元素选择器、Agent 浏览器工具）                                                 | 是（应用实时预览）                       |
-| 每个 worktree 的开发服务器 URL | 是（`web--fix-auth--my-app.localhost`）                                            | 否                                       |
-| 定时任务与 heartbeat           | 是                                                                                 | 是（定时任务）                           |
-| 套餐用量                       | 是                                                                                 | -                                        |
-| 插件                           | 是（新界面、面板、Agent hook 和 Provider，同一个插件可在桌面端、Web 和移动端运行） | 否                                       |
-| 语音                           | 是（本地语音输入、实时语音）                                                       | 是（在 Claude 的移动端和应用界面中）     |
-| 遥测                           | 无                                                                                 | -                                        |
+|                                | Paseo                                                                              | Claude Desktop                               |
+| ------------------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------- |
+| 许可证                         | 开源（Apache-2.0）                                                                 | 未以开源形式发布                             |
+| 需要账号                       | 否                                                                                 | Claude 账号                                  |
+| 桌面应用                       | 是（一键安装，内置 daemon）                                                        | 是（macOS、Linux、Windows）                  |
+| 移动应用                       | 是（原生，与桌面端功能一致）                                                       | Claude 应用（Dispatch 和 Cowork）            |
+| CLI                            | 是（应用能做的都能做）                                                             | 是（Claude Code CLI）                        |
+| 远程机器                       | 是（daemon 可以安装在任何地方）                                                    | 是（SSH 主机、Anthropic 托管的云端会话）     |
+| 内置中继                       | 是（需手动开启，端到端加密，无需账号）                                             | Anthropic Remote                             |
+| 直接网络访问                   | 是（局域网、Tailscale、VPN）                                                       | -                                            |
+| SSH 访问                       | 是                                                                                 | 是                                           |
+| Provider                       | Claude Code、Codex、OpenCode、Pi、Antigravity、Muse Code，另有 30 多个             | Claude Code                                  |
+| 并行 Agent                     | 是（隔离的 worktree，可跨机器）                                                    | 是（Git worktree）                           |
+| 终端 Agent                     | 是（在终端中运行任意 Agent，完成时收到通知）                                       | -                                            |
+| Agent 编排                     | 是（Agent 可以创建 worktree 并启动其他 Agent，可跨 Provider）                      | 是（Code 标签页中的子 Agent 和跨会话消息）   |
+| 编辑器                         | 是                                                                                 | 是（文件编辑器）                             |
+| 终端                           | 是                                                                                 | 是                                           |
+| Diff 审查                      | 是（评论会发送给 Agent）                                                           | 是                                           |
+| 应用内拉取请求                 | GitHub、GitLab、Gitea、Forgejo、Codeberg                                           | PR 监控和合并工作流                          |
+| 应用内浏览器                   | 是（元素选择器、Agent 浏览器工具）                                                 | 是（应用实时预览）                           |
+| 每个 worktree 的开发服务器 URL | 是（`web--fix-auth--my-app.localhost`）                                            | 否                                           |
+| 定时任务与 heartbeat           | 是                                                                                 | 是（定时任务）                               |
+| 套餐用量                       | 是                                                                                 | 是（Code 标签页提示输入框下方的用量环）      |
+| 插件                           | 是（新界面、面板、Agent hook 和 Provider，同一个插件可在桌面端、Web 和移动端运行） | 否                                           |
+| 语音                           | 是（本地语音输入、实时语音）                                                       | 是（在 Claude 的移动端和应用界面中）         |
+| 遥测                           | 无                                                                                 | 使用 Claude API 时，Claude Code 指标默认开启 |
 
 另请参阅：[Paseo 与 Codex App 对比](/alternatives/codex-app)、[Paseo 与 OpenCode Desktop 对比](/alternatives/opencode-desktop)、[Paseo 与 Conductor 对比](/alternatives/conductor)。

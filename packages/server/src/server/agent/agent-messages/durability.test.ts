@@ -299,7 +299,9 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
     items: [{ id: "one" }, { id: "two" }],
   });
 
-  await expect(second.delivery.promote("parent", "two", "steer")).resolves.toBe("promoted");
+  await expect(second.delivery.promote("parent", "two", "steer")).resolves.toMatchObject({
+    status: "promoted",
+  });
   await second.settle();
   expect(second.sent).toMatchObject([{ ids: ["one", "two"], behavior: "steer" }]);
   await second.delivery.close();
@@ -339,12 +341,16 @@ test("promoting releases the message and everything admitted before it, and noth
   await queue(daemon.delivery, "two");
   await queue(daemon.delivery, "three");
 
-  await expect(daemon.delivery.promote("parent", "two", "interrupt")).resolves.toBe("promoted");
+  await expect(daemon.delivery.promote("parent", "two", "interrupt")).resolves.toMatchObject({
+    status: "promoted",
+  });
   await daemon.settle();
 
   expect(daemon.sent).toMatchObject([{ ids: ["one", "two"], behavior: "interrupt" }]);
   expect(await daemon.saved("parent")).toMatchObject([{ id: "three", state: "queued" }]);
-  await expect(daemon.delivery.promote("parent", "one", "steer")).resolves.toBe("not_found");
+  await expect(daemon.delivery.promote("parent", "one", "steer")).resolves.toEqual({
+    status: "not_found",
+  });
   await daemon.delivery.close();
 });
 
@@ -384,9 +390,9 @@ test("a message the provider is receiving can no longer be withdrawn or promoted
   await expect(daemon.delivery.withdraw("parent", "going")).resolves.toEqual({
     status: "already_dispatching",
   });
-  await expect(daemon.delivery.promote("parent", "going", "interrupt")).resolves.toBe(
-    "already_dispatching",
-  );
+  await expect(daemon.delivery.promote("parent", "going", "interrupt")).resolves.toEqual({
+    status: "already_dispatching",
+  });
   expect(daemon.withdrawn).toEqual([]);
 });
 

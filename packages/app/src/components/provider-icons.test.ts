@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { Bot, PackagePlus } from "lucide-react-native";
+import Bot from "lucide-react-native/icons/bot";
+import PackagePlus from "lucide-react-native/icons/package-plus";
 import { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
 import { replaceProviderSnapshotIcons } from "@/data/provider-icons";

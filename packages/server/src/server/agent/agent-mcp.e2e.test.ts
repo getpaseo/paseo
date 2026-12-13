@@ -18,6 +18,7 @@ import pino from "pino";
 
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { hashDaemonPassword } from "../auth.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createPaseoDaemon, type PaseoDaemonConfig } from "../bootstrap.js";
 import type { SpeechService } from "../speech/speech-runtime.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -102,25 +103,22 @@ async function createMcpClient(url: string, authToken?: string): Promise<McpClie
 
 interface OfflineDaemon {
   mcpUrl: string;
+  localToken: string;
   stop: () => Promise<void>;
 }
 
 async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<OfflineDaemon> {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-  const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
   const removeDirectories = async () => {
     await rm(paseoHome, { recursive: true, force: true });
-    await rm(staticDir, { recursive: true, force: true });
   };
-  const port = await getAvailablePort();
   const daemon = await createPaseoDaemon(
     {
-      listen: `127.0.0.1:${port}`,
+      listen: "127.0.0.1:0",
       paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -136,11 +134,19 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
   };
   try {
     await daemon.start();
+    const target = daemon.getListenTarget();
+    if (target?.type !== "tcp") {
+      throw new Error("Offline MCP daemon did not expose a TCP listen target");
+    }
+    const localToken = readLocalCredential(paseoHome);
+    if (!localToken) {
+      throw new Error("Expected daemon local-credential to be written on startup");
+    }
+    return { mcpUrl: `http://${target.host}:${target.port}/mcp/agents`, localToken, stop };
   } catch (error) {
     await stop();
     throw error;
   }
-  return { mcpUrl: `http://127.0.0.1:${port}/mcp/agents`, stop };
 }
 
 interface OfflineMcpDaemon {
@@ -151,7 +157,7 @@ interface OfflineMcpDaemon {
 async function startOfflineMcpDaemon(): Promise<OfflineMcpDaemon> {
   const daemon = await startOfflineDaemon();
   try {
-    const client = await createMcpClient(daemon.mcpUrl);
+    const client = await createMcpClient(daemon.mcpUrl, daemon.localToken);
     return {
       client,
       stop: async () => {
@@ -192,12 +198,20 @@ interface StandardMcpSession {
 async function runStandardMcpSession(
   mcpUrl: string,
   mode: VersionNegotiationMode,
+  authToken?: string,
 ): Promise<StandardMcpSession> {
   const client = new StandardMcpClient(
     { name: "agent-mcp-e2e", version: "0.0.0" },
     { versionNegotiation: { mode } },
   );
-  await client.connect(new StandardMcpHttpTransport(new URL(mcpUrl)));
+  await client.connect(
+    new StandardMcpHttpTransport(
+      new URL(mcpUrl),
+      authToken
+        ? { requestInit: { headers: { Authorization: `Bearer ${authToken}` } } }
+        : undefined,
+    ),
+  );
   try {
     const tools = await client.listTools();
     const workspaces = await client.callTool({ name: "list_workspaces", arguments: {} });
@@ -307,7 +321,6 @@ async function waitForAgentFinish(options: { client: McpClient; agentId: string 
 describe("agent MCP end-to-end (offline)", () => {
   test("create_agent runs initial prompt and affects filesystem", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
 
@@ -317,7 +330,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -326,7 +338,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -369,7 +384,6 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
@@ -397,7 +411,6 @@ describe("agent MCP end-to-end (offline)", () => {
 
   test("password-protected daemon authorizes the agent MCP via the capability token", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
 
@@ -407,7 +420,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -418,8 +430,8 @@ describe("agent MCP end-to-end (offline)", () => {
     await daemon.start();
 
     const mcpUrl = `http://127.0.0.1:${port}/mcp/agents`;
-    const capabilityToken = daemon.agentManager.getMcpAuthToken();
-    expect(typeof capabilityToken).toBe("string");
+    const localToken = readLocalCredential(paseoHome);
+    expect(typeof localToken).toBe("string");
 
     let agentId: string | null = null;
     let client: McpClient | null = null;
@@ -433,12 +445,9 @@ describe("agent MCP end-to-end (offline)", () => {
       });
       expect(unauthorized.status).toBe(401);
 
-      // The injected capability token authenticates the full MCP handshake:
-      // creating (and connecting) the client and driving a tool call both go
-      // through the password-gated /mcp/agents route. (The exact bearer header
-      // injected into a child agent's config is covered by the
-      // runtime-mcp-config unit test.)
-      client = await createMcpClient(mcpUrl, capabilityToken!);
+      // The local credential authenticates owner calls through the password-gated
+      // /mcp/agents route, and the created agent receives its own capability token.
+      client = await createMcpClient(mcpUrl, localToken!);
       const result = await client.callTool({
         name: "create_agent",
         args: {
@@ -452,6 +461,16 @@ describe("agent MCP end-to-end (offline)", () => {
       const payload = getStructuredContent(result);
       agentId = typeof payload?.agentId === "string" ? payload.agentId : null;
       expect(agentId).toBeTruthy();
+
+      const agentToken = daemon.agentManager.getAgentMcpToken(agentId!);
+      expect(agentToken).toBeTruthy();
+      const agentClient = await createMcpClient(mcpUrl, agentToken!);
+      try {
+        const listed = await agentClient.callTool({ name: "list_workspaces", args: {} });
+        expect(listed.isError).not.toBe(true);
+      } finally {
+        await agentClient.close();
+      }
     } finally {
       if (agentId) {
         await client?.callTool({ name: "kill_agent", args: { agentId } });
@@ -459,14 +478,12 @@ describe("agent MCP end-to-end (offline)", () => {
       await client?.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
 
   test("create_agent auto-injects paseo MCP by default and can be disabled", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
     const recorder: LaunchRecorder = { recordedLaunches: [] };
@@ -477,7 +494,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createMcpRecordingAgentClients(recorder),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -486,7 +502,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     const disabledPaseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-disabled-"));
     const disabledStaticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-disabled-"));
@@ -500,7 +519,6 @@ describe("agent MCP end-to-end (offline)", () => {
       hostnames: true,
       mcpEnabled: true,
       mcpInjectIntoAgents: false,
-      staticDir: disabledStaticDir,
       mcpDebug: false,
       agentClients: createMcpRecordingAgentClients(disabledRecorder),
       agentStoragePath: path.join(disabledPaseoHome, "agents"),
@@ -508,7 +526,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const disabledDaemon = await createPaseoDaemon(disabledDaemonConfig, pino({ level: "silent" }));
     await disabledDaemon.start();
 
-    const disabledClient = await createMcpClient(`http://127.0.0.1:${disabledPort}/mcp/agents`);
+    const disabledClient = await createMcpClient(
+      `http://127.0.0.1:${disabledPort}/mcp/agents`,
+      readLocalCredential(disabledPaseoHome)!,
+    );
 
     let agentId: string | null = null;
     let disabledAgentId: string | null = null;
@@ -530,7 +551,8 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         paseo: {
           type: "http",
-          url: `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${agentId!}`,
+          url: `http://127.0.0.1:${port}/mcp/agents`,
+          headers: { Authorization: `Bearer ${daemon.agentManager.getAgentMcpToken(agentId!)}` },
         },
       });
       const injectedAgent = daemon.agentManager.getAgent(agentId!);
@@ -569,7 +591,6 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
@@ -578,7 +599,7 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createTestPaseoDaemon();
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-tools-"));
     const mcpUrl = `http://127.0.0.1:${daemon.port}/mcp/agents`;
-    const client = await createMcpClient(mcpUrl);
+    const client = await createMcpClient(mcpUrl, readLocalCredential(daemon.paseoHome)!);
     const settingsClient = new DaemonClient({
       url: `ws://127.0.0.1:${daemon.port}/ws`,
       appVersion: "0.18.2",
@@ -586,8 +607,11 @@ describe("agent MCP end-to-end (offline)", () => {
     let agentId: string | null = null;
     async function agentToolNames(): Promise<string[]> {
       const agentClient = new StandardMcpClient({ name: "agent-mcp-e2e", version: "0.0.0" });
+      const agentToken = daemon.daemon.agentManager.getAgentMcpToken(agentId!);
       await agentClient.connect(
-        new StandardMcpHttpTransport(new URL(`${mcpUrl}?callerAgentId=${agentId!}`)),
+        new StandardMcpHttpTransport(new URL(mcpUrl), {
+          requestInit: { headers: { Authorization: `Bearer ${agentToken!}` } },
+        }),
       );
       try {
         return (await agentClient.listTools()).tools.map((tool) => tool.name);
@@ -633,7 +657,6 @@ describe("agent MCP end-to-end (offline)", () => {
 
   test("create_agent injects a loopback MCP URL when the daemon listens on all interfaces", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
     const recorder: LaunchRecorder = { recordedLaunches: [] };
@@ -644,7 +667,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createMcpRecordingAgentClients(recorder),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -653,7 +675,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -674,7 +699,8 @@ describe("agent MCP end-to-end (offline)", () => {
       expect(recorder.recordedLaunches.at(-1)?.mcpServers).toMatchObject({
         paseo: {
           type: "http",
-          url: `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${agentId!}`,
+          url: `http://127.0.0.1:${port}/mcp/agents`,
+          headers: { Authorization: `Bearer ${daemon.agentManager.getAgentMcpToken(agentId!)}` },
         },
       });
       const injectedAgent = daemon.agentManager.getAgent(agentId!);
@@ -686,7 +712,6 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
@@ -695,7 +720,6 @@ describe("agent MCP end-to-end (offline)", () => {
     "Unix-socket daemon serves MCP and terminal activity on a dedicated loopback endpoint and closes it on stop",
     async () => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-u-"));
-      const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
       const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
       const socketPath = path.join(paseoHome, "d.sock");
       const recorder: LaunchRecorder = { recordedLaunches: [] };
@@ -707,7 +731,6 @@ describe("agent MCP end-to-end (offline)", () => {
           corsAllowedOrigins: [],
           hostnames: true,
           mcpEnabled: true,
-          staticDir,
           mcpDebug: false,
           agentClients: createMcpRecordingAgentClients(recorder),
           agentStoragePath: path.join(paseoHome, "agents"),
@@ -747,7 +770,7 @@ describe("agent MCP end-to-end (offline)", () => {
         const mcpUrl = new URL(injectedMcp.url);
         expect(mcpUrl.hostname).toBe("127.0.0.1");
         expect(mcpUrl.pathname).toBe("/mcp/agents");
-        expect(mcpUrl.searchParams.get("callerAgentId")).toBe(agentId);
+        expect(mcpUrl.searchParams.has("callerAgentId")).toBe(false);
         loopbackPort = Number(mcpUrl.port);
         expect(loopbackPort).toBeGreaterThan(0);
 
@@ -787,7 +810,7 @@ describe("agent MCP end-to-end (offline)", () => {
         expect(badHostStatus).toBe(403);
 
         // Authenticated MCP calls work end-to-end against the loopback endpoint.
-        const capabilityToken = daemon.agentManager.getMcpAuthToken();
+        const capabilityToken = daemon.agentManager.getAgentMcpToken(agentId);
         expect(typeof capabilityToken).toBe("string");
         expect(injectedMcp.headers?.Authorization).toBe(`Bearer ${capabilityToken!}`);
         mcpClient = await createMcpClient(injectedMcp.url, capabilityToken!);
@@ -851,7 +874,6 @@ describe("agent MCP end-to-end (offline)", () => {
         await mcpClient?.close().catch(() => undefined);
         await daemon.stop();
         await rm(paseoHome, { recursive: true, force: true });
-        await rm(staticDir, { recursive: true, force: true });
         await rm(agentCwd, { recursive: true, force: true });
       }
 
@@ -874,7 +896,6 @@ describe("agent MCP end-to-end (offline)", () => {
 
   test("create_agent with background initialPrompt reflects running state once the first turn starts", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
 
@@ -884,7 +905,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -893,7 +913,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -926,7 +949,6 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
@@ -1051,7 +1073,6 @@ describe("agent MCP end-to-end (offline)", () => {
     }
 
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-"));
     const port = await getAvailablePort();
 
@@ -1061,7 +1082,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: {
         ...createTestAgentClients(),
@@ -1073,7 +1093,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     try {
       const result = await client.callTool({
@@ -1094,14 +1117,12 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(agentCwd, { recursive: true, force: true });
     }
   }, 30_000);
 
   test("workspace creation owns async setup and terminal bootstrap before agent attachment", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-"));
-    const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-static-"));
     const repoRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-worktree-repo-"));
     const port = await getAvailablePort();
 
@@ -1111,7 +1132,6 @@ describe("agent MCP end-to-end (offline)", () => {
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createTestAgentClients(),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -1120,7 +1140,10 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createPaseoDaemon(daemonConfig, pino({ level: "silent" }));
     await daemon.start();
 
-    const client = await createMcpClient(`http://127.0.0.1:${port}/mcp/agents`);
+    const client = await createMcpClient(
+      `http://127.0.0.1:${port}/mcp/agents`,
+      readLocalCredential(paseoHome)!,
+    );
 
     let agentId: string | null = null;
     try {
@@ -1206,7 +1229,6 @@ describe("agent MCP end-to-end (offline)", () => {
       await client.close();
       await daemon.stop();
       await rm(paseoHome, { recursive: true, force: true });
-      await rm(staticDir, { recursive: true, force: true });
       await rm(repoRoot, { recursive: true, force: true });
     }
   }, 60_000);
@@ -1216,7 +1238,11 @@ describe("agent MCP protocol negotiation", () => {
   test("a client pinned to 2026-07-28 lists and calls tools", async () => {
     const daemon = await startOfflineDaemon();
     try {
-      const session = await runStandardMcpSession(daemon.mcpUrl, { pin: "2026-07-28" });
+      const session = await runStandardMcpSession(
+        daemon.mcpUrl,
+        { pin: "2026-07-28" },
+        daemon.localToken,
+      );
       expect(session.negotiatedProtocolVersion).toBe("2026-07-28");
       expect(session.toolNames).toEqual(expect.arrayContaining(["create_agent", "update_agent"]));
       expect(session.listWorkspacesResult).toMatchObject({ workspaces: [] });
@@ -1229,7 +1255,7 @@ describe("agent MCP protocol negotiation", () => {
     const { logger, logs } = createCapturingLogger();
     const daemon = await startOfflineDaemon(logger);
     try {
-      const session = await runStandardMcpSession(daemon.mcpUrl, "auto");
+      const session = await runStandardMcpSession(daemon.mcpUrl, "auto", daemon.localToken);
       expect(session.negotiatedProtocolVersion).toBe("2026-07-28");
       expect(session.listWorkspacesResult).toMatchObject({ workspaces: [] });
       expect(logs.filter((log) => log.msg === "Agent MCP transport error")).toEqual([]);
@@ -1241,7 +1267,7 @@ describe("agent MCP protocol negotiation", () => {
   test("a legacy client still initializes over a 2025 protocol version", async () => {
     const daemon = await startOfflineDaemon();
     try {
-      const session = await runStandardMcpSession(daemon.mcpUrl, "legacy");
+      const session = await runStandardMcpSession(daemon.mcpUrl, "legacy", daemon.localToken);
       expect(session.negotiatedProtocolVersion).toMatch(/^2025-/);
       expect(session.toolNames).toEqual(expect.arrayContaining(["create_agent", "update_agent"]));
       expect(session.listWorkspacesResult).toMatchObject({ workspaces: [] });
@@ -1275,11 +1301,11 @@ describe("agent MCP protocol negotiation", () => {
       });
       expect(listed.isError).not.toBe(true);
       const listedPayload = getStructuredContent(listed);
-      const agents = listedPayload?.agents as Array<{ id: string; shortId: string }>;
-      const listedAgent = agents.find((agent) => agent.id === fullId);
-      expect(listedAgent?.shortId).toBe(fullId.slice(0, 7));
+      const agents = listedPayload?.agents as Array<{ agentId: string }>;
+      const listedAgent = agents.find((agent) => agent.agentId === fullId);
+      expect(listedAgent?.agentId).toBe(fullId);
 
-      const shortId = listedAgent!.shortId;
+      const shortId = fullId.slice(0, 7);
       const status = await daemon.client.callTool({
         name: "get_agent_status",
         args: { agentId: shortId },
@@ -1481,7 +1507,6 @@ describe("voice-only speak MCP delivery", () => {
     "delivers only speak on voice enable under $name and rejects unsupported providers",
     async ({ mcpEnabled, mcpInjectIntoAgents, providerOverrides }) => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-home-"));
-      const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-static-"));
       const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-cwd-"));
       const port = await getAvailablePort();
       const spokenTexts: string[] = [];
@@ -1500,7 +1525,6 @@ describe("voice-only speak MCP delivery", () => {
           mcpEnabled,
           mcpInjectIntoAgents,
           providerOverrides,
-          staticDir,
           mcpDebug: false,
           agentClients: {
             ...baseClients,
@@ -1537,11 +1561,19 @@ describe("voice-only speak MCP delivery", () => {
         );
         expect(claudeLaunches.at(-1)?.mcpServers?.paseo).toBeUndefined();
 
-        // When mcp.enabled=false, non-voice /mcp/agents requests still get 404.
+        // When mcp.enabled=false, authenticated non-voice /mcp/agents requests still get 404.
+        const localToken = readLocalCredential(paseoHome)!;
         if (!mcpEnabled) {
           const nonVoiceRes = await fetch(
             `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${claudeAgent.id}`,
-            { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                Authorization: `Bearer ${localToken}`,
+              },
+              body: "{}",
+            },
           );
           expect(nonVoiceRes.status).toBe(404);
         }
@@ -1557,7 +1589,7 @@ describe("voice-only speak MCP delivery", () => {
 
         const { toolNames } = await listMcpToolsAndCallSpeak(
           injected.url,
-          daemon.agentManager.getMcpAuthToken(),
+          daemon.agentManager.getAgentMcpToken(claudeAgent.id),
           "Hello from voice mode",
         );
         expect(toolNames).toEqual(["speak"]);
@@ -1577,7 +1609,14 @@ describe("voice-only speak MCP delivery", () => {
         if (!mcpEnabled) {
           const rejectedRes = await fetch(
             `http://127.0.0.1:${port}/mcp/agents?callerAgentId=${unsupportedAgent.id}`,
-            { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+            {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                Authorization: `Bearer ${localToken}`,
+              },
+              body: "{}",
+            },
           );
           expect(rejectedRes.status).toBe(404);
         }
@@ -1585,7 +1624,6 @@ describe("voice-only speak MCP delivery", () => {
         await wsClient.close();
         await daemon.stop();
         await rm(paseoHome, { recursive: true, force: true });
-        await rm(staticDir, { recursive: true, force: true });
         await rm(agentCwd, { recursive: true, force: true });
       }
     },

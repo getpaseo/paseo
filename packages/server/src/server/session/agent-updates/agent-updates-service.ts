@@ -1,4 +1,5 @@
 import type pino from "pino";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import type {
   AgentSnapshotPayload,
   ProjectPlacementPayload,
@@ -7,7 +8,11 @@ import type {
 } from "../../messages.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
-import type { BackgroundVisibility } from "../../agent/directory.js";
+import {
+  agentQueryMatchClass,
+  matchesAgentCwd,
+  type BackgroundVisibility,
+} from "../../agent/directory.js";
 import { resolveEffectiveThinkingOptionId, toAgentPayload } from "../../agent/agent-projections.js";
 
 type AgentUpdatePayload = Extract<SessionOutboundMessage, { type: "agent_update" }>["payload"];
@@ -140,6 +145,42 @@ function matchesAgentStructuralFilter(
   return true;
 }
 
+function matchesAgentDiscoveryFilter(
+  agent: AgentSnapshotPayload,
+  project: ProjectPlacementPayload,
+  filter: AgentUpdatesFilter,
+): boolean {
+  if (filter.workspaceId?.trim() && agent.workspaceId !== filter.workspaceId.trim()) {
+    return false;
+  }
+  if (filter.cwd?.trim() && !matchesAgentCwd(filter.cwd, agent.cwd)) {
+    return false;
+  }
+  if (filter.query?.trim() && !agentQueryMatchClass(filter.query, agent, project)) {
+    return false;
+  }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
+    return false;
+  }
+  if (filter.labels) {
+    const matchesLabels = Object.entries(filter.labels).every(
+      ([key, value]) => agent.labels[key] === value,
+    );
+    if (!matchesLabels) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** `archivedOnly` implies `includeArchived`, for subscriptions as for listings. */
+function matchesArchiveState(agent: AgentSnapshotPayload, filter?: AgentUpdatesFilter): boolean {
+  if (filter?.archivedOnly) {
+    return Boolean(agent.archivedAt);
+  }
+  return !agent.archivedAt || filter?.includeArchived === true;
+}
+
 /**
  * Pure predicate shared by the live subscription stream and the snapshot listing
  * pager: does an agent (with its resolved project placement) satisfy a
@@ -152,17 +193,11 @@ export function matchesAgentUpdatesFilter(input: {
 }): boolean {
   const { agent, project, filter } = input;
 
-  if (filter?.labels) {
-    const matchesLabels = Object.entries(filter.labels).every(
-      ([key, value]) => agent.labels[key] === value,
-    );
-    if (!matchesLabels) {
-      return false;
-    }
+  if (filter && !matchesAgentDiscoveryFilter(agent, project, filter)) {
+    return false;
   }
 
-  const includeArchived = filter?.includeArchived ?? false;
-  if (!includeArchived && agent.archivedAt) {
+  if (!matchesArchiveState(agent, filter)) {
     return false;
   }
 

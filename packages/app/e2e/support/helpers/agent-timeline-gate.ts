@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { loadSessionMessageReaders } from "./new-workspace";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -77,12 +78,7 @@ export interface BootstrapTimelineGate extends AgentTimelineResponseGate {
 }
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {

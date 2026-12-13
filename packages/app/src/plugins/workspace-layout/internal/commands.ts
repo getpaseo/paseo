@@ -163,7 +163,7 @@ function resolveDestination(
 ): Destination {
   const locations = panelLocations(workspace.serverId, target);
   const explorerPaneId = readExplorerPaneId(workspace);
-  const { panelId } = describePanel(target);
+  const { panelId } = describePanel(workspace.serverId, target);
 
   // The Explorer is never the focused pane, so a panel that cannot be in a main pane goes there.
   const wantsExplorer =

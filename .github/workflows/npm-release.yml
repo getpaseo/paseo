@@ -1,0 +1,71 @@
+name: NPM Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Package to publish
+        type: choice
+        default: "@getpaseo/highlight"
+        options:
+          - "@getpaseo/highlight"
+          - all
+      canary_suffix:
+        description: "Canary suffix (default: canary.<run_id>.<run_attempt>)"
+        type: string
+        required: false
+      dry_run:
+        description: Preview publication without publishing
+        type: boolean
+        default: false
+
+concurrency:
+  group: npm-release
+  queue: max
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require main for manual runs
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          REF: ${{ github.ref }}
+        run: test "$REF" = refs/heads/main
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "22.20.0"
+          package-manager-cache: false
+      - name: Install npm with trusted publishing support
+        run: npm install --global npm@11.21.0
+      - name: Install dependencies
+        run: npm ci
+      - name: Stamp canary versions
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANARY_SUFFIX: ${{ inputs.canary_suffix }}
+          PACKAGE: ${{ inputs.package }}
+        run: node scripts/publish-release-packages.mjs --prepare-canary --canary-suffix "${CANARY_SUFFIX:-canary.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT}" --package "$PACKAGE"
+      - name: Build packages
+        run: npm run build:server
+      - name: Publish canary packages
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          CANARY_SUFFIX: ${{ inputs.canary_suffix }}
+          PACKAGE: ${{ inputs.package }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(--canary-suffix "${CANARY_SUFFIX:-canary.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT}" --package "$PACKAGE" --tag canary)
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          node scripts/publish-release-packages.mjs "${args[@]}"
+      - name: Publish packages
+        if: github.event_name == 'push'
+        run: node scripts/publish-release-packages.mjs --tag "$GITHUB_REF_NAME"

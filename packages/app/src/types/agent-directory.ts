@@ -7,6 +7,7 @@ export type AgentDirectoryEntry = Pick<
   | "title"
   | "status"
   | "backgroundWork"
+  | "waitingOn"
   | "turn"
   | "lastActivityAt"
   | "cwd"

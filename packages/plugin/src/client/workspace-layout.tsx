@@ -15,12 +15,13 @@ export interface PluginWorkspaceLayout {
   readonly workspaceId: string;
 
   /**
-   * Opens a registered panel. With the default intent, `reveal`, an open tab of the same panel and
-   * identity is focused where it is and gets the params again with a new `revision`; `placement`
-   * decides where a tab that is not open yet goes.
+   * Opens a registered panel. With `intent: "reveal"` (default) or `"background"`, an open tab with
+   * the same panel and `identity` key is reused: its `params` are updated in place and its
+   * `revision` is incremented while preserving `tab.state`. `placement` decides where a new tab goes.
    *
-   * Throws for a panel that is not registered, params the panel rejects, a placement the panel does
-   * not allow, or a pane that does not exist.
+   * Throws for a panel that is not registered, `params` that fail the panel's schema or are not a
+   * flat record of `string | number | undefined` values, a placement the panel does not allow, or a
+   * pane that does not exist.
    */
   open(target: PluginPanelTarget, options?: PluginOpenTabOptions): PluginTabLocation;
   /** Does nothing when no tab has this id. */
@@ -87,7 +88,7 @@ export interface PluginLayoutTab {
   readonly paneId: string | null;
   /** Always qualified: `paseo/file`, `my-plugin/review`. */
   readonly panelId: string;
-  /** The params that identify what the tab shows. */
+  /** Read-only caller-supplied params and hints stored on this tab (undefined fields omitted). */
   readonly params: PluginPanelTargetParams;
   /** Where this tab's panel may live, from its registration. */
   readonly locations: readonly PluginPanelLocation[];
@@ -112,7 +113,11 @@ export interface PluginPanelTarget {
   params?: PluginPanelTargetParams;
 }
 
-export type PluginPanelTargetParams = Readonly<Record<string, string | number>>;
+/**
+ * Flat, primitive caller-supplied params for opening a panel.
+ * Values must be `string`, finite `number`, or `undefined` so tab targets persist cleanly.
+ */
+export type PluginPanelTargetParams = Readonly<Record<string, string | number | undefined>>;
 
 /**
  * Where a tab goes. On phones and touch tablets, which have no splits, `pane`, `beside` and `split`

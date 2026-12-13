@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 
 export function WorkspaceArchivedToast({
   count = 1,
@@ -16,7 +16,7 @@ export function WorkspaceArchivedToast({
   onUndo: () => void;
 }) {
   const { t } = useTranslation();
-  const undoKeys = useShortcutKeys("undo-archive-workspace");
+  const undoKeys = useShortcutKeys("paseo/workspace.archive.undo");
   const undoShortcut = useMemo(
     () => (undoKeys ? <Shortcut chord={undoKeys} style={styles.shortcut} /> : null),
     [undoKeys],

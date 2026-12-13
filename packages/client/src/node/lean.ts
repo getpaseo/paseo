@@ -1,3 +1,4 @@
+import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonClientCore, type DaemonClientConfig } from "../daemon-client-core.js";
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
@@ -32,6 +33,7 @@ export function createLeanHostClient(
   const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
   return new DaemonClientCore({
     ...clientConfig,
+    frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),

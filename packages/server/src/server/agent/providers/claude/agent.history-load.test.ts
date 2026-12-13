@@ -103,6 +103,68 @@ describe("ClaudeAgentSession persisted history load", () => {
     rmSync(tempRoot, { recursive: true, force: true });
   });
 
+  test("replays the chosen answer as readable text in a completed Claude question", async () => {
+    const question =
+      "We are choosing a rollout plan for a sample project with three possible launch environments and a tight review schedule. Which environment should receive the first rollout before we invite the rest of the team?";
+    const questions = [
+      {
+        question,
+        header: "Rollout",
+        multiSelect: false,
+        options: [
+          { label: "Staging", description: "Run integration checks." },
+          { label: "Preview", description: "Review the change." },
+          { label: "Production", description: "Release to the team." },
+        ],
+      },
+    ];
+    const callId = "toolu_question";
+    const transcript = [
+      {
+        type: "assistant",
+        message: {
+          content: [
+            { type: "tool_use", id: callId, name: "AskUserQuestion", input: { questions } },
+          ],
+        },
+      },
+      {
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: callId,
+              content: `Your questions have been answered: "${question}"="Preview". You can now continue with these answers in mind.`,
+            },
+          ],
+        },
+        toolUseResult: { questions, answers: { [question]: "Preview" } },
+      },
+    ];
+    const file = transcriptPath();
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, transcript.map((record) => JSON.stringify(record)).join("\n"));
+
+    const session = await resume();
+    try {
+      const timeline = [];
+      for await (const event of session.streamHistory()) {
+        if (event.type === "timeline") timeline.push(event.item);
+      }
+      expect(timeline).toContainEqual({
+        type: "tool_call",
+        name: "AskUserQuestion",
+        callId,
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: question, text: `${question}\nPreview` },
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   test("resumes many records within a chunk-sized event-loop turn budget", async () => {
     const count = 3_072;
     const text = "🙂".repeat(128);

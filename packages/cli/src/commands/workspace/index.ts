@@ -31,7 +31,10 @@ export function createWorkspaceCommand(): Command {
       )
       .option("--worktree-slug <slug>", "Managed worktree path slug")
       .option("--new-branch <name>", "New branch name (--mode branch-off)")
-      .option("--base <ref>", "Base ref (--mode branch-off)")
+      .option(
+        "--base <ref>",
+        "Base ref (--mode branch-off). A bare branch resolves remote-first; use refs/heads/<name> for local commits",
+      )
       .option("--branch <name>", "Existing branch (--mode checkout-branch)")
       .option("--pr-number <n>", "Pull request or change request number (--mode checkout-pr)")
       .option("--forge <forge>", "Forge for --mode checkout-pr (default: source checkout)")

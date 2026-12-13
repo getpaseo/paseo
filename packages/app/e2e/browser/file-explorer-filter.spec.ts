@@ -11,6 +11,7 @@ import {
 } from "../support/helpers/file-explorer";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 
 let workspace: SeededWorkspace;
 
@@ -97,9 +98,15 @@ function recordDirectoryListings(page: Page): string[] {
   const listed: string[] = [];
   page.on("websocket", (socket) => {
     socket.on("framesent", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const { message } = JSON.parse(payload);
-      if (message?.type === "file_explorer_request" && message.mode === "list") {
+      const parsed = parseWsJsonFrame<{
+        message?: { type?: unknown; mode?: unknown; path?: string };
+      }>(payload);
+      const message = parsed?.message;
+      if (
+        message?.type === "file_explorer_request" &&
+        message.mode === "list" &&
+        typeof message.path === "string"
+      ) {
         listed.push(message.path);
       }
     });

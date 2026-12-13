@@ -2,6 +2,7 @@ import { parseConnectionOfferFromUrl, type ConnectionOffer } from "./connection-
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
+  isLocalWebSocketUrl,
   normalizeHostPort,
   parseConnectionUri,
   parseRelayConnectionUri,
@@ -52,6 +53,14 @@ export function localListenOfHostTarget(target: HostTarget): string | null {
   }
   const url = new URL(target.url);
   return `${url.hostname}:${url.port || (url.protocol === "wss:" ? 443 : 80)}`;
+}
+
+/**
+ * True when the connection's bytes never leave this machine. An SSH target dials a
+ * loopback tunnel, and a relay forwards elsewhere, so neither is local.
+ */
+export function isLocalHostTarget(target: HostTarget): boolean {
+  return target.kind === "socket" && !target.offer && isLocalWebSocketUrl(target.url);
 }
 
 function parse(input: string): HostTarget {

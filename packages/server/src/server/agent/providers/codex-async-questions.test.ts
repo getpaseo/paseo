@@ -394,8 +394,10 @@ test("Stop dismisses async questions before cancellation and keeps them dismisse
         metadata = first.session.describePersistence()!.metadata;
       }
     });
-    await first.session.interrupt();
+    const interrupted = first.session.interrupt();
+    await first.appServer.waitForRequest("turn/interrupt");
     await first.finish("interrupted");
+    await interrupted;
     expect(first.session.getPendingPermissions()).toEqual([]);
     expect(metadata?.asyncQuestions).toEqual([
       expect.objectContaining({ resolution: "dismissed" }),
@@ -458,5 +460,139 @@ test("restores unanswered questions and does not reopen answered questions on du
     ).toBe(false);
   } finally {
     await resumed.session.close();
+  }
+});
+
+test("steers an async answer containing an enabled Codex skill token without failing", async () => {
+  const appServer = createFakeCodexAppServer({
+    "skills/list": () => ({
+      data: [
+        {
+          cwd: tmpdir(),
+          skills: [
+            {
+              name: "marker-skill",
+              description: "Marker skill.",
+              path: "/workspace/skills/marker-skill/SKILL.md",
+            },
+          ],
+          errors: [],
+        },
+      ],
+    }),
+    "turn/steer": () => ({ turnId: "native-turn" }),
+  });
+  const session = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4", modeId: "full-access" },
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  try {
+    await session.startTurn("Ask me a question.");
+    const started = waitForNextEvent(session, "turn_started");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "native-turn" });
+    await started;
+    const shown = waitForTimelineToolCall(session, questionItem.id);
+    appServer.child.stdout.write(
+      JSON.stringify({
+        method: "item/completed",
+        params: { threadId: "thread-1", turnId: "native-turn", item: questionItem },
+      }) + "\n",
+    );
+    await shown;
+    const [permission] = session.getPendingPermissions();
+    expect(permission).toBeDefined();
+
+    await session.respondToPermission(permission!.id, {
+      behavior: "allow",
+      updatedInput: { answers: { "0": "Use /marker-skill" } },
+    });
+
+    expect(session.getPendingPermissions()).toEqual([]);
+    expect(appServer.requests().filter((request) => request.method === "turn/steer")).toMatchObject(
+      [
+        {
+          params: {
+            expectedTurnId: "native-turn",
+            input: [{ type: "text", text: expect.stringContaining("Use /marker-skill") }],
+          },
+        },
+      ],
+    );
+    appServer.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
+
+test("keeps a late async answer containing an enabled Codex skill token literal on the follow-up turn", async () => {
+  const appServer = createFakeCodexAppServer({
+    "skills/list": () => ({
+      data: [
+        {
+          cwd: tmpdir(),
+          skills: [
+            {
+              name: "marker-skill",
+              description: "Marker skill.",
+              path: "/workspace/skills/marker-skill/SKILL.md",
+            },
+          ],
+          errors: [],
+        },
+      ],
+    }),
+  });
+  const session = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4", modeId: "full-access" },
+    null,
+    createTestLogger(),
+    async () => appServer.child,
+  );
+  try {
+    await session.startTurn("Ask me a question.");
+    const started = waitForNextEvent(session, "turn_started");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "native-turn" });
+    await started;
+    const shown = waitForTimelineToolCall(session, questionItem.id);
+    appServer.child.stdout.write(
+      JSON.stringify({
+        method: "item/completed",
+        params: { threadId: "thread-1", turnId: "native-turn", item: questionItem },
+      }) + "\n",
+    );
+    await shown;
+    const completed = waitForNextEvent(session, "turn_completed");
+    appServer.completeTurn({ threadId: "thread-1" });
+    await completed;
+
+    const [permission] = session.getPendingPermissions();
+    expect(permission).toBeDefined();
+    const result = await session.respondToPermission(permission!.id, {
+      behavior: "allow",
+      updatedInput: { answers: { "0": "Show /marker-skill in the example." } },
+    });
+    expect(result?.followUpPrompt).toBe(
+      "Answers to your questions:\n\nWhich color?\nShow /marker-skill in the example.",
+    );
+
+    await session.startTurn(result!.followUpPrompt!);
+
+    const turnStarts = appServer.requests().filter((request) => request.method === "turn/start");
+    expect(turnStarts[turnStarts.length - 1]?.params).toEqual(
+      expect.objectContaining({
+        input: [
+          {
+            type: "text",
+            text: "Answers to your questions:\n\nWhich color?\nShow /marker-skill in the example.",
+            text_elements: [],
+          },
+        ],
+      }),
+    );
+    appServer.assertNoErrors();
+  } finally {
+    await session.close();
   }
 });

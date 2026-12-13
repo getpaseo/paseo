@@ -46,17 +46,18 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
-Idle resumable runtimes are collected after one hour without activity, checked once a minute.
-Collection releases the process and preserves the agent record, conversation, relationships, and
-provider session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in
-host config to disable automatic collection. The host setting applies immediately; config-file edits
-apply on reload. Disabling invalidates pending safety checks and close admission. A close already
-started finishes. Re-enabling keeps the existing idle timestamps.
+Settled resumable runtimes (`idle` or `error`) without pending work are collected after one hour
+without activity, checked once a minute. Collection releases the process and preserves the agent's
+persisted record, error attention and details, timeline, relationships, and resumable provider
+session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in host
+config to disable automatic collection. The host setting applies immediately; config-file edits apply
+on reload. Disabling invalidates pending safety checks and close admission. A close already started
+finishes. Re-enabling keeps the existing idle timestamps.
 
 Foreground runs, permissions and responses, queued deliveries, lifecycle operations, and working
 managed or native descendants prevent collection. Outstanding local or remote finish subscriptions
 also protect their caller, including registration, recovery and notification dispatch acknowledgment.
-An idle managed child can still own background work.
+A settled managed child can still own background work.
 
 The daemon baseline always applies. An optional provider `canStopRuntime()` adds a veto: false,
 errors and timeouts retain ownership, while true cannot override daemon blockers. Without a provider
@@ -334,7 +335,7 @@ Cascade is what keeps subagent fleets from outliving their orchestrator.
 
 Workspace archive is a separate lifecycle. Archiving or removing a worktree can close a surviving
 agent record without setting the agent's `archivedAt`, while its `workspaceId` still points at the
-archived workspace. History navigation must not infer workspace lifecycle from `agent.archivedAt`
+archived workspace. Agent navigation must not infer workspace lifecycle from `agent.archivedAt`
 or mutate either lifecycle. The workspace route asks the daemon for authoritative recovery state;
 the route exposes explicit Unarchive and Restore actions.
 
@@ -359,7 +360,7 @@ hides the row by the latest local intent, so a late remove or upsert from a supe
 does not flip it back. Tabs and layout are purged only once the undo window closes with the
 archive committed.
 
-History navigation opens the selected agent without changing either archive state. Workspace
+Opening an archived agent shows it without changing either archive state. Workspace
 **Unarchive**, **Restore**, Undo, and reopening the directory recover the agents closed by that
 workspace archive, including
 after a daemon restart or after the toast expires. Agents archived individually beforehand stay
@@ -370,7 +371,7 @@ history hydration.
 Opening an agent is a navigation choice, independent of whether its details are cached. The
 layout retains that choice across reload while the panel fetches the agent from the daemon.
 Once the daemon reports the agent active, its tab follows normal archive propagation again.
-An empty active list cannot cancel an explicit History selection. Agent-detail loading does
+An empty active list cannot cancel an explicit agent selection. Agent-detail loading does
 not own selection or release the explicit open.
 
 Persisted resume, native restore, and both live and stored-only archive enter the same per-agent

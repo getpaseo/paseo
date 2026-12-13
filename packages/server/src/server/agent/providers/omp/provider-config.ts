@@ -1,6 +1,8 @@
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { parseEnv } from "node:util";
 import { OMP_MODES } from "@getpaseo/protocol/provider-manifest";
 import { z } from "zod";
 
@@ -68,6 +70,41 @@ function resolveOmpModelRoleArgs(modelRoles: OmpModelRoles): string[] {
   return args;
 }
 
+export function readOmpCommandProfile(
+  command: ProviderRuntimeSettings["command"],
+): string | undefined {
+  if (command?.mode !== "replace") return undefined;
+  let profile: string | undefined;
+  for (let index = 1; index < command.argv.length; index += 1) {
+    const arg = command.argv[index]!;
+    if (arg === "--") break;
+    if (arg === "--profile") {
+      const value = command.argv[++index];
+      if (!value || value.startsWith("-")) throw new Error("--profile requires a profile name");
+      profile = value;
+    } else if (arg.startsWith("--profile=")) {
+      profile = arg.slice("--profile=".length);
+      if (!profile) throw new Error("--profile requires a profile name");
+    }
+  }
+  return profile;
+}
+
+export function resolveOmpProfile(env: NodeJS.ProcessEnv): string | undefined {
+  const profile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
+  if (!profile || profile === "default") return undefined;
+  if (
+    profile === "." ||
+    profile === ".." ||
+    profile.endsWith(".") ||
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(profile) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(profile)
+  ) {
+    throw new Error(`Invalid OMP profile "${profile}"`);
+  }
+  return profile;
+}
+
 export interface OmpDiagnosticPaths {
   profile: string;
   configRoot: string;
@@ -83,9 +120,7 @@ export function resolveOmpDiagnosticPaths(
   home: string = homedir(),
   platform: NodeJS.Platform = process.platform,
 ): OmpDiagnosticPaths {
-  const normalizedProfile = (env.OMP_PROFILE ?? env.PI_PROFILE)?.trim();
-  const profile =
-    normalizedProfile && normalizedProfile !== "default" ? normalizedProfile : "default";
+  const profile = resolveOmpProfile(env) ?? "default";
   const baseConfigRoot = join(home, env.PI_CONFIG_DIR || ".omp");
   const configRoot =
     profile === "default" ? baseConfigRoot : join(baseConfigRoot, "profiles", profile);
@@ -115,6 +150,41 @@ export function resolveOmpDiagnosticPaths(
     xdgStateRoot,
     xdgCacheRoot,
   };
+}
+
+export async function resolveOmpBlobDirectory(options: {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  commandProfile?: string;
+}): Promise<string> {
+  const { cwd, commandProfile } = options;
+  const env = { ...options.env };
+  if (commandProfile !== undefined) env.OMP_PROFILE = commandProfile;
+  const home = homedir();
+  const { agentDir, configRoot } = resolveOmpDiagnosticPaths(env, home);
+  // OMP fills empty launch variables from these files before resolving storage paths.
+  for (const directory of new Set([cwd, agentDir, configRoot, home])) {
+    const fileEnv = await readOmpDotenv(join(directory, ".env"));
+    env.XDG_DATA_HOME ||= fileEnv.XDG_DATA_HOME;
+    env.PI_CODING_AGENT_DIR ||= fileEnv.OMP_CODING_AGENT_DIR ?? fileEnv.PI_CODING_AGENT_DIR;
+    env.PI_CONFIG_DIR ||= fileEnv.OMP_CONFIG_DIR ?? fileEnv.PI_CONFIG_DIR;
+  }
+  return join(dirname(resolveOmpDiagnosticPaths(env, home).agentDb), "blobs");
+}
+
+async function readOmpDotenv(file: string): Promise<NodeJS.ProcessEnv> {
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await handle.stat()).isFile()) return {};
+      return parseEnv(await handle.readFile("utf8"));
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // OMP ignores missing and unreadable dotenv files.
+    return {};
+  }
 }
 
 export function formatOmpVersionSupport(versionOutput: string): string {

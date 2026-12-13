@@ -87,6 +87,7 @@ import {
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
+import { mountHeartbeatSync } from "@/schedules/heartbeat-sync";
 import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
@@ -105,6 +106,7 @@ import {
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
+import { createAppFrameCodecs } from "./frame-codecs";
 import { createAppWebSocketFactory } from "./websocket-factory";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
@@ -161,6 +163,8 @@ export interface HostRuntimeSnapshot {
   agentDirectoryStatus: HostRuntimeAgentDirectoryStatus;
   agentDirectoryError: string | null;
   hasEverLoadedAgentDirectory: boolean;
+  /** The first connection attempt ended, online or not; later reconnect attempts are retries. */
+  hasEverSettledConnection: boolean;
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
@@ -174,6 +178,10 @@ function setSnapshotPatchField<Key extends keyof HostRuntimeSnapshotPatch>(
   value: HostRuntimeSnapshot[Key],
 ): void {
   patch[key] = value;
+}
+
+function isSettledConnectionStatus(status: HostRuntimeConnectionStatus): boolean {
+  return status === "online" || status === "offline" || status === "error";
 }
 
 export function isHostRuntimeConnected(snapshot: HostRuntimeSnapshot | null): boolean {
@@ -602,6 +610,7 @@ export async function buildRoutedProbeClientConfig(params: {
     clientId,
     clientType: appIdentity.clientType,
     clientInfo: appIdentity.clientInfo,
+    frameCodecs: createAppFrameCodecs(),
     transportFactory: createHostChannelTransport(
       params.origin,
       params.serverId,
@@ -638,6 +647,7 @@ function createDefaultDeps(
         appVersion: resolveAppVersion() ?? undefined,
         runtimeGeneration,
         capabilities: appCapabilities,
+        frameCodecs: createAppFrameCodecs(),
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
         logger: createHostLogger(() => host.serverId),
         providerSnapshots: "wire",
@@ -740,11 +750,16 @@ function createDefaultDeps(
     },
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {
-      const unmountServerData = mountServerDataPushRouter({
+      const unmountPushRouter = mountServerDataPushRouter({
         client,
         queryClient,
         serverId: host.serverId,
       });
+      const unmountHeartbeatSync = mountHeartbeatSync({ queryClient, serverId: host.serverId });
+      const unmountServerData = () => {
+        unmountHeartbeatSync();
+        unmountPushRouter();
+      };
       if (!browserHostRegistration) {
         return unmountServerData;
       }
@@ -812,6 +827,7 @@ export class HostRuntimeController {
       agentDirectoryStatus: "idle",
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: false,
+      hasEverSettledConnection: false,
       probeByConnectionId: new Map(),
       clientGeneration: 0,
     };
@@ -1495,6 +1511,9 @@ export class HostRuntimeController {
       !equal(this.snapshot.helloRejection, patch.helloRejection)
     ) {
       preservedPatch.helloRejectionEpisode = (this.snapshot.helloRejectionEpisode ?? 0) + 1;
+    }
+    if (patch.connectionStatus !== undefined && isSettledConnectionStatus(patch.connectionStatus)) {
+      preservedPatch.hasEverSettledConnection = true;
     }
     let hasChanged = this.host.serverId !== this.snapshot.serverId;
     for (const key of Object.keys(preservedPatch) as (keyof HostRuntimeSnapshotPatch)[]) {
@@ -3384,6 +3403,24 @@ export function useHostRuntimeConnectionStatuses(
     const values = statuses.split("\n") as HostRuntimeConnectionStatus[];
     return new Map(serverIds.map((serverId, index) => [serverId, values[index]]));
   }, [serverIds, statuses]);
+}
+
+/** The hosts whose first connection attempt has not ended yet; a host retrying later is not one. */
+export function useHostsOnFirstConnection(serverIds: readonly string[]): ReadonlySet<string> {
+  const store = getHostRuntimeStore();
+  const readFirstConnecting = () =>
+    serverIds
+      .filter((serverId) => !store.getSnapshot(serverId)?.hasEverSettledConnection)
+      .join("\n");
+  const firstConnecting = useSyncExternalStore(
+    (onStoreChange) => store.subscribeAll(onStoreChange),
+    readFirstConnecting,
+    readFirstConnecting,
+  );
+  return useMemo(
+    () => new Set(firstConnecting === "" ? [] : firstConnecting.split("\n")),
+    [firstConnecting],
+  );
 }
 
 export function useHostRuntimeLastError(serverId: string): string | null {

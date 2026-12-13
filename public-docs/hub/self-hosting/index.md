@@ -3,7 +3,7 @@ title: Self-hosting Hub
 description: Run Hub locally with its embedded database, or deploy it with PostgreSQL, Docker Compose, or Fly.
 nav: Self-hosting
 order: 77
-category: Hub
+category: Operations
 ---
 
 # Self-hosting Hub

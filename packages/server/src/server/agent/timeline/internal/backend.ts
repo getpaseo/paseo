@@ -214,7 +214,7 @@ export interface AgentTimelineBackend {
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
-  lastAssistantMessage(scope: TimelineScope): MaybePromise<string | null>;
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }
 
 /** The scope has no history: it was never created, or it was deleted. */

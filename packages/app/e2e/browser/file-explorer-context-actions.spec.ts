@@ -11,6 +11,7 @@ import {
 import { openChangesPanel } from "../support/helpers/workspace-tabs";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { daemonWsRoutePattern, getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 
 let workspace: SeededWorkspace;
@@ -19,28 +20,26 @@ async function failNextDeleteRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; path?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "fs.entry.delete.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "fs.entry.delete.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  path: envelope.message.path,
-                  success: false,
-                  error: "Injected delete failure",
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; path?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "fs.entry.delete.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "fs.entry.delete.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                path: envelope.message.path,
+                success: false,
+                error: "Injected delete failure",
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -53,18 +52,14 @@ async function hideContextActionCapabilities(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message !== "string") {
-        browserSocket.send(message);
-        return;
-      }
-      const envelope = JSON.parse(message) as {
+      const envelope = parseWsJsonFrame<{
         message?: {
           type?: string;
           payload?: { status?: string; features?: Record<string, unknown> };
         };
-      };
+      }>(message);
       if (
-        envelope.message?.type === "status" &&
+        envelope?.message?.type === "status" &&
         envelope.message.payload?.status === "server_info"
       ) {
         envelope.message.payload.features = {
@@ -73,8 +68,10 @@ async function hideContextActionCapabilities(page: Page): Promise<void> {
           fsEntryDuplicate: false,
           checkoutDiscardChanges: false,
         };
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
-      browserSocket.send(JSON.stringify(envelope));
+      browserSocket.send(message);
     });
   });
 }
@@ -88,17 +85,15 @@ async function disconnectNextContextAction(page: Page): Promise<{ wait: () => Pr
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as { message?: { type?: string } };
-        const type = envelope.message?.type;
-        if (type?.startsWith("fs.entry.") || type === "checkout.discard_changes.request") {
-          resolveRequest?.();
-          void browserSocket.close({
-            code: 1008,
-            reason: "Context action connection failed",
-          });
-          return;
-        }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(message);
+      const type = envelope?.message?.type;
+      if (type?.startsWith("fs.entry.") || type === "checkout.discard_changes.request") {
+        resolveRequest?.();
+        void browserSocket.close({
+          code: 1008,
+          reason: "Context action connection failed",
+        });
+        return;
       }
       serverSocket.send(message);
     });
@@ -130,7 +125,7 @@ test("creates, renames, copies, and deletes entries through the file explorer", 
 
   await page.getByTestId("files-new-folder").click();
   await expect(nameInput).toBeVisible();
-  const draftRow = nameInput.locator("xpath=..");
+  const draftRow = page.getByTestId("file-explorer-draft-row");
   const placeholderColor = await nameInput.evaluate(
     (input) => getComputedStyle(input, "::placeholder").color,
   );

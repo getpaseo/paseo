@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { overlays } from "./overlays";
 
 const setScope = (_node: unknown) => {};
-export function useOverlayRegistration(input: OverlayRegistration) {
+export function useOverlayKeys(input: OverlayRegistration) {
   const current = useRef(input);
   current.current = input;
   useLayoutEffect(() => {

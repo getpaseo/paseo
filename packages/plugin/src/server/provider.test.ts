@@ -268,7 +268,81 @@ describe("Provider protocol evolvability", () => {
     ).toBeNull();
   });
 
+  it("keeps the MCP identity on a tool call and its permission request", () => {
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+    const row: ProviderEvent = {
+      type: "timeline.item",
+      sessionId: "session-1",
+      item: {
+        id: "call-1",
+        type: "tool_call",
+        callId: "call-1",
+        name: "mcp_test_mcp_echo_ping",
+        mcp,
+        detail: { type: "unknown", input: {}, output: null },
+        status: "running",
+        error: null,
+      },
+    };
+    const permission: ProviderEvent = {
+      type: "session.permission",
+      sessionId: "session-1",
+      request: { id: "permission-1", name: "mcp_test_mcp_echo_ping", kind: "tool", mcp },
+    };
+
+    expect(ProviderEventSchema.parse(row)).toEqual(row);
+    expect(ProviderEventSchema.parse(permission)).toEqual(permission);
+  });
+
   it("still rejects a malformed event of a known kind", () => {
     expect(() => parseProviderEvent({ type: "session.turn", sessionId: "session-1" })).toThrow();
+  });
+
+  it("preserves explicit permissionTier on catalog and session modes", () => {
+    const modes = [
+      {
+        id: "plan",
+        label: "Plan",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning" as const,
+      },
+      {
+        id: "auto",
+        label: "Auto",
+        colorTier: "moderate",
+        permissionTier: "dangerous" as const,
+        isUnattended: false,
+      },
+      {
+        id: "full-access",
+        label: "Full access",
+        colorTier: "dangerous",
+        permissionTier: "dangerous" as const,
+        isUnattended: true,
+      },
+    ];
+    const catalogEvent: ProviderEvent = {
+      type: "catalog",
+      requestId: "catalog-1",
+      catalog: { models: [], modes },
+    };
+    const configEvent: ProviderEvent = {
+      type: "session.config",
+      sessionId: "session-1",
+      config: { models: [], modes, thinkingOptions: [] },
+    };
+
+    expect(ProviderEventSchema.parse(catalogEvent)).toEqual(catalogEvent);
+    expect(ProviderEventSchema.parse(configEvent)).toEqual(configEvent);
+    expect(
+      ProviderEventSchema.safeParse({
+        type: "catalog",
+        requestId: "catalog-2",
+        catalog: {
+          models: [],
+          modes: [{ id: "bad", label: "Bad", permissionTier: "unrestricted" }],
+        },
+      }).success,
+    ).toBe(false);
   });
 });

@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Eye, EyeOff } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DaemonRpcError } from "@getpaseo/client";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -165,36 +164,27 @@ function PasswordInputField({
 
   return (
     <Field label={label} error={error} testID={`${testID}-field`}>
-      <View style={styles.passwordRow}>
-        <View style={styles.passwordInputWrap}>
-          <FormTextInput
-            initialValue={initialValue}
-            onChangeText={onChangeText}
-            onSubmitEditing={onSubmitEditing}
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="off"
-            autoFocus={autoFocus}
-            editable={!disabled}
-            invalid={Boolean(error)}
-            size={size}
-            returnKeyType={returnKeyType}
-            testID={testID}
-          />
-        </View>
-        <Button
-          variant="outline"
-          size={size}
-          leftIcon={showPassword ? EyeOff : Eye}
-          onPress={onToggleShow}
-          disabled={disabled}
-          accessibilityLabel={
-            showPassword ? t("devices.password.hide") : t("devices.password.show")
-          }
-          testID={`${testID}-toggle`}
-        />
-      </View>
+      <FormTextInput
+        initialValue={initialValue}
+        onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
+        secureTextEntry
+        revealable
+        revealed={showPassword}
+        onRevealedChange={onToggleShow}
+        revealAccessibilityLabel={t("devices.password.show")}
+        hideAccessibilityLabel={t("devices.password.hide")}
+        revealTestID={`${testID}-toggle`}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoComplete="off"
+        autoFocus={autoFocus}
+        editable={!disabled}
+        invalid={Boolean(error)}
+        size={size}
+        returnKeyType={returnKeyType}
+        testID={testID}
+      />
     </Field>
   );
 }
@@ -503,15 +493,6 @@ function DaemonPasswordSheetOpen({
 const styles = StyleSheet.create((theme) => ({
   form: {
     gap: theme.spacing[4],
-  },
-  passwordRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  passwordInputWrap: {
-    flex: 1,
-    minWidth: 0,
   },
   actions: {
     flexDirection: "row",

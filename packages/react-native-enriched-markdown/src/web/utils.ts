@@ -63,3 +63,11 @@ function stampInlineImages(node: ASTNode): void {
   }
   node.children?.forEach(stampInlineImages);
 }
+
+/** Returns true when the parsed AST contains at least one LaTeX math node. */
+export function hasMathNode(node: ASTNode): boolean {
+  if (node.type === 'LatexMathInline' || node.type === 'LatexMathDisplay') {
+    return true;
+  }
+  return node.children?.some(hasMathNode) ?? false;
+}

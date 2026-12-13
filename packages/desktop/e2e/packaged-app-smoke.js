@@ -1215,6 +1215,27 @@ async function stopCliDaemon({ appPath, env }) {
   });
 }
 
+async function expectPageDownKeepsWorkspaceAligned(page) {
+  const composer = page.getByRole("textbox", { name: "Message agent..." });
+  const newTab = page.getByRole("button", { name: "New tab", exact: true });
+  await composer.fill("Keep the workspace in place");
+  await composer.press("ArrowLeft");
+  const before = await newTab.boundingBox();
+  assert.ok(before, "Workspace tab controls are visible before Page Down");
+
+  await composer.press("PageDown");
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+
+  const after = await newTab.boundingBox();
+  assert.ok(after, "Workspace tab controls are visible after Page Down");
+  assert.equal(after.x, before.x, "Page Down in the chat draft keeps the workspace aligned");
+}
+
 async function openSmokeWorkspace({ appPath, env, page, daemonHome }) {
   const projectPath = path.join(daemonHome, "sandbox-smoke-project");
   fs.mkdirSync(projectPath);
@@ -1242,7 +1263,7 @@ async function openSmokeWorkspace({ appPath, env, page, daemonHome }) {
   await page.getByRole("button", { name: "Sandbox smoke workspace", exact: true }).click();
   await page.waitForURL((url) => url.pathname.endsWith(`/workspace/${workspace.workspaceId}`));
   await page.getByRole("button", { name: "Agent", exact: true }).click();
-  await page.getByRole("textbox", { name: "Message agent..." }).click();
+  await expectPageDownKeepsWorkspaceAligned(page);
   console.log(`Packaged desktop smoke: renderer opened workspace ${workspace.workspaceId}`);
 }
 

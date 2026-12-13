@@ -67,7 +67,7 @@ const ClaudeSpeakToolDetailSchema = z
     } satisfies ToolCallDetail;
   });
 
-const ClaudeToolDetailPass2Schema = z.union([
+const ClaudeToolDetailPass2Schema = z.discriminatedUnion("name", [
   toolDetailBranchByName("Bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("shell", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
@@ -215,11 +215,46 @@ const ClaudeToolDetailPass2Schema = z.union([
   ClaudeSpeakToolDetailSchema,
 ]);
 
-export function deriveClaudeToolDetail(
-  name: string,
-  input: unknown,
-  output: unknown,
-): ToolCallDetail {
+const ClaudeQuestionResultSchema = z.object({
+  questions: z.array(z.object({ question: z.string().min(1) })),
+  answers: z.record(z.string(), z.string()),
+});
+
+function deriveClaudeQuestionDetail(result: unknown): ToolCallDetail | undefined {
+  const parsed = ClaudeQuestionResultSchema.safeParse(result);
+  if (!parsed.success) return undefined;
+
+  const { questions, answers } = parsed.data;
+  const answered = questions.flatMap(({ question }) => {
+    const answer = answers[question];
+    return typeof answer === "string" && answer.trim() ? [{ question, answer }] : [];
+  });
+  const first = answered[0];
+  if (!first) return undefined;
+
+  return {
+    type: "plain_text",
+    label: first.question,
+    text: answered.map(({ question, answer }) => `${question}\n${answer}`).join("\n\n"),
+  };
+}
+
+export function deriveClaudeToolDetail({
+  name,
+  input,
+  output,
+  toolUseResult,
+}: {
+  name: string;
+  input: unknown;
+  output: unknown;
+  toolUseResult: unknown;
+}): ToolCallDetail {
+  if (name === "AskUserQuestion" && toolUseResult !== undefined) {
+    const detail = deriveClaudeQuestionDetail(toolUseResult);
+    if (detail) return detail;
+  }
+
   const pass1 = ClaudeToolEnvelopeSchema.safeParse({
     name,
     input: input ?? null,

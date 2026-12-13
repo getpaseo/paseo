@@ -1,5 +1,5 @@
 import { hasFocusedTextInput } from "./focused-text-input";
-import type { KeyboardFocusScope } from "../actions";
+import type { KeyboardFocusScope } from "./key-event";
 export type KeyboardFocusSurface = "message-input" | "terminal";
 
 export function createKeyboardFocusScope(hasEditableFocus: () => boolean = () => false) {

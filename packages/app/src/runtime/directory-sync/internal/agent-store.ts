@@ -49,7 +49,11 @@ function mergeSnapshotTurn(previous: Agent | undefined, incoming: Agent): Agent 
     incoming.turn.phase === "open"
       ? { turnId: incoming.turn.turnId, startedAt: incoming.turn.startedAt }
       : null;
-  const turn = reduceTurnLiveness(previous.turn, { type: "snapshot", activeTurn });
+  const turn = reduceTurnLiveness(previous.turn, {
+    type: "snapshot",
+    activeTurn,
+    ...(incoming.turn.phase === "pending_next" ? { nextTurnPending: true } : {}),
+  });
   return turn === incoming.turn ? incoming : { ...incoming, turn };
 }
 
@@ -219,6 +223,7 @@ export class AgentStoreProjection {
     useSessionStore.getState().setAgentDetails(this.serverId, withoutAgent(agentId));
     useDraftStore.getState().clearDraftInput({
       draftKey: buildDraftStoreKey({ serverId: this.serverId, agentId }),
+      lifecycle: "abandoned",
     });
     // Leaving the active list does not release the transcript: an archived chat open in
     // History stays readable. The viewed timeline owner releases it once nobody shows it.

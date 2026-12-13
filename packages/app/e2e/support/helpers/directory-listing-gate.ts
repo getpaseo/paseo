@@ -1,13 +1,12 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 function listingResponse(message: string | Buffer) {
-  try {
-    const envelope = JSON.parse(message.toString());
-    return envelope.message?.type === "file_explorer_response" ? envelope.message.payload : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{
+    message?: { type?: unknown; payload?: { mode?: unknown; path?: unknown; requestId: string } };
+  }>(message);
+  return envelope?.message?.type === "file_explorer_response" ? envelope.message.payload : null;
 }
 
 /** Delay one real directory response after the daemon has read its contents. */

@@ -494,13 +494,15 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  lastAssistantMessage(scope: TimelineScope): string | null {
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
     return this.database.read((sql) => {
       const { id } = requireScope(sql, scope);
       const last = sql.get<{ seq_start: number }>(
         `SELECT seq_start FROM timeline_rows WHERE ${ACTIVE} ` +
-          "AND item_type = 'assistant_message' ORDER BY seq_start DESC LIMIT 1",
-        id,
+          "AND item_type = 'assistant_message' " +
+          (turnId === undefined ? "" : "AND turn_id = ? ") +
+          "ORDER BY seq_start DESC LIMIT 1",
+        ...(turnId === undefined ? [id] : [id, turnId]),
       );
       if (!last) return null;
       const records = sql.iterate<Pick<RowRecord, "item_type" | "row">>(

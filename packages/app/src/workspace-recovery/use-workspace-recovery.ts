@@ -49,10 +49,10 @@ export function useWorkspaceRecovery(input: {
     retry: false,
   });
 
-  const restoreMutation = useMutation({
+  const unarchiveMutation = useMutation({
     mutationFn: async () => {
       if (!client || !isConnected) {
-        throw new Error("The host disconnected before the workspace could be recovered.");
+        throw new Error("The host disconnected before the workspace could be unarchived.");
       }
       await waitForRecoveryLoadingPresentation();
       await waitForMinimumRecoveryLoadingTime();
@@ -73,9 +73,9 @@ export function useWorkspaceRecovery(input: {
           error: inspection.isError ? toErrorMessage(inspection.error) : null,
           data: inspection.data,
         },
-        restore: {
-          pending: restoreMutation.isPending,
-          error: restoreMutation.isError ? toErrorMessage(restoreMutation.error) : null,
+        unarchive: {
+          pending: unarchiveMutation.isPending,
+          error: unarchiveMutation.isError ? toErrorMessage(unarchiveMutation.error) : null,
         },
       }),
     [
@@ -86,20 +86,20 @@ export function useWorkspaceRecovery(input: {
       inspection.isError,
       inspection.isPending,
       isConnected,
-      restoreMutation.error,
-      restoreMutation.isError,
-      restoreMutation.isPending,
+      unarchiveMutation.error,
+      unarchiveMutation.isError,
+      unarchiveMutation.isPending,
       serverInfo,
       supportsRecovery,
     ],
   );
 
-  const restore = useCallback(() => {
-    restoreMutation.mutate();
-  }, [restoreMutation]);
+  const unarchive = useCallback(() => {
+    unarchiveMutation.mutate();
+  }, [unarchiveMutation]);
   const retryInspection = useCallback(() => {
     void inspection.refetch();
   }, [inspection]);
 
-  return { state, restore, retryInspection };
+  return { state, unarchive, retryInspection };
 }

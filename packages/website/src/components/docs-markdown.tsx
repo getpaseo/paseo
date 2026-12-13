@@ -40,7 +40,11 @@ function DocsPre({
         setHighlightedHtml(
           highlighter.codeToHtml(code.replace(/\n$/, ""), {
             lang,
-            theme: "catppuccin-mocha",
+            themes: {
+              light: "github-light",
+              dark: "catppuccin-mocha",
+            },
+            defaultColor: false,
           }),
         );
       } catch {

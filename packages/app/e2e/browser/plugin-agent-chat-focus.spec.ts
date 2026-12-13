@@ -10,6 +10,7 @@ import {
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 
 const PLUGIN_ID = "agent-chat-focus-e2e";
@@ -135,6 +136,7 @@ async function withEmbeds(
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await page.getByRole("button", { name: SCREEN_TITLE, exact: true }).click();
     const embed = (agentId: string) => page.getByTestId(`embed-${agentId}`);
     for (const agent of agents) {
@@ -225,6 +227,25 @@ test("Escape interrupts only the embed that has focus", async ({ page }) => {
   );
 });
 
+test("Cmd+L focuses an embed's composer before any click", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withEmbeds(
+    page,
+    {
+      agents: [{ title: "Focus agent", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: { controls: "all" },
+    },
+    async ({ agents: [agent], embed }) => {
+      const input = embed(agent.agentId).getByRole("textbox");
+      await expect(input).toBeVisible();
+      await expect(input).not.toBeFocused();
+      await page.keyboard.press("ControlOrMeta+l");
+      await expect(input).toBeFocused();
+    },
+  );
+});
+
 test("a phone-width plugin modal shows an agent's chat", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -259,7 +280,7 @@ async function pickCurrentMode(page: Page, embed: ReturnType<Page["getByTestId"]
   await trigger.click();
   const popup = page.getByTestId("combobox-desktop-container").last();
   await expect(popup).toBeVisible({ timeout: 10_000 });
-  await popup.getByRole("button", { name: label, exact: true }).click();
+  await popup.getByRole("option", { name: label, exact: true }).click();
   await expect(page.getByTestId("combobox-desktop-container")).toHaveCount(0);
 }
 

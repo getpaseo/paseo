@@ -34,7 +34,7 @@ import type {
   CreatePaseoWorktreeResult,
 } from "./paseo-worktree-service.js";
 import type { ArchiveDependencies } from "./workspace-archive-service.js";
-import { toWorktreeWireError } from "./worktree-errors.js";
+import { toWireError } from "./wire-error.js";
 import {
   archiveCommand,
   createPaseoWorktreeCommand,
@@ -67,12 +67,7 @@ interface CreatePaseoWorktreeInBackgroundDependencies {
 }
 
 interface CreatePaseoWorktreeWorkflowDependencies extends CreatePaseoWorktreeInBackgroundDependencies {
-  createPaseoWorktree: (
-    input: CreatePaseoWorktreeInput,
-    options?: {
-      resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
-    },
-  ) => Promise<CreatePaseoWorktreeResult>;
+  createPaseoWorktree: (input: CreatePaseoWorktreeInput) => Promise<CreatePaseoWorktreeResult>;
   warmWorkspaceGitData: (workspace: PersistedWorkspaceRecord) => Promise<void>;
   autoNameWorkspaceBranchForFirstAgent: (input: {
     workspace: PersistedWorkspaceRecord;
@@ -86,9 +81,6 @@ export type CreatePaseoWorktreeWorkflowResult = CreatePaseoWorktreeResult;
 
 export type CreatePaseoWorktreeWorkflowFn = (
   input: CreatePaseoWorktreeInput,
-  options?: {
-    resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
-  },
 ) => Promise<CreatePaseoWorktreeWorkflowResult>;
 
 interface HandleWorkspaceSetupStatusRequestDependencies {
@@ -324,7 +316,7 @@ export async function handleCreatePaseoWorktreeRequest(
       },
     });
   } catch (error) {
-    const wireError = toWorktreeWireError(error);
+    const wireError = toWireError(error);
     dependencies.sessionLogger.error(
       { err: error, cwd: request.cwd, worktreeSlug: request.worktreeSlug },
       "Failed to create worktree",
@@ -345,21 +337,13 @@ export async function handleCreatePaseoWorktreeRequest(
 export async function createPaseoWorktreeWorkflow(
   dependencies: CreatePaseoWorktreeWorkflowDependencies,
   input: CreatePaseoWorktreeInput,
-  options?: {
-    resolveDefaultBranch?: (repoRoot: string) => Promise<string>;
-  },
 ): Promise<CreatePaseoWorktreeWorkflowResult> {
-  const createdWorktree = await dependencies.createPaseoWorktree(
-    {
-      ...input,
+  const createdWorktree = await dependencies.createPaseoWorktree({
+    ...input,
 
-      paseoHome: input.paseoHome ?? dependencies.paseoHome,
-      worktreesRoot: input.worktreesRoot ?? dependencies.worktreesRoot,
-    },
-    options?.resolveDefaultBranch
-      ? { resolveDefaultBranch: options.resolveDefaultBranch }
-      : undefined,
-  );
+    paseoHome: input.paseoHome ?? dependencies.paseoHome,
+    worktreesRoot: input.worktreesRoot ?? dependencies.worktreesRoot,
+  });
   const slug = basename(createdWorktree.worktree.worktreePath);
   const workspace = createdWorktree.workspace;
 

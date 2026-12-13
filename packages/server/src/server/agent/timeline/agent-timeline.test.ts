@@ -212,6 +212,21 @@ describe.each(
     expect(await timeline.lastAssistantMessage(root("a"))).toBe("Bye");
   });
 
+  it("reads assistant text only from the requested turn", async () => {
+    const timeline = createTimeline();
+    const scope = root("a");
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { turnId: "first", item: { type: "assistant_message", text: "Earlier reply" } },
+      { turnId: "silent", item: { type: "user_message", text: "Run without replying" } },
+      { turnId: "latest", item: { type: "assistant_message", text: "New reply" } },
+    ]);
+
+    expect(await timeline.lastAssistantMessage(scope, "first")).toBe("Earlier reply");
+    expect(await timeline.lastAssistantMessage(scope, "silent")).toBeNull();
+    expect(await timeline.lastAssistantMessage(scope, "latest")).toBe("New reply");
+  });
+
   it.each([
     {
       scenario: "the same reply",

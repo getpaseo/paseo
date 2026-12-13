@@ -9,7 +9,8 @@ import {
   getCheckPresentationTone,
   type CheckPresentationTone,
 } from "@/git/check-presentation.view";
-import { ChevronDown, ChevronRight } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import type { Theme } from "@/styles/theme";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);

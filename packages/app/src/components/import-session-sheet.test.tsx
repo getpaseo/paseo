@@ -67,22 +67,6 @@ vi.mock("@/components/provider-icons", () => ({
   useProviderIcons: () => () => () => null,
 }));
 
-vi.mock("lucide-react-native", () => {
-  const icon = (name: string) => {
-    const Icon = () => React.createElement("span", { "data-icon": name });
-    Icon.displayName = name;
-    return Icon;
-  };
-  return {
-    ChevronDown: icon("ChevronDown"),
-    Inbox: icon("Inbox"),
-    Layers: icon("Layers"),
-    RotateCw: icon("RotateCw"),
-    Search: icon("Search"),
-    X: icon("X"),
-  };
-});
-
 vi.mock("@/components/ui/loading-spinner", () => ({
   LoadingSpinner: () =>
     React.createElement("span", { "data-testid": "import-session-loading-spinner" }),

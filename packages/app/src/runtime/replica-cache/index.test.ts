@@ -398,6 +398,20 @@ describe("ReplicaCache", () => {
     expect(restored.workspaces.get(workspace.id)?.forgeWeb).toEqual(forgeWeb);
   });
 
+  it("preserves a waiting workspace status across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory();
+    const workspace = normalizeWorkspaceDescriptor({ ...workspacePayload(), status: "waiting" });
+    baseline.workspaces.set(workspace.id, workspace);
+    commitDirectory(writer, SERVER_ID, baseline);
+    await writer.flush();
+    const reader = createCache(storage);
+    expect((await reader.readDirectory(SERVER_ID)).workspaces.get(workspace.id)?.status).toBe(
+      "waiting",
+    );
+  });
+
   it("preserves workspace sorting timestamps across cache reopen", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -1436,6 +1450,7 @@ it("retains semantic agent messages across disk-cache reconstruction", async () 
           error: null,
           detail: { type: "plain_text", text: "Done" },
           metadata: { intent: "Deliver result" },
+          mcp: { server: "paseo", tool: "send_agent_message" },
           agentMessage: {
             event: "finished",
             sender: { id: "remote::worker", title: "Reviewer" },
@@ -1549,6 +1564,76 @@ it("retains workspace metadata across replica-cache reload and invalidates pre-m
   });
 });
 
+it("retains a workspace's waiting count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const waiting = normalizeWorkspaceDescriptor({
+    ...workspacePayload(),
+    status: "waiting",
+    waitingOn: 3,
+  });
+  baseline.workspaces.set(waiting.id, waiting);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(waiting.id)?.waitingOn).toBe(3);
+
+  // A row written before the count was stored would restore as "waiting on nothing" and the
+  // cursor would stay current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${waiting.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.waitingOn;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
+it("retains a workspace's heartbeat count across reload and invalidates rows written without it", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const checkpoint: DirectoryCheckpoint = {
+    agents: { generation: "g", afterSeq: 12 },
+    projects: { generation: "g", afterSeq: 4 },
+    workspaces: { generation: "g", afterSeq: 8 },
+  };
+  const baseline = directory(checkpoint);
+  const beating = normalizeWorkspaceDescriptor({ ...workspacePayload(), heartbeatCount: 2 });
+  baseline.workspaces.set(beating.id, beating);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.workspaces.get(beating.id)?.heartbeatCount).toBe(2);
+
+  // A row written before the count was stored would restore with no heartbeats while the cursor
+  // stayed current, so it must invalidate the workspace cursor instead.
+  const key = `${SERVER_ID}:workspace:${beating.id}`;
+  const row = storage.rows.get(key)!;
+  const legacyPayload = JSON.parse(row.payload) as Record<string, unknown>;
+  delete legacyPayload.heartbeatCount;
+  storage.rows.set(key, { ...row, payload: JSON.stringify(legacyPayload) });
+
+  const afterLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(afterLegacy.workspaces.size).toBe(0);
+  expect(afterLegacy.checkpoint).toEqual({
+    agents: checkpoint.agents,
+    projects: checkpoint.projects,
+  });
+});
+
 it("restores agent metadata for plugins when the directory cache reopens", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
@@ -1584,4 +1669,22 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
   expect(restored.checkpoint).toEqual({ projects: baseline.checkpoint.projects });
   expect(restored.agents.size).toBe(0);
+});
+
+it("preserves supportsActiveTurnSteering across replica cache reload", async () => {
+  const storage = new MemoryStorage();
+  const writer = createCache(storage);
+  const baseline = directory();
+  const steerable = agent("agent-steer");
+  steerable.capabilities = { ...steerable.capabilities, supportsActiveTurnSteering: true };
+  const nonSteerable = agent("agent-no-steer");
+  nonSteerable.capabilities = { ...nonSteerable.capabilities, supportsActiveTurnSteering: false };
+  baseline.agents.set(steerable.id, steerable);
+  baseline.agents.set(nonSteerable.id, nonSteerable);
+  commitDirectory(writer, SERVER_ID, baseline);
+  await writer.flush();
+
+  const restored = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
+  expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
 });

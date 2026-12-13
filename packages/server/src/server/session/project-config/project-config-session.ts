@@ -182,6 +182,7 @@ export class ProjectConfigSession {
     );
     const root = await resolveProjectConfigRoot(requestedRoot, activeRoots);
     if (!root) return null;
+    if (root === requestedRoot) return root;
     // Authorization follows live registry state after alias IO, including archive/removal.
     const current = await this.projectRegistry.list();
     return current.some(

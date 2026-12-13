@@ -1,15 +1,12 @@
 import { useCallback } from "react";
 import { router } from "expo-router";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
+import { useActionHandler } from "@/actions";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHosts } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-
-const WORKSPACE_NEW_ACTIONS: readonly KeyboardActionId[] = ["workspace.new"];
 
 export function useGlobalNewWorkspaceAction() {
   const selection = useActiveWorkspaceSelection();
@@ -25,7 +22,7 @@ export function useGlobalNewWorkspaceAction() {
 
   const handle = useCallback(() => {
     if (hosts.length === 0) {
-      return false;
+      return { handled: false } as const;
     }
     router.navigate(
       (serverId
@@ -40,14 +37,7 @@ export function useGlobalNewWorkspaceAction() {
           )
         : buildNewWorkspaceRoute()) as never,
     );
-    return true;
   }, [activeWorkspace, canUseActiveWorkspaceContext, hosts.length, serverId]);
 
-  useKeyboardActionHandler({
-    handlerId: "workspace-new-global",
-    actions: WORKSPACE_NEW_ACTIONS,
-    enabled: hosts.length > 0,
-    priority: 0,
-    handle,
-  });
+  useActionHandler("paseo/workspace.new", handle, { enabled: hosts.length > 0 });
 }

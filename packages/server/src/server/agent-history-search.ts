@@ -6,21 +6,28 @@ export interface AgentHistorySearchCandidate {
   project: ProjectPlacementPayload;
 }
 
+export interface AgentHistorySearchScope {
+  /**
+   * The results come from one workspace. Its name, branch and project are then the same on every
+   * row, so matching them would keep every row; only titles are searched.
+   */
+  oneWorkspace: boolean;
+}
+
 /** Search the names people recall, never an incomplete subset of transcripts. */
 export function matchesAgentHistoryQuery(
   query: string,
   { agent, project }: AgentHistorySearchCandidate,
+  scope: AgentHistorySearchScope = { oneWorkspace: false },
 ): boolean {
-  return (
-    scoreTextFields(
-      query,
-      [
+  const title = agent.title ?? "";
+  const fields = scope.oneWorkspace
+    ? [title]
+    : [
         project.workspaceName ?? "",
-        agent.title ?? "",
+        title,
         project.checkout.currentBranch ?? "",
         project.projectName,
-      ],
-      { typoTolerant: true },
-    ) !== null
-  );
+      ];
+  return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
 }

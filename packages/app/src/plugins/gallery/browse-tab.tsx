@@ -13,7 +13,6 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
-import { settingsStyles } from "@/styles/settings";
 import { usePluginActions } from "./actions";
 import { ListingInstallControl } from "./install-control";
 import {
@@ -24,7 +23,7 @@ import {
   formatInstallCount,
   listingAuthor,
   listingAuthorAvatar,
-  listingImages,
+  listingFirstImage,
   listingText,
   type DirectorySort,
 } from "./listing";
@@ -120,7 +119,7 @@ function FeaturedCard({
   const { i18n } = useTranslation();
   const meta = useListingMeta();
   const { name, description } = listingText(listing, i18n.language);
-  const image = listingImages(listing)[0];
+  const image = listingFirstImage(listing, i18n.language);
   const source = useMemo(() => (image ? { uri: image } : null), [image]);
   const open = useCallback(
     () => router.push(buildPluginListingRoute(serverId, listing.id)),
@@ -285,9 +284,7 @@ function ListingList({
     return (
       <SettingsCard testID="plugin-directory-list">
         <View style={styles.empty}>
-          <Text style={settingsStyles.rowHint}>
-            {t("settings.plugins.gallery.empty.noMatches")}
-          </Text>
+          <Text style={styles.emptyText}>{t("settings.plugins.gallery.empty.noMatches")}</Text>
         </View>
       </SettingsCard>
     );
@@ -485,5 +482,6 @@ const styles = StyleSheet.create((theme) => ({
   featuredName: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
   featuredDescription: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   empty: { padding: theme.spacing[6], alignItems: "center" },
+  emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   more: { alignItems: "center", marginTop: theme.spacing[3] },
 }));

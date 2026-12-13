@@ -5,7 +5,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
 import type { DaemonClient, DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
-import { SquarePen } from "lucide-react-native";
+import SquarePen from "lucide-react-native/icons/square-pen";
 import React, {
   memo,
   type ReactNode,
@@ -57,7 +57,8 @@ import {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
-import { isNative, isWeb } from "@/constants/platform";
+import { isWeb } from "@/constants/platform";
+import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -113,6 +114,7 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
+import { useActionHandler } from "@/actions";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
@@ -366,6 +368,8 @@ export type ConversationSurface =
       composer: EmbeddedComposer | null;
       /** The pane or screen around the embed is the one in front. */
       isActive: boolean;
+      /** Makes this embed the one that owns the composer's keys. */
+      claimFocus: () => void;
     };
 
 export interface EmbeddedComposer {
@@ -1821,7 +1825,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   };
   if (surface.kind === "embed") {
     return surface.composer ? (
-      <EmbeddedAgentComposer {...composer} options={surface.composer} />
+      <EmbeddedAgentComposer {...composer} options={surface.composer} surface={surface} />
     ) : null;
   }
   return <PaneAgentComposer {...composer} />;
@@ -1883,7 +1887,7 @@ function AgentComposer({
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
-        blurOnSubmit={isNative}
+        blurOnSubmit={hasSoftwareKeyboard}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
         onChangeText={agentInputDraft.editText}
@@ -2003,8 +2007,12 @@ function PaneAgentComposer(props: AgentComposerProps) {
  */
 function EmbeddedAgentComposer({
   options,
+  surface,
   ...props
-}: AgentComposerProps & { options: EmbeddedComposer }) {
+}: AgentComposerProps & {
+  options: EmbeddedComposer;
+  surface: Extract<ConversationSurface, { kind: "embed" }>;
+}) {
   const { agentId, serverId } = props;
   const workspaceId = useSessionStore(
     (state) => resolveChatAgentFromSession(state, serverId, agentId)?.workspaceId ?? null,
@@ -2029,6 +2037,19 @@ function EmbeddedAgentComposer({
       await archiveAgent({ serverId, agentId });
     },
     [agentId, archiveAgent, serverId],
+  );
+
+  // The composer's own Cmd+L handler runs only once this embed owns the keys, which a screen
+  // with no focused embed has not decided yet. This one sits in the surrounding scope, so the
+  // owning embed's handler still wins and this takes over only when none does.
+  const { editingSession } = props;
+  useActionHandler(
+    "paseo/message-input.focus",
+    () => {
+      surface.claimFocus();
+      editingSession.focus();
+    },
+    { enabled: surface.isActive },
   );
 
   return (

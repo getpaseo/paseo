@@ -50,6 +50,7 @@ import { createTempDirectory, createTempGitRepo } from "../support/helpers/works
 const MIDNIGHT_MUTED_FOREGROUND = "rgb(154, 157, 176)";
 
 test("a new user is walked through setup once", async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
   const host = await startSetupHost("fresh");
   const repo = await createTempGitRepo("onboarding-folder-");
 
@@ -89,6 +90,24 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
       await expectSetupStep(page, "Your providers");
     });
 
+    await test.step("a removed provider can be added back with Remove enabled", async () => {
+      const detail = setupSheet(page, "provider-settings-sheet");
+      const remove = detail.getByRole("button", { name: "Remove", exact: true });
+
+      await openAddProvider(page);
+      await installAcpCatalogProvider(page, "Junie");
+      page.once("dialog", (dialog) => void dialog.accept());
+      await remove.click();
+      await expect(detail).toHaveCount(0);
+
+      await openAddProvider(page);
+      await installAcpCatalogProvider(page, "Junie");
+      await expect(remove).toHaveText("Remove");
+      await expect(remove).toBeEnabled();
+      await detail.getByRole("button", { name: "Back to providers", exact: true }).click();
+      await expect(detail).toHaveCount(0);
+    });
+
     await test.step("with no agent history, Add project opens the regular flow and the folder shows as added", async () => {
       await continueSetup(page);
       await expectSetupStep(page, "Add your projects");
@@ -125,33 +144,6 @@ test("a new user is walked through setup once", async ({ page }, testInfo) => {
   } finally {
     await host.close();
     await repo.cleanup();
-  }
-});
-
-test("a provider removed in setup can be added back and removed again", async ({ page }) => {
-  test.setTimeout(180_000);
-  const host = await startSetupHost("re-add");
-  const detail = setupSheet(page, "provider-settings-sheet");
-  const remove = detail.getByTestId("provider-remove");
-  page.on("dialog", (dialog) => void dialog.accept());
-
-  try {
-    await openAppAsNewUser(page, host);
-    await continueSetup(page);
-    await expectSetupStep(page, "Your providers");
-
-    await openAddProvider(page);
-    await installAcpCatalogProvider(page, "Junie");
-    await remove.click();
-    await expect(detail).toHaveCount(0);
-
-    // Adding it back opens the same provider's sheet, which must not still be removing it.
-    await openAddProvider(page);
-    await installAcpCatalogProvider(page, "Junie");
-    await expect(remove).toHaveText("Remove");
-    await expect(remove).toBeEnabled();
-  } finally {
-    await host.close();
   }
 });
 

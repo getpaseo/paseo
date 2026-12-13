@@ -3,7 +3,7 @@ title: Slack triggers
 description: Start Hub agents from Slack channel and thread mentions and reply in thread.
 nav: Slack
 order: 67
-category: Hub
+category: Triggers
 ---
 
 # Slack triggers

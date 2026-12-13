@@ -12,6 +12,7 @@ import {
   expectTabTitleFits,
 } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   ensureExplorerSidebar,
   openFilesPanel,
@@ -436,13 +437,12 @@ test("retains populated Explorer chat and terminal attachments through appearanc
   const attaches: string[] = [];
   page.on("websocket", (socket) =>
     socket.on("framesent", (frame) => {
-      if (typeof frame.payload !== "string") return;
-      try {
-        const message = JSON.parse(frame.payload).message;
-        if (message?.type === "subscribe_terminal_request") attaches.push(message.terminalId);
-      } catch {
-        /* Binary terminal traffic is not a JSON request. */
-      }
+      const parsed = parseWsJsonFrame<{
+        message?: { type?: unknown; terminalId?: string };
+      }>(frame.payload);
+      const message = parsed?.message;
+      if (message?.type === "subscribe_terminal_request" && typeof message.terminalId === "string")
+        attaches.push(message.terminalId);
     }),
   );
   try {

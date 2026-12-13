@@ -14,6 +14,7 @@ import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
 import { buildStoredAgentPayload } from "../agent/agent-projections.js";
 import { serializeAgentSnapshot, serializeAgentStreamEvent } from "../messages.js";
 import { daemonExecutionKey, type DaemonAgentOwner } from "../agent/agent-owner.js";
+import { preapprovedMcpTools } from "../agent/tool-policy.js";
 
 export interface HubExecutionAgentCreateInput {
   executionId: string;
@@ -193,15 +194,11 @@ export class DaemonExecutions implements HubExecutionAgents {
         mode: input.modeId,
         thinking: input.thinkingOptionId,
         env: input.env,
-        ...(input.mcpServers || input.providerOptions || input.toolPolicy
-          ? {
-              config: {
-                ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
-                ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
-                ...(input.toolPolicy ? { toolPolicy: input.toolPolicy } : {}),
-              },
-            }
-          : {}),
+        config: {
+          ...(input.mcpServers ? { mcpServers: input.mcpServers } : {}),
+          ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+          toolPolicy: unattendedToolPolicy(input.toolPolicy),
+        },
         worktree: toCreateAgentWorktree(input.worktree),
         notifyOnFinish: false,
         owner,
@@ -355,13 +352,18 @@ function requireHubMcpNamespace(mcpServers: Record<string, McpServerConfig> | un
   }
 }
 
+// Nobody watches an execution, so what was not approved is refused unless the request says to ask.
+function unattendedToolPolicy(requested: ToolPolicy | undefined): ToolPolicy {
+  return { preapproved: [], unmatched: "deny", ...requested };
+}
+
 function requireToolPolicyServers(
   toolPolicy: ToolPolicy | undefined,
   mcpServers: Record<string, McpServerConfig> | undefined,
 ): void {
   if (!toolPolicy) return;
   const serverNames = new Set(Object.keys(mcpServers ?? {}));
-  for (const grant of toolPolicy.preapproved) {
+  for (const grant of preapprovedMcpTools(toolPolicy)) {
     if (!serverNames.has(grant.server)) {
       throw new Error(
         `Hub tool preapproval '${grant.server}.${grant.tool}' requires MCP server '${grant.server}' in the same create request`,

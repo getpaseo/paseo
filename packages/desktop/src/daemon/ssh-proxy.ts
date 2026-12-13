@@ -6,7 +6,7 @@ import {
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
-import { stripAppImageRuntimeEnv } from "@getpaseo/server/process";
+import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
 
 export interface SshProxyTarget {
   host: string;
@@ -59,7 +59,7 @@ export function buildSshSpawnEnv(
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
   const env = { ...baseEnv };
-  stripAppImageRuntimeEnv(env, { platform });
+  stripLinuxDesktopRuntimeEnv(env, { platform });
   return env;
 }
 

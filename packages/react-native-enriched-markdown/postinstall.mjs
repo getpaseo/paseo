@@ -245,7 +245,7 @@ if (enableMath === undefined && process.env.ENRICHED_MARKDOWN_ENABLE_MATH) {
 }
 
 enableCodeHighlight = enableCodeHighlight !== false;
-enableMath = enableMath !== false;
+enableMath = enableMath !== false && process.env.PASEO_FDROID_BUILD !== '1';
 
 if (!enableCodeHighlight && !enableMath) {
   console.log(`${LOG} both code highlighting and math are disabled via package.json ("enriched-markdown"); skipping postinstall.`);
@@ -279,7 +279,9 @@ if (enableCodeHighlight) {
 }
 
 // RaTeX XCFramework + Swift sources + fonts (iOS math)
-if (!enableMath) {
+if (process.env.PASEO_FDROID_BUILD === '1') {
+  console.log(`${LOG} F-Droid build (PASEO_FDROID_BUILD=1); skipping RaTeX iOS assets.`);
+} else if (!enableMath) {
   console.log(`${LOG} math disabled via package.json ("enriched-markdown".enableMath = false); skipping RaTeX.`);
 } else if (fs.existsSync(ratexManifest) && fs.existsSync(vendorRatex)) {
   const r2 = spawnSync(process.execPath, [

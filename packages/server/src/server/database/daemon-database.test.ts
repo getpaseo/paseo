@@ -659,17 +659,27 @@ describe("the WAL checkpointer", () => {
     expect(checkpointer.stop()).toBe(true);
   });
 
-  it("backs off and exits after repeated checkpoint failures instead of looping forever", async () => {
-    const warnings: string[] = [];
+  it("keeps retrying with capped exponential backoff across transient locks, logs degraded and recovered diagnostics, and recovers without exiting", async () => {
+    const events: Array<{
+      level: number;
+      msg: string;
+      degraded?: boolean;
+      consecutiveFailures?: number;
+      nextRetryMs?: number;
+      previousFailures?: number;
+    }> = [];
     const logger = pino(
-      { level: "warn" },
-      { write: (line: string) => void warnings.push(JSON.parse(line).msg) },
+      { level: "info" },
+      { write: (line: string) => void events.push(JSON.parse(line)) },
     );
     const blocker = new DatabaseSync(databasePath);
+    blocker.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
     blocker.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    const sizeBefore = statSync(databasePath).size;
     blocker.exec("PRAGMA locking_mode = EXCLUSIVE");
     blocker.exec("BEGIN EXCLUSIVE");
-    blocker.exec("INSERT INTO notes_items (text) VALUES ('locked')");
+    const insertRow = blocker.prepare("INSERT INTO notes_items (text) VALUES (?)");
+    for (let row = 0; row < 400; row++) insertRow.run(`locked-${"z".repeat(1000)}`);
 
     let exited = false;
     const checkpointer = new WalCheckpointer({
@@ -678,18 +688,58 @@ describe("the WAL checkpointer", () => {
       onExit: () => {
         exited = true;
       },
-      intervalMs: 25,
-      maxConsecutiveFailures: 3,
+      intervalMs: 15,
+      maxBackoffMs: 60,
+      degradedThreshold: 3,
       busyTimeoutMs: 0,
     });
+    const countFailedEvents = () =>
+      events.filter((entry) => entry.msg === "Database WAL checkpoint failed").length;
+    const hasRecoveredEvent = () =>
+      events.some((entry) => entry.msg === "Database WAL checkpointer recovered");
     try {
-      await vi.waitFor(() => expect(exited).toBe(true), { timeout: 5_000, interval: 20 });
-      expect(warnings.filter((msg) => msg === "Database WAL checkpoint failed")).toHaveLength(3);
+      await vi.waitFor(() => expect(countFailedEvents()).toBeGreaterThanOrEqual(6), {
+        timeout: 5_000,
+        interval: 15,
+      });
+      expect(exited).toBe(false);
+      const degradedLog = events.find(
+        (entry) => entry.msg === "Database WAL checkpointer degraded; continuing with backoff",
+      );
+      expect(degradedLog).toMatchObject({
+        degraded: true,
+        consecutiveFailures: 3,
+      });
+      const failedLogs = events.filter((entry) => entry.msg === "Database WAL checkpoint failed");
+      expect(failedLogs.some((entry) => (entry.nextRetryMs ?? 0) === 60)).toBe(true);
+
+      // Release lock and verify the worker recovers, resets backoff, and checkpoints WAL.
+      blocker.exec("COMMIT");
+      blocker.exec("PRAGMA locking_mode = NORMAL; SELECT 1 FROM notes_items LIMIT 1;");
+
+      await vi.waitFor(() => expect(hasRecoveredEvent()).toBe(true), {
+        timeout: 5_000,
+        interval: 15,
+      });
+      await vi.waitFor(
+        () => expect(statSync(databasePath).size).toBeGreaterThan(sizeBefore + 200_000),
+        { timeout: 5_000, interval: 15 },
+      );
+      const recoveredLog = events.find(
+        (entry) => entry.msg === "Database WAL checkpointer recovered",
+      );
+      expect(recoveredLog?.degraded).toBe(false);
+      expect(recoveredLog?.previousFailures).toBeGreaterThanOrEqual(6);
+      expect(exited).toBe(false);
       expect(checkpointer.stop()).toBe(true);
     } finally {
       checkpointer.stop();
-      blocker.exec("ROLLBACK");
-      blocker.close();
+      try {
+        if (blocker.isTransaction) blocker.exec("ROLLBACK");
+        blocker.close();
+      } catch {
+        // Already closed.
+      }
     }
   });
 
@@ -724,23 +774,22 @@ describe("the WAL checkpointer", () => {
       // entered SQLite's busy wait before we release the lock.
       for (let attempt = 0; attempt < 2; attempt++) {
         const probeWarnings: string[] = [];
-        let probeExited = false;
         const probe = new WalCheckpointer({
           path: databasePath,
           logger: pino(
             { level: "warn" },
             { write: (line: string) => void probeWarnings.push(JSON.parse(line).error ?? "") },
           ),
-          onExit: () => {
-            probeExited = true;
-          },
+          onExit: () => {},
           intervalMs: 20,
-          maxConsecutiveFailures: 1,
           busyTimeoutMs: 0,
         });
+        const hasLockedWarning = () => probeWarnings.some((message) => /locked/i.test(message));
         try {
-          await vi.waitFor(() => expect(probeExited).toBe(true), { timeout: 10_000, interval: 20 });
-          expect(probeWarnings.some((message) => /locked/i.test(message))).toBe(true);
+          await vi.waitFor(() => expect(hasLockedWarning()).toBe(true), {
+            timeout: 10_000,
+            interval: 20,
+          });
         } finally {
           probe.stop();
         }

@@ -4,6 +4,12 @@ import { scrollChatAwayFromBottom } from "../support/helpers/agent-bottom-anchor
 import { gateSecondToolCall } from "../support/helpers/tool-call-gate";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  decodeWsTextFrame,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   readReactRenders,
@@ -16,15 +22,11 @@ type WebSocketMessage = string | Buffer;
 const COMPACT_VIEWPORT = { width: 390, height: 520 };
 
 function parseSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { type?: unknown; message?: unknown };
-    return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
-      ? (envelope.message as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
+    ? (envelope.message as Record<string, unknown>)
+    : null;
 }
 
 function getToolCallStatus(
@@ -54,7 +56,10 @@ function cloneToolCallWithId(
   callId: string,
   sequenceOffset: number,
 ): string {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
+  const raw = decodeWsTextFrame(message);
+  if (raw === null) {
+    throw new Error("Expected a text tool-call session message");
+  }
   const envelope = JSON.parse(raw) as {
     message?: { payload?: { seq?: number; event?: { item?: { callId?: string } } } };
   };
@@ -75,18 +80,13 @@ function shiftTimelineSequence(
   if (sequenceOffset === 0) {
     return message;
   }
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { message?: { payload?: { seq?: number } } };
-    const payload = envelope.message?.payload;
-    if (typeof payload?.seq !== "number") {
-      return message;
-    }
-    payload.seq += sequenceOffset;
-    return JSON.stringify(envelope);
-  } catch {
+  const envelope = parseWsJsonFrame<{ message?: { payload?: { seq?: number } } }>(message);
+  const payload = envelope?.message?.payload;
+  if (!envelope || typeof payload?.seq !== "number") {
     return message;
   }
+  payload.seq += sequenceOffset;
+  return JSON.stringify(envelope);
 }
 
 async function holdStreamAfterFirstCompletedToolCall(page: Page, agentId: string) {
@@ -325,66 +325,108 @@ test.describe("compact overview tool calls", () => {
   });
 });
 
-for (const display of ["collapseToolCalls", "collapseTurns"] as const) {
-  test(`keeps an opened lone tool call open when it becomes a group (${display})`, async ({
-    page,
-  }) => {
-    test.setTimeout(120_000);
-    const agent = await createOverviewAgent(page, "Desktop overview tool calls", display);
-    await recordReactRenders(page);
-    try {
-      const gate = await gateSecondToolCall(page, agent.agentId);
-      await openOverviewAgent(page, agent);
-      await agent.client.sendAgentMessage(agent.agentId, "Exercise desktop overview tool calls.");
-      await gate.waitForFirstCompleted();
-      const lone = firstToolCall(page);
-      const group = page.getByTestId("tool-call-group").first();
-      const details = page.getByText(FIRST_CALL_DETAILS);
+async function openLoneToolBeforeSecondCall(
+  page: Page,
+  agent: Awaited<ReturnType<typeof createOverviewAgent>>,
+) {
+  await recordReactRenders(page);
+  const gate = await gateSecondToolCall(page, agent.agentId);
+  await openOverviewAgent(page, agent);
+  await agent.client.sendAgentMessage(agent.agentId, "Exercise desktop overview tool calls.");
+  await gate.waitForFirstCompleted();
+  const lone = firstToolCall(page);
+  const group = page.getByTestId("tool-call-group").first();
+  const details = page.getByText(FIRST_CALL_DETAILS);
 
-      await test.step("a lone tool call shows as itself", async () => {
-        await expect(lone).toBeVisible();
-        await expect(group).toHaveCount(0);
-      });
-
-      await gate.waitForSecondRunning();
-      await test.step("opening it re-renders that tool call and nothing else", async () => {
-        await resetReactRenders(page);
-        await openToolDetails(lone);
-        await expect(details).toBeVisible();
-        const renders = await readReactRenders(page);
-        expect(renders.AgentStreamView ?? 0).toBe(0);
-        expect(renders.StreamRowContent ?? 0).toBe(0);
-        expect(renders.ToolCall).toBe(1);
-      });
-
-      await test.step("the second call forms an open group around the opened call", async () => {
-        // Reading above the tail, the row holds still; at the tail the new rows push it up.
-        await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
-        const loneTop = await topOf(lone);
-        const loneRow = await timelineRowOf(lone);
-        await resetReactRenders(page);
-        gate.releaseSecondRunning();
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
-        await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
-        expect(await isInsideRow(group, loneRow)).toBe(true);
-        expect(Math.abs((await topOf(group)) - loneTop)).toBeLessThanOrEqual(2);
-        expect((await readReactRenders(page)).AgentStreamView).toBeGreaterThan(0);
-        await expect(page.getByTestId("tool-call-group-sheet")).toHaveCount(0);
-      });
-
-      await test.step("closing and reopening the group keeps the call open", async () => {
-        await openToolDetails(group);
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(0);
-        await expect(details).toHaveCount(0);
-        await openToolDetails(group);
-        await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
-        await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
-      });
-    } finally {
-      await agent.cleanup();
-    }
+  await test.step("a lone tool call shows as itself", async () => {
+    await expect(lone).toBeVisible();
+    await expect(group).toHaveCount(0);
   });
+
+  await gate.waitForSecondRunning();
+  await test.step("opening it re-renders that tool call and nothing else", async () => {
+    await resetReactRenders(page);
+    await openToolDetails(lone);
+    await expect(details).toBeVisible();
+    const renders = await readReactRenders(page);
+    expect(renders.AgentStreamView ?? 0).toBe(0);
+    expect(renders.StreamRowContent ?? 0).toBe(0);
+    expect(renders.ToolCallRunRow).toBe(1);
+  });
+
+  return { gate, lone, group, details };
 }
+
+test("keeps an opened lone tool call open when it becomes a group (collapseToolCalls)", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const agent = await createOverviewAgent(page, "Desktop overview tool calls", "collapseToolCalls");
+  try {
+    const { gate, lone, group, details } = await openLoneToolBeforeSecondCall(page, agent);
+    await test.step("the second call forms an open group around the opened call", async () => {
+      // Reading above the tail, the row holds still; at the tail the new rows push it up.
+      await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
+      const loneTop = await topOf(lone);
+      const loneRow = await timelineRowOf(lone);
+      await resetReactRenders(page);
+      gate.releaseSecondRunning();
+      await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
+      await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
+      expect(await isInsideRow(group, loneRow)).toBe(true);
+      expect(Math.abs((await topOf(group)) - loneTop)).toBeLessThanOrEqual(2);
+      expect((await readReactRenders(page)).AgentStreamView).toBeGreaterThan(0);
+      await expect(page.getByTestId("tool-call-group-sheet")).toHaveCount(0);
+    });
+
+    await test.step("closing and reopening the group keeps the call open", async () => {
+      await openToolDetails(group);
+      await expect(group.getByTestId("tool-call-badge")).toHaveCount(0);
+      await expect(details).toHaveCount(0);
+      await openToolDetails(group);
+      await expect(group.getByTestId("tool-call-badge")).toHaveCount(2);
+      await expect(group.getByText(FIRST_CALL_DETAILS)).toBeVisible();
+    });
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("keeps an opened lone tool call open inside the live turn rail (collapseTurns)", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const agent = await createOverviewAgent(page, "Desktop overview tool calls", "collapseTurns");
+  try {
+    const { gate, lone, group, details } = await openLoneToolBeforeSecondCall(page, agent);
+    await test.step("the second call stays inline inside the live turn rail without grouping", async () => {
+      await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
+      const loneTop = await topOf(lone);
+      gate.releaseSecondRunning();
+      await expect(page.getByTestId("turn-summary")).toBeVisible();
+      await expect(group).toHaveCount(0);
+      await expect
+        .poll(() => page.getByTestId("tool-call-badge").count())
+        .toBeGreaterThanOrEqual(2);
+      await expect(details).toBeVisible();
+      expect(Math.abs((await topOf(lone)) - loneTop)).toBeLessThanOrEqual(2);
+    });
+
+    await test.step("collapsing and reopening the turn keeps the call open", async () => {
+      const summary = page.getByTestId("turn-summary").first();
+      await openToolDetails(summary);
+      await expect(page.getByTestId("tool-call-badge")).toHaveCount(0);
+      await expect(details).toHaveCount(0);
+      await openToolDetails(summary);
+      await expect
+        .poll(() => page.getByTestId("tool-call-badge").count())
+        .toBeGreaterThanOrEqual(2);
+      await expect(details).toBeVisible();
+    });
+  } finally {
+    await agent.cleanup();
+  }
+});
 
 test("forms a closed group when the lone tool call was left closed", async ({ page }) => {
   test.setTimeout(120_000);
@@ -429,13 +471,36 @@ function provideLongReasoningDetail(item: Record<string, unknown> | undefined) {
 async function provideLongToolDetails(page: Page, transformItem = provideLongReadDetail) {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     ws.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      const raw = typeof message === "string" ? message : message.toString("utf8");
-      const envelope = JSON.parse(raw);
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (assembled.text === null) {
+        sendWsFrames(ws, assembled.frames);
+        return;
+      }
+      let envelope: {
+        message?: {
+          type?: unknown;
+          payload?: {
+            event?: { item?: Record<string, unknown> };
+            entries?: Array<{ item?: Record<string, unknown> }>;
+          };
+        };
+      };
+      try {
+        envelope = JSON.parse(assembled.text);
+      } catch {
+        sendWsFrames(ws, assembled.frames);
+        return;
+      }
       const item = envelope.message?.payload?.event?.item;
       transformItem(item);
-      if (envelope.message?.type === "fetch_agent_timeline_response") {
+      if (
+        envelope.message?.type === "fetch_agent_timeline_response" &&
+        envelope.message.payload?.entries
+      ) {
         for (const entry of envelope.message.payload.entries) transformItem(entry.item);
       }
       ws.send(JSON.stringify(envelope));

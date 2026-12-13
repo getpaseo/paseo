@@ -14,9 +14,18 @@ export function continuesAssistantMessage(previous: MessageRow, next: MessageRow
   );
 }
 
-export function lastAssistantMessageText(rows: readonly MessageRow[]): string | null {
+export function lastAssistantMessageText(
+  rows: readonly MessageRow[],
+  turnId?: string,
+): string | null {
   function* newestFirst() {
-    for (let index = rows.length - 1; index >= 0; index--) yield rows[index];
+    const start =
+      turnId === undefined
+        ? rows.length - 1
+        : rows.findLastIndex(
+            (row) => row.turnId === turnId && row.item.type === "assistant_message",
+          );
+    for (let index = start; index >= 0; index--) yield rows[index];
   }
   return readLastAssistantMessage(newestFirst());
 }

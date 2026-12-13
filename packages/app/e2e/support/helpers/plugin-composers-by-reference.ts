@@ -766,3 +766,108 @@ export async function withPluginFocusingAnAgentWithContextUsage(
     await agent.cleanup();
   }
 }
+
+export async function withPluginSettingsFromComposer(
+  page: Page,
+  viewport: typeof WIDE,
+  run: (flow: {
+    openModelSheet(): Promise<void>;
+    openPluginDialog(): Promise<void>;
+    openSettingsFromPlugin(): Promise<void>;
+    changeSetting(): Promise<void>;
+    returnToChat(): Promise<void>;
+  }) => Promise<void>,
+) {
+  const workspace = await seedWorkspace({ repoPrefix: "composer-settings-" });
+  const agent = await createMockAgent(workspace, "Composer settings agent");
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-composer-settings-"));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: "composer-settings", requirements: pluginRequirements }),
+  );
+  await writeFile(
+    path.join(directory, "index.client.tsx"),
+    `import { useState } from "react";
+import { Pressable, Text } from "react-native";
+import { Action, Modal } from "@getpaseo/plugin/client/ui";
+
+function Button({ title, onPress }) {
+  return <Pressable accessibilityRole="button" onPress={onPress}><Text>{title}</Text></Pressable>;
+}
+
+export default function contribute(client) {
+  client.addSettingsScreen({
+    id: "preferences",
+    title: "Composer preferences",
+    icon: "SlidersHorizontal",
+    Component() {
+      const [saved, setSaved] = useState(false);
+      return <Button title={saved ? "Preference saved" : "Save preference"} onPress={() => setSaved(true)} />;
+    },
+  });
+  client.addComposerItem({
+    id: "preferences",
+    Component() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <Action title="Composer preferences" icon="ListChecks" onPress={() => setOpen(true)} />
+        <Modal title="Composer preferences" open={open} onOpenChange={setOpen}>
+          <Modal.Content>
+            <Button title="Open plugin settings" onPress={() => {
+              setOpen(false);
+              client.openSettings("preferences");
+            }} />
+          </Modal.Content>
+        </Modal>
+      </>;
+    },
+  });
+  return () => {};
+}`,
+  );
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previous = await client.getDaemonConfig();
+  const settingsButton = page.getByRole("button", { name: "Open plugin settings", exact: true });
+  try {
+    await client.patchDaemonConfig({ pluginsEnabled: true });
+    await client.installDirectoryPlugin(directory);
+    await page.setViewportSize(viewport);
+    await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["composer-settings"]);
+    await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
+    await run({
+      openModelSheet: () =>
+        test.step("open Agent settings from the model button", () =>
+          page.getByRole("button", { name: /^Select model/ }).click()),
+      openPluginDialog: () =>
+        test.step("open the composer plugin's preferences dialog", async () => {
+          await page.getByRole("button", { name: "Composer preferences", exact: true }).click();
+          await expect(settingsButton).toBeVisible();
+        }),
+      openSettingsFromPlugin: () =>
+        test.step("navigate to Settings from the plugin dialog", () => settingsButton.click()),
+      changeSetting: () =>
+        test.step("save a preference in Settings", async () => {
+          await page
+            .getByRole("button", { name: "Save preference", exact: true })
+            .click({ timeout: 10_000 });
+          await expect(
+            page.getByRole("button", { name: "Preference saved", exact: true }),
+          ).toBeVisible();
+        }),
+      returnToChat: () =>
+        test.step("return to chat with the dialog and model sheet closed", async () => {
+          await page.goBack();
+          await expect(prompt(page)).toBeVisible();
+          await expect(settingsButton).toBeHidden();
+          await expect(page.getByText("Agent settings", { exact: true })).toBeHidden();
+        }),
+    });
+  } finally {
+    await client.removePlugin("composer-settings");
+    await client.patchDaemonConfig({ pluginsEnabled: previous.config.pluginsEnabled });
+    await client.close();
+    await rm(directory, { recursive: true, force: true });
+    await workspace.cleanup();
+  }
+}

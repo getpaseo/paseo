@@ -47,6 +47,27 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_SNAPSHOT;
 
+  function prefixContribution(
+    sourceId: string,
+    contribution: CommandCenterContribution,
+  ): CommandCenterContribution {
+    const id = contributionId(sourceId, contribution.id);
+    if (contribution.sublist) {
+      if (contribution.sublist.kind === "items") {
+        return {
+          ...contribution,
+          id,
+          sublist: {
+            ...contribution.sublist,
+            items: contribution.sublist.items.map((item) => prefixContribution(sourceId, item)),
+          },
+        };
+      }
+      return { ...contribution, id };
+    }
+    return { ...contribution, id };
+  }
+
   function publish(): void {
     const contributions: CommandCenterContribution[] = [];
     const ids = new Set<string>();
@@ -58,7 +79,7 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
           throw new Error(`Duplicate Command Center contribution id: ${id}`);
         }
         ids.add(id);
-        contributions.push({ ...contribution, id });
+        contributions.push(prefixContribution(registration.owner.sourceId, contribution));
       }
     }
     contributions.sort(compareContributions);

@@ -273,8 +273,8 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return state.projection.getLastItem(state.nextSeq - 1);
   }
 
-  lastAssistantMessage(scope: TimelineScope): string | null {
-    return this.requireState(scope).projection.getLastAssistantMessage();
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): string | null {
+    return this.requireState(scope).projection.getLastAssistantMessage(turnId);
   }
 
   private describe(state: MemoryTimelineState): TimelineHead {

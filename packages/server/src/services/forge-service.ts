@@ -442,6 +442,8 @@ export interface CurrentPullRequestLookup {
   headRef: string;
   headSha?: string;
   headRepositoryOwner?: string;
+  /** Repository remote already resolved by workspace status polling. */
+  pollRemoteUrl?: string;
   /** Local branch name when it differs from the PR source ref. */
   currentBranch?: string;
 }

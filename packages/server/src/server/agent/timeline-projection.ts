@@ -813,8 +813,8 @@ export class TimelineProjection {
     return last?.endSeq === seq && last.rowIndex >= 0 ? this.rows[last.rowIndex].item : null;
   }
 
-  getLastAssistantMessage(): string | null {
-    return lastAssistantMessageText(this.rows);
+  getLastAssistantMessage(turnId?: string): string | null {
+    return lastAssistantMessageText(this.rows, turnId);
   }
 
   enrichSubmittedUserMessage(

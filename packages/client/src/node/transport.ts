@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import type { Agent } from "node:http";
 import { WebSocket } from "ws";
 import {
+  isLocalHostTarget,
   localListenOfHostTarget,
   parseHostTarget,
   type HostTarget,
@@ -44,6 +45,7 @@ interface AttemptScope {
  * it exists; closing at any point runs the attempt's deferred cleanups once.
  */
 function deferredTransport(
+  { local }: { local: boolean },
   open: (
     scope: AttemptScope,
   ) => Promise<{ transport: DaemonTransport; describeError?: (error: unknown) => unknown } | null>,
@@ -81,7 +83,12 @@ function deferredTransport(
       if (closed) runCleanups();
     },
   };
-  void open(scope)
+  // Open inside a microtask so the handlers below attach before Node runs its nextTick queue.
+  // A connect that fails synchronously (EHOSTDOWN, EHOSTUNREACH) emits its socket error from
+  // that queue. If a reconnect timer opens the socket, the error runs ahead of promise callbacks
+  // and finds no `error` listener, and the daemon crashes.
+  void Promise.resolve()
+    .then(() => open(scope))
     .then((opened) => {
       if (!opened) return;
       const { describeError = (error: unknown) => error } = opened;
@@ -117,6 +124,7 @@ function deferredTransport(
     get maxFrameBytes() {
       return transport?.maxFrameBytes;
     },
+    local,
     send(data) {
       if (closed || !transport) throw new Error("Host transport is unavailable");
       return transport.send(data);
@@ -157,8 +165,9 @@ export function createHostTransportFactory(
   // cannot be downgraded to legacy endpoint security.
   let securityFloor: SecurityMode | undefined =
     target.kind === "socket" ? target.offer?.minimumSecurityMode : undefined;
+  const local = isLocalHostTarget(target);
   return (attemptOptions) =>
-    deferredTransport(async (scope) => {
+    deferredTransport({ local }, async (scope) => {
       let sshTunnel: SshTunnel | null = null;
       let socketTarget: Extract<HostTarget, { kind: "socket" }>;
       if (target.kind === "ssh") {
@@ -271,7 +280,7 @@ function createRoutedTransportFactory(
   const listen = localListenOfHostTarget(parseHostTarget(spec.via));
   const { localCredential } = options;
   return (attemptOptions: DaemonTransportAttempt) =>
-    deferredTransport(async (scope) => {
+    deferredTransport({ local: false }, async (scope) => {
       // The full client loads the AOT protocol validator, so only routed specs import it.
       const { createHostChannelTransport, createHostClient } = await import("./index.js");
       if (scope.closed) return null;

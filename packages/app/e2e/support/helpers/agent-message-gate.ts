@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -14,32 +15,28 @@ interface SendAgentMessageRequest {
 }
 
 function readSendRequest(message: WebSocketMessage): SendAgentMessageRequest | null {
-  if (typeof message !== "string") return null;
-  try {
-    const envelope = JSON.parse(message) as {
-      type?: unknown;
-      message?: Record<string, unknown>;
-    };
-    const request = envelope.type === "session" ? envelope.message : null;
-    if (
-      request?.type !== "send_agent_message_request" ||
-      typeof request.requestId !== "string" ||
-      typeof request.agentId !== "string"
-    ) {
-      return null;
-    }
-    return {
-      type: "send_agent_message_request",
-      requestId: request.requestId,
-      text: request.text,
-      attachments: request.attachments,
-      agentId: request.agentId,
-      activeTurnBehavior:
-        typeof request.activeTurnBehavior === "string" ? request.activeTurnBehavior : undefined,
-    };
-  } catch {
+  const envelope = parseWsJsonFrame<{
+    type?: unknown;
+    message?: Record<string, unknown>;
+  }>(message);
+  if (!envelope) return null;
+  const request = envelope.type === "session" ? envelope.message : null;
+  if (
+    request?.type !== "send_agent_message_request" ||
+    typeof request.requestId !== "string" ||
+    typeof request.agentId !== "string"
+  ) {
     return null;
   }
+  return {
+    type: "send_agent_message_request",
+    requestId: request.requestId,
+    text: request.text,
+    attachments: request.attachments,
+    agentId: request.agentId,
+    activeTurnBehavior:
+      typeof request.activeTurnBehavior === "string" ? request.activeTurnBehavior : undefined,
+  };
 }
 
 export async function gateNextAgentMessage(page: Page) {

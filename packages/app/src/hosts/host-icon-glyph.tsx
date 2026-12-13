@@ -1,16 +1,14 @@
 import type { ReactElement } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
-import {
-  Cloud,
-  Computer,
-  Container,
-  Cpu,
-  Laptop,
-  Monitor,
-  PcCase,
-  Server,
-  Terminal,
-} from "lucide-react-native";
+import Cloud from "lucide-react-native/icons/cloud";
+import Computer from "lucide-react-native/icons/computer";
+import Container from "lucide-react-native/icons/container";
+import Cpu from "lucide-react-native/icons/cpu";
+import Laptop from "lucide-react-native/icons/laptop";
+import Monitor from "lucide-react-native/icons/monitor";
+import PcCase from "lucide-react-native/icons/pc-case";
+import Server from "lucide-react-native/icons/server";
+import Terminal from "lucide-react-native/icons/terminal";
 import { withUnistyles } from "react-native-unistyles";
 import { DEFAULT_HOST_ICON, HOST_COLORS, type HostColor, type HostIcon } from "@/hosts/appearance";
 import { densityIconProps, type DensityIconSize } from "@/styles/density";
