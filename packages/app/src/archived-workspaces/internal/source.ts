@@ -60,20 +60,21 @@ function compareRanked(left: Ranked, right: Ranked): number {
 }
 
 /**
- * Where the host's archive continues past its head: after the newest of the cut points of each
- * kind the head holds in full. Rows of the other kind past that point are in the head already.
+ * Where the host's archive continues past its head: after whichever cut point, of each kind the
+ * head holds in full, comes first in the host's archive order. Rows of the other kind past that
+ * point are in the head already. The head's rows are in that order, ties included, so the
+ * position decides and timestamps alone do not.
  */
 function olderThanHead(head: WorkspaceHeadView, includeBackground: boolean): ArchiveCursor | null {
-  let continueAfter: ArchiveCursor | null = null;
+  let continueAt: number | null = null;
   for (const background of includeBackground ? [false, true] : [false]) {
-    const rows = head.rows.filter((row) => row.background === background);
-    const oldest = rows.at(-1);
-    if (rows.length < ARCHIVE_HEAD_LIMIT || !oldest) continue;
-    if (!continueAfter || oldest.cursor.archivedAt > continueAfter.archivedAt) {
-      continueAfter = oldest.cursor;
-    }
+    const rowsOfKind = head.rows.filter((row) => row.background === background);
+    const oldest = rowsOfKind.at(-1);
+    if (rowsOfKind.length < ARCHIVE_HEAD_LIMIT || !oldest) continue;
+    const at = head.rows.indexOf(oldest);
+    continueAt = continueAt === null ? at : Math.min(continueAt, at);
   }
-  return continueAfter;
+  return continueAt === null ? null : (head.rows[continueAt]?.cursor ?? null);
 }
 
 export interface ArchivedWorkspaceSourceOptions {

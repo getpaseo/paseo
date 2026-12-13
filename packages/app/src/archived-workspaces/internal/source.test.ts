@@ -156,6 +156,32 @@ test("with nothing typed, the end of a cut head pages on from where the head sto
   ]);
 }, 60_000);
 
+test("with nothing typed, paging starts at the earlier cut when both kinds are cut in the same second", async () => {
+  const host = await startHost();
+  // The oldest of each kind, archived in the same second. The host orders them by ID, so the
+  // second background workspace sits between where each kind's head stops.
+  await host.archivedTogether([
+    { name: "tied-background-1", background: true },
+    { name: "tied-background-2", background: true },
+    { name: "tied-user" },
+  ]);
+  await host.archived(99);
+  await host.archived(99, "background");
+  const phone = await connectPhone(host);
+  const search = openSearch(phone);
+  await search.headLoads();
+
+  await search.clear();
+  expect(search.shows()).toHaveLength(200);
+  expect(search.shows()).not.toContain("tied-background-2");
+  await search.loadsMore();
+
+  expect(search.shows()).toContain("tied-background-2");
+  expect(phone.sent("workspace.archive.list.request")).toMatchObject([
+    { before: { workspaceId: host.idOf("tied-background-1") } },
+  ]);
+}, 60_000);
+
 test("a reconnect keeps the head on screen and catches up from its cursor", async () => {
   const host = await startHost();
   await host.archived(3);

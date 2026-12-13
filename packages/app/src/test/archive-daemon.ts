@@ -44,6 +44,8 @@ export interface ArchiveDaemon {
   /** Archives `count` new workspaces, oldest first: `workspace-001` is the oldest. */
   archived(count: number, kind?: Kind): Promise<void>;
   archive(name: string, options?: { background?: boolean; agents?: string[] }): Promise<void>;
+  /** Archives the workspaces in the same second. The host orders them by ID, in this order. */
+  archivedTogether(workspaces: readonly { name: string; background?: boolean }[]): Promise<void>;
   /** Restores the workspace and the agents its archive took down. */
   unarchive(name: string): Promise<void>;
   archiveAgent(workspace: string, agent: string): Promise<void>;
@@ -54,8 +56,9 @@ export interface ArchiveDaemon {
   close(): Promise<void>;
 }
 
+/** The server's archive order: latest first, then by ID. */
 function latestFirst(left: { archivedAt: string; id: string }, right: typeof left): number {
-  return right.archivedAt.localeCompare(left.archivedAt) || right.id.localeCompare(left.id);
+  return right.archivedAt.localeCompare(left.archivedAt) || left.id.localeCompare(right.id);
 }
 
 function matches(query: string | undefined, ...fields: string[]): boolean {
@@ -265,8 +268,8 @@ export function startArchiveDaemon(
   async function archive(
     name: string,
     archiveOptions: { background?: boolean; agents?: string[] } = {},
+    archivedAt = now(),
   ): Promise<void> {
-    const archivedAt = now();
     const workspace: Workspace = {
       id: `ws-${++nextId}`,
       name,
@@ -284,7 +287,14 @@ export function startArchiveDaemon(
 
   return {
     syncHost,
-    archive,
+    archive: (name, archiveOptions) => archive(name, archiveOptions),
+
+    async archivedTogether(entries) {
+      const archivedAt = now();
+      for (const entry of entries) {
+        await archive(entry.name, { background: entry.background ?? false }, archivedAt);
+      }
+    },
 
     async archived(count, kind = "user") {
       const prefix = kind === "user" ? "workspace" : "background";
