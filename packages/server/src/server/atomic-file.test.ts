@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { writeFileAtomic, writeJsonFileAtomic } from "./atomic-file.js";
+import { renameWithWindowsRetry, writeFileAtomic, writeJsonFileAtomic } from "./atomic-file.js";
 
 let directory: string;
 beforeEach(async () => {
@@ -331,4 +331,45 @@ it("removes the temp file and skips rename when close fails after sync", async (
   expect(events).toEqual(["open", "writeFile", "sync", "close", "rm"]);
   expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ status: "idle" });
   expect(await fs.readdir(directory)).toEqual(["agent.json"]);
+});
+
+it("retries transient Windows lock errors when renaming a directory and fails immediately on POSIX", async () => {
+  const staged = path.join(directory, "staged");
+  const live = path.join(directory, "live");
+  await fs.mkdir(staged);
+  await fs.writeFile(path.join(staged, "plugin.json"), "{}");
+
+  let failures = 2;
+  let elapsed = 0;
+  await renameWithWindowsRetry(staged, live, {
+    platform: "win32",
+    now: () => elapsed,
+    sleep: async (milliseconds) => {
+      elapsed += milliseconds;
+    },
+    rename: async (source, destination) => {
+      if (failures > 0) {
+        failures -= 1;
+        throw Object.assign(new Error("directory locked"), {
+          code: failures === 1 ? "EPERM" : "EBUSY",
+        });
+      }
+      await fs.rename(source, destination);
+    },
+  });
+  expect(await fs.readdir(live)).toEqual(["plugin.json"]);
+  expect(elapsed).toBeGreaterThan(0);
+
+  const posixError = Object.assign(new Error("permission denied"), { code: "EACCES" });
+  let posixAttempts = 0;
+  await expect(
+    renameWithWindowsRetry(live, staged, {
+      platform: "linux",
+      rename: async () => {
+        posixAttempts += 1;
+        throw posixError;
+      },
+    }),
+  ).rejects.toBe(posixError);
+  expect(posixAttempts).toBe(1);
 });
