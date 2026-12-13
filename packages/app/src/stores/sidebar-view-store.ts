@@ -12,6 +12,7 @@ import { persist, type StateStorage } from "zustand/middleware";
 import { z } from "zod";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import type { ProjectLinkPlacementRef } from "@/projects/local-project-links";
 
 /** "none" is one flat list with no group headers. */
 export type SidebarGroupMode = "project" | "status" | "none";
@@ -65,7 +66,10 @@ interface SidebarViewStoreState {
   toggleHostFilter: (serverId: string) => void;
   clearHostFilters: () => void;
   focusHost: (serverId: string) => void;
-  toggleProjectFilter: (project: SidebarProjectFilterTarget) => void;
+  toggleProjectFilter: (
+    project: SidebarProjectFilterTarget,
+    groupHosts?: readonly ProjectLinkPlacementRef[],
+  ) => void;
   upgradeProjectFilters: (projects: readonly SidebarProjectFilterTarget[]) => void;
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
@@ -212,9 +216,9 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
         set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
-      toggleProjectFilter: (project) =>
+      toggleProjectFilter: (project, groupHosts) =>
         set((state) => ({
-          projectFilters: toggleSidebarProjectFilter(state.projectFilters, project),
+          projectFilters: toggleSidebarProjectFilter(state.projectFilters, project, groupHosts),
         })),
       upgradeProjectFilters: (projects) => {
         const { projectFilters } = get();

@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
   resolveActiveProjectFilters,
+  resolveSidebarProjectFilterHosts,
   toggleSidebarProjectFilter,
   upgradeSidebarProjectFilters,
 } from "@/projects/sidebar-project-filter";
@@ -81,6 +82,22 @@ describe("resolveActiveProjectFilters", () => {
     expect(toggleSidebarProjectFilter(filters, { ...linked, viewKey: "regrouped" })).toEqual(
       gamma.hosts,
     );
+  });
+
+  test("saves and clears the full group from a row scoped to one host", () => {
+    const fullHosts = resolveSidebarProjectFilterHosts(alpha, [linked, gamma]);
+    const filters = toggleSidebarProjectFilter(gamma.hosts, alpha, fullHosts);
+
+    expect(filters).toEqual([...gamma.hosts, ...linked.hosts]);
+    expect(resolveActiveProjectFilters(filters, [beta])).toEqual(["beta"]);
+    expect(toggleSidebarProjectFilter(filters, alpha, fullHosts)).toEqual(gamma.hosts);
+  });
+
+  test("selects an unchecked row even if a hidden group member is already selected", () => {
+    const filters = toggleSidebarProjectFilter(beta.hosts, alpha, linked.hosts);
+
+    expect(filters).toEqual([...beta.hosts, ...alpha.hosts]);
+    expect(resolveActiveProjectFilters(filters, [alpha])).toEqual(["alpha"]);
   });
 
   test("upgrades only legacy keys whose placements have loaded", () => {

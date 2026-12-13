@@ -41,16 +41,47 @@ export function resolveActiveProjectFilters(
 export function toggleSidebarProjectFilter(
   filters: readonly SidebarProjectFilter[],
   project: SidebarProjectFilterTarget,
+  groupHosts = project.hosts,
 ): SidebarProjectFilter[] {
-  const placementKeys = new Set(project.hosts.map(projectLinkPlacementKey));
-  const remaining = filters.filter((filter) =>
-    typeof filter === "string"
-      ? filter !== project.viewKey
-      : !placementKeys.has(projectLinkPlacementKey(filter)),
+  const selectedKeys = new Set(
+    filters.flatMap((filter) =>
+      typeof filter === "string" ? [] : [projectLinkPlacementKey(filter)],
+    ),
   );
-  return remaining.length < filters.length
-    ? remaining
-    : [...filters, ...project.hosts.map(placementRef)];
+  // Whether the row is checked depends on the visible placements. A selection on a hidden
+  // member alone must not make clicking an unchecked row clear that selection.
+  const selected =
+    filters.includes(project.viewKey) ||
+    project.hosts.some((host) => selectedKeys.has(projectLinkPlacementKey(host)));
+  if (selected) {
+    const groupKeys = new Set(groupHosts.map(projectLinkPlacementKey));
+    return filters.filter((filter) =>
+      typeof filter === "string"
+        ? filter !== project.viewKey
+        : !groupKeys.has(projectLinkPlacementKey(filter)),
+    );
+  }
+
+  return [
+    ...filters,
+    ...groupHosts
+      .filter((host) => !selectedKeys.has(projectLinkPlacementKey(host)))
+      .map(placementRef),
+  ];
+}
+
+export function resolveSidebarProjectFilterHosts(
+  project: SidebarProjectFilterTarget,
+  directoryProjects: readonly SidebarProjectFilterTarget[],
+): readonly ProjectLinkPlacementRef[] {
+  const visible = new Set(project.hosts.map(projectLinkPlacementKey));
+  const members = new Map(project.hosts.map((host) => [projectLinkPlacementKey(host), host]));
+  for (const group of directoryProjects) {
+    // A host-scoped projection may use a different view key for the same placement.
+    if (!group.hosts.some((host) => visible.has(projectLinkPlacementKey(host)))) continue;
+    for (const host of group.hosts) members.set(projectLinkPlacementKey(host), host);
+  }
+  return [...members.values()];
 }
 
 /** Upgrade against the full project directory, preserving any keys that still have no match. */

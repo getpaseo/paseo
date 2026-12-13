@@ -1,4 +1,11 @@
-import type { SidebarProjectFilterTarget } from "@/projects/sidebar-project-filter";
+import {
+  resolveSidebarProjectFilterHosts,
+  type SidebarProjectFilterTarget,
+} from "@/projects/sidebar-project-filter";
+import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { selectWorkspaceStructureProjects } from "@/stores/session-store-hooks/selectors";
 import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
@@ -71,7 +78,27 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
-  const toggleProjectFilter = useSidebarViewStore((state) => state.toggleProjectFilter);
+  const toggleProjectFilter = useCallback((project: SidebarProjectFilterTarget) => {
+    const state = useSidebarViewStore.getState();
+    if (state.hostFilters.length === 0) {
+      state.toggleProjectFilter(project);
+      return;
+    }
+    // Reuse the unscoped grouping at selection time so hidden directories stay off the render path.
+    const serverIds = getHostRuntimeStore()
+      .getHosts()
+      .map((host) => host.serverId);
+    const directoryProjects = selectWorkspaceStructureProjects(
+      useSessionStore.getState(),
+      serverIds,
+      undefined,
+      useLocalProjectLinksStore.getState().links,
+    );
+    state.toggleProjectFilter(
+      project,
+      resolveSidebarProjectFilterHosts(project, directoryProjects),
+    );
+  }, []);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const toggleLabelFilter = useSidebarViewStore((state) => state.toggleLabelFilter);

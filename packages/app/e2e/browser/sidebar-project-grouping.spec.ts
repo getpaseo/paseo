@@ -10,6 +10,7 @@ import {
   expectProjectSettingsName,
   expectProjectWorkspaceCountForHost,
   expectSeparateProjects,
+  filterSidebarToHost,
   openCompactProjectSettings,
   openGroupedProjectSettings,
   openGroupedProjectWorkspace,
@@ -23,6 +24,7 @@ import {
   toggleSidebarProjectFilters,
   openProjectDirectory,
   openProjectDirectoryInAnotherTab,
+  openSelectedSidebarProjectFilter,
   openProjectDirectoryWithHosts,
   renameProject,
   selectWorkspaceHost,
@@ -38,6 +40,7 @@ import {
   type SeededWorkspace,
 } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { closeSidebarDisplayPreferences, toggleProjectFilter } from "../support/helpers/sidebar";
 import {
   closeProjectLinks,
   dismissCompactProjectLinksWithBackdrop,
@@ -498,6 +501,48 @@ test.describe("Sidebar project grouping", () => {
     await expectSidebarProjectWorkspaces(page, {
       visible: [unrelatedSecondaryProject.workspaceName],
       hidden: [],
+    });
+  });
+
+  test("keeps a new project filter when only one host was visible at selection", async ({
+    page,
+    crossHostProject,
+    unrelatedProject,
+    unrelatedSecondaryProject,
+  }) => {
+    await openScenario(page, crossHostProject);
+    const serverId = getServerId();
+    const [secondaryHost] = crossHostProject.hosts;
+    const projectKey = crossHostProject.primaryProjectKey;
+    await filterSidebarToHost(page, serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Primary workspace", unrelatedProject.workspaceName],
+      hidden: ["Secondary workspace"],
+    });
+
+    await toggleSidebarProjectFilters(page, [projectKey]);
+    await expectProjectFilterIncludesPlacements(page, [
+      { serverId, projectId: crossHostProject.primaryProjectId },
+      { serverId: secondaryHost.serverId, projectId: crossHostProject.secondaryProjectId },
+    ]);
+    await switchSidebarHost(page, serverId, secondaryHost.serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Secondary workspace"],
+      hidden: ["Primary workspace", unrelatedSecondaryProject.workspaceName],
+    });
+
+    await openSelectedSidebarProjectFilter(page, projectKey);
+    await toggleProjectFilter(page, projectKey);
+    await closeSidebarDisplayPreferences(page);
+
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Secondary workspace", unrelatedSecondaryProject.workspaceName],
+      hidden: ["Primary workspace"],
+    });
+    await switchSidebarHost(page, secondaryHost.serverId, serverId);
+    await expectSidebarProjectWorkspaces(page, {
+      visible: ["Primary workspace", unrelatedProject.workspaceName],
+      hidden: ["Secondary workspace"],
     });
   });
 

@@ -118,6 +118,12 @@ export async function switchSidebarHost(
   await closeSidebarDisplayPreferences(page);
 }
 
+export async function filterSidebarToHost(page: Page, serverId: string): Promise<void> {
+  await openSidebarHostFilter(page);
+  await toggleHostFilter(page, serverId);
+  await closeSidebarDisplayPreferences(page);
+}
+
 export async function toggleSidebarProjectFilters(
   page: Page,
   projectKeys: readonly string[],
@@ -125,6 +131,17 @@ export async function toggleSidebarProjectFilters(
   await openSidebarProjectFilter(page);
   for (const key of projectKeys) await toggleProjectFilter(page, key);
   await closeSidebarDisplayPreferences(page);
+}
+
+export async function openSelectedSidebarProjectFilter(
+  page: Page,
+  projectKey: string,
+): Promise<void> {
+  await openSidebarProjectFilter(page);
+  await expect(page.getByTestId(`sidebar-project-filter-${projectKey}`)).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
 }
 
 export async function expectSidebarProjectWorkspaces(

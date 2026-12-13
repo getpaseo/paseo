@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useAllDirectoryDemand } from "@/hooks/use-directory-demand";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { bySizing, TOUCH_TARGET, type SizingValue } from "@/components/ui/control-geometry";
@@ -317,6 +318,7 @@ export function SidebarDisplayPreferencesMenu({
             projects={allProjects}
             resolvedProjectFilters={resolvedProjectFilters}
             preferences={preferences}
+            hosts={hosts}
           />
         ),
       });
@@ -809,12 +811,25 @@ function ProjectFilterPage({
   projects,
   resolvedProjectFilters,
   preferences,
+  hosts,
 }: {
   projects: readonly SidebarProjectEntry[];
   resolvedProjectFilters: readonly string[];
   preferences: Preferences;
+  hosts: ReturnType<typeof useHosts>;
 }): ReactElement {
   const { t } = useTranslation();
+  const hiddenServerIds = useMemo(
+    () =>
+      hosts
+        .filter((host) => !preferences.hostFilters.includes(host.serverId))
+        .map((host) => host.serverId),
+    [hosts, preferences.hostFilters],
+  );
+  useAllDirectoryDemand({
+    serverIds: hiddenServerIds,
+    enabled: preferences.hostFilters.length > 0,
+  });
   const iconTargets = useMemo(() => resolveSidebarProjectIconTargets(projects), [projects]);
   // Shares TanStack's cache with the sidebar's own call, so this subscribes rather than refetches.
   const iconByProjectViewKey = useProjectIcons({ projects: iconTargets });
