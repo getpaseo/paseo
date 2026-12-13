@@ -514,6 +514,7 @@ vi.mock("./providers/kimi-acp-agent.js", () => ({
   },
 }));
 
+import { ProviderOverridesSchema } from "@getpaseo/protocol/provider-config";
 import {
   AGENT_PROVIDER_DEFINITIONS,
   buildProviderRegistry,
@@ -1888,109 +1889,109 @@ test("derived codex provider receives workspaceGitService and instance identity"
 });
 
 test("docs/custom-providers.md built-in and derived examples resolve to the expected launches and options", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      claude: {
-        command: ["/usr/local/bin/my-claude-wrapper", "--verbose"],
-      },
-      copilot: { enabled: false },
-      omp: { enabled: true },
-      opencode: {
-        env: {
-          PASEO_OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
-          PASEO_OPENCODE_SERVER_PASSWORD: "secret-password",
-        },
-      },
-      "my-claude": {
-        extends: "claude",
-        label: "My Claude",
-        description: "Claude with custom API endpoint",
-        env: {
-          ANTHROPIC_API_KEY: "sk-ant-test",
-          ANTHROPIC_BASE_URL: "https://my-proxy.example.com/v1",
-        },
-      },
-      "claude-work": {
-        extends: "claude",
-        label: "Claude (Work)",
-        description: "Work Anthropic account",
-        env: { ANTHROPIC_API_KEY: "sk-ant-work-test" },
-      },
-      "claude-fast": {
-        extends: "claude",
-        label: "Claude (Fast)",
-        models: [{ id: "claude-sonnet-4-6", label: "Sonnet 4.6", isDefault: true }],
-      },
-      zai: {
-        extends: "claude",
-        label: "ZAI",
-        env: {
-          ANTHROPIC_AUTH_TOKEN: "zai-key",
-          ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
-          API_TIMEOUT_MS: "3000000",
-        },
-        disallowedTools: ["WebSearch"],
-        models: [
-          { id: "glm-4.5-air", label: "GLM 4.5 Air" },
-          { id: "glm-5-turbo", label: "GLM 5 Turbo", isDefault: true },
-          { id: "glm-5.1", label: "GLM 5.1" },
-        ],
-      },
-      qwen: {
-        extends: "claude",
-        label: "Qwen (Alibaba)",
-        env: {
-          ANTHROPIC_AUTH_TOKEN: "sk-sp-test",
-          ANTHROPIC_BASE_URL: "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
-        },
-        disallowedTools: ["WebSearch"],
-        models: [
-          { id: "qwen3.5-plus", label: "Qwen 3.5 Plus", isDefault: true },
-          { id: "qwen3-coder-next", label: "Qwen 3 Coder Next" },
-        ],
-      },
-      "my-codex": {
-        extends: "codex",
-        label: "My Codex",
-        description: "Codex via custom OpenAI-compatible endpoint",
-        env: {
-          OPENAI_API_KEY: "sk-test",
-          OPENAI_BASE_URL: "https://custom-relay.example.com",
-        },
-        models: [{ id: "custom-model", label: "Custom Model", isDefault: true }],
-      },
-      "my-codex-bin": {
-        extends: "codex",
-        label: "Codex (Custom Build)",
-        command: ["/home/user/codex-dev/target/release/codex"],
-      },
-      "omp-work": {
-        extends: "omp",
-        label: "Oh My Pi (Work)",
-        command: ["omp"],
-        env: {
-          XDG_CONFIG_HOME: "~/.config/omp-work",
-          XDG_STATE_HOME: "~/.local/state/omp-work",
-        },
-        options: {
-          sessionDir: "~/.local/state/omp-work/omp/agent/sessions",
-          rpcTimeoutMs: 60000,
-          smolModel: "openai/gpt-5-mini",
-          slowModel: "anthropic/claude-opus-4-1",
-          planModel: "openai/o3",
-        },
-      },
-      "my-pi-fork": {
-        extends: "pi",
-        label: "My Pi Fork",
-        command: ["my-pi-fork"],
-        options: {
-          sessionDir: "~/.my-pi-fork/sessions",
-          rpcTimeoutMs: 60000,
-        },
+  const providerOverrides = {
+    claude: {
+      command: ["/usr/local/bin/my-claude-wrapper", "--verbose"],
+    },
+    copilot: { enabled: false },
+    omp: { enabled: true },
+    opencode: {
+      env: {
+        PASEO_OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
+        PASEO_OPENCODE_SERVER_PASSWORD: "secret-password",
       },
     },
-  });
+    "my-claude": {
+      extends: "claude",
+      label: "My Claude",
+      description: "Claude with custom API endpoint",
+      env: {
+        ANTHROPIC_API_KEY: "sk-ant-test",
+        ANTHROPIC_BASE_URL: "https://my-proxy.example.com/v1",
+      },
+    },
+    "claude-work": {
+      extends: "claude",
+      label: "Claude (Work)",
+      description: "Work Anthropic account",
+      env: { ANTHROPIC_API_KEY: "sk-ant-work-test" },
+    },
+    "claude-fast": {
+      extends: "claude",
+      label: "Claude (Fast)",
+      models: [{ id: "claude-sonnet-4-6", label: "Sonnet 4.6", isDefault: true }],
+    },
+    zai: {
+      extends: "claude",
+      label: "ZAI",
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "zai-key",
+        ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
+        API_TIMEOUT_MS: "3000000",
+      },
+      disallowedTools: ["WebSearch"],
+      models: [
+        { id: "glm-4.5-air", label: "GLM 4.5 Air" },
+        { id: "glm-5-turbo", label: "GLM 5 Turbo", isDefault: true },
+        { id: "glm-5.1", label: "GLM 5.1" },
+      ],
+    },
+    qwen: {
+      extends: "claude",
+      label: "Qwen (Alibaba)",
+      env: {
+        ANTHROPIC_AUTH_TOKEN: "sk-sp-test",
+        ANTHROPIC_BASE_URL: "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic",
+      },
+      disallowedTools: ["WebSearch"],
+      models: [
+        { id: "qwen3.5-plus", label: "Qwen 3.5 Plus", isDefault: true },
+        { id: "qwen3-coder-next", label: "Qwen 3 Coder Next" },
+      ],
+    },
+    "my-codex": {
+      extends: "codex",
+      label: "My Codex",
+      description: "Codex via custom OpenAI-compatible endpoint",
+      env: {
+        OPENAI_API_KEY: "sk-test",
+        OPENAI_BASE_URL: "https://custom-relay.example.com",
+      },
+      models: [{ id: "custom-model", label: "Custom Model", isDefault: true }],
+    },
+    "my-codex-bin": {
+      extends: "codex",
+      label: "Codex (Custom Build)",
+      command: ["/home/user/codex-dev/target/release/codex"],
+    },
+    "omp-work": {
+      extends: "omp",
+      label: "Oh My Pi (Work)",
+      command: ["omp"],
+      env: {
+        XDG_CONFIG_HOME: "~/.config/omp-work",
+        XDG_STATE_HOME: "~/.local/state/omp-work",
+      },
+      options: {
+        sessionDir: "~/.local/state/omp-work/omp/agent/sessions",
+        rpcTimeoutMs: 60000,
+        smolModel: "openai/gpt-5-mini",
+        slowModel: "anthropic/claude-opus-4-1",
+        planModel: "openai/o3",
+      },
+    },
+    "my-pi-fork": {
+      extends: "pi",
+      label: "My Pi Fork",
+      command: ["my-pi-fork"],
+      options: {
+        sessionDir: "~/.my-pi-fork/sessions",
+        rpcTimeoutMs: 60000,
+      },
+    },
+  };
+  expect(ProviderOverridesSchema.safeParse(providerOverrides).success).toBe(true);
+  const registry = buildProviderRegistry(logger, { providerOverrides });
 
   expect(registry.claude.configuration?.runtimeSettings?.command).toEqual({
     mode: "replace",
@@ -2035,39 +2036,39 @@ test("docs/custom-providers.md built-in and derived examples resolve to the expe
 });
 
 test("docs/custom-providers.md ACP examples resolve to the expected launches and options", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      "my-agent": {
-        extends: "acp",
-        label: "My Agent",
-        command: ["my-agent-binary", "--acp"],
-        env: { MY_API_KEY: "secret" },
-        additionalModels: [{ id: "experimental-model", label: "Experimental", isDefault: true }],
-      },
-      "my-agent-no-mcp": {
-        extends: "acp",
-        label: "My Agent No MCP",
-        command: ["my-agent", "acp"],
-        options: { supportsMcpServers: false },
-      },
-      "container-agent": {
-        extends: "acp",
-        label: "Container Agent",
-        command: ["container-agent", "acp"],
-        options: {
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-            terminal: false,
-          },
+  const providerOverrides = {
+    "my-agent": {
+      extends: "acp",
+      label: "My Agent",
+      command: ["my-agent-binary", "--acp"],
+      env: { MY_API_KEY: "secret" },
+      additionalModels: [{ id: "experimental-model", label: "Experimental", isDefault: true }],
+    },
+    "my-agent-no-mcp": {
+      extends: "acp",
+      label: "My Agent No MCP",
+      command: ["my-agent", "acp"],
+      options: { supportsMcpServers: false },
+    },
+    "container-agent": {
+      extends: "acp",
+      label: "Container Agent",
+      command: ["container-agent", "acp"],
+      options: {
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
         },
       },
-      gemini: {
-        extends: "acp",
-        label: "Google Gemini",
-        command: ["gemini", "--acp"],
-      },
     },
-  });
+    gemini: {
+      extends: "acp",
+      label: "Google Gemini",
+      command: ["gemini", "--acp"],
+    },
+  };
+  expect(ProviderOverridesSchema.safeParse(providerOverrides).success).toBe(true);
+  const registry = buildProviderRegistry(logger, { providerOverrides });
 
   expect(registry["my-agent"].configuration?.runtimeSettings).toEqual({
     command: { mode: "replace", argv: ["my-agent-binary", "--acp"] },

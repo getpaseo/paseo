@@ -852,7 +852,7 @@ test("publishes the thinking level returned by a live ACP mode switch", async ()
   );
 }, 60_000);
 
-test("set_daemon_config_request rejects invalid provider patches without writing to config.json", async () => {
+test("set_daemon_config_request rejects invalid provider patches and strips unknown wire fields without failing siblings", async () => {
   const ctx = await createDaemonTestContext();
   try {
     const beforeConfig = await ctx.client.getDaemonConfig();
@@ -871,17 +871,29 @@ test("set_daemon_config_request rejects invalid provider patches without writing
 
     await expect(
       ctx.client.patchDaemonConfig({
-        providers: { claude: { unknownField: 123 } as Record<string, unknown> },
+        providers: { "missing-cmd-acp": { extends: "acp", label: "Missing Cmd" } },
       }),
     ).rejects.toThrow();
 
-    const afterConfig = await ctx.client.getDaemonConfig();
-    expect(afterConfig.config.providers).toEqual(beforeConfig.config.providers);
+    const afterRejectedConfig = await ctx.client.getDaemonConfig();
+    expect(afterRejectedConfig.config.providers).toEqual(beforeConfig.config.providers);
     const persistedPath = path.join(ctx.daemon.paseoHome, "config.json");
     if (existsSync(persistedPath)) {
       const persisted = JSON.parse(await readFile(persistedPath, "utf8"));
       expect(persisted.agents?.providers).toBeUndefined();
     }
+
+    const patched = await ctx.client.patchDaemonConfig({
+      providers: {
+        claude: { enabled: false, unknownFutureField: 123 } as Record<string, unknown>,
+      },
+    });
+    expect(patched.config.providers.claude).toEqual({ enabled: false });
+    expect(
+      (patched.config.providers.claude as Record<string, unknown> | undefined)?.unknownFutureField,
+    ).toBeUndefined();
+    const persistedAfterValidPatch = JSON.parse(await readFile(persistedPath, "utf8"));
+    expect(persistedAfterValidPatch.agents?.providers?.claude).toEqual({ enabled: false });
   } finally {
     await ctx.cleanup();
   }

@@ -2385,11 +2385,48 @@ test("DaemonConfigStore.patch rejects invalid provider ID, missing label on exte
       store.patch({ providers: { "no-label": { extends: "claude" } } }),
     ).rejects.toThrow();
     await expect(
-      store.patch({ providers: { claude: { unknownField: true } as Record<string, unknown> } }),
-    ).rejects.toThrow();
+      store.patch({ providers: { "acp-no-cmd": { extends: "acp", label: "Missing Cmd" } } }),
+    ).rejects.toThrow(/command/i);
 
     expect(store.get().providers).toEqual(initialProviders);
     expect(loadPersistedConfig(paseoHome).agents?.providers).toEqual({ claude: { enabled: true } });
+
+    // Unknown wire fields are stripped rather than failing valid sibling fields,
+    // and partial patches on an existing ACP provider preserve its command.
+    await expect(
+      store.patch({
+        providers: {
+          "my-acp": {
+            extends: "acp",
+            label: "My ACP",
+            command: ["my-acp", "--acp"],
+            unknownFutureField: true,
+          } as Record<string, unknown>,
+        },
+      }),
+    ).resolves.toBeDefined();
+    expect(store.get().providers["my-acp"]).toEqual({
+      extends: "acp",
+      label: "My ACP",
+      command: ["my-acp", "--acp"],
+    });
+    expect(
+      (loadPersistedConfig(paseoHome).agents?.providers?.["my-acp"] as Record<string, unknown>)
+        ?.unknownFutureField,
+    ).toBeUndefined();
+
+    await expect(
+      store.patch({ providers: { "my-acp": { enabled: false } } }),
+    ).resolves.toMatchObject({
+      providers: {
+        "my-acp": {
+          extends: "acp",
+          label: "My ACP",
+          command: ["my-acp", "--acp"],
+          enabled: false,
+        },
+      },
+    });
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });
   }
