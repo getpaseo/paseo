@@ -4698,3 +4698,79 @@ test("renaming a provider label preserves its model catalog and does not re-run 
     manager.destroy();
   }
 });
+
+test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
+  const closed: string[] = [];
+  const createPluginRegistration = (generation: string): ProviderRegistration => ({
+    id: "base-plugin",
+    label: "Base Plugin",
+    description: "Plugin base provider",
+    defaultModeId: "default",
+    modes: [{ id: "default", label: "Default", description: "Default mode" }],
+    connect() {
+      let listener: ((event: AgentPluginOutboundEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        async send(input) {
+          if (input.type !== "catalog") return;
+          listener?.({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: {
+              models: [{ id: `${generation}-model`, label: `${generation} Model` }],
+              modes: [],
+            },
+          });
+        },
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async close() {
+          closed.push(generation);
+        },
+      };
+    },
+  });
+
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      claude: { enabled: false },
+      codex: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+      omp: { enabled: false },
+      "derived-plugin": {
+        extends: "base-plugin",
+        label: "Derived Plugin",
+      },
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/derived-plugin-replace");
+    manager.replacePluginProviders([createPluginRegistration("v1")]);
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const firstClient = manager.getAgentManagerProviderState().clients["derived-plugin"];
+    const firstEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(firstEntry.models?.map((m) => m.id)).toEqual(["v1-model"]);
+
+    const state = manager.replacePluginProviders([createPluginRegistration("v2")]);
+    expect(state.retiredProviders).toContain("base-plugin");
+    expect(state.retiredProviders).toContain("derived-plugin");
+    expect(manager.getAgentManagerProviderState().clients["derived-plugin"]).not.toBe(firstClient);
+
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const nextEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(nextEntry.models?.map((m) => m.id)).toEqual(["v2-model"]);
+    expect(closed).toContain("v1");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});

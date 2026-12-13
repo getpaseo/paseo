@@ -902,24 +902,15 @@ function registerBuiltinProviders(
 }
 
 function pickAgentProviderDefinition(
-  definition: AgentProviderDefinition & { iconSvg?: string },
+  definition: RegisteredProviderDefinition,
 ): AgentProviderDefinition & { iconSvg?: string } {
-  return {
-    id: definition.id,
-    label: definition.label,
-    description: definition.description,
-    ...(definition.docsUrl !== undefined ? { docsUrl: definition.docsUrl } : {}),
-    ...(definition.enabledByDefault !== undefined
-      ? { enabledByDefault: definition.enabledByDefault }
-      : {}),
-    ...(definition.catalogRefresh !== undefined
-      ? { catalogRefresh: definition.catalogRefresh }
-      : {}),
-    defaultModeId: definition.defaultModeId,
-    modes: definition.modes,
-    ...(definition.voice !== undefined ? { voice: definition.voice } : {}),
-    ...(definition.iconSvg !== undefined ? { iconSvg: definition.iconSvg } : {}),
-  };
+  const {
+    createClient: _createClient,
+    supportsLaunchWrap: _supportsLaunchWrap,
+    requiresConfiguration: _requiresConfiguration,
+    ...providerDefinition
+  } = definition;
+  return providerDefinition;
 }
 
 function resolveRegisteredProvider(input: {
