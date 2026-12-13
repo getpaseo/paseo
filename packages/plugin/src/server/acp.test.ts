@@ -1151,6 +1151,61 @@ lines.on("line", (line) => {
     await connection.close();
   });
 
+  it.each(["completed", "failed"] as const)(
+    "drops a pending permission once the agent marks its tool call %s",
+    async (status) => {
+      const harness = connectorHarness();
+      const connection = await runAcpProvider({
+        id: "sdk-acp",
+        label: "SDK ACP",
+        connector: harness.connector,
+      }).connect({ versions: [1], capabilities: ["prompt.message", "permission"] });
+      const events: ProviderEvent[] = [];
+      connection.onEvent((event) => events.push(event));
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+      const toolCall = {
+        toolCallId: "tool-withdrawn",
+        title: "Reach example.org",
+        kind: "other" as const,
+        status: "pending" as const,
+      };
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call", ...toolCall },
+      });
+      const outcome = agent.request("session/request_permission", {
+        sessionId: "connector-session",
+        toolCall,
+        options: [
+          { optionId: "allow", name: "Allow", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission" && event.request.id === "permission:tool-withdrawn",
+      );
+
+      // The agent withdraws the request: its tool call ends without an answer.
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "tool-withdrawn", status },
+      });
+
+      await expect(outcome).resolves.toEqual({ outcome: { outcome: "cancelled" } });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.permission_resolved" &&
+          event.permissionId === "permission:tool-withdrawn",
+      );
+      await connection.close();
+    },
+  );
+
   it("rejects an explicit ACP permission option with the wrong behavior", async () => {
     const harness = connectorHarness();
     const registration = runAcpProvider({

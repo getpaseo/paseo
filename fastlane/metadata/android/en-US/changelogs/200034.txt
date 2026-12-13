@@ -1,0 +1,8 @@
+Added
+- Added pinning for usage balances such as Claude extra usage, Codex credits and OpenRouter spend, with the sidebar usage summary wrapping onto a second line when they do not fit
+- Added the MCP server and tool name to MCP tool calls and approval cards for Claude, Codex, OpenCode, Pi, OMP and ACP providers such as Antigravity
+
+Improved
+- Improved Android dictation transcripts by recording in speech-recognition mode instead of voice-call mode
+
+Full notes: https://paseo.sh/changelog

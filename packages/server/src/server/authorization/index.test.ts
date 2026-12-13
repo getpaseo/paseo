@@ -8,7 +8,9 @@ import {
 import {
   DAEMON_PERMISSIONS,
   OWNER_PERMISSIONS,
+  PermissionCeilingError,
   SessionAuthorization,
+  assertPermissionsWithinCeiling,
   permissionsForLegacyHubScopes,
   parseDaemonPermissions,
 } from "./index.js";
@@ -193,5 +195,29 @@ describe("SessionAuthorization", () => {
     const both = new SessionAuthorization(["daemon.manage", "access.manage"]);
     expect(both.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(true);
     expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
+  });
+
+  test("assertPermissionsWithinCeiling permits subsets and rejects permissions outside the ceiling", () => {
+    expect(() =>
+      assertPermissionsWithinCeiling(["workspace.read"], ["access.manage", "workspace.read"]),
+    ).not.toThrow();
+    expect(() =>
+      assertPermissionsWithinCeiling(OWNER_PERMISSIONS, OWNER_PERMISSIONS),
+    ).not.toThrow();
+
+    let caught: unknown;
+    try {
+      assertPermissionsWithinCeiling(
+        ["workspace.read", "hub.execute", "workspace.write", "hub.execute"],
+        ["access.manage", "workspace.read"],
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PermissionCeilingError);
+    expect((caught as PermissionCeilingError).missingPermissions).toEqual([
+      "hub.execute",
+      "workspace.write",
+    ]);
   });
 });

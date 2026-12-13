@@ -248,10 +248,11 @@ async function readSettledFrameBorder(page: Page): Promise<string> {
   });
 }
 
-// `borderAccent` at rest, `borderFocus` while focused: greys in both themes, never the accent.
+// Soft translucent `border` at rest, `borderFocus` while focused: neutral in both themes, never the accent.
+// Chromium serializes 0.109 (28/255) as 0.11 in computed styles.
 const FRAME_BORDERS = {
-  dark: { rest: "rgb(47, 53, 52)", focus: "rgb(66, 70, 69)" },
-  light: { rest: "rgb(236, 236, 241)", focus: "rgb(208, 208, 213)" },
+  dark: { rest: "rgba(250, 250, 250, 0.035)", focus: "rgba(250, 250, 250, 0.11)" },
+  light: { rest: "rgba(26, 26, 30, 0.063)", focus: "rgba(26, 26, 30, 0.18)" },
 } as const;
 
 for (const colorScheme of ["dark", "light"] as const) {
@@ -314,10 +315,15 @@ test.describe("touch screen wide enough for the desktop layout", () => {
     });
     try {
       await openAgentRoute(page, agent);
-      await composerLocator(page).fill("Keep this draft through resize");
+      await composerLocator(page).fill("Keep this draft through remount");
       await expectComposerFocused(page);
-      await resizeComposerViewport(page, "portrait");
-      await expectComposerDraft(page, "Keep this draft through resize");
+      // Crossing 600px keeps WorkspaceCenterColumn mounted in place; navigate away and back via
+      // keyboard shortcut so the inline composer unmounts while focused and then remounts.
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await expect(page).toHaveURL(/\/settings/, { timeout: 15_000 });
+      await page.goBack();
+      await expectComposerVisible(page);
+      await expectComposerDraft(page, "Keep this draft through remount");
       await expectComposerNotFocused(page);
       await composerLocator(page).tap();
       await expectComposerFocused(page);

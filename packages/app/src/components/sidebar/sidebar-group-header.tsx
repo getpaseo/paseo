@@ -58,7 +58,31 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     marginLeft: "auto",
     marginRight: trailingRailMargin(iconSizeFor("sm")),
   },
+  // Optical: nudge the inline chevron down 1pt so its ink midline aligns with the title's x-height.
+  inlineChevron: {
+    flexShrink: 0,
+    transform: [{ translateY: 1 }],
+  },
 }));
+
+/**
+ * The fold state inline after a section or group title: passive chrome behind the muted title.
+ */
+export function SidebarInlineChevron({
+  collapsed,
+  opens = "down",
+  testID,
+}: {
+  collapsed: boolean;
+  opens?: "down" | "up";
+  testID?: string;
+}) {
+  return (
+    <View style={sidebarGroupStyles.inlineChevron} aria-hidden testID={testID}>
+      <DensityIcon icon={chevronIcon(collapsed, opens)} size="xs" color="foregroundExtraMuted" />
+    </View>
+  );
+}
 
 /**
  * The fold state on a group header's right edge, always shown: it is what tells a group header

@@ -246,17 +246,25 @@ export function replayedTurnMetrics(
  * can be a compacted tail. The cache hit is the last reply's, since a session-wide
  * figure blends prompts from before and after compactions.
  */
-export function sessionMetrics(
-  info: Pick<SessionInfo, "tokens" | "cost">,
+export function findLastReplyTokens(
   messages: readonly SessionMessageInfo[],
-): AgentMetric[] {
+): TokenUsageInfo | undefined {
   const lastReply = messages.findLast(
     (message): message is Step =>
       message.type === "assistant" && message.time.completed !== undefined && !!message.tokens,
   );
+  return lastReply?.tokens;
+}
+
+export function sessionMetrics(
+  info: Pick<SessionInfo, "tokens" | "cost">,
+  messages: readonly SessionMessageInfo[],
+  fallbackLastReplyTokens?: TokenUsageInfo,
+): AgentMetric[] {
+  const lastTokens = findLastReplyTokens(messages) ?? fallbackLastReplyTokens;
   return [
     ...tokensMetric(measured(info.tokens)),
-    ...(lastReply?.tokens ? cacheMetric(measured(lastReply.tokens), "Cache (last reply)") : []),
+    ...(lastTokens ? cacheMetric(measured(lastTokens), "Cache (last reply)") : []),
     ...costMetric(info.cost),
   ];
 }

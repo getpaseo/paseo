@@ -1,24 +1,29 @@
 import { createContext, useCallback, useContext } from "react";
-import type { StyleProp, ViewStyle } from "react-native";
+import type { Insets, StyleProp, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   bySizing,
   controlSizingForLayout,
   ICON_BUTTON_SIZES,
+  iconSizeFor,
   TOUCH_ICON_SIZE,
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import type { LayoutValue } from "@/components/ui/control-sizing";
+import { FLOATING_CAPSULE_BUTTON_HIT_SLOP } from "@/components/ui/floating-control";
 import { ICON_SIZE } from "@/styles/theme";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
 
-export type IconButtonChromeSize = "large" | "small";
+/** `floating` is a button inside floating chrome, such as the phone sidebar's capsule. */
+export type IconButtonChromeSize = "large" | "small" | "floating";
 
-// Touch-sized, every icon button is one target with one glyph size.
+// Touch-sized, every icon button in a row is one target with one glyph size. Floating buttons are
+// larger and carry the `lg` glyph.
 const GLYPH_SIZES = {
   large: { touch: TOUCH_ICON_SIZE.md, pointer: ICON_SIZE.md },
   small: { touch: TOUCH_ICON_SIZE.md, pointer: ICON_SIZE.sm },
+  floating: iconSizeFor("lg"),
 } satisfies Record<IconButtonChromeSize, SizingValue>;
 
 export interface IconButtonChromeState {
@@ -30,6 +35,7 @@ export interface IconButtonChromeState {
 
 function resolveIconButtonFrame(size: IconButtonChromeSize, compact: boolean) {
   if (size === "large") return styles.large;
+  if (size === "floating") return styles.floating;
   return controlSizingForLayout(compact) === "touch" ? styles.smallTouch : styles.small;
 }
 
@@ -126,6 +132,12 @@ export function smallIconButtonChromeFrameSize(compact = false): number {
   return ICON_BUTTON_SIZES.small[controlSizingForLayout(compact)];
 }
 
+/** Extra touch reach for icon buttons whose visual circle is inset inside taller chrome. */
+export function iconButtonChromeHitSlop(size: IconButtonChromeSize): Insets | undefined {
+  if (size === "floating") return FLOATING_CAPSULE_BUTTON_HIT_SLOP;
+  return undefined;
+}
+
 // Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring
 // from public/index.html is drawn inside the frame instead of around it.
 const FOCUS_RING_INSET = -2;
@@ -156,6 +168,16 @@ const styles = StyleSheet.create((theme) => ({
     height: ICON_BUTTON_SIZES.small.touch,
     padding: 0,
     borderRadius: theme.borderRadius.md,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    outlineOffset: FOCUS_RING_INSET,
+  },
+  floating: {
+    width: ICON_BUTTON_SIZES.floating.touch,
+    height: ICON_BUTTON_SIZES.floating.touch,
+    padding: 0,
+    borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,

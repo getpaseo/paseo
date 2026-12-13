@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 
 import { writeFileAtomic } from "../server/atomic-file.js";
+import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../server/workspace-registry.js";
 import { getImageDimensions, getProjectIcon, type ProjectIcon } from "./project-icon.js";
 
@@ -56,6 +57,7 @@ export async function setProjectCustomIcon(input: {
 export async function readProjectIcon(input: {
   paseoHome: string;
   project: PersistedProjectRecord;
+  daemonState?: DaemonStateGuard;
 }): Promise<ProjectIcon | null> {
   return (await readProjectIconSnapshot(input)).icon;
 }
@@ -68,13 +70,34 @@ export interface ProjectIconSnapshot {
 /** Keeps the icon bytes served by a session aligned with its advertised revision. */
 export class ProjectIconReader {
   private readonly snapshots = new Map<string, ProjectIconSnapshot>();
+  private readonly daemonState: DaemonStateGuard;
+  private generation = 0;
 
-  constructor(private readonly paseoHome: string) {}
+  constructor(
+    private readonly paseoHome: string,
+    options?: { daemonState?: DaemonStateGuard },
+  ) {
+    this.daemonState = options?.daemonState ?? new DaemonStateGuard({ paseoHome });
+  }
+
+  clear(): void {
+    this.generation += 1;
+    this.snapshots.clear();
+  }
 
   async snapshot(project: PersistedProjectRecord): Promise<ProjectIconSnapshot> {
-    const snapshot = await readProjectIconSnapshot({ paseoHome: this.paseoHome, project });
-    this.snapshots.set(project.projectId, snapshot);
-    return snapshot;
+    for (;;) {
+      const generation = this.generation;
+      const snapshot = await readProjectIconSnapshot({
+        paseoHome: this.paseoHome,
+        project,
+        daemonState: this.daemonState,
+      });
+      if (this.generation === generation) {
+        this.snapshots.set(project.projectId, snapshot);
+        return snapshot;
+      }
+    }
   }
 
   async read(project: PersistedProjectRecord): Promise<ProjectIcon | null> {
@@ -86,6 +109,7 @@ export class ProjectIconReader {
 export async function readProjectIconSnapshot(input: {
   paseoHome: string;
   project: PersistedProjectRecord;
+  daemonState?: DaemonStateGuard;
 }): Promise<ProjectIconSnapshot> {
   if (input.project.customIconRevision) {
     let icon: ProjectIcon | null = null;
@@ -102,7 +126,8 @@ export async function readProjectIconSnapshot(input: {
         : `custom:none:${input.project.customIconRevision}`,
     };
   }
-  const icon = await getProjectIcon(input.project.rootPath);
+  const daemonState = input.daemonState ?? new DaemonStateGuard({ paseoHome: input.paseoHome });
+  const icon = await getProjectIcon(input.project.rootPath, { daemonState });
   if (!icon) return { icon: null, revision: "automatic:none:v1" };
   return { icon, revision: iconRevision("automatic", icon) };
 }

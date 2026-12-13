@@ -3,7 +3,7 @@ import React, { act, useCallback } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render } from "@testing-library/react";
 import { userEvent } from "vitest/browser";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AddHostProvider } from "@/hosts/add-host";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -55,20 +55,42 @@ function findScrollableAncestor(element: HTMLElement | null): HTMLElement | null
 }
 
 const chosenHosts: string[] = [];
+let dismissCount = 0;
 
 function recordChosenHost(serverId: string): void {
   chosenHosts.push(serverId);
 }
 
-function Harness({ onChooseHost }: { onChooseHost: (serverId: string) => void }) {
+function recordDismiss(): void {
+  dismissCount += 1;
+}
+
+function onlyHost1(host: HostProfile): boolean {
+  return host.serverId === "srv_host_1";
+}
+
+function Harness({
+  onChooseHost,
+  onDismiss,
+  filter,
+  requireExplicitChoice,
+}: {
+  onChooseHost: (serverId: string) => void;
+  onDismiss?: () => void;
+  filter?: (host: HostProfile) => boolean;
+  requireExplicitChoice?: boolean;
+}) {
   const chooseHost = useHostChooser();
   const handleOpen = useCallback(
     () =>
       chooseHost({
         title: "Choose host",
+        filter,
+        requireExplicitChoice,
         onChooseHost,
+        onDismiss,
       }),
-    [chooseHost, onChooseHost],
+    [chooseHost, filter, onChooseHost, onDismiss, requireExplicitChoice],
   );
   return (
     <>
@@ -83,8 +105,7 @@ function Harness({ onChooseHost }: { onChooseHost: (serverId: string) => void })
 describe("HostChooserModal combobox ARIA", () => {
   let queryClient: QueryClient;
 
-  beforeEach(async () => {
-    chosenHosts.length = 0;
+  beforeAll(async () => {
     await AsyncStorage.setItem(E2E_STORAGE_KEY, "1");
     await AsyncStorage.setItem(
       REGISTRY_STORAGE_KEY,
@@ -98,14 +119,22 @@ describe("HostChooserModal combobox ARIA", () => {
     );
     await getHostRuntimeStore().boot();
     expect(getHostRuntimeStore().getHosts()).toHaveLength(20);
+  });
+
+  beforeEach(() => {
+    chosenHosts.length = 0;
+    dismissCount = 0;
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
     queryClient.clear();
+  });
+
+  afterAll(async () => {
     await AsyncStorage.removeItem(E2E_STORAGE_KEY);
     await AsyncStorage.removeItem(REGISTRY_STORAGE_KEY);
     const store = getHostRuntimeStore();
@@ -200,5 +229,75 @@ describe("HostChooserModal combobox ARIA", () => {
 
     await userEvent.keyboard("{Enter}");
     expect(chosenHosts).toEqual(["srv_host_2"]);
+  });
+
+  it("calls onDismiss on Escape without selecting a host, and does not call it on Enter selection", async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider>
+          <AddHostProvider>
+            <Harness onChooseHost={recordChosenHost} onDismiss={recordDismiss} />
+          </AddHostProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
+    );
+
+    const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
+    act(() => {
+      openBtn.click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await nextFrame();
+
+    await userEvent.keyboard("{Escape}");
+    await nextFrame();
+
+    expect(dismissCount).toBe(1);
+    expect(chosenHosts).toEqual([]);
+    expect(document.querySelector('[data-testid="host-chooser-search"]')).toBeNull();
+
+    act(() => {
+      openBtn.click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await nextFrame();
+
+    await userEvent.keyboard("{Enter}");
+    await nextFrame();
+
+    expect(chosenHosts).toEqual(["srv_host_1"]);
+    expect(dismissCount).toBe(1);
+  });
+
+  it("opens the chooser modal for a single host when requireExplicitChoice is true", async () => {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider>
+          <AddHostProvider>
+            <Harness
+              filter={onlyHost1}
+              requireExplicitChoice
+              onChooseHost={recordChosenHost}
+              onDismiss={recordDismiss}
+            />
+          </AddHostProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
+    );
+
+    const openBtn = document.querySelector<HTMLButtonElement>('[data-testid="open-host-chooser"]')!;
+    act(() => {
+      openBtn.click();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await nextFrame();
+
+    expect(chosenHosts).toEqual([]);
+    expect(document.querySelector('[data-testid="host-chooser-row-srv_host_1"]')).not.toBeNull();
+
+    await userEvent.keyboard("{Escape}");
+    await nextFrame();
+    expect(dismissCount).toBe(1);
+    expect(chosenHosts).toEqual([]);
   });
 });

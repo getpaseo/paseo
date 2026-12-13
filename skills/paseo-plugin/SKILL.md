@@ -65,7 +65,7 @@ Register these on `client` in `index.client.tsx`. Each returns a remover. `addHe
 
 Examples live in [`plugin-examples/`](https://github.com/getpaseo/paseo/tree/main/plugin-examples).
 
-The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
+The client context also has `paseo`, `rpc`, `subscribe`, `openScreen`, `workspaceLayout`, `sidebarView`, `openSettings`, `composers`, `playAudio`, and `i18n`. Import hooks such as `usePaseo`, `useRpc`, `useSubscription`, `useSettings`, `useWorkspace`, `useAgent`, `useTabState`, `useActionScope`, and `useActionHandler` from `@getpaseo/plugin/client`.
 
 An action with no `run` does nothing until a mounted component handles it. Call `useActionScope(name)` in a screen, panel, or popover, and `useActionHandler(actionId, handler, { scope })` inside it. A binding with `scope` fires only while that scope is active, and the innermost active scope wins. Show the current keys with `<Shortcut action="id" />` from `/client/ui`. Set `requirements.app` to `">0.19.2"` when you use these.
 
@@ -179,9 +179,9 @@ Client code runs on desktop, in browsers, and on iOS and Android. A component th
 - Use React Native primitives: `View`, `Text`, `Pressable`, `ScrollView`, and `TextInput`.
 - Do not use HTML elements, `className`, CSS strings, `onClick`, or DOM globals.
 - Do not add `"DOM"` to `tsconfig.json` or write `/// <reference lib="dom" />`. Put DOM code only in `client/web.ts`, gate each export on `Platform.OS === "web"`, and give native a fallback or a no-op.
-- Take every color from `theme.colors`. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
+- Take every color from `theme.colors` and scale typography from `theme.fontSize` (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, `code`) with numeric fallbacks such as `theme.fontSize?.base ?? 14` for older apps. Text without a color is black and cannot be read in dark themes. Use `foreground` for text, `foregroundMuted` for labels, and `surface0` for the root view.
 - Use `layout.compact` for padding and stacking. It is true on phones and narrow windows.
-- Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Do not import `lucide-react-native` or `react-native-svg`.
+- Set `icon` fields to a [Lucide](https://lucide.dev/icons/) name, an inline `{ svg }`, or a component. Use `<ProviderIcon />` and `<ProjectIcon />` from `@getpaseo/plugin/client/ui` for host provider or project icons. Do not import `lucide-react-native` or `react-native-svg`.
 
 Before you report a plugin done, run this audit on `client/`. A hit outside `client/web.ts` is a bug.
 
@@ -224,7 +224,10 @@ function Overview({ theme, layout, workspaceId, tab }: PluginWorkspacePanelProps
         padding: layout.compact ? 16 : 24,
         backgroundColor: theme.colors.surface0,
       },
-      title: { color: theme.colors.foreground, fontSize: layout.compact ? 20 : 24 },
+      title: {
+        color: theme.colors.foreground,
+        fontSize: theme.fontSize?.xl ?? (layout.compact ? 20 : 24),
+      },
     }),
     [theme, layout.compact],
   );
@@ -469,6 +472,40 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     stopFooter();
     stopScreen();
+  };
+}
+```
+
+### Control a plugin sidebar view
+
+`client.sidebarView` scopes `isActive`, `select`, `selectDefault`, `toggle`, and `subscribe` strictly to the views registered by this plugin plus `"default"`. Registering a view with `addSidebarView` never activates it automatically.
+
+```ts
+// index.client.tsx
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+
+export default function contribute(client: PluginClientContext) {
+  const stopView = client.addSidebarView({
+    id: "agents",
+    title: "Agents",
+    Component: () => null,
+  });
+  const stopSub = client.sidebarView.subscribe(() => {
+    void client.sidebarView.isActive("agents");
+  });
+  const stopCommand = client.addCommandCenterItem({
+    id: "toggle-agents-view",
+    title: "Toggle agents view",
+    icon: "PanelLeft",
+    context: "global",
+    async onSelect() {
+      await client.sidebarView.toggle("agents");
+    },
+  });
+  return () => {
+    stopCommand();
+    stopSub();
+    stopView();
   };
 }
 ```

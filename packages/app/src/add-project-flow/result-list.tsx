@@ -78,12 +78,7 @@ function ResultRowView({
 }) {
   const handlePress = useCallback(() => onSelect(index), [index, onSelect]);
   const style = useMemo(
-    () => [
-      settingsStyles.row,
-      styles.row,
-      index > 0 && settingsStyles.rowBorder,
-      active && styles.rowActive,
-    ],
+    () => [styles.row, index > 0 && settingsStyles.rowBorder, active && styles.rowActive],
     [active, index],
   );
   const accessibilityState = useMemo(() => ({ selected: active, disabled }), [active, disabled]);
@@ -105,7 +100,7 @@ function ResultRowView({
         <MutedRowGlyph icon={row.icon} size={16} />
       </View>
       <View style={styles.rowText}>
-        <Text style={[settingsStyles.rowTitle, styles.rowTitle]} numberOfLines={1}>
+        <Text style={styles.rowTitle} numberOfLines={1}>
           {row.title}
         </Text>
         {row.subtitle ? (
@@ -195,7 +190,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Every row is as tall as a two-line row, so rows without a subtitle do not break the rhythm.
   row: {
+    flexDirection: "row",
+    alignItems: "center",
     minHeight: theme.spacing[3] * 2 + TITLE_LINE_HEIGHT + SUBTITLE_LINE_HEIGHT,
+    paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],
     justifyContent: "flex-start",
     outlineOffset: -2,
@@ -213,6 +211,8 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
   },
   rowTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
     lineHeight: TITLE_LINE_HEIGHT,
   },
   rowSubtitle: {

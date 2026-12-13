@@ -29,8 +29,10 @@ import {
   normalizeBaseRefName,
   isQualifiedRef,
   type PaseoWorktreeChangeRequestHint,
+  type PaseoWorktreeUntrustedSource,
   readPaseoWorktreeMetadata,
   readPaseoWorktreeRuntimePort,
+  UntrustedWorktreeSourceSchema,
   writePaseoWorktreeMetadata,
   writePaseoWorktreeRuntimeMetadata,
 } from "./worktree-metadata.js";
@@ -38,6 +40,8 @@ import { runWithRepositoryRoot } from "./git-repository-discovery.js";
 import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
 import { getCurrentBranch } from "./checkout-git.js";
 import {
+  isSyntheticPrRemote,
+  resolveBaseRefBranch,
   resolveBaseRefInput,
   resolveRepositoryDefaultBaseRef,
   refreshRemoteBaseRef,
@@ -2536,6 +2540,7 @@ interface WorktreeSourcePlan {
     url: string;
     headRef: string;
     track: boolean;
+    untrustedSource?: PaseoWorktreeUntrustedSource;
   };
   trackingRemote?: {
     name: string;
@@ -2760,11 +2765,21 @@ async function resolveChangeRequestRemotePlan(
     : undefined;
   const remotePlan: Pick<WorktreeSourcePlan, "pushRemote" | "trackingRemote"> = {};
   if (source.pushRemoteUrl) {
+    const untrustedSource: PaseoWorktreeUntrustedSource | undefined =
+      source.kind === "checkout-change-request" && source.headRepository
+        ? {
+            kind: "change_request",
+            forge: source.forge,
+            number: source.changeRequestNumber,
+            headRepository: source.headRepository,
+          }
+        : undefined;
     remotePlan.pushRemote = {
       name: `paseo-pr-${changeRequestNumber}`,
       url: source.pushRemoteUrl,
       headRef: source.headRef,
       track: true,
+      ...(untrustedSource ? { untrustedSource } : {}),
     };
   } else if (shouldTrackOriginHead && localBranchName !== source.headRef) {
     const originUrl = await getWorktreeRemotePushUrl(cwd, "origin");
@@ -2812,6 +2827,7 @@ async function configureWorktreePushRemote(options: {
     url: string;
     headRef: string;
     track: boolean;
+    untrustedSource?: PaseoWorktreeUntrustedSource;
   };
 }): Promise<void> {
   await runGitCommand(["config", `remote.${options.remote.name}.url`, options.remote.url], {
@@ -2824,6 +2840,13 @@ async function configureWorktreePushRemote(options: {
   await runGitCommand(["config", `branch.${options.branchName}.pushRemote`, options.remote.name], {
     cwd: options.cwd,
   });
+  if (options.remote.untrustedSource) {
+    await setRemoteUntrustedSource({
+      cwd: options.cwd,
+      remoteName: options.remote.name,
+      untrustedSource: options.remote.untrustedSource,
+    });
+  }
   if (!options.remote.track) {
     return;
   }
@@ -3030,7 +3053,7 @@ async function ensureLocalBranch(cwd: string, branchName: string): Promise<void>
   await runGitCommand(["branch", "--track", branchName, remoteBranch], { cwd });
 }
 
-/** The one remote-tracking ref named `<remote>/<branchName>`, if exactly one remote has it. */
+/** The one remote-tracking ref named `<remote>/<branchName>`, if exactly one non-PR remote has it. */
 async function uniqueRemoteTrackingBranch(cwd: string, branchName: string): Promise<string | null> {
   const { stdout: remotes } = await runGitCommand(["remote"], {
     cwd,
@@ -3040,7 +3063,7 @@ async function uniqueRemoteTrackingBranch(cwd: string, branchName: string): Prom
   for (const remote of remotes
     .split("\n")
     .map((name) => name.trim())
-    .filter(Boolean)) {
+    .filter((name) => Boolean(name) && !isSyntheticPrRemote(name))) {
     const ref = `refs/remotes/${remote}/${branchName}`;
     try {
       await runGitCommand(["show-ref", "--verify", "--quiet", ref], { cwd });
@@ -3050,6 +3073,216 @@ async function uniqueRemoteTrackingBranch(cwd: string, branchName: string): Prom
     }
   }
   return candidates.length === 1 ? candidates[0] : null;
+}
+
+const UNTRUSTED_SOURCE_GIT_CONFIG_KEY = "paseoUntrustedSource";
+
+function hasControlChars(value: string): boolean {
+  return value.includes("\r") || value.includes("\n") || value.includes("\0");
+}
+
+function encodeUntrustedSourceConfigValue(untrustedSource: PaseoWorktreeUntrustedSource): string {
+  return JSON.stringify(UntrustedWorktreeSourceSchema.parse(untrustedSource));
+}
+
+/** Records change-request untrusted provenance on a local branch in git config. */
+export async function setBranchUntrustedSource(options: {
+  cwd: string;
+  branchName: string;
+  untrustedSource: PaseoWorktreeUntrustedSource;
+}): Promise<void> {
+  const trimmed = options.branchName.trim();
+  if (!trimmed || hasControlChars(trimmed)) return;
+  await runGitCommand(
+    [
+      "config",
+      "--",
+      `branch.${trimmed}.${UNTRUSTED_SOURCE_GIT_CONFIG_KEY}`,
+      encodeUntrustedSourceConfigValue(options.untrustedSource),
+    ],
+    { cwd: options.cwd },
+  );
+}
+
+/** Records change-request untrusted provenance on a remote in git config. */
+export async function setRemoteUntrustedSource(options: {
+  cwd: string;
+  remoteName: string;
+  untrustedSource: PaseoWorktreeUntrustedSource;
+}): Promise<void> {
+  const trimmed = options.remoteName.trim();
+  if (!trimmed || hasControlChars(trimmed)) return;
+  await runGitCommand(
+    [
+      "config",
+      "--",
+      `remote.${trimmed}.${UNTRUSTED_SOURCE_GIT_CONFIG_KEY}`,
+      encodeUntrustedSourceConfigValue(options.untrustedSource),
+    ],
+    { cwd: options.cwd },
+  );
+}
+
+async function readGitConfigString(cwd: string, key: string): Promise<string | null> {
+  if (hasControlChars(key)) return null;
+  const result = await runGitCommand(["config", "--get", "--", key], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1, 128],
+  });
+  if (result.exitCode !== 0) return null;
+  const value = result.stdout.trim();
+  return value.length > 0 ? value : null;
+}
+
+async function readUntrustedSourceGitConfig(
+  cwd: string,
+  key: string,
+): Promise<PaseoWorktreeUntrustedSource | undefined> {
+  const raw = await readGitConfigString(cwd, key);
+  if (!raw) return undefined;
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`Invalid untrusted source provenance in git config key ${key}`, {
+      cause: error,
+    });
+  }
+  const parsed = UntrustedWorktreeSourceSchema.safeParse(parsedJson);
+  if (!parsed.success) {
+    throw new Error(`Invalid untrusted source provenance in git config key ${key}`);
+  }
+  return parsed.data;
+}
+
+async function gitRefExists(cwd: string, qualifiedRef: string): Promise<boolean> {
+  if (hasControlChars(qualifiedRef)) return false;
+  const result = await runGitCommand(["show-ref", "--verify", "--quiet", qualifiedRef], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1, 128],
+  });
+  return result.exitCode === 0;
+}
+
+function parseRepositoryNameFromRemoteUrl(url: string | null): string | undefined {
+  if (!url) return undefined;
+  const segments = url
+    .trim()
+    .replace(/\.git$/, "")
+    .split(/[/:]/)
+    .filter(Boolean);
+  const repository = segments.at(-1);
+  const owner = segments.at(-2);
+  return owner && repository ? `${owner}/${repository}` : repository;
+}
+
+async function readRemoteUntrustedSource(
+  cwd: string,
+  remoteName: string,
+): Promise<PaseoWorktreeUntrustedSource | undefined> {
+  const configured = await readUntrustedSourceGitConfig(
+    cwd,
+    `remote.${remoteName}.${UNTRUSTED_SOURCE_GIT_CONFIG_KEY}`,
+  );
+  if (configured) return configured;
+
+  // COMPAT(unmarkedForkPrRemote): added after v0.20.3, remove after 2027-06-10.
+  // Cross-repository fork PR remotes configure a tracking fetch refspec, whereas same-repo
+  // synthetic push remotes do not.
+  const prMatch = /^paseo-pr-(\d+)$/.exec(remoteName);
+  if (!prMatch) return undefined;
+  const fetchSpec = await readGitConfigString(cwd, `remote.${remoteName}.fetch`);
+  if (!fetchSpec) return undefined;
+
+  const remoteUrl = await readGitConfigString(cwd, `remote.${remoteName}.url`);
+  return {
+    kind: "change_request",
+    forge: "github",
+    number: Number(prMatch[1]),
+    headRepository: parseRepositoryNameFromRemoteUrl(remoteUrl) ?? "unknown repository",
+  };
+}
+
+async function readBranchUntrustedSource(
+  cwd: string,
+  branchName: string,
+): Promise<PaseoWorktreeUntrustedSource | undefined> {
+  const visited = new Set<string>();
+  let current: string | null = branchName;
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    if (hasControlChars(current)) return undefined;
+    if (!(await gitRefExists(cwd, `refs/heads/${current}`))) {
+      return undefined;
+    }
+    const direct = await readUntrustedSourceGitConfig(
+      cwd,
+      `branch.${current}.${UNTRUSTED_SOURCE_GIT_CONFIG_KEY}`,
+    );
+    if (direct) return direct;
+
+    const trackedRemote = await readGitConfigString(cwd, `branch.${current}.remote`);
+    if (!trackedRemote) return undefined;
+    if (trackedRemote !== ".") {
+      return readRemoteUntrustedSource(cwd, trackedRemote);
+    }
+    const trackedMerge = await readGitConfigString(cwd, `branch.${current}.merge`);
+    current = trackedMerge?.startsWith("refs/heads/")
+      ? trackedMerge.slice("refs/heads/".length)
+      : null;
+  }
+  return undefined;
+}
+
+/** Reads recorded untrusted provenance for a local branch, remote-tracking ref, or short ref name. */
+export async function resolveGitRefUntrustedSource(options: {
+  cwd: string;
+  ref: string;
+}): Promise<PaseoWorktreeUntrustedSource | undefined> {
+  const { cwd, ref } = options;
+  const trimmed = ref.trim();
+  if (!trimmed || hasControlChars(trimmed)) return undefined;
+  if (trimmed.startsWith("refs/heads/")) {
+    return readBranchUntrustedSource(cwd, trimmed.slice("refs/heads/".length));
+  }
+  if (trimmed.startsWith("refs/remotes/")) {
+    const resolved = await resolveBaseRefBranch(cwd, trimmed);
+    if (resolved?.remote) {
+      return readRemoteUntrustedSource(cwd, resolved.remote);
+    }
+    const remainder = trimmed.slice("refs/remotes/".length);
+    const separator = remainder.indexOf("/");
+    return separator > 0
+      ? readRemoteUntrustedSource(cwd, remainder.slice(0, separator))
+      : undefined;
+  }
+  if (trimmed.startsWith("refs/")) {
+    return undefined;
+  }
+
+  const fromBranch = await readBranchUntrustedSource(cwd, trimmed);
+  if (fromBranch) return fromBranch;
+
+  if (trimmed.includes("/")) {
+    const { stdout } = await runGitCommand(["remote"], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      acceptExitCodes: [0, 1, 128],
+    });
+    const remotes = stdout
+      .split("\n")
+      .map((name) => name.trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length || a.localeCompare(b));
+    const matchingRemote = remotes.find((remote) => trimmed.startsWith(`${remote}/`));
+    if (matchingRemote && (await gitRefExists(cwd, `refs/remotes/${trimmed}`))) {
+      return readRemoteUntrustedSource(cwd, matchingRemote);
+    }
+  }
+
+  return undefined;
 }
 
 async function localBranchExists(cwd: string, branchName: string): Promise<boolean> {

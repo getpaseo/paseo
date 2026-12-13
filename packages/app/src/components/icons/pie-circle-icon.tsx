@@ -1,14 +1,14 @@
 import type { ReactNode } from "react";
 import Svg, { Circle, Path } from "react-native-svg";
+import { useIconStrokeWidth } from "@/components/ui/icon-stroke";
 
 /**
- * Geometry in a 24-unit box scaled to the icon size, so the stroke weight matches the lucide
- * icons it sits next to. The outline radius leaves half the stroke inside the box on each side;
- * the pie is inset far enough to read as a separate shape rather than a thick ring.
+ * Geometry in a 24-unit box scaled to the icon size, stroked at the Lucide glyphs' stroke so its
+ * weight matches the icons it sits next to. The outline radius leaves half the stroke inside the
+ * box on each side; the pie is inset far enough to read as a separate shape rather than a thick
+ * ring.
  */
 const VIEW_BOX = 24;
-export const PIE_CIRCLE_STROKE_WIDTH = 2;
-const OUTLINE_RADIUS = (VIEW_BOX - PIE_CIRCLE_STROKE_WIDTH) / 2;
 const CENTER = VIEW_BOX / 2;
 const PIE_RADIUS = 7;
 
@@ -29,14 +29,15 @@ export function PieCircleIcon({
   fraction?: number;
   children?: ReactNode;
 }) {
+  const strokeWidth = useIconStrokeWidth();
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${VIEW_BOX} ${VIEW_BOX}`}>
       <Circle
         cx={CENTER}
         cy={CENTER}
-        r={OUTLINE_RADIUS}
+        r={(VIEW_BOX - strokeWidth) / 2}
         stroke={color}
-        strokeWidth={PIE_CIRCLE_STROKE_WIDTH}
+        strokeWidth={strokeWidth}
         fill="none"
       />
       {fraction === undefined ? children : <Pie fraction={fraction} color={color} />}

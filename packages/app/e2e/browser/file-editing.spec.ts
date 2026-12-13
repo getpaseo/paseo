@@ -312,8 +312,9 @@ test.describe("CodeMirror workspace file editing", () => {
 
       const fileLink = page.getByRole("link", { name: "Open target" }).first();
       await expect(fileLink).toBeVisible({ timeout: 15_000 });
+      await expect(fileLink).not.toHaveAttribute("title");
       await fileLink.hover();
-      await expect(fileLink).toHaveAttribute("title", "src/target.ts:42-45");
+      await expect(page.getByRole("tooltip")).toContainText("src/target.ts:42-45");
     } finally {
       await workspace.cleanup();
     }

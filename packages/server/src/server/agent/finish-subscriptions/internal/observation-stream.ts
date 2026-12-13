@@ -115,11 +115,12 @@ export async function openFinishObservation(
   signal: AbortSignal,
   reportTracker?: ObservationReportTracker,
   isTurnNotificationOnly?: (turnId: string) => boolean,
+  holdPermissionNotices?: () => boolean,
 ): Promise<FinishObservationSession> {
   signal.throwIfAborted();
   const controller = new AbortController();
   const lifetime = AbortSignal.any([signal, controller.signal]);
-  const buffer = createObservationBuffer(lifetime);
+  const buffer = createObservationBuffer(lifetime, holdPermissionNotices);
   let opened!: () => void;
   let failed!: (error: unknown) => void;
   const ready = new Promise<void>((resolve, reject) => {

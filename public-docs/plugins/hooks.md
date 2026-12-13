@@ -142,6 +142,7 @@ const sandbox: PluginLaunchWrap = ["/usr/local/bin/sandbox-run", "--profile", "a
 - The first hook that returns a wrap selects it. A later hook, in the same plugin or a later one, may omit `wrap` or return the same value. A different value fails the operation.
 - A wrap is never saved. Every launch asks the hooks again.
 - A host that predates `wrap` rejects the field, so the operation fails instead of running unwrapped.
+- To make a wrap plugin fail closed across startup and runtime crashes, mark it as [required](/docs/plugins/reference#required-plugins) in **Settings → Plugins** or with `paseo plugin require <id>`.
 
 Each hook section below lists what its wrap covers.
 
@@ -720,6 +721,8 @@ add limits or delays in your plugin when needed. Attachments and tool effects ar
 ## agent.permission.before
 
 A permission or question becomes pending. Receives `{ agent, request }`; `request` is an `AgentPermissionRequest`. Send the answer through the SDK.
+
+While a plugin registers this hook, parents of the agent are told about the request only after a short grace period (about 20 seconds). A plugin that answers within that time avoids a stale notice to the parent.
 
 ### Answer a permission request
 

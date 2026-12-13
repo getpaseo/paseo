@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../../host-operations/index.js";
 import { buildStoredAgentPayload } from "../../agent-projections.js";
 import { openFinishObservation } from "./observation-stream.js";
+import { PERMISSION_NOTICE_GRACE_MS } from "./observation-buffer.js";
 import { createReportTracker } from "./report-tracker.js";
 
 class Host implements HostObservation {
@@ -58,13 +59,18 @@ function permission(id: string): AgentStreamEvent {
     request: { id, provider: "codex", name: "Write", kind: "tool", input: { path: id } },
   };
 }
-async function scenario() {
+afterEach(() => vi.useRealTimers());
+
+async function scenario(holdPermissionNotices?: () => boolean) {
   const host = new Host();
   const controller = new AbortController();
   const observation = await openFinishObservation(
     { use: async (_server, action) => action(host) },
     { id: "watch", callerAgentId: "parent", childAgentId: "child" },
     controller.signal,
+    undefined,
+    undefined,
+    holdPermissionNotices,
   );
   return { host, observation, controller };
 }
@@ -295,6 +301,74 @@ test("snapshots reportedToCaller on turn completion and resets on subsequent too
     host.handler!(null, toolEvent("bash-2", "Bash", "completed"));
     host.emit("idle", { type: "turn_completed", provider: "codex" });
     expect((await observation.next()).reportedToCaller).toBe(false);
+  } finally {
+    await observation.close();
+  }
+});
+
+async function settles(promise: Promise<unknown>): Promise<boolean> {
+  let done = false;
+  void promise.then(() => (done = true));
+  await vi.advanceTimersByTimeAsync(0);
+  return done;
+}
+
+test("with a permission hook registered, a permission request is held for the grace period", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    const next = observation.next();
+    expect(await settles(next)).toBe(false);
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1);
+    expect(await settles(next)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await next).status).toBe("permission");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("with a permission hook registered, each request is held from its own arrival", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    host.emit("running", permission("second"));
+    const next = observation.next();
+    await vi.advanceTimersByTimeAsync(1_500);
+    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS - 1_500);
+    expect(await settles(next)).toBe(true);
+    expect((await next).status).toBe("permission");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("with a permission hook registered, a request resolved within the grace period is dropped", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => true);
+  try {
+    host.emit("running", permission("first"));
+    const next = observation.next();
+    await vi.advanceTimersByTimeAsync(1_500);
+    host.emit("running", { type: "permission_resolved", provider: "codex", requestId: "first" });
+    await vi.advanceTimersByTimeAsync(PERMISSION_NOTICE_GRACE_MS);
+    expect(await settles(next)).toBe(false);
+    host.emit("idle", { type: "turn_completed", provider: "codex" });
+    expect((await next).status).toBe("idle");
+  } finally {
+    await observation.close();
+  }
+});
+
+test("without a permission hook, a permission request is delivered immediately", async () => {
+  vi.useFakeTimers();
+  const { host, observation } = await scenario(() => false);
+  try {
+    host.emit("running", permission("first"));
+    expect((await observation.next()).status).toBe("permission");
   } finally {
     await observation.close();
   }

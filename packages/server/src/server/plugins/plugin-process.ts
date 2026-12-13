@@ -1,6 +1,7 @@
 import { PluginAgentTools } from "./agent-tools.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
   PluginProcessRequestSchema,
   TunnelEventSchema,
@@ -1221,7 +1222,20 @@ export function createPluginWorker(options: {
     const report = (rawEvent: unknown) => {
       if (settled) return;
       try {
-        const event = TunnelEventSchema.parse(jsonTransportValue(rawEvent));
+        const parsed = safeParseSkippingUnknownVariants(
+          TunnelEventSchema,
+          jsonTransportValue(rawEvent),
+        );
+        if (!parsed.success) {
+          if (parsed.unknownVariant) {
+            console.warn(
+              `[Plugins] Tunnel provider ${provider.id} emitted unsupported event variant; ignoring`,
+            );
+            return;
+          }
+          throw parsed.error;
+        }
+        const event = parsed.data;
         if (event.type === "ready" && !isHttpUrl(event.url)) {
           throw new Error(`Tunnel provider ${provider.id} reported invalid URL: ${event.url}`);
         }

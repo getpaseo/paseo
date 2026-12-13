@@ -329,10 +329,20 @@ describe("workspace ranking", () => {
     expect(rank([row], "onboard")[0]).toBe(row);
   });
 
-  it("keeps rows the host already matched when asked to, without an agent line", () => {
-    const row = workspace({ id: "archived", title: "Billing cleanup" });
+  it("hands back its last ranking of a list for the same query, and ranks again when either changes", () => {
+    const rows = [
+      workspace({ id: "older", title: "Billing", activityAt: new Date("2026-10-01T00:00:00Z") }),
+      workspace({ id: "newer", title: "Billing", activityAt: new Date("2026-10-02T00:00:00Z") }),
+    ];
     const rank = createWorkspaceRanker();
-    expect(rank([row], "billign")).toEqual([]);
-    expect(rank([row], "billign", { keepUnmatched: true })).toEqual([row]);
+    const first = rank(rows, "bill");
+    expect(rank(rows, "bill")).toBe(first);
+
+    const second = rank(rows, "billi");
+    expect(second).not.toBe(first);
+    expect(second.map((row) => row.id)).toEqual(["newer", "older"]);
+
+    const arrived = [...rows, workspace({ id: "late", title: "Billing" })];
+    expect(rank(arrived, "billi").map((row) => row.id)).toEqual(["newer", "older", "late"]);
   });
 });

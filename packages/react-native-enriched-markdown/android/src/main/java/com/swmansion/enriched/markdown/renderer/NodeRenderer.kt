@@ -24,6 +24,7 @@ interface NodeRenderer {
 data class RendererConfig(
   val style: StyleConfig,
   val onLatexError: LatexErrorReporter? = null,
+  val measureOnly: Boolean = false,
 )
 
 class RendererFactory(
@@ -107,6 +108,7 @@ class RendererFactory(
       styleConfig = config.style,
       isInline = isInline,
       altText = altText,
+      measureOnly = config.measureOnly,
     )
 
   private val textRenderer = TextRenderer()

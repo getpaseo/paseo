@@ -27,6 +27,7 @@ import {
   type WorkspaceGitRuntimeSnapshot,
   workspaceFolderExists,
 } from "./workspace-git-service.js";
+import { FileObservationLimitError } from "./file-observer/index.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -1810,6 +1811,7 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(REPO_CWD, expect.any(Function), {
       ignore: [join(REPO_CWD, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
 
@@ -2271,12 +2273,105 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(subscription.repoRoot).toBeNull();
     expect(subscribe).toHaveBeenCalledWith(plainCwd, expect.any(Function), {
       ignore: [join(plainCwd, ".git")],
+      precision: "exact",
       signal: expect.any(AbortSignal),
     });
     expect(vi.getTimerCount()).toBe(1);
 
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test("a working tree too large for exact observation is watched for changes instead of polled", async () => {
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async () => createAsyncSubscription());
+    const service = createService({ subscribe });
+
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+
+    expect(subscribe.mock.calls.map((call) => call[2].precision)).toEqual(["exact", "changes"]);
+    // A watched tree arms no degraded-poll timer
+    expect(vi.getTimerCount()).toBe(0);
+    subscription.unsubscribe();
+    service.dispose();
+  });
+
+  test("a live working tree that outgrows exact observation switches without polling", async () => {
+    const exact = createAsyncSubscription();
+    const changes = createAsyncSubscription();
+    const callbacks: WatchCallback[] = [];
+    const subscribe = vi.fn(async (_path: string, callback: WatchCallback) => {
+      callbacks.push(callback);
+      return callbacks.length === 1 ? exact : changes;
+    });
+    const logger = createLogger();
+    const service = createService({ subscribe, logger });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      callbacks[0]?.(new FileObservationLimitError(REPO_CWD, 250_000), []);
+      expect(logger.warn).not.toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "watcher_error" }),
+        "Working tree watcher unavailable; using bounded polling fallback",
+      );
+      await vi.advanceTimersByTimeAsync(1);
+      await settle(() => expect(listener).toHaveBeenCalledTimes(1));
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(subscribe).toHaveBeenLastCalledWith(REPO_CWD, expect.any(Function), {
+        ignore: [join(REPO_CWD, ".git")],
+        precision: "changes",
+        signal: expect.any(AbortSignal),
+      });
+      expect(exact.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      callbacks[1]?.(null, [{ path: join(REPO_CWD, "file.ts"), type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a dropped burst under changes precision refreshes Git and the ignored directories", async () => {
+    let ignoredDirectories = "";
+    const changes = createAsyncSubscription();
+    let changesCallback!: WatchCallback;
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new FileObservationLimitError(REPO_CWD, 250_000))
+      .mockImplementation(async (_path: string, callback: WatchCallback) => {
+        changesCallback = callback;
+        return changes;
+      });
+    const runGitCommand = vi.fn(async (args: string[]) => ({
+      stdout: args[0] === "rev-parse" ? `${REPO_CWD}\n` : ignoredDirectories,
+      stderr: "",
+      truncated: false,
+      exitCode: 0,
+      signal: null,
+    }));
+    const service = createService({ subscribe, runGitCommand });
+    const listener = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, listener);
+    try {
+      // The burst created an ignored directory; its paths never arrive, only the root.
+      ignoredDirectories = "node_modules/\n";
+      changesCallback(null, [{ path: REPO_CWD, type: "update" }]);
+      expect(listener).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await settle(() =>
+        expect(changes.updateIgnore).toHaveBeenCalledWith([
+          join(REPO_CWD, ".git"),
+          join(REPO_CWD, "node_modules"),
+        ]),
+      );
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
   });
 
   test("working tree changes notify watch listeners immediately", async () => {
@@ -4099,5 +4194,89 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     directSub.unsubscribe();
     aliasSub.unsubscribe();
     await service.dispose();
+  });
+
+  test("evicts orphan workspaceTargets created by getSnapshot after releaseGraceMs and resets grace on fresh access", async () => {
+    vi.useFakeTimers();
+    const getCheckoutStatus = vi.fn(buildDefaultTestServiceDeps().getCheckoutStatus);
+    const service = createService({ getCheckoutStatus });
+    try {
+      const cwdA = "/tmp/orphan-repo-a";
+      const cwdB = "/tmp/orphan-repo-b";
+      const snapA = await service.getSnapshot(cwdA);
+      await service.getSnapshot(cwdB);
+      expect(service.getMetrics().workspaceTargetCount).toBe(2);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      // Fresh access at +45s reuses cached snapshot and resets cwdA's grace timer.
+      await vi.advanceTimersByTimeAsync(45_000);
+      const readsBefore = getCheckoutStatus.mock.calls.length;
+      await expect(service.getSnapshot(cwdA)).resolves.toEqual(snapA);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(readsBefore);
+
+      // At +90s, cwdB has been idle for 90s and evicts, while cwdA stays warm until +135s.
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels orphan release timer when a workspace listener attaches before grace expires", async () => {
+    vi.useFakeTimers();
+    const service = createService();
+    try {
+      await service.getSnapshot(REPO_CWD);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const sub = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await waitForObservationToSettle(service, 1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(1);
+
+      sub.unsubscribe();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not evict an orphan target while its getSnapshot refresh is still in flight", async () => {
+    vi.useFakeTimers();
+    const pendingStatus = createDeferred<CheckoutStatusGit>();
+    const started = createDeferred<void>();
+    const getCheckoutStatus = vi.fn(async () => {
+      started.resolve();
+      return pendingStatus.promise;
+    });
+    const service = createService({ getCheckoutStatus });
+    try {
+      const snapshotPromise = service.getSnapshot(REPO_CWD);
+      await started.promise;
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await snapshotPromise;
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await service.dispose();
+      vi.useRealTimers();
+    }
   });
 });

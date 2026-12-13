@@ -2223,3 +2223,54 @@ test("usage policy persists across restart and live reload", async () => {
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });
+
+test("rejects disabling plugins while an enabled required plugin is configured", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "required-plugin-config-"));
+  try {
+    const initial = reloadableConfig({
+      pluginsEnabled: true,
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      },
+    });
+    const store = new DaemonConfigStore(paseoHome, initial, undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: reloadableConfig(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+
+    await expect(store.patch({ pluginsEnabled: false })).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        pluginsEnabled: false,
+        plugins: {
+          guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+        },
+      }),
+    );
+    await expect(store.reload()).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    await store.patch({
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true },
+      },
+    });
+    await expect(store.patch({ pluginsEnabled: false })).resolves.toMatchObject({
+      pluginsEnabled: false,
+    });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
