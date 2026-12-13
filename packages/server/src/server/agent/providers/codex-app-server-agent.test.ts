@@ -8939,8 +8939,18 @@ describe("Codex app-server provider", () => {
     },
   );
 
-  // Run with --execArgv=--no-regexp-optimization to reproduce #12716 in a fresh V8 isolate.
+  // Executing many distinct regexes first makes V8 switch them to the native path that
+  // overflows its stack on multi-megabyte input, which is how #12716 failed in the daemon.
+  function warmUpDistinctRegexps(): void {
+    for (let i = 0; i < 16_000; i += 1) {
+      const pattern = new RegExp(`^${i}[A-Za-z0-9+/]+={0,2}$`);
+      pattern.test("abc");
+      pattern.test("abc");
+    }
+  }
+
   test("replays a saved imageGeneration with a large raw base64 result", async () => {
+    warmUpDistinctRegexps();
     const session = createSession();
     const item = {
       type: "imageGeneration",
@@ -8965,6 +8975,7 @@ describe("Codex app-server provider", () => {
   });
 
   test("materializes a large raw base64 imageGeneration without a saved path", async () => {
+    warmUpDistinctRegexps();
     const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0xfb);
     const item = await threadItemToTimeline({
       type: "imageGeneration",
