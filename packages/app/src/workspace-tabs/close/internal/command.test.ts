@@ -33,14 +33,38 @@ function createFakeDaemon() {
     },
     async archiveAgent(agentId: string) {
       requests.push(["archiveAgent", agentId]);
+      if (daemon.archivePromiseFactory) {
+        await daemon.archivePromiseFactory([agentId]);
+      }
       return { archivedAt: "2026-11-01T00:00:00.000Z" };
     },
     async updateAgent(agentId: string, updates: { labels?: Record<string, string> }) {
       requests.push(["updateAgent", agentId, Object.values(updates.labels ?? {})]);
     },
+    missingAgentIds: new Set<string>(),
+    refreshErrors: new Map<string, string>(),
+    failedBulkAgentIds: new Set<string>(),
+    archivePromiseFactory: null as null | ((agentIds: string[]) => Promise<unknown>),
+    async refreshAgent(agentId: string) {
+      requests.push(["refreshAgent", agentId]);
+      if (daemon.missingAgentIds.has(agentId)) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      const customError = daemon.refreshErrors.get(agentId);
+      if (customError) {
+        throw new Error(customError);
+      }
+      return { historyDiverged: false };
+    },
     async closeItems(items: { agentIds?: string[]; terminalIds?: string[] }) {
       requests.push(["closeItems", items]);
-      return { agents: [], terminals: [], requestId: "close-items" };
+      if (daemon.archivePromiseFactory && items.agentIds?.length) {
+        await daemon.archivePromiseFactory(items.agentIds);
+      }
+      const archivedAgents = (items.agentIds ?? [])
+        .filter((agentId) => !daemon.failedBulkAgentIds.has(agentId))
+        .map((agentId) => ({ agentId, archivedAt: "2026-11-01T00:00:00.000Z" }));
+      return { agents: archivedAgents, terminals: [], requestId: "close-items" };
     },
   };
   return daemon;
@@ -68,13 +92,29 @@ function setup() {
   const daemon = createFakeDaemon();
   const dialog = createFakeDialog();
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const toasts: Array<{
+    count: number;
+    dismissed: boolean;
+    onUndo: () => void;
+    onDismiss: () => void;
+  }> = [];
   const queryClient = new QueryClient();
   let connected = true;
   useSessionStore.getState().updateSessionClient(SERVER_ID, daemon as unknown as DaemonClient);
   const tabs = createWorkspaceTabClose({
     confirm: dialog.confirm,
     reportError: (message) => errors.push(message),
+    reportWarning: (message) => warnings.push(message),
     getClient: () => (connected ? (daemon as unknown as DaemonClient) : null),
+    isConnected: () => connected,
+    showAgentArchivedToast: ({ count, onUndo, onDismiss }) => {
+      const record = { count, dismissed: false, onUndo, onDismiss };
+      toasts.push(record);
+      return () => {
+        record.dismissed = true;
+      };
+    },
     queryClient,
   });
   return {
@@ -82,6 +122,8 @@ function setup() {
     daemon,
     dialog,
     errors,
+    warnings,
+    toasts,
     queryClient,
     disconnect: () => {
       connected = false;
@@ -485,5 +527,410 @@ describe("closing a pane", () => {
     expect(daemon.requests).toEqual([]);
     expect(paneIds()).toContain(paneId);
     expect(openTabIds()).toEqual(expect.arrayContaining(tabIds));
+  });
+});
+
+function mainTabIds(): string[] {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+  return [...(collectAllPanes(layout.root)[0]?.tabIds ?? [])];
+}
+
+describe("closed-tab recovery and archive undo toast", () => {
+  it("records closed agent and utility tabs, skips terminals/drafts/new_tab/browser, and isolates stacks per workspace", async () => {
+    const OTHER_WORKSPACE_KEY = `${SERVER_ID}:workspace-2`;
+    const { closeTab, closedTabs, reopenClosedTab, dialog } = setup();
+    dialog.answer(true);
+    seedAgent("a-rec");
+
+    const fileTab = open({ kind: "file", path: "src/index.ts" });
+    const diffTab = open({ kind: "working_diff" });
+    const changesTab = open({ kind: "changes_tree" });
+    const prTab = open({ kind: "pull_request" });
+    const pluginTab = open({
+      kind: "plugin",
+      pluginId: "plug-a",
+      panelId: "panel-a",
+      context: "workspace",
+    });
+    const agentTab = open({ kind: "agent", agentId: "a-rec" });
+    const terminalTab = open({ kind: "terminal", terminalId: "t-skip" });
+    const draftTab = open({ kind: "draft", draftId: "d-skip" });
+    const browserTab = open({ kind: "browser", browserId: "b-skip" });
+    const newTab = useWorkspaceLayoutStore
+      .getState()
+      .openTab({ workspaceKey: WORKSPACE_KEY, target: { kind: "new_tab" }, intent: "new" })!;
+
+    for (const id of [
+      fileTab,
+      diffTab,
+      changesTab,
+      prTab,
+      pluginTab,
+      agentTab,
+      terminalTab,
+      draftTab,
+      browserTab,
+      newTab,
+    ]) {
+      await expect(closeTab(WORKSPACE_KEY, id)).resolves.toBe(true);
+    }
+
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.map((entry) => entry.target.kind)).toEqual([
+      "agent",
+      "plugin",
+      "pull_request",
+      "changes_tree",
+      "working_diff",
+      "file",
+    ]);
+    expect(closedTabs.getState()[OTHER_WORKSPACE_KEY]).toBeUndefined();
+    await expect(reopenClosedTab(OTHER_WORKSPACE_KEY)).resolves.toBe(false);
+
+    // Reopen in LIFO order: agent first (unarchived), then plugin, PR, changes, working_diff, file.
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toBeUndefined();
+  });
+
+  it("caps closed-tab stack at 10 entries per workspace", async () => {
+    const { closeTab, closedTabs } = setup();
+    const tabIds = Array.from({ length: 12 }, (_, index) =>
+      open({ kind: "file", path: `src/file-${index}.ts` }),
+    );
+    for (const tabId of tabIds) {
+      await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(true);
+    }
+    const stack = closedTabs.getState()[WORKSPACE_KEY] ?? [];
+    expect(stack).toHaveLength(10);
+    expect(stack[0]?.target).toEqual({ kind: "file", path: "src/file-11.ts" });
+    expect(stack[9]?.target).toEqual({ kind: "file", path: "src/file-2.ts" });
+  });
+
+  it("reopening a closed agent tab unarchives it live and focuses it at its original position", async () => {
+    const { closeTab, reopenClosedTab, daemon } = setup();
+    seedAgent("a-first");
+    seedAgent("a-mid");
+    seedAgent("a-last");
+    const firstTab = open({ kind: "agent", agentId: "a-first" });
+    const midTab = open({ kind: "agent", agentId: "a-mid" });
+    const lastTab = open({ kind: "agent", agentId: "a-last" });
+
+    await expect(closeTab(WORKSPACE_KEY, midTab)).resolves.toBe(true);
+    expect(mainTabIds()).toEqual([firstTab, lastTab]);
+
+    // Simulate the daemon marking a-mid archived after closing.
+    seedAgent("a-mid", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.requests.length = 0;
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toEqual([["refreshAgent", "a-mid"]]);
+    });
+    expect(mainTabIds()).toEqual([firstTab, midTab, lastTab]);
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+    const pane = collectAllPanes(layout.root)[0];
+    expect(pane?.focusedTabId).toBe(midTab);
+  });
+
+  it("removes the dead tab and opens the next closed entry if a closed agent was deleted on the host", async () => {
+    const { closeTab, reopenClosedTab, daemon } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const fallbackTab = open({ kind: "file", path: "src/fallback.ts" });
+    seedAgent("a-gone");
+    const goneTab = open({ kind: "agent", agentId: "a-gone" });
+
+    await expect(closeTab(WORKSPACE_KEY, fallbackTab)).resolves.toBe(true);
+    await expect(closeTab(WORKSPACE_KEY, goneTab)).resolves.toBe(true);
+
+    seedAgent("a-gone", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.missingAgentIds.add("a-gone");
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(mainTabIds()).toEqual([keepTab, fallbackTab]);
+    });
+  });
+
+  it("shows a single Agent archived toast with Undo that awaits in-flight archive and unarchives live", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-undo");
+    const stayedTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-undo" });
+
+    let resolveArchive!: () => void;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        resolveArchive = resolve;
+      });
+
+    const closePromise = closeTab(WORKSPACE_KEY, agentTab);
+    // Toast is shown immediately once the tab closes; click Undo while archive is in flight.
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(toasts[0]?.count).toBe(1);
+    expect(mainTabIds()).toEqual([stayedTab]);
+
+    toasts[0]!.onUndo();
+    resolveArchive();
+    await expect(closePromise).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "a-undo"]);
+    });
+    expect(mainTabIds()).toEqual([stayedTab, agentTab]);
+  });
+
+  it("shows ONE Agent archived toast on bulk tab close and restores the batch on Undo without spamming", async () => {
+    const { closeTabs, daemon, dialog, toasts } = setup();
+    seedAgent("b1");
+    seedAgent("b2");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab1 = open({ kind: "agent", agentId: "b1" });
+    const agentTab2 = open({ kind: "agent", agentId: "b2" });
+    const fileTab = open({ kind: "file", path: "src/extra.ts" });
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [agentTab1, agentTab2, fileTab], "others")).resolves.toBe(
+      true,
+    );
+
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.count).toBe(2);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    seedAgent("b1", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    seedAgent("b2", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.requests.length = 0;
+
+    toasts[0]!.onUndo();
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "b1"]);
+      expect(daemon.requests).toContainEqual(["refreshAgent", "b2"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, agentTab1, agentTab2, fileTab]);
+  });
+
+  it("restores all tabs from a >10 tab bulk Undo batch without dropping earlier agents or utility tabs", async () => {
+    const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+    const stayTab = open({ kind: "file", path: "src/keep.ts" });
+    seedAgent("batch-agent-0");
+    const agentTab = open({ kind: "agent", agentId: "batch-agent-0" });
+    const utilityTabs = Array.from({ length: 10 }, (_, index) =>
+      open({ kind: "file", path: `src/u-${index}.ts` }),
+    );
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [agentTab, ...utilityTabs], "others")).resolves.toBe(
+      true,
+    );
+
+    // Shortcut stack stays capped at 10, while bulk Undo keeps all 11 tabs.
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toHaveLength(10);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.count).toBe(1);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    toasts[0]!.onUndo();
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "batch-agent-0"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, agentTab, ...utilityTabs]);
+  });
+
+  it("reopening a bulk-closed agent immediately after closeItems works without waiting for stream events", async () => {
+    const { closeTabs, reopenClosedTab, daemon, dialog } = setup();
+    seedAgent("bulk-fast-1");
+    seedAgent("bulk-fast-2");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const t1 = open({ kind: "agent", agentId: "bulk-fast-1" });
+    const t2 = open({ kind: "agent", agentId: "bulk-fast-2" });
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [t1, t2], "others")).resolves.toBe(true);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    daemon.requests.length = 0;
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "bulk-fast-2"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, t2]);
+  });
+
+  it("does not let an older in-flight Undo unarchive an agent after a newer close supersedes it", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-race");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-race" });
+
+    let resolveFirstArchive!: () => void;
+    let resolveSecondArchive!: () => void;
+    let archiveCall = 0;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        archiveCall += 1;
+        if (archiveCall === 1) resolveFirstArchive = resolve;
+        else resolveSecondArchive = resolve;
+      });
+
+    const firstClose = closeTab(WORKSPACE_KEY, agentTab);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+
+    // Press Undo while archive #1 is still in flight, then close the restored tab again before #1 settles.
+    toasts[0]!.onUndo();
+    expect(mainTabIds()).toEqual([stayTab, agentTab]);
+
+    const secondClose = closeTab(WORKSPACE_KEY, agentTab);
+    await firstClose;
+    resolveFirstArchive();
+    await vi.waitFor(() => expect(archiveCall).toBe(2));
+    resolveSecondArchive();
+    await expect(secondClose).resolves.toBe(true);
+
+    // Give any microtasks time to flush: the stale first Undo must NOT send refreshAgent.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(daemon.requests.filter((entry) => entry[0] === "refreshAgent")).toEqual([]);
+  });
+
+  it("preserves saved tab state when closing and reopening utility tabs", async () => {
+    const { closeTab, reopenClosedTab } = setup();
+    open({ kind: "file", path: "src/stay.ts" });
+    const diffTab = open({ kind: "working_diff" });
+    const savedState = { treeVisible: true, treeWidth: 280, collapsed: ["packages/app"] };
+    useWorkspaceLayoutStore.getState().setTabState(WORKSPACE_KEY, diffTab, savedState);
+
+    await expect(closeTab(WORKSPACE_KEY, diffTab)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+    const reopened = collectAllTabs(layout.root).find(
+      (candidate) => candidate.target.kind === "working_diff",
+    );
+    expect(reopened?.state).toEqual(savedState);
+  });
+
+  it("rolls back optimistic agent archive and dismisses toast if bulk closeItems rejects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+      seedAgent("bulk-fail-1");
+      seedAgent("bulk-fail-2");
+      open({ kind: "file", path: "src/stay.ts" });
+      const t1 = open({ kind: "agent", agentId: "bulk-fail-1" });
+      const t2 = open({ kind: "agent", agentId: "bulk-fail-2" });
+      dialog.answer(true);
+
+      let rejectCloseItems!: (error: Error) => void;
+      daemon.archivePromiseFactory = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCloseItems = reject;
+        });
+
+      await expect(closeTabs(WORKSPACE_KEY, [t1, t2], "others")).resolves.toBe(true);
+      expect(toasts).toHaveLength(1);
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-1")?.archivedAt,
+      ).not.toBeNull();
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-2")?.archivedAt,
+      ).not.toBeNull();
+
+      rejectCloseItems(new Error("connection lost"));
+
+      await vi.waitFor(() => {
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-1")?.archivedAt,
+        ).toBeNull();
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-2")?.archivedAt,
+        ).toBeNull();
+        expect(toasts[0]?.dismissed).toBe(true);
+        expect(closedTabs.getState()[WORKSPACE_KEY]).toBeUndefined();
+      });
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("restores omitted agents when closeItems partially fails on the host", async () => {
+    const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+    seedAgent("bulk-ok");
+    seedAgent("bulk-partial-fail");
+    open({ kind: "file", path: "src/stay.ts" });
+    const tOk = open({ kind: "agent", agentId: "bulk-ok" });
+    const tFail = open({ kind: "agent", agentId: "bulk-partial-fail" });
+    daemon.failedBulkAgentIds.add("bulk-partial-fail");
+    dialog.answer(true);
+
+    let resolveCloseItems!: () => void;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        resolveCloseItems = resolve;
+      });
+
+    await expect(closeTabs(WORKSPACE_KEY, [tOk, tFail], "others")).resolves.toBe(true);
+    expect(toasts).toHaveLength(1);
+    expect(
+      useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-partial-fail")?.archivedAt,
+    ).not.toBeNull();
+
+    resolveCloseItems();
+
+    await vi.waitFor(() => {
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-partial-fail")?.archivedAt,
+      ).toBeNull();
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-ok")?.archivedAt,
+      ).not.toBeNull();
+    });
+    const remainingIds = (closedTabs.getState()[WORKSPACE_KEY] ?? []).map((e) =>
+      e.target.kind === "agent" ? e.target.agentId : e.target.kind,
+    );
+    expect(remainingIds).toEqual(["bulk-ok"]);
+  });
+
+  it("caps utility-only bulk closes to the 10-entry stack without tagging Undo batches", async () => {
+    const { closeTabs, dialog, toasts, closedTabs } = setup();
+    open({ kind: "file", path: "src/stay.ts" });
+    const utilityTabs = Array.from({ length: 12 }, (_, index) =>
+      open({ kind: "file", path: `src/util-${index}.ts` }),
+    );
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, utilityTabs, "others")).resolves.toBe(true);
+    expect(toasts).toHaveLength(0);
+    const stack = closedTabs.getState()[WORKSPACE_KEY] ?? [];
+    expect(stack).toHaveLength(10);
+    expect(stack.every((entry) => entry.batchId === undefined)).toBe(true);
+  });
+
+  it("keeps the reopened agent tab and reports the error when resume fails with a generic 'not found' provider error", async () => {
+    const { closeTab, reopenClosedTab, daemon, errors } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const olderTab = open({ kind: "file", path: "src/older.ts" });
+    seedAgent("a-cli-missing");
+    const agentTab = open({ kind: "agent", agentId: "a-cli-missing" });
+
+    await expect(closeTab(WORKSPACE_KEY, olderTab)).resolves.toBe(true);
+    await expect(closeTab(WORKSPACE_KEY, agentTab)).resolves.toBe(true);
+
+    seedAgent("a-cli-missing", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.refreshErrors.set("a-cli-missing", "command not found on PATH");
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(errors).toEqual(["command not found on PATH"]);
+    });
+    expect(mainTabIds()).toEqual([keepTab, agentTab]);
   });
 });

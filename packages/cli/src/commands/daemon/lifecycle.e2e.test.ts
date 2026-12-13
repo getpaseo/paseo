@@ -311,6 +311,8 @@ describe.concurrent("daemon lifecycle", () => {
       const already = await f.ok(["start", "--home", home]);
       expect(already.action).toBe("already_running");
       expect(already.pid).toBe(pending.pid);
+      // The slow worker becomes ready on its own schedule, not within the CLI's connect wait.
+      await f.liveStatus(home);
       await f.ok(["project", "ls", "--home", home]);
       expect((await f.ok(["status", "--home", home])).pid).toBe(pending.pid);
       await f.ok(["daemon", "stop", "--home", home]);

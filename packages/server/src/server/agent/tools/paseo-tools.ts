@@ -240,6 +240,9 @@ interface ProviderSummary {
   error?: string;
 }
 
+// MCP clients time out a silent tool call after 60 s, so progress goes out well inside that.
+const SPEAK_PROGRESS_INTERVAL_MS = 10_000;
+
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const AGENT_ID_INPUT_SCHEMA = z
@@ -1579,11 +1582,20 @@ function createToolCatalog(
             `No speak handler registered for your session '${callerAgentId}'`,
           );
         }
-        await handler({
-          text: args.text,
-          callerAgentId,
-          signal: context?.signal,
-        });
+        // The call blocks until the audio finishes. MCP clients give up on a silent call
+        // after their tool timeout (60 s for Claude Code and Pi), so report progress meanwhile.
+        const progressTimer = context.notifyProgress
+          ? setInterval(context.notifyProgress, SPEAK_PROGRESS_INTERVAL_MS)
+          : undefined;
+        try {
+          await handler({
+            text: args.text,
+            callerAgentId,
+            signal: context?.signal,
+          });
+        } finally {
+          clearInterval(progressTimer);
+        }
         return {
           content: [],
           structuredContent: ensureValidJson({ ok: true }),

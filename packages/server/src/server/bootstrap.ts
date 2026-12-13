@@ -337,7 +337,7 @@ export type PaseoOpenAIConfig = OpenAiSpeechProviderConfig;
 export type PaseoLocalSpeechConfig = LocalSpeechProviderConfig;
 
 export interface PaseoSpeechSttLanguages {
-  dictation: string;
+  dictation: string | undefined;
   voice: string;
 }
 

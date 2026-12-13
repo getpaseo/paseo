@@ -8085,6 +8085,49 @@ describe("speak MCP tool", () => {
     );
   });
 
+  it("keeps a client with a 60 s tool timeout waiting while playback blocks the call", async () => {
+    vi.useFakeTimers();
+    try {
+      const { agentManager, agentStorage } = createTestDeps();
+      let finishPlayback!: () => void;
+      const playback = new Promise<void>((resolve) => {
+        finishPlayback = resolve;
+      });
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "voice-agent-long",
+        enableVoiceTools: true,
+        resolveSpeakHandler: () => () => playback,
+        logger,
+      });
+      const client = await connectInMemoryMcpClient(server);
+
+      const outcome = client
+        .callTool({ name: "speak", arguments: { text: "A long reply." } }, undefined, {
+          timeout: 60_000,
+          resetTimeoutOnProgress: true,
+          onprogress: () => {},
+        })
+        .then(
+          (result) => ({ result }),
+          (error: unknown) => ({ error }),
+        );
+
+      await vi.advanceTimersByTimeAsync(150_000);
+      finishPlayback();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const settled = await outcome;
+      expect(settled).toEqual({
+        result: expect.objectContaining({ structuredContent: { ok: true } }),
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails when no speak handler exists", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({

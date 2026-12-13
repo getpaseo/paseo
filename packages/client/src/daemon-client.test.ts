@@ -7911,12 +7911,17 @@ test("requests provider snapshots conditionally and expands the compact response
   mock.triggerOpen();
   await connectPromise;
 
-  const promise = client.getProvidersSnapshot({ cwd: "/repo", ifNoneMatch: "previous-hash" });
+  const promise = client.getProvidersSnapshot({
+    cwd: "/repo",
+    ifNoneMatch: "previous-hash",
+    knownHashes: ["previous-hash", "another-directory-hash"],
+  });
   const request = parseSentFrame(mock.sent[0]);
   expect(request).toMatchObject({
     type: "get_providers_snapshot_request",
     cwd: "/repo",
     ifNoneMatch: "previous-hash",
+    knownHashes: ["previous-hash", "another-directory-hash"],
   });
 
   mock.triggerMessage(

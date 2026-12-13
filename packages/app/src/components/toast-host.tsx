@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -101,6 +102,88 @@ const TOAST_MAX_WIDTH = 480;
 export const TOAST_FADE_MS = 140;
 const SIDEBAR_TOAST_INSET = SPACING[2];
 const ACTION_TOAST_INSET = SPACING[1.5];
+
+export interface AppShellToastChrome {
+  topExtra: number;
+  left: number;
+  right: number;
+}
+
+const ZERO_APP_SHELL_CHROME: AppShellToastChrome = { topExtra: 0, left: 0, right: 0 };
+const appShellChromeEntries: Array<{ id: symbol; chrome: AppShellToastChrome }> = [];
+const appShellChromeListeners = new Set<() => void>();
+
+function notifyAppShellChromeListeners() {
+  for (const listener of appShellChromeListeners) listener();
+}
+
+function subscribeAppShellChrome(listener: () => void) {
+  appShellChromeListeners.add(listener);
+  return () => {
+    appShellChromeListeners.delete(listener);
+  };
+}
+
+function getActiveAppShellChrome(): AppShellToastChrome {
+  return appShellChromeEntries.at(-1)?.chrome ?? ZERO_APP_SHELL_CHROME;
+}
+
+function upsertAppShellChrome(id: symbol, chrome: AppShellToastChrome): void {
+  const existingIndex = appShellChromeEntries.findIndex((entry) => entry.id === id);
+  if (existingIndex >= 0) {
+    const previous = appShellChromeEntries[existingIndex]!.chrome;
+    if (
+      previous.topExtra === chrome.topExtra &&
+      previous.left === chrome.left &&
+      previous.right === chrome.right
+    ) {
+      return;
+    }
+    appShellChromeEntries[existingIndex] = { id, chrome };
+  } else {
+    appShellChromeEntries.push({ id, chrome });
+  }
+  notifyAppShellChromeListeners();
+}
+
+function removeAppShellChrome(id: symbol): void {
+  const index = appShellChromeEntries.findIndex((entry) => entry.id === id);
+  if (index < 0) return;
+  appShellChromeEntries.splice(index, 1);
+  notifyAppShellChromeListeners();
+}
+
+/**
+ * Reports active desktop workspace chrome bounds (header/tab bar height and docked sidebars)
+ * so app-shell toasts clear the tab strip and center over the active workspace pane.
+ */
+export function useRegisterAppShellToastChrome(active: boolean, chrome: AppShellToastChrome): void {
+  const idRef = useRef<symbol | null>(null);
+  if (idRef.current === null) {
+    idRef.current = Symbol("app-shell-toast-chrome");
+  }
+  const { topExtra, left, right } = chrome;
+
+  useLayoutEffect(() => {
+    const id = idRef.current!;
+    if (!active) {
+      removeAppShellChrome(id);
+      return;
+    }
+    upsertAppShellChrome(id, { topExtra, left, right });
+    return () => {
+      removeAppShellChrome(id);
+    };
+  }, [active, left, right, topExtra]);
+}
+
+function useAppShellToastChrome(): AppShellToastChrome {
+  return useSyncExternalStore(
+    subscribeAppShellChrome,
+    getActiveAppShellChrome,
+    () => ZERO_APP_SHELL_CHROME,
+  );
+}
 const ACTION_TOAST_RADIUS = mapLayout(
   CONTROL_HEIGHTS.sm,
   (height) => height / 2 + ACTION_TOAST_INSET,
@@ -279,17 +362,27 @@ export function ToastViewport({
   );
 
   const panelClearance = useFloatingHeaderOverlayClearance();
+  const appShellChrome = useAppShellToastChrome();
+  const activeChrome = placement === "app-shell" ? appShellChrome : ZERO_APP_SHELL_CHROME;
   const headerHeight = isMobile ? HEADER_INNER_HEIGHT_MOBILE : HEADER_INNER_HEIGHT;
   const headerTopPadding = isMobile ? HEADER_TOP_PADDING_MOBILE : 0;
   const topOffset =
-    placement === "app-shell" ? insets.top + headerTopPadding + headerHeight : panelClearance;
+    placement === "app-shell"
+      ? insets.top + headerTopPadding + headerHeight + activeChrome.topExtra
+      : panelClearance;
 
   const containerStyle = useMemo(
     () => [
       animatedStyles.container,
-      { top: topOffset + (placement === "app-shell" ? SPACING[2] : SPACING[3]) },
+      placement === "app-shell"
+        ? {
+            top: topOffset + (activeChrome.topExtra > 0 ? SPACING[3] : SPACING[2]),
+            left: SPACING[4] + activeChrome.left,
+            right: SPACING[4] + activeChrome.right,
+          }
+        : { top: topOffset + SPACING[3] },
     ],
-    [placement, topOffset],
+    [activeChrome.left, activeChrome.right, activeChrome.topExtra, placement, topOffset],
   );
 
   if (placement === "sidebar") {
