@@ -167,10 +167,18 @@ function renderPendingPermissionsNode(input: {
   if (input.pendingPermissions.length === 0) {
     return null;
   }
+  const questionKeysOwner = input.pendingPermissions.find(
+    (permission) => permission.request.kind === "question",
+  );
   return (
     <View style={stylesheet.permissionsContainer}>
       {input.pendingPermissions.map((permission) => (
-        <PermissionRequestCard key={permission.key} permission={permission} client={input.client} />
+        <PermissionRequestCard
+          key={permission.key}
+          permission={permission}
+          client={input.client}
+          takesQuestionKeys={permission === questionKeysOwner}
+        />
       ))}
     </View>
   );
@@ -1638,9 +1646,11 @@ function PermissionActionButton({
 function PermissionRequestCard({
   permission,
   client,
+  takesQuestionKeys,
 }: {
   permission: PendingPermission;
   client: DaemonClient | null;
+  takesQuestionKeys: boolean;
 }) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
@@ -1790,6 +1800,7 @@ function PermissionRequestCard({
       <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
         <QuestionFormCard
           permission={permission}
+          takesKeys={takesQuestionKeys}
           onRespond={handleResponse}
           isResponding={isResponding}
           responseError={responseError}

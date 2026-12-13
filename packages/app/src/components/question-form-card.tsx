@@ -25,6 +25,7 @@ import {
   useMarkdownOccurrenceContext,
 } from "@/components/markdown/occurrence-context";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { Shortcut } from "@/components/ui/shortcut";
 import {
   areQuestionsAnswered,
   buildQuestionFormAnswers,
@@ -33,12 +34,16 @@ import {
   questionShowsTextInput,
   resolveDismissLabel,
   shouldSubmitEmptyOnDismiss,
+  type QuestionFormKeyCommand,
   type QuestionFormQuestion,
   type QuestionOption,
 } from "./question-form-card-core";
+import { useQuestionFormKeys } from "./question-form-keys";
 
 interface QuestionFormCardProps {
   permission: PendingPermission;
+  /** The chat's first pending question takes its keys; the others wait their turn. */
+  takesKeys: boolean;
   onRespond: (response: AgentPermissionResponse) => void;
   isResponding: boolean;
   responseError: string | null;
@@ -78,6 +83,10 @@ interface QuestionOptionRowProps {
   optIndex: number;
   option: QuestionOption;
   isSelected: boolean;
+  /** The keyboard cursor of a multi-select question rests here. */
+  isHighlighted: boolean;
+  /** The digit that picks this option, shown while the form takes keys. */
+  shortcutDigit: number | null;
   multiSelect: boolean;
   isResponding: boolean;
   onToggle: (qIndex: number, optIndex: number, multiSelect: boolean) => void;
@@ -88,6 +97,8 @@ function QuestionOptionRow({
   optIndex,
   option,
   isSelected,
+  isHighlighted,
+  shortcutDigit,
   multiSelect,
   isResponding,
   onToggle,
@@ -108,9 +119,14 @@ function QuestionOptionRow({
       (Boolean(hovered) || isSelected) && {
         backgroundColor: theme.colors.surface2,
       },
+      isHighlighted && [styles.optionItemHighlighted, { outlineColor: theme.colors.borderFocus }],
       pressed && styles.optionItemPressed,
     ],
-    [isSelected, theme.colors.surface2],
+    [isHighlighted, isSelected, theme.colors.borderFocus, theme.colors.surface2],
+  );
+  const shortcutKeys = useMemo(
+    () => (shortcutDigit === null ? null : [String(shortcutDigit)]),
+    [shortcutDigit],
   );
 
   const accessibilityState = useMemo(() => ({ checked: isSelected }), [isSelected]);
@@ -172,6 +188,7 @@ function QuestionOptionRow({
             </ScrollableCodeSurface>
           ) : null}
         </View>
+        {shortcutKeys ? <Shortcut keys={shortcutKeys} /> : null}
       </View>
     </Pressable>
   );
@@ -336,8 +353,74 @@ function QuestionOtherInput({
   );
 }
 
+interface QuestionKeysInput {
+  active: boolean;
+  qIndex: number;
+  question: QuestionFormQuestion | undefined;
+  selection: ReadonlySet<number> | undefined;
+  otherInputRef: RefObject<EditingTextInputHandle | null>;
+  toggleOption: (qIndex: number, optIndex: number, multiSelect: boolean) => void;
+  onPrimary: () => void;
+  onDismiss: () => void;
+}
+
+/**
+ * Applies the form's keys to the active question and returns the option the multi-select cursor
+ * rests on. Single-select has no cursor of its own: the arrows move the selection, as in a radio
+ * group.
+ */
+function useQuestionKeys({
+  active,
+  qIndex,
+  question,
+  selection,
+  otherInputRef,
+  toggleOption,
+  onPrimary,
+  onDismiss,
+}: QuestionKeysInput): number | null {
+  const [cursorAt, setCursorAt] = useState<{ qIndex: number; optIndex: number } | null>(null);
+  const multiSelectCursor = cursorAt?.qIndex === qIndex ? cursorAt.optIndex : null;
+  const onCommand = useCallback(
+    (command: QuestionFormKeyCommand) => {
+      if (!question) return;
+      const { multiSelect } = question;
+      const cursor = multiSelect ? multiSelectCursor : (selection?.values().next().value ?? null);
+      switch (command.kind) {
+        case "primary":
+          onPrimary();
+          return;
+        case "dismiss":
+          onDismiss();
+          return;
+        case "toggle":
+          if (multiSelect && cursor !== null) toggleOption(qIndex, cursor, true);
+          return;
+        case "pick":
+          if (multiSelect) setCursorAt({ qIndex, optIndex: command.optIndex });
+          if (multiSelect || command.optIndex !== cursor) {
+            toggleOption(qIndex, command.optIndex, multiSelect);
+          }
+          return;
+        case "move": {
+          const last = question.options.length - 1;
+          // With no cursor yet, Down starts at the first option and Up at the last.
+          const from = cursor ?? (command.delta > 0 ? -1 : last + 1);
+          const target = Math.min(Math.max(from + command.delta, 0), last);
+          if (multiSelect) setCursorAt({ qIndex, optIndex: target });
+          else if (target !== cursor) toggleOption(qIndex, target, false);
+        }
+      }
+    },
+    [multiSelectCursor, onDismiss, onPrimary, qIndex, question, selection, toggleOption],
+  );
+  useQuestionFormKeys({ active, question, otherInputRef, onCommand });
+  return question?.multiSelect ? multiSelectCursor : null;
+}
+
 export function QuestionFormCard({
   permission,
+  takesKeys,
   onRespond,
   isResponding,
   responseError,
@@ -491,6 +574,17 @@ export function QuestionFormCard({
     handleSubmit();
   }, [activeQuestionAnswered, handleSubmit, isLastQuestion, isResponding, questions?.length]);
 
+  const highlightedOption = useQuestionKeys({
+    active: takesKeys && !isResponding,
+    qIndex: resolvedActiveQuestionIndex,
+    question: activeQuestion,
+    selection: selections[resolvedActiveQuestionIndex],
+    otherInputRef,
+    toggleOption,
+    onPrimary: handlePrimaryAction,
+    onDismiss: handleDeny,
+  });
+
   const dismissButtonStyle = useCallback(
     ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.actionButton,
@@ -592,6 +686,8 @@ export function QuestionFormCard({
                     optIndex={optIndex}
                     option={opt}
                     isSelected={selected.has(optIndex)}
+                    isHighlighted={highlightedOption === optIndex}
+                    shortcutDigit={takesKeys && IS_WEB && optIndex < 9 ? optIndex + 1 : null}
                     multiSelect={activeQuestion.multiSelect}
                     isResponding={isResponding}
                     onToggle={toggleOption}
@@ -716,6 +812,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   optionItemPressed: {
     opacity: 0.9,
+  },
+  // An outline takes no layout, so the cursor moving never shifts a row.
+  optionItemHighlighted: {
+    outlineStyle: "solid",
+    outlineWidth: theme.borderWidth[1],
+    outlineOffset: -theme.borderWidth[1],
   },
   optionItemContent: {
     flex: 1,

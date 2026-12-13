@@ -3,7 +3,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { within } from "@testing-library/dom";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n as testI18n } from "@/i18n/i18next";
+import { dispatchTopOverlayKeyDown } from "@/keyboard";
 import type { PendingPermission } from "@/types/shared";
 import { QuestionFormCard } from "./question-form-card";
 
@@ -56,19 +59,26 @@ function buildPermission(
   };
 }
 
-function mountCard(question: Record<string, unknown>, following: Record<string, unknown>[] = []) {
+function mountCard(
+  question: Record<string, unknown>,
+  following: Record<string, unknown>[] = [],
+  takesKeys = false,
+) {
   const onRespond = vi.fn<(response: AgentPermissionResponse) => void>();
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() =>
     root.render(
-      <QuestionFormCard
-        permission={buildPermission(question, following)}
-        onRespond={onRespond}
-        isResponding={false}
-        responseError={null}
-      />,
+      <CoreRegistriesProvider>
+        <QuestionFormCard
+          permission={buildPermission(question, following)}
+          takesKeys={takesKeys}
+          onRespond={onRespond}
+          isResponding={false}
+          responseError={null}
+        />
+      </CoreRegistriesProvider>,
     ),
   );
   mounted.push({ root, container });
@@ -97,7 +107,19 @@ function mountCard(question: Record<string, unknown>, following: Record<string, 
     if (!response || response.behavior !== "allow") throw new Error("card did not submit");
     return (response.updatedInput as { answers: Record<string, string> }).answers;
   };
-  return { check, type, otherInput, submit, submittedAnswers, view, onRespond };
+  /** Offers a key press to the form the way the app's key sources do; true when the form took it. */
+  const press = (key: string, init: KeyboardEventInit = {}) => {
+    let taken = false;
+    act(() => {
+      taken = dispatchTopOverlayKeyDown(new KeyboardEvent("keydown", { key, ...init }));
+    });
+    return taken;
+  };
+  const isChecked = (label: string) =>
+    (
+      view.queryByRole("radio", { name: label }) ?? view.getByRole("checkbox", { name: label })
+    ).getAttribute("aria-checked") === "true";
+  return { check, type, otherInput, submit, submittedAnswers, view, onRespond, press, isChecked };
 }
 
 const multiSelectQuestion = {
@@ -231,5 +253,119 @@ describe("QuestionFormCard explicit navigation", () => {
       "true",
     );
     expect(card.onRespond).not.toHaveBeenCalled();
+  });
+});
+
+describe("QuestionFormCard keys", () => {
+  function mountComposer(draft: string) {
+    const composer = document.createElement("div");
+    composer.dataset.testid = "message-input-root";
+    const editor = document.createElement("textarea");
+    editor.value = draft;
+    composer.append(editor);
+    document.body.append(composer);
+    editor.focus();
+    return { editor, remove: () => composer.remove() };
+  }
+
+  it("picks an option with its digit and submits with Enter", () => {
+    const card = mountCard(singleSelectQuestion, [], true);
+
+    expect(card.press("2", { code: "Digit2" })).toBe(true);
+    expect(card.isChecked("Codex")).toBe(true);
+    expect(card.press("Enter")).toBe(true);
+
+    expect(card.submittedAnswers()).toEqual({ Provider: "Codex", "Which provider?": "Codex" });
+  });
+
+  it("moves the selection with the arrows on a single-select question", () => {
+    const card = mountCard(singleSelectQuestion, [], true);
+
+    card.press("ArrowUp");
+    expect(card.isChecked("Codex")).toBe(true);
+    card.press("ArrowUp");
+    expect(card.isChecked("Claude Code")).toBe(true);
+    expect(card.isChecked("Codex")).toBe(false);
+  });
+
+  it("moves a cursor and toggles with Space on a multi-select question", () => {
+    const card = mountCard(multiSelectQuestion, [], true);
+
+    card.press("ArrowDown");
+    card.press("ArrowDown");
+    expect(card.isChecked("Banana")).toBe(false);
+    card.press(" ");
+    card.press("3", { code: "Digit3" });
+    card.press("3", { code: "Digit3" });
+    card.press("1", { code: "Digit1" });
+    card.press("Enter", { metaKey: true });
+
+    expect(card.submittedAnswers()).toEqual({
+      Fruits: "Banana, Apple",
+      "Which fruits do you like?": "Banana, Apple",
+    });
+  });
+
+  it("steps through the questions with Enter before it submits", () => {
+    const card = mountCard(singleSelectQuestion, [multiSelectQuestion], true);
+
+    card.press("1", { code: "Digit1" });
+    card.press("Enter");
+    expect(card.onRespond).not.toHaveBeenCalled();
+    card.press("2", { code: "Digit2" });
+    card.press("Enter");
+
+    expect(card.submittedAnswers()).toEqual({
+      Provider: "Claude Code",
+      "Which provider?": "Claude Code",
+      Fruits: "Banana",
+      "Which fruits do you like?": "Banana",
+    });
+  });
+
+  it("dismisses with Escape", () => {
+    const card = mountCard(singleSelectQuestion, [], true);
+
+    card.press("Escape");
+
+    expect(card.onRespond).toHaveBeenCalledWith({ behavior: "deny", message: "Dismissed by user" });
+  });
+
+  it("types into the other answer from an empty composer, and Enter submits it", async () => {
+    const card = mountCard(singleSelectQuestion, [], true);
+    const composer = mountComposer("");
+    try {
+      await userEvent.keyboard("OpenCode 2");
+
+      expect(composer.editor.value).toBe("");
+      expect(card.otherInput().value).toBe("OpenCode 2");
+      await userEvent.keyboard("{Enter}");
+      expect(card.submittedAnswers()).toEqual({
+        Provider: "OpenCode 2",
+        "Which provider?": "OpenCode 2",
+      });
+    } finally {
+      composer.remove();
+    }
+  });
+
+  it("leaves every key to a composer that holds a draft", () => {
+    const card = mountCard(singleSelectQuestion, [], true);
+    const composer = mountComposer("Fix items");
+    try {
+      expect(card.press("1", { code: "Digit1" })).toBe(false);
+      expect(card.press("Enter")).toBe(false);
+      expect(card.press("Escape")).toBe(false);
+      expect(card.isChecked("Claude Code")).toBe(false);
+    } finally {
+      composer.remove();
+    }
+  });
+
+  it("takes no keys while another question owns them", () => {
+    const card = mountCard(singleSelectQuestion);
+
+    expect(card.press("1", { code: "Digit1" })).toBe(false);
+    expect(card.isChecked("Claude Code")).toBe(false);
   });
 });

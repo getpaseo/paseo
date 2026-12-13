@@ -11,6 +11,7 @@ import { PENDING_MARKDOWN_IMAGE } from "@/components/markdown/source";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { PlanCard } from "@/components/plan-card";
 import { QuestionFormCard } from "@/components/question-form-card";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { FileMarkdownPreview } from "@/file-panels/markdown-preview";
 import { i18n } from "@/i18n/i18next";
 import type { PendingPermission } from "@/types/shared";
@@ -285,12 +286,15 @@ describe("scoped Markdown occurrence surfaces", () => {
       serverId: "srv_question_card",
       workspaceRoot: "/synthetic/repo",
       children: (
-        <QuestionFormCard
-          permission={QUESTION_TEST_PERMISSION}
-          onRespond={NOOP_RESPOND}
-          isResponding={false}
-          responseError={null}
-        />
+        <CoreRegistriesProvider>
+          <QuestionFormCard
+            permission={QUESTION_TEST_PERMISSION}
+            takesKeys={false}
+            onRespond={NOOP_RESPOND}
+            isResponding={false}
+            responseError={null}
+          />
+        </CoreRegistriesProvider>
       ),
     });
 

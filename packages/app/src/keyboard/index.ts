@@ -42,7 +42,7 @@ export type {
 } from "./internal/keybinding-registry";
 export { whenMatchesPlatform } from "./internal/when";
 export type { When, WhenClause } from "./internal/when";
-export type { KeyboardFocusScope } from "./internal/key-event";
+export { parseDigit, type KeyboardFocusScope } from "./internal/key-event";
 export {
   getDisplayPlatform,
   KeybindingRegistryProvider,

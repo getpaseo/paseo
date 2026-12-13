@@ -1,3 +1,6 @@
+import type { RefObject } from "react";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+
 export interface QuestionOption {
   label: string;
   description?: string;
@@ -145,6 +148,22 @@ export function shouldSubmitEmptyOnDismiss(questions: QuestionFormQuestion[]): b
     questions.length > 0 &&
     questions.every((question) => question.allowEmpty && question.options.length === 0)
   );
+}
+
+/** What a key press does to the active question. */
+export type QuestionFormKeyCommand =
+  | { kind: "pick"; optIndex: number }
+  | { kind: "move"; delta: 1 | -1 }
+  | { kind: "toggle" }
+  | { kind: "primary" }
+  | { kind: "dismiss" };
+
+export interface QuestionFormKeysInput {
+  /** The form owns its chat's keys: it is the chat's first pending question and not responding. */
+  active: boolean;
+  question: QuestionFormQuestion | undefined;
+  otherInputRef: RefObject<EditingTextInputHandle | null>;
+  onCommand: (command: QuestionFormKeyCommand) => void;
 }
 
 export function resolveDismissLabel(
