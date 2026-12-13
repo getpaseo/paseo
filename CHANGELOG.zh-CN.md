@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.21.3 - 2026-12-13
+
+- **重新打开已关闭的标签页**：Cmd/Ctrl+Shift+T 会重新打开你最近关闭的标签页，关闭 Agent 标签页时会显示 **撤销** 提示。**新建终端** 的快捷键改为 Ctrl+Shift+`。([#13152](https://github.com/getpaseo/paseo/pull/13152))
+- **在任意标签页取消归档**：命令中心的 **全部** 和 **工作区** 标签页现会显示最近归档的工作区，每个已归档的条目都有 **取消归档** 按钮，Cmd/Ctrl+Y 可打开 **已归档**。([#13176](https://github.com/getpaseo/paseo/pull/13176))
+- **更小的 Android 应用**：Android 应用的下载体积减小约 37 MB。([#13167](https://github.com/getpaseo/paseo/pull/13167)，贡献者：[@luoph](https://github.com/luoph), [@RRD-dev](https://github.com/RRD-dev))
+
+### 改进
+
+- 运行中的轮次以平铺的行显示，仅在轮次结束时折叠为摘要 ([#13166](https://github.com/getpaseo/paseo/pull/13166))
+- 命令中心显示已归档的工作区和 Agent 时，不再等待每个主机响应 ([#13165](https://github.com/getpaseo/paseo/pull/13165))
+- 新的 worktree 使用应用已有的 Provider 和模型目录时，不再重新下载该目录 ([#13159](https://github.com/getpaseo/paseo/pull/13159))
+
+### 变更
+
+- 未设置听写语言时，听写改由语音识别服务自动检测语言 ([#13122](https://github.com/getpaseo/paseo/pull/13122)，贡献者：[@fidelix](https://github.com/fidelix))
+
+### 插件
+
+- 修复 `useComposer()` 和 `useComposers({ agentId })` 对同一个 Composer 返回不同对象的问题 ([#13168](https://github.com/getpaseo/paseo/pull/13168))
+
+### 修复
+
+- 修复 Agent 工作时向上滚动后，已结束的轮次保持展开的问题 ([#13150](https://github.com/getpaseo/paseo/pull/13150))
+- 修复输入时命令中心的已归档结果在光标下移动的问题 ([#13151](https://github.com/getpaseo/paseo/pull/13151))
+- 修复每次按键时命令中心的高亮短暂消失的问题 ([#13145](https://github.com/getpaseo/paseo/pull/13145))
+- 修复子 Agent 弹出框打开时短暂显示原始模型 ID 的问题 ([#13155](https://github.com/getpaseo/paseo/pull/13155))
+- 修复桌面端在某张附加图片的文件丢失时无法发送消息的问题 ([#13115](https://github.com/getpaseo/paseo/pull/13115))
+- 修复在首次创建仍在进行时重新打开 **新建工作区**，会再创建一个工作区和 Agent 的问题 ([#13077](https://github.com/getpaseo/paseo/pull/13077)，贡献者：[@jasonhnd](https://github.com/jasonhnd))
+- 修复主 Agent 仍在等待子 Agent 时触发 **智能体已完成** 提醒的问题 ([#13128](https://github.com/getpaseo/paseo/pull/13128)，贡献者：[@TheUnlimited64](https://github.com/TheUnlimited64))
+- 修复语音模式下 Claude Code 和 Pi 超过 60 秒的语音回复被截断的问题 ([#13137](https://github.com/getpaseo/paseo/pull/13137))
+- 修复生成大图片时 Codex 轮次和对话历史因 "Maximum call stack size exceeded" 失败的问题 ([#13136](https://github.com/getpaseo/paseo/pull/13136)，贡献者：[@m8928](https://github.com/m8928))
+- 修复 Grok 的后台任务提醒及其他隐藏的 ACP 提示词显示为用户消息的问题 ([#9456](https://github.com/getpaseo/paseo/pull/9456)，贡献者：[@luoph](https://github.com/luoph), [@RRD-dev](https://github.com/RRD-dev))
+- 修复通过 `ssh://` 主机运行 `paseo terminal send-keys` 时报告按键已发送、但终端从未收到的问题 ([#13148](https://github.com/getpaseo/paseo/pull/13148))
+
 ## 0.21.2 - 2026-12-13
 
 - **命令中心的已归档标签页**：已归档的工作区和 Agent 现集中在命令中心的同一个标签页中，可从侧边栏底部的 **已归档** 按钮打开。([#13053](https://github.com/getpaseo/paseo/pull/13053), [#13117](https://github.com/getpaseo/paseo/pull/13117))
