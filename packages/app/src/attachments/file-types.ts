@@ -69,3 +69,31 @@ export function isRasterImageMimeType(mimeType: string | null | undefined): bool
 export function isRasterImageFile(file: Pick<File, "name" | "type">): boolean {
   return resolveRasterImageMimeType({ mimeType: file.type, path: file.name }) !== null;
 }
+
+const AUDIO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".oga": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".webm": "audio/webm",
+  ".flac": "audio/flac",
+};
+
+export const AUDIO_FILE_EXTENSIONS = Object.keys(AUDIO_MIME_TYPE_BY_EXTENSION).map((extension) =>
+  extension.slice(1),
+);
+
+/** An `audio/*` MIME type for a picked file, from what the platform reported or its extension. */
+export function resolveAudioMimeType(input: {
+  mimeType?: string | null;
+  path?: string | null;
+}): string | null {
+  const supplied = input.mimeType?.split(";", 1)[0]?.trim().toLowerCase();
+  if (supplied?.startsWith("audio/")) {
+    return supplied;
+  }
+  return input.path ? (AUDIO_MIME_TYPE_BY_EXTENSION[getFileExtension(input.path)] ?? null) : null;
+}

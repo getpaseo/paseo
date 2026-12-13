@@ -213,6 +213,7 @@ export const ru: TranslationResources = {
       addImage: "Добавить изображение",
       pasteImage: "Вставить изображение",
       addFile: "Загрузить файл",
+      addAudio: "Добавить аудио",
       addIssueOrPr: "Добавить проблему или PR",
       addIssueOrPr_mr: "Добавить проблему или MR",
       attachPluginSource: "Прикрепить {{source}}",
@@ -242,6 +243,7 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+      notAudioFile: "Файл {{fileName}} не является аудиофайлом",
     },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
@@ -397,6 +399,7 @@ export const ru: TranslationResources = {
       textAttachment: "Текстовое вложение",
       text: "Текст",
       file: "Файл",
+      audio: "Аудио",
     },
     speak: {
       header: "Сказал",

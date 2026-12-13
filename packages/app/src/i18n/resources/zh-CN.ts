@@ -212,6 +212,7 @@ export const zhCN: TranslationResources = {
       addImage: "添加图片",
       pasteImage: "粘贴图片",
       addFile: "Upload file",
+      addAudio: "添加音频",
       addIssueOrPr: "添加 issue 或 PR",
       addIssueOrPr_mr: "添加 issue 或 MR",
       attachPluginSource: "附加 {{source}}",
@@ -240,6 +241,7 @@ export const zhCN: TranslationResources = {
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      notAudioFile: "{{fileName}} 不是音频文件",
     },
     providerSwitch: {
       switchingNextMessage: "下一条消息将切换到 {{provider}}",
@@ -393,6 +395,7 @@ export const zhCN: TranslationResources = {
       textAttachment: "文本附件",
       text: "文本",
       file: "文件",
+      audio: "音频",
     },
     speak: {
       header: "已朗读",

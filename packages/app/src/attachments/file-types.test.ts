@@ -6,6 +6,7 @@ import {
   isRasterImageMimeType,
   isRasterImagePath,
   RASTER_IMAGE_FILE_EXTENSIONS,
+  resolveAudioMimeType,
   resolveRasterImageMimeType,
 } from "./file-types";
 
@@ -61,5 +62,16 @@ describe("attachment file types", () => {
         path: "/tmp/screenshot.png",
       }),
     ).toBeNull();
+  });
+
+  it("names an audio file's type from its own type or its extension", () => {
+    expect(resolveAudioMimeType({ mimeType: "audio/ogg", path: "/tmp/clip.bin" })).toBe(
+      "audio/ogg",
+    );
+    expect(resolveAudioMimeType({ mimeType: "", path: "/tmp/note.m4a" })).toBe("audio/mp4");
+    expect(resolveAudioMimeType({ mimeType: "application/octet-stream", path: "/tmp/a.WAV" })).toBe(
+      "audio/wav",
+    );
+    expect(resolveAudioMimeType({ mimeType: "text/plain", path: "/tmp/notes.txt" })).toBeNull();
   });
 });

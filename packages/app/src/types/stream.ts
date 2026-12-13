@@ -6,11 +6,16 @@ import type {
   JsonValue,
   ProviderSwitchContextSummary,
   ToolCallDetail,
+  UploadedAudio,
   UploadedImage,
   McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
-import type { AgentAttachment, AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  AgentStreamEventPayload,
+  UploadedFileAttachment,
+} from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
 import type { OverviewSummary } from "@/tool-calls/detail-level/overview/model";
 import { stampCompletedTurnMetrics } from "@/timeline/turn-metrics";
@@ -148,6 +153,24 @@ export function toDaemonUploadedImageAttachments(
   return images.map((image) => ({
     ...image,
     storageType: "daemon-upload" as const,
+  }));
+}
+
+/** Audio the host recorded on a user message, as the uploaded-file attachments the composer sent. */
+export function toUploadedAudioAttachments(
+  audio: readonly UploadedAudio[] | undefined,
+): UploadedFileAttachment[] | undefined {
+  if (!audio || audio.length === 0) {
+    return undefined;
+  }
+  return audio.map(({ id, fileName, mimeType, size, path }) => ({
+    type: "uploaded_file",
+    id,
+    fileName,
+    mimeType,
+    size,
+    path,
+    role: "audio",
   }));
 }
 
@@ -1088,10 +1111,11 @@ function appendUserMessage(
   timelineCursor?: TimelinePosition,
   turnId?: string,
   images?: UserMessageImageAttachment[],
+  attachments?: AgentAttachment[],
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
-  const hasImages = Boolean(images && images.length > 0);
-  if (!hasContent && !hasImages) {
+  const hasMedia = Boolean(images?.length || attachments?.length);
+  if (!hasContent && !hasMedia) {
     return state;
   }
 
@@ -1104,6 +1128,7 @@ function appendUserMessage(
     turnId,
     text: chunk,
     images,
+    attachments,
     timestamp,
   });
   return upsertUserMessage(state, nextItem);
@@ -1827,6 +1852,7 @@ function reduceTimelineEvent(
         timelineCursor,
         event.turnId,
         toDaemonUploadedImageAttachments(item.images),
+        toUploadedAudioAttachments(item.audio),
       );
     case "assistant_message":
       return appendAssistantMessage(
@@ -2195,8 +2221,9 @@ function buildCanonicalUserMessage(params: {
   const { tail, head, item, turnId, timestamp, timelineCursor } = params;
   const normalized = normalizeChunk(item.text);
   const images = toDaemonUploadedImageAttachments(item.images);
-  const hasContent = normalized.hasContent || Boolean(images?.length);
-  const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || "image";
+  const audio = toUploadedAudioAttachments(item.audio);
+  const hasContent = normalized.hasContent || Boolean(images?.length || audio?.length);
+  const fallbackKey = normalized.chunk.trim() || images?.[0]?.id || audio?.[0]?.id || "image";
   const canonical = createUserMessage({
     id:
       item.clientMessageId ||
@@ -2208,6 +2235,7 @@ function buildCanonicalUserMessage(params: {
     timelineCursor,
     text: normalized.chunk,
     images,
+    attachments: audio,
     timestamp,
   });
   return { canonical, hasContent };

@@ -213,6 +213,7 @@ export const ptBR: TranslationResources = {
       addImage: "Adicionar imagem",
       pasteImage: "Colar imagem",
       addFile: "Enviar arquivo",
+      addAudio: "Adicionar áudio",
       addIssueOrPr: "Adicionar issue ou PR",
       addIssueOrPr_mr: "Adicionar issue ou MR",
       attachPluginSource: "Anexar {{source}}",
@@ -241,6 +242,7 @@ export const ptBR: TranslationResources = {
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
+      notAudioFile: "{{fileName}} não é um arquivo de áudio",
     },
     providerSwitch: {
       switchingNextMessage: "Trocando para {{provider}} na próxima mensagem",
@@ -397,6 +399,7 @@ export const ptBR: TranslationResources = {
       textAttachment: "Anexo de texto",
       text: "Texto",
       file: "Arquivo",
+      audio: "Áudio",
     },
     speak: {
       header: "Falou",
