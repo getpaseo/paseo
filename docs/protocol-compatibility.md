@@ -150,6 +150,11 @@ The adapter keys legacy slots by physical socket, so an old connection cannot re
 sibling's observation even when both use the same logical client ID. Optional wire IDs stay accepted
 for parsing compatibility; modern requests cannot select their subscription ID.
 
+Audio attachments negotiate with `server_info.features.audioAttachments`. The app offers audio,
+and sends `uploaded_file` attachments with `role: "audio"`, only to hosts that advertise it; an
+older host would not know the role. `user_message.audio` and a model's `inputModalities` are
+optional fields that older clients ignore.
+
 Workspace setup details negotiate `workspace_setup_observation` with
 `server_info.features.workspaceSetupObservation`. Capable clients cannot request details through
 the legacy session event category. The setup panel owns a workspace-scoped observation while
