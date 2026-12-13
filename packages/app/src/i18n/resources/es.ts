@@ -112,8 +112,6 @@ export const es: TranslationResources = {
       moreArchivedWorkspaces: "Más espacios de trabajo archivados",
       archivedPlaceholder: "Buscar archivados...",
       noArchivedWorkspaces: "No hay espacios de trabajo archivados",
-      archivedCut: "Se muestran los {{count}} más recientes. Escribe para buscar.",
-      archivedMatchesCut: "{{count}} resultados más recientes. Escribe más.",
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",

@@ -111,8 +111,6 @@ export const ar: TranslationResources = {
       moreArchivedWorkspaces: "المزيد من مساحات العمل المؤرشفة",
       archivedPlaceholder: "ابحث في المؤرشفة...",
       noArchivedWorkspaces: "لا توجد مساحات عمل مؤرشفة",
-      archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
-      archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",

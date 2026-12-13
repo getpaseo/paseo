@@ -1,93 +1,130 @@
-import { useMemo } from "react";
-import { queryClient } from "@/data/query-client";
-import { receivedOverCurrentConnection } from "@/runtime/host-runtime";
-import { mergeHostArchives, type ArchivedWorkspace, type HostArchive } from "./hosts";
-import { archivedWorkspacesQueryKey, useArchiveHosts, type ArchiveHostClient } from "./live-hosts";
+import { useEffect } from "react";
+import { ArchivedWorkspaceHead, type CollectionState } from "@getpaseo/client";
+import type { ArchivedWorkspaceHeadItem, ArchiveHeadMeta } from "@getpaseo/protocol/messages";
+import { useAppVisible } from "@/hooks/use-app-visible";
+import { useHosts } from "@/runtime/host-runtime";
 import {
-  useHostArchives,
-  useStillArchived,
-  type HostArchiveRequest,
-} from "./use-archived-workspaces";
+  createHostSyncStore,
+  hostRuntimeSyncHost,
+  type HostSyncConnection,
+  type HostSyncStore,
+} from "@/sync";
+import { fromPayload, type ArchivedWorkspace } from "./hosts";
 
-// Phase 1: the head is each host's cached reply to an unqueried list. A synced head replaces it.
+// Each host's latest archived workspaces, synced and held while the app is in the foreground, so
+// a search matches them on the keystroke and a list opens on them without asking the host.
 
-/** The most a host sends in one reply. */
-export const ARCHIVED_WORKSPACES_LIST_LIMIT = 200;
+export type WorkspaceHeadStore = HostSyncStore<
+  CollectionState<ArchivedWorkspaceHeadItem, ArchiveHeadMeta>
+>;
 
-const NO_HOSTS: ArchiveHostClient[] = [];
-
-function recentRequest(includeBackground: boolean): HostArchiveRequest {
-  return { limit: ARCHIVED_WORKSPACES_LIST_LIMIT, includeBackground };
+/** Where a host's archive continues past its head. */
+export interface ArchiveCursor {
+  archivedAt: string;
+  workspaceId: string;
 }
 
-function recentQueryKey(serverId: string, includeBackground: boolean) {
-  return [...archivedWorkspacesQueryKey(serverId), recentRequest(includeBackground)];
+export interface HeadRow {
+  workspace: ArchivedWorkspace;
+  background: boolean;
+  cursor: ArchiveCursor;
 }
 
-/** The host's latest archives, background ones included, if a reply is in memory. */
-export function readRecentArchive(serverId: string): HostArchive | undefined {
-  return queryClient.getQueryData<HostArchive>(recentQueryKey(serverId, true));
+export interface WorkspaceHeadView {
+  /** Latest archive first. */
+  rows: readonly HeadRow[];
+  meta: ArchiveHeadMeta;
 }
 
-/**
- * The host's latest archives if its last reply still stands. An archive change on the host
- * invalidates the reply (see `./live-hosts`), so a reply that was not invalidated since the host
- * last connected is current. One from an earlier connection may miss changes made while away.
- */
-export function readCurrentRecentArchive(
-  serverId: string,
-  includeBackground: boolean,
-): HostArchive | undefined {
-  const state = queryClient.getQueryState<HostArchive>(recentQueryKey(serverId, includeBackground));
-  if (!state?.data || state.isInvalidated) return undefined;
-  return receivedOverCurrentConnection(serverId, state.dataUpdatedAt) ? state.data : undefined;
-}
-
-/** Asks the host for its latest archives. Shares the request and the cache with the head. */
-export function fetchRecentArchive(
-  host: ArchiveHostClient,
-  includeBackground: boolean,
-): Promise<HostArchive> {
-  return queryClient.fetchQuery({
-    queryKey: recentQueryKey(host.serverId, includeBackground),
-    queryFn: async ({ signal }): Promise<HostArchive> => {
-      const response = await host.client.listArchivedWorkspaces({
-        ...recentRequest(includeBackground),
-        signal,
-      });
-      return { serverId: host.serverId, ...response };
-    },
-    staleTime: 0,
+export function createWorkspaceHead(connection: HostSyncConnection): WorkspaceHeadStore {
+  return createHostSyncStore({
+    host: connection,
+    resource: ArchivedWorkspaceHead,
+    args: {},
+    // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
+    feature: "archiveHeads",
+    active: true,
   });
 }
 
-export interface ArchivedWorkspaceHead {
-  /** Latest archive first, across connected hosts, without workspaces now active. */
-  workspaces: readonly ArchivedWorkspace[];
-  /** A host holds archives beyond what is listed. */
-  hasOlder: boolean;
-  /** `loading` only before any host has answered once. */
-  status: "loading" | "ready";
+const views = new WeakMap<object, WorkspaceHeadView>();
+const rows = new WeakMap<ArchivedWorkspaceHeadItem, HeadRow>();
+
+function rowOf(serverId: string, item: ArchivedWorkspaceHeadItem): HeadRow {
+  let row = rows.get(item);
+  if (!row) {
+    row = {
+      workspace: fromPayload(serverId, item),
+      background: item.background,
+      cursor: { archivedAt: item.archivedAt, workspaceId: item.workspaceId },
+    };
+    rows.set(item, row);
+  }
+  return row;
 }
 
 /**
- * The latest archived workspaces, background ones included, kept in memory while mounted so a
- * search can match them on the keystroke.
+ * The head as last received, stale or current. Null when the host has sent none: it cannot, or
+ * has not yet. A row is the same object until the host changes it.
  */
-export function useArchivedWorkspaceHead(options: { enabled: boolean }): ArchivedWorkspaceHead {
-  const connected = useArchiveHosts();
-  const { archives, pending } = useHostArchives(
-    options.enabled ? connected : NO_HOSTS,
-    recentRequest(true),
-  );
-  const merged = useMemo(
-    () => mergeHostArchives({ hosts: archives, limit: ARCHIVED_WORKSPACES_LIST_LIMIT }),
-    [archives],
-  );
-  const workspaces = useStillArchived(merged.workspaces);
-  return {
-    workspaces,
-    hasOlder: merged.hasMore,
-    status: pending && archives.length === 0 ? "loading" : "ready",
+export function readWorkspaceHead(
+  serverId: string,
+  head: WorkspaceHeadStore,
+): WorkspaceHeadView | null {
+  const data = head.getSnapshot().data;
+  if (!data) return null;
+  let view = views.get(data);
+  if (!view) {
+    view = { rows: data.items.map((item) => rowOf(serverId, item)), meta: data.meta };
+    views.set(data, view);
+  }
+  return view;
+}
+
+const heads = new Map<string, WorkspaceHeadStore>();
+
+/** The host's head. Held only while someone subscribes. */
+export function workspaceHeadOf(serverId: string): WorkspaceHeadStore {
+  let head = heads.get(serverId);
+  if (!head) {
+    head = createWorkspaceHead(hostRuntimeSyncHost(serverId));
+    heads.set(serverId, head);
+  }
+  return head;
+}
+
+const headListeners = new Set<() => void>();
+
+/** Calls `listener` when a held head changes. Holds nothing itself. */
+export function onWorkspaceHeadsChange(listener: () => void): () => void {
+  headListeners.add(listener);
+  return () => {
+    headListeners.delete(listener);
   };
+}
+
+function notifyHeadListeners(): void {
+  for (const listener of Array.from(headListeners)) listener();
+}
+
+const NO_SERVER_IDS = "";
+
+/**
+ * Keeps every host's head synced while the app is in the foreground. A host that reconnects
+ * catches up from its cursor; meanwhile its last head stays readable as `stale`. Mount once.
+ */
+export function useHoldArchivedWorkspaceHeads(): void {
+  const visible = useAppVisible();
+  const serverIds = useHosts()
+    .map((host) => host.serverId)
+    .join("\n");
+  useEffect(() => {
+    if (!visible || serverIds === NO_SERVER_IDS) return;
+    const releases = serverIds
+      .split("\n")
+      .map((serverId) => workspaceHeadOf(serverId).subscribe(() => notifyHeadListeners()));
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [serverIds, visible]);
 }

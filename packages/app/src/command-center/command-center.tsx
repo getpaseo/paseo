@@ -30,7 +30,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import ArchiveRestore from "lucide-react-native/icons/archive-restore";
@@ -40,18 +39,16 @@ import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
-  ARCHIVED_WORKSPACES_LIST_LIMIT,
   openArchivedWorkspace,
   toArchiveErrorMessage,
   unarchiveWorkspace,
-  useArchivedWorkspaceHead,
+  useHoldArchivedWorkspaceHeads,
   useWorkspaceUnarchiving,
   type ArchivedWorkspaceHit,
 } from "@/archived-workspaces";
 import {
-  archivedAgentsQueryKey,
   openArchivedAgent,
-  useArchivedAgentChanges,
+  useHoldArchivedAgentHead,
   type ArchivedAgent,
   type WorkspaceRef,
 } from "@/archived-agents";
@@ -699,7 +696,7 @@ function useArchivedRows(input: {
   archivedTab: boolean;
   query: string;
   workspaceResult(hit: ArchivedWorkspaceHit): CommandCenterWorkspaceResult;
-}): { rows: readonly PlacedRow<CommandCenterResult>[]; footnote: string | undefined } {
+}): readonly PlacedRow<CommandCenterResult>[] {
   const { t } = useTranslation();
   const { archive, archivedTab, query, workspaceResult } = input;
   const fallbackTitle = t("agentList.fallbackTitle");
@@ -715,7 +712,7 @@ function useArchivedRows(input: {
     };
   }, [fallbackTitle]);
   const landing = isArchivedListLanding(archive, archivedTab, query);
-  const rows = useMemo(() => {
+  return useMemo(() => {
     if (!archive.asked || landing) return NO_ROWS;
     return archive.snapshot.rows.map<PlacedRow<CommandCenterResult>>((row) => ({
       ...row,
@@ -725,14 +722,6 @@ function useArchivedRows(input: {
           : agentResult(row.value),
     }));
   }, [agentResult, archive, landing, workspaceResult]);
-  let footnote: string | undefined;
-  if (archive.asked && archivedTab && archive.cut && !archive.snapshot.pending) {
-    footnote = t(
-      query.trim() ? "shell.commandCenter.archivedMatchesCut" : "shell.commandCenter.archivedCut",
-      { count: ARCHIVED_WORKSPACES_LIST_LIMIT },
-    );
-  }
-  return { rows, footnote };
 }
 
 const NO_ROWS: readonly PlacedRow<CommandCenterResult>[] = [];
@@ -784,10 +773,10 @@ function useCommandCenterState(
   const deferredArchive = useDeferredValue(archive);
   const shownArchive = archive.snapshot.query === deferredQuery ? archive : deferredArchive;
   const isDeferred = deferredQuery !== query || shownArchive !== archive;
-  // Phase 1: keeps each host's latest archives in memory, which a search matches on the keystroke.
-  useArchivedWorkspaceHead({ enabled: open && (listsWorkspaces || isArchivedTab) });
-  // Keeps the open workspace's cached archived agents current, so Archived can open on them.
-  useArchivedAgentChanges(activeWorkspace);
+  // Keeps every host's archived workspaces and the open workspace's archived agents in memory,
+  // so a search matches them on the keystroke and Archived opens on them without asking.
+  useHoldArchivedWorkspaceHeads();
+  useHoldArchivedAgentHead(activeWorkspace);
   const workspaceRows = useWorkspaceRows(open);
   const [rankWorkspaces] = useState(createWorkspaceRanker);
   const currentWorkspaceId = workspaceResultId(activeWorkspace);
@@ -812,7 +801,7 @@ function useCommandCenterState(
       })),
     [fileSearchEntries, openFile],
   );
-  const archived = useArchivedRows({
+  const archivedRows = useArchivedRows({
     archive: shownArchive,
     archivedTab: isArchivedTab,
     query: deferredQuery,
@@ -827,8 +816,7 @@ function useCommandCenterState(
             query: deferredQuery,
             rankWorkspaces,
             workspaces: workspaceRows.active,
-            archived: archived.rows,
-            archivedFootnote: archived.footnote,
+            archived: archivedRows,
             showBackground,
             currentWorkspaceId,
             contributions: snapshot.contributions,
@@ -847,8 +835,7 @@ function useCommandCenterState(
         : [],
     [
       activeSublist,
-      archived.footnote,
-      archived.rows,
+      archivedRows,
       currentWorkspaceId,
       deferredQuery,
       files,
@@ -1195,7 +1182,6 @@ function ArchivedAgentResultRow({
 }) {
   const { t } = useTranslation();
   const toast = useOptionalToast();
-  const queryClient = useQueryClient();
   const { unarchive, isUnarchiving } = useUnarchiveAgent({
     serverId: result.serverId,
     agentId: result.agentId,
@@ -1204,7 +1190,7 @@ function ArchivedAgentResultRow({
   const handleUnarchive = useCallback(() => {
     void (async () => {
       try {
-        const ok = await unarchive({
+        await unarchive({
           onRefreshed: (refreshed) => {
             if (refreshed.historyDiverged) {
               toast?.show(t("workspace.tabs.toasts.reloadedAgentHistoryDiverged"), {
@@ -1213,16 +1199,11 @@ function ArchivedAgentResultRow({
             }
           },
         });
-        if (ok) {
-          void queryClient.invalidateQueries({
-            queryKey: archivedAgentsQueryKey(result.serverId, result.workspaceId),
-          });
-        }
       } catch (error: unknown) {
         toast?.error(toArchiveErrorMessage(error));
       }
     })();
-  }, [queryClient, result.serverId, result.workspaceId, t, toast, unarchive]);
+  }, [t, toast, unarchive]);
 
   const unarchiveLabel = t("agentPanel.archived.unarchive");
 

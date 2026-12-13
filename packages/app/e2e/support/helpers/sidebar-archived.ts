@@ -194,7 +194,8 @@ export interface HeldArchiveAnswers {
 
 /**
  * Holds the host's answers to the Archived tab's unqueried lists: the open workspace's archived
- * agents, or the archived workspaces. Each answers late on its own, as a slow host would.
+ * agents, or the archived workspaces. That is the synced head and the list request a client sends
+ * while it has no head. Each answers late on its own, as a slow host would.
  */
 export async function holdArchivedListAnswers(
   page: Page,
@@ -203,8 +204,12 @@ export async function holdArchivedListAnswers(
   let holding = false;
   const asks = (request: HostRequest) =>
     list === "archived-agents"
-      ? request.type === "fetch_agent_history_request" && request.filter?.archivedOnly === true
-      : request.type === "workspace.archive.list.request" && !request.query && !request.workspaceId;
+      ? request.type === "agent.archive.sync.request" ||
+        (request.type === "fetch_agent_history_request" && request.filter?.archivedOnly === true)
+      : request.type === "workspace.archive.sync.request" ||
+        (request.type === "workspace.archive.list.request" &&
+          !request.query &&
+          !request.workspaceId);
   const releaseHeld = await routeHostRequests(
     page,
     (request) => (holding && asks(request) ? "hold" : "answer"),

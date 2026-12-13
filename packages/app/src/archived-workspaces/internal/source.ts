@@ -3,23 +3,25 @@ import { compareMatchClasses, type MatchClass } from "@getpaseo/protocol/search/
 import { onOnlineHostFeaturesChange } from "@/runtime/host-features";
 import type { SearchHit, SearchSource } from "@/search";
 import { useSessionStore } from "@/stores/session-store";
-import { readCurrentRecentArchive, readRecentArchive } from "./head";
+import { ARCHIVE_HEAD_LIMIT } from "@getpaseo/client";
+import {
+  onWorkspaceHeadsChange,
+  readWorkspaceHead,
+  type ArchiveCursor,
+  type WorkspaceHeadView,
+} from "./head";
 import {
   connectedArchiveHosts,
   inArrivalOrder,
   inferFromHistory,
   isWorkspaceActive,
+  listOlder,
   listRecent,
   searchListingHost,
-  type HostReply,
+  type ArchiveListingHost,
+  type ArchiveSearchHosts,
 } from "./host-search";
-import {
-  fromPayload,
-  latestArchiveFirst,
-  type ArchivedWorkspace,
-  type ArchivedWorkspaceAgent,
-  type HostArchive,
-} from "./hosts";
+import { latestArchiveFirst, type ArchivedWorkspace, type ArchivedWorkspaceAgent } from "./hosts";
 
 export interface ArchiveScope {
   /** List background workspaces too. A typed query always finds them. */
@@ -31,11 +33,6 @@ export interface ArchivedWorkspaceHit {
   kind: "archived-workspace";
   workspace: ArchivedWorkspace;
   matchedAgent: ArchivedWorkspaceAgent | null;
-}
-
-export interface ArchivedWorkspaceSource extends SearchSource<ArchiveScope, ArchivedWorkspaceHit> {
-  /** A host held more archives than it sent for the latest search. */
-  readonly cut: boolean;
 }
 
 interface Ranked {
@@ -62,22 +59,47 @@ function compareRanked(left: Ranked, right: Ranked): number {
   return latestArchiveFirst(left.hit.value.workspace, right.hit.value.workspace);
 }
 
-async function* once<T>(batch: T): AsyncGenerator<T> {
-  yield batch;
+/**
+ * Where the host's archive continues past its head: after whichever cut point, of each kind the
+ * head holds in full, comes first in the host's archive order. Rows of the other kind past that
+ * point are in the head already. The head's rows are in that order, ties included, so the
+ * position decides and timestamps alone do not.
+ */
+function olderThanHead(head: WorkspaceHeadView, includeBackground: boolean): ArchiveCursor | null {
+  let continueAt: number | null = null;
+  for (const background of includeBackground ? [false, true] : [false]) {
+    const rowsOfKind = head.rows.filter((row) => row.background === background);
+    const oldest = rowsOfKind.at(-1);
+    if (rowsOfKind.length < ARCHIVE_HEAD_LIMIT || !oldest) continue;
+    const at = head.rows.indexOf(oldest);
+    continueAt = continueAt === null ? at : Math.min(continueAt, at);
+  }
+  return continueAt === null ? null : (head.rows[continueAt]?.cursor ?? null);
+}
+
+export interface ArchivedWorkspaceSourceOptions {
+  /** The hosts to search. Default: every connected host, read when a search starts. */
+  hosts?: readonly ArchiveListingHost[];
 }
 
 /**
- * Everything archived, on every connected host. `now` matches the latest archives each host last
- * sent. `later` asks each host: for a query, to search everything it has archived; with nothing
- * typed, for its latest archives.
+ * Everything archived, on every connected host. A typed query's `now` matches each host's synced
+ * head; with nothing typed, the heads are `later`, in source order with the other lists. A host
+ * whose head holds everything is not asked; one whose head is cut is asked to search the rest,
+ * and pages past its head with nothing typed. A host with no head in memory answers from its
+ * list request, or from its agent history when it cannot list.
  */
-export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
+export function createArchivedWorkspaceSource(
+  options: ArchivedWorkspaceSourceOptions = {},
+): SearchSource<ArchiveScope, ArchivedWorkspaceHit> {
   /** One hit per workspace and matched agent, so a row is the same object on every keystroke. */
   const hits = new WeakMap<ArchivedWorkspace, Map<string, SearchHit<ArchivedWorkspaceHit>>>();
-  const fromCache = new WeakMap<object, ArchivedWorkspace>();
   const emitted = new Map<string, ArchivedWorkspace>();
-  let cut = false;
-  let latestSignal: AbortSignal | null = null;
+  const injected = options.hosts;
+
+  function readHosts(): ArchiveSearchHosts {
+    return injected ? { listing: [...injected], history: [] } : connectedArchiveHosts();
+  }
 
   function hitOf(
     workspace: ArchivedWorkspace,
@@ -106,7 +128,7 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
     query: string,
     workspaces: readonly ArchivedWorkspace[],
     /** The host already matched these, on fields the app may not hold. */
-    options: { fromHost: boolean },
+    origin: { fromHost: boolean },
   ): SearchHit<ArchivedWorkspaceHit>[] {
     const ranked: Ranked[] = [];
     for (const workspace of workspaces) {
@@ -116,7 +138,7 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
         continue;
       }
       const match = matchWorkspace(query, workspace);
-      if (!match && !options.fromHost) continue;
+      if (!match && !origin.fromHost) continue;
       ranked.push({
         hit: hitOf(workspace, match?.agents[0] ?? null),
         matchClass: match?.matchClass ?? null,
@@ -125,77 +147,76 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
     return ranked.sort(compareRanked).map((entry) => entry.hit);
   }
 
-  function fromCachedReply(reply: HostArchive): ArchivedWorkspace[] {
-    return reply.workspaces.map((payload) => {
-      let workspace = fromCache.get(payload);
-      if (!workspace) {
-        workspace = fromPayload(reply.serverId, payload);
-        fromCache.set(payload, workspace);
-      }
-      return workspace;
-    });
+  function headOf(host: ArchiveListingHost): WorkspaceHeadView | null {
+    return host.head ? readWorkspaceHead(host.serverId, host.head) : null;
   }
 
-  function cachedWorkspaces(serverIds: readonly string[]): ArchivedWorkspace[] {
-    return serverIds.flatMap((serverId) => {
-      const reply = readRecentArchive(serverId);
-      return reply ? fromCachedReply(reply) : [];
-    });
-  }
-
-  /** Every host's latest archives, when each host's last reply still stands. */
-  function currentRecent(
-    serverIds: readonly string[],
-    includeBackground: boolean,
-  ): HostReply | null {
-    const replies: HostArchive[] = [];
-    for (const serverId of serverIds) {
-      const reply = readCurrentRecentArchive(serverId, includeBackground);
-      if (!reply) return null;
-      replies.push(reply);
-    }
-    return {
-      workspaces: replies.flatMap(fromCachedReply),
-      hasMore: replies.some((reply) => reply.hasMore),
-    };
+  /** The listing hosts whose head is in memory. */
+  function hostsWithHeads(): Set<string> {
+    return new Set(
+      readHosts()
+        .listing.filter((host) => headOf(host) !== null)
+        .map((host) => host.serverId),
+    );
   }
 
   return {
     id: "archived-workspaces",
 
-    get cut() {
-      return cut;
-    },
-
     search(query, scope, signal) {
-      cut = false;
-      latestSignal = signal;
       const typed = query.trim();
-      const hosts = connectedArchiveHosts();
-      const listing = hosts.listing.map((host) => host.serverId);
-      // Nothing typed lists what the hosts last sent, when that still stands, without asking. It
-      // is still `later`, so it lands in source order with the other lists.
-      const current = typed ? null : currentRecent(listing, scope.includeBackground);
-      if (current) {
-        cut = current.hasMore;
-        return { now: [], later: once(rank("", current.workspaces, { fromHost: true })) };
+      const hosts = readHosts();
+      const inMemory: ArchivedWorkspace[] = [];
+      const replies: (() => Promise<ArchivedWorkspace[]>)[] = [];
+      const older: { host: ArchiveListingHost; before: ArchiveCursor }[] = [];
+      for (const host of hosts.listing) {
+        const head = headOf(host);
+        if (!head) {
+          // No head in memory: the host's list request is the answer.
+          replies.push(
+            typed
+              ? () => searchListingHost(host, typed, signal)
+              : () => listRecent(host, scope.includeBackground, signal),
+          );
+          continue;
+        }
+        for (const row of head.rows) {
+          if (scope.includeBackground || !row.background) inMemory.push(row.workspace);
+        }
+        if (head.meta.complete) continue;
+        if (typed) {
+          replies.push(() => searchListingHost(host, typed, signal));
+          continue;
+        }
+        const before = olderThanHead(head, scope.includeBackground);
+        if (before) older.push({ host, before });
       }
-      const replies: (() => Promise<HostReply>)[] = typed
-        ? [
-            ...hosts.listing.map((host) => () => searchListingHost(host, typed, signal)),
-            ...hosts.history.map((host) => () => inferFromHistory(host, typed)),
-          ]
-        : hosts.listing.map((host) => () => listRecent(host, scope.includeBackground));
-      // Nothing typed, and some host's last reply no longer stands: only the hosts can say.
-      const now = typed ? rank(typed, cachedWorkspaces(listing), { fromHost: false }) : [];
-      if (replies.length === 0) return { now };
+      if (typed) {
+        for (const host of hosts.history) replies.push(() => inferFromHistory(host, typed));
+      }
+
+      // Nothing typed lists rather than searches: the heads answer as a host that replied at once,
+      // so they land in source order with the other lists.
+      if (!typed && inMemory.length > 0) {
+        replies.unshift(async () => inMemory);
+      }
+
+      const now = typed ? rank(typed, inMemory, { fromHost: false }) : [];
       async function* later() {
-        for await (const reply of inArrivalOrder(replies, signal)) {
-          if (reply.hasMore && latestSignal === signal) cut = true;
-          yield rank(typed, reply.workspaces, { fromHost: true });
+        for await (const workspaces of inArrivalOrder(replies, signal)) {
+          yield rank(typed, workspaces, { fromHost: true });
         }
       }
-      return { now, later: later() };
+      async function* olderPages() {
+        for await (const page of listOlder(older, scope.includeBackground, signal)) {
+          yield rank("", page, { fromHost: true });
+        }
+      }
+      return {
+        now,
+        ...(replies.length > 0 ? { later: later() } : {}),
+        ...(older.length > 0 ? { older: { [Symbol.asyncIterator]: olderPages } } : {}),
+      };
     },
 
     stillMatches(query, _scope, hit) {
@@ -203,8 +224,34 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
     },
 
     onChanged(listener) {
+      // A head that arrives answers what its host was asked. Its later changes do not re-ask:
+      // rows already placed stay where they are.
+      let withHeads = hostsWithHeads();
+      const check = () => {
+        const next = hostsWithHeads();
+        const arrived = [...next].some((serverId) => !withHeads.has(serverId));
+        withHeads = next;
+        if (arrived) listener();
+      };
+      if (injected) {
+        const stops = injected.flatMap((host) => (host.head ? [host.head.subscribe(check)] : []));
+        return () => {
+          for (const stop of stops) stop();
+        };
+      }
+      const stopHeads = onWorkspaceHeadsChange(check);
       // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
-      return onOnlineHostFeaturesChange(["workspaceArchiveList", "agentHistorySearch"], listener);
+      const stopHosts = onOnlineHostFeaturesChange(
+        ["workspaceArchiveList", "agentHistorySearch", "archiveHeads"],
+        () => {
+          withHeads = hostsWithHeads();
+          listener();
+        },
+      );
+      return () => {
+        stopHeads();
+        stopHosts();
+      };
     },
 
     onGone(listener) {

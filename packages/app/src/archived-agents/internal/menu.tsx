@@ -15,12 +15,9 @@ import { getCommandCenterIcon } from "@/command-center/icon";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { formatCompactTimeAgo } from "@/utils/time";
 import type { ArchivedAgent } from "./fetch";
+import { useLatestArchivedAgents } from "./head";
 import { openArchivedAgent } from "./open";
-import {
-  useArchivedAgents,
-  useCanListArchivedAgents,
-  type WorkspaceRef,
-} from "./use-archived-agents";
+import { useCanListArchivedAgents, type WorkspaceRef } from "./use-archived-agents";
 
 /** How many of the latest archived agents the menu lists before Show all. */
 export const ARCHIVED_AGENTS_MENU_LIMIT = 5;
@@ -63,11 +60,7 @@ function ArchivedAgentRow({ agent }: { agent: ArchivedAgent }) {
 function ArchivedAgentsPage({ serverId, workspaceId }: WorkspaceRef) {
   const { t } = useTranslation();
   const workspace = useMemo(() => ({ serverId, workspaceId }), [serverId, workspaceId]);
-  const list = useArchivedAgents({
-    workspace,
-    pageSize: ARCHIVED_AGENTS_MENU_LIMIT,
-    enabled: true,
-  });
+  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_MENU_LIMIT);
   if (list.error) {
     return (
       <DropdownMenuHint testID="archived-agents-menu-error">
@@ -103,7 +96,7 @@ export interface ArchivedAgentsMenu {
 
 /**
  * The workspace's archived agents as a page of a header menu: a row on the root, and a page with
- * the latest few and Show all. The page reads the host each time it opens.
+ * the latest few and Show all. The page reads the workspace's synced head.
  */
 export function useArchivedAgentsMenu(workspace: WorkspaceRef | null): ArchivedAgentsMenu {
   const { t } = useTranslation();

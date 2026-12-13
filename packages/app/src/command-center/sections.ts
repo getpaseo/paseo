@@ -42,8 +42,6 @@ export interface CommandCenterSectionsInput {
    * their workspaces; Archived lists only them. Empty when the view did not search the archive.
    */
   archived: readonly PlacedRow<CommandCenterResult>[];
-  /** A line under the last archived row, such as saying the list was cut. */
-  archivedFootnote?: string;
   /**
    * The sidebar's Show background preference. Without a query, Workspaces lists background
    * workspaces only when the sidebar does; a query finds them either way.
@@ -125,10 +123,6 @@ function archivedSections(input: CommandCenterSectionsInput): CommandCenterResul
       results: run.results,
     };
   });
-  const last = sections.at(-1);
-  if (last && input.archivedFootnote) {
-    sections[sections.length - 1] = { ...last, footnote: input.archivedFootnote };
-  }
   return sections;
 }
 

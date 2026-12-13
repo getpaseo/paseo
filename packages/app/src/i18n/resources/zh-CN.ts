@@ -111,8 +111,6 @@ export const zhCN: TranslationResources = {
       moreArchivedWorkspaces: "更多已归档的工作区",
       archivedPlaceholder: "搜索归档...",
       noArchivedWorkspaces: "没有已归档的工作区",
-      archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",
-      archivedMatchesCut: "显示最近 {{count}} 个匹配项。继续输入以缩小范围。",
       tabs: {
         all: "全部",
         workspaces: "工作区",
