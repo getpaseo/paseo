@@ -7,7 +7,7 @@ import type { DismissToast } from "@/components/toast-host";
 import { getDesktopHost } from "@/desktop/host";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
 import { useBrowserStore } from "@/desktop/browser/store";
-import { applyArchivedAgentCloseResults, archiveAgent } from "@/hooks/use-archive-agent";
+import { applyOptimisticBulkArchive, archiveAgent } from "@/hooks/use-archive-agent";
 import { runAgentUnarchive } from "@/hooks/use-unarchive-agent";
 import { beginAgentUnarchive, finishAgentUnarchive } from "@/stores/unarchive-agent-store";
 import { i18n } from "@/i18n/i18next";
@@ -230,7 +230,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     return latestAgentRecoveryEpoch.get(`${serverId}:${agentId}`) === epoch;
   }
 
-  function trackArchivePromise(promise: Promise<void>, onError?: () => void): Promise<void> {
+  function trackArchivePromise(
+    promise: Promise<void>,
+    onError?: () => void,
+    onSettled?: () => void,
+  ): Promise<void> {
     const tracked = promise
       .catch(() => {
         failedArchivePromises.add(tracked);
@@ -238,6 +242,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       })
       .finally(() => {
         settledArchivePromises.add(tracked);
+        onSettled?.();
       });
     return tracked;
   }
@@ -796,6 +801,78 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     return removed;
   }
 
+  function buildBulkClosedEntries(input: {
+    batchId: string | undefined;
+    tabSnapshots: ReadonlyArray<{
+      tab: WorkspaceTabDescriptor;
+      position: { paneId: string; index: number; afterTabId?: string };
+      tabState: JsonValue | undefined;
+      agentSnapshot: Agent | undefined;
+    }>;
+    closedTabIds: ReadonlySet<string>;
+    archivedAgentIds: ReadonlySet<string>;
+    archivedAgentPromises: ReadonlyMap<string, Promise<void>>;
+    bulkArchivePromise: Promise<void> | undefined;
+    bulkArchiveFailed: boolean;
+    bulkFailedAgentIds: ReadonlySet<string>;
+  }): {
+    closedEntries: ClosedWorkspaceTabEntry[];
+    archivedCount: number;
+    bulkArchivedEntryIdByAgentId: Map<string, string>;
+  } {
+    const closedEntries: ClosedWorkspaceTabEntry[] = [];
+    const bulkArchivedEntryIdByAgentId = new Map<string, string>();
+    let archivedCount = 0;
+    for (const snapshot of input.tabSnapshots) {
+      const { tab, position, tabState, agentSnapshot } = snapshot;
+      if (!input.closedTabIds.has(tab.tabId) || !isRecoverableClosedTabTarget(tab.target)) {
+        continue;
+      }
+      if (tab.target.kind === "agent") {
+        const isBulkArchived =
+          input.archivedAgentIds.has(tab.target.agentId) &&
+          !input.archivedAgentPromises.has(tab.target.agentId);
+        if (
+          isBulkArchived &&
+          (input.bulkArchiveFailed || input.bulkFailedAgentIds.has(tab.target.agentId))
+        ) {
+          continue;
+        }
+        const isArchived = input.archivedAgentIds.has(tab.target.agentId);
+        if (isArchived) archivedCount += 1;
+        const entryId = `closed-${++nextEntryId}`;
+        if (isBulkArchived) {
+          bulkArchivedEntryIdByAgentId.set(tab.target.agentId, entryId);
+        }
+        closedEntries.push({
+          id: entryId,
+          target: tab.target,
+          ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
+          closeKind: isArchived ? "archive" : "layout-only",
+          ...(agentSnapshot ? { agentSnapshot } : {}),
+          ...(isArchived
+            ? {
+                archivePromise:
+                  input.archivedAgentPromises.get(tab.target.agentId) ?? input.bulkArchivePromise,
+              }
+            : {}),
+          ...(input.batchId ? { batchId: input.batchId } : {}),
+        });
+      } else {
+        closedEntries.push({
+          id: `closed-${++nextEntryId}`,
+          target: tab.target,
+          ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
+          closeKind: "tab",
+          ...(input.batchId ? { batchId: input.batchId } : {}),
+        });
+      }
+    }
+    return { closedEntries, archivedCount, bulkArchivedEntryIdByAgentId };
+  }
+
   /** One prompt for the whole set. Resolves false when the user declines it. */
   async function closeTogether(
     workspaceKey: string,
@@ -857,9 +934,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     });
     const closedTabIds = new Set<string>();
     const archivedAgentPromises = new Map<string, Promise<void>>();
-    const bulkArchivedEntryIds: string[] = [];
+    const bulkArchivedEntryIdByAgentId = new Map<string, string>();
     const archivedAgentIds = new Set(groups.archiveAgentTabs.map((item) => item.agentId));
+    const bulkFailedAgentIds = new Set<string>();
     let bulkArchivePromise: Promise<void> | undefined;
+    let bulkArchiveFailed = false;
 
     await closeBulkWorkspaceTabs({
       client,
@@ -888,21 +967,37 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         }
       },
       onBulkCloseItems: (promise) => {
-        if (groups.archiveAgentTabs.length > 0) {
-          const archivedAt = new Date().toISOString();
-          applyArchivedAgentCloseResults({
-            queryClient: ports.queryClient,
-            serverId,
-            results: groups.archiveAgentTabs.map(({ agentId }) => ({ agentId, archivedAt })),
-            invalidateQueries: false,
-          });
-        }
-        bulkArchivePromise = trackArchivePromise(promise, () => {
-          for (const id of bulkArchivedEntryIds) {
-            closedTabs.removeEntry(workspaceKey, id);
+        const bulkArchive = applyOptimisticBulkArchive(
+          ports.queryClient,
+          serverId,
+          groups.archiveAgentTabs.map((tab) => tab.agentId),
+        );
+        const reconcilePromise = promise.then((results) => {
+          const failedIds = bulkArchive.applyConfirmed(results);
+          for (const agentId of failedIds) {
+            bulkFailedAgentIds.add(agentId);
+            const entryId = bulkArchivedEntryIdByAgentId.get(agentId);
+            if (entryId) closedTabs.removeEntry(workspaceKey, entryId);
           }
-          dismissActiveBatchToast(workspaceKey, batchId);
+          if (failedIds.size > 0 && failedIds.size >= groups.archiveAgentTabs.length) {
+            dismissActiveBatchToast(workspaceKey, batchId);
+          }
+          return undefined;
         });
+        bulkArchivePromise = trackArchivePromise(
+          reconcilePromise,
+          () => {
+            bulkArchiveFailed = true;
+            bulkArchive.rollback();
+            for (const id of bulkArchivedEntryIdByAgentId.values()) {
+              closedTabs.removeEntry(workspaceKey, id);
+            }
+            dismissActiveBatchToast(workspaceKey, batchId);
+          },
+          () => {
+            bulkArchive.settle();
+          },
+        );
       },
       closeWorkspaceTabWithCleanup: ({ tabId, target }) => {
         if (target && removeTab(workspaceKey, serverId, tabId, target)) {
@@ -915,46 +1010,22 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       },
     });
 
-    const closedEntries: ClosedWorkspaceTabEntry[] = [];
-    let archivedCount = 0;
-    for (const snapshot of tabSnapshots) {
-      const { tab, position, tabState, agentSnapshot } = snapshot;
-      if (!closedTabIds.has(tab.tabId) || !isRecoverableClosedTabTarget(tab.target)) continue;
-      if (tab.target.kind === "agent") {
-        const isArchived = archivedAgentIds.has(tab.target.agentId);
-        if (isArchived) archivedCount += 1;
-        const entryId = `closed-${++nextEntryId}`;
-        if (isArchived && !archivedAgentPromises.has(tab.target.agentId)) {
-          bulkArchivedEntryIds.push(entryId);
-        }
-        closedEntries.push({
-          id: entryId,
-          target: tab.target,
-          ...position,
-          ...(tabState !== undefined ? { tabState } : {}),
-          closeKind: isArchived ? "archive" : "layout-only",
-          ...(agentSnapshot ? { agentSnapshot } : {}),
-          ...(isArchived
-            ? {
-                archivePromise: archivedAgentPromises.get(tab.target.agentId) ?? bulkArchivePromise,
-              }
-            : {}),
-          batchId,
-        });
-      } else {
-        closedEntries.push({
-          id: `closed-${++nextEntryId}`,
-          target: tab.target,
-          ...position,
-          ...(tabState !== undefined ? { tabState } : {}),
-          closeKind: "tab",
-          batchId,
-        });
-      }
+    const built = buildBulkClosedEntries({
+      batchId: archivedAgentIds.size > 0 ? batchId : undefined,
+      tabSnapshots,
+      closedTabIds,
+      archivedAgentIds,
+      archivedAgentPromises,
+      bulkArchivePromise,
+      bulkArchiveFailed,
+      bulkFailedAgentIds,
+    });
+    for (const [agentId, entryId] of built.bulkArchivedEntryIdByAgentId) {
+      bulkArchivedEntryIdByAgentId.set(agentId, entryId);
     }
-    closedTabs.push(workspaceKey, closedEntries);
-    if (archivedCount > 0) {
-      presentArchivedToast(workspaceKey, batchId, archivedCount);
+    closedTabs.push(workspaceKey, built.closedEntries);
+    if (built.archivedCount > 0) {
+      presentArchivedToast(workspaceKey, batchId, built.archivedCount);
     }
     return true;
   }

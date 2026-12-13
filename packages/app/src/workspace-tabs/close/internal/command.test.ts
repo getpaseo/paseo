@@ -42,6 +42,7 @@ function createFakeDaemon() {
       requests.push(["updateAgent", agentId, Object.values(updates.labels ?? {})]);
     },
     missingAgentIds: new Set<string>(),
+    failedBulkAgentIds: new Set<string>(),
     archivePromiseFactory: null as null | ((agentIds: string[]) => Promise<unknown>),
     async refreshAgent(agentId: string) {
       requests.push(["refreshAgent", agentId]);
@@ -55,7 +56,10 @@ function createFakeDaemon() {
       if (daemon.archivePromiseFactory && items.agentIds?.length) {
         await daemon.archivePromiseFactory(items.agentIds);
       }
-      return { agents: [], terminals: [], requestId: "close-items" };
+      const archivedAgents = (items.agentIds ?? [])
+        .filter((agentId) => !daemon.failedBulkAgentIds.has(agentId))
+        .map((agentId) => ({ agentId, archivedAt: "2026-11-01T00:00:00.000Z" }));
+      return { agents: archivedAgents, terminals: [], requestId: "close-items" };
     },
   };
   return daemon;
@@ -806,5 +810,102 @@ describe("closed-tab recovery and archive undo toast", () => {
       (candidate) => candidate.target.kind === "working_diff",
     );
     expect(reopened?.state).toEqual(savedState);
+  });
+
+  it("rolls back optimistic agent archive and dismisses toast if bulk closeItems rejects", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+      seedAgent("bulk-fail-1");
+      seedAgent("bulk-fail-2");
+      open({ kind: "file", path: "src/stay.ts" });
+      const t1 = open({ kind: "agent", agentId: "bulk-fail-1" });
+      const t2 = open({ kind: "agent", agentId: "bulk-fail-2" });
+      dialog.answer(true);
+
+      let rejectCloseItems!: (error: Error) => void;
+      daemon.archivePromiseFactory = () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectCloseItems = reject;
+        });
+
+      await expect(closeTabs(WORKSPACE_KEY, [t1, t2], "others")).resolves.toBe(true);
+      expect(toasts).toHaveLength(1);
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-1")?.archivedAt,
+      ).not.toBeNull();
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-2")?.archivedAt,
+      ).not.toBeNull();
+
+      rejectCloseItems(new Error("connection lost"));
+
+      await vi.waitFor(() => {
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-1")?.archivedAt,
+        ).toBeNull();
+        expect(
+          useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-fail-2")?.archivedAt,
+        ).toBeNull();
+        expect(toasts[0]?.dismissed).toBe(true);
+        expect(closedTabs.getState()[WORKSPACE_KEY]).toBeUndefined();
+      });
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("restores omitted agents when closeItems partially fails on the host", async () => {
+    const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+    seedAgent("bulk-ok");
+    seedAgent("bulk-partial-fail");
+    open({ kind: "file", path: "src/stay.ts" });
+    const tOk = open({ kind: "agent", agentId: "bulk-ok" });
+    const tFail = open({ kind: "agent", agentId: "bulk-partial-fail" });
+    daemon.failedBulkAgentIds.add("bulk-partial-fail");
+    dialog.answer(true);
+
+    let resolveCloseItems!: () => void;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        resolveCloseItems = resolve;
+      });
+
+    await expect(closeTabs(WORKSPACE_KEY, [tOk, tFail], "others")).resolves.toBe(true);
+    expect(toasts).toHaveLength(1);
+    expect(
+      useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-partial-fail")?.archivedAt,
+    ).not.toBeNull();
+
+    resolveCloseItems();
+
+    await vi.waitFor(() => {
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-partial-fail")?.archivedAt,
+      ).toBeNull();
+      expect(
+        useSessionStore.getState().sessions[SERVER_ID]?.agents.get("bulk-ok")?.archivedAt,
+      ).not.toBeNull();
+    });
+    const remainingIds = (closedTabs.getState()[WORKSPACE_KEY] ?? []).map((e) =>
+      e.target.kind === "agent" ? e.target.agentId : e.target.kind,
+    );
+    expect(remainingIds).toEqual(["bulk-ok"]);
+  });
+
+  it("caps utility-only bulk closes to the 10-entry stack without tagging Undo batches", async () => {
+    const { closeTabs, dialog, toasts, closedTabs } = setup();
+    open({ kind: "file", path: "src/stay.ts" });
+    const utilityTabs = Array.from({ length: 12 }, (_, index) =>
+      open({ kind: "file", path: `src/util-${index}.ts` }),
+    );
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, utilityTabs, "others")).resolves.toBe(true);
+    expect(toasts).toHaveLength(0);
+    const stack = closedTabs.getState()[WORKSPACE_KEY] ?? [];
+    expect(stack).toHaveLength(10);
+    expect(stack.every((entry) => entry.batchId === undefined)).toBe(true);
   });
 });

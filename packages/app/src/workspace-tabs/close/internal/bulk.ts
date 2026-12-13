@@ -45,7 +45,9 @@ interface CloseBulkWorkspaceTabsInput {
   closeTab: (tabId: string, action: () => Promise<void>) => Promise<void>;
   closeWorkspaceTabWithCleanup: (input: CloseWorkspaceTabWithCleanupInput) => void;
   closeLayoutOnlyAgent: (agentId: string) => Promise<void>;
-  onBulkCloseItems?: (promise: Promise<void>) => void;
+  onBulkCloseItems?: (
+    promise: Promise<ReadonlyArray<{ agentId: string; archivedAt: string }>>,
+  ) => void;
   logLabel: string;
   warn?: (message: string, payload: object) => void;
 }
@@ -155,7 +157,7 @@ export async function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput)
         agentIds: groups.archiveAgentTabs.map((tab) => tab.agentId),
         terminalIds: groups.terminalTabs.map((tab) => tab.terminalId),
       })
-      .then(() => undefined);
+      .then((response) => response?.agents ?? []);
     rpcPromise.catch((error) => {
       warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
     });
