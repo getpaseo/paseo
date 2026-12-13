@@ -118,7 +118,7 @@ export function paintWebViewport(input: PaintWebViewportInput): void {
     });
   }
 
-  if (input.selection) paintSelection(input, input.selection);
+  if (input.selection) paintSelection(input, input.selection, range);
   context.restore();
 }
 
@@ -366,13 +366,18 @@ function fragmentColorBands(
   }));
 }
 
-function paintSelection(input: PaintWebViewportInput, selection: DiffSelection): void {
+function paintSelection(
+  input: PaintWebViewportInput,
+  selection: DiffSelection,
+  visibleRows: { start: number; end: number },
+): void {
   input.context.save();
   input.context.globalAlpha = 0.45;
   input.context.fillStyle = input.palette.selection;
   for (const rectangle of selectionRectangles({
     model: input.model,
     selection,
+    visibleRowRange: visibleRows,
   })) {
     const file = input.model.files[rectangle.fileIndex];
     if (!file) continue;

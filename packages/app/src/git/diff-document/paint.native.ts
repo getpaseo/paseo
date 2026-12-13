@@ -21,7 +21,12 @@ import {
   fileNameForPath,
   formatDiffCount,
 } from "@/git/file-header-presentation";
-import { DIFF_BODY_BORDER_HEIGHT, expandedBodyBorderTop, visibleRowRange } from "./model";
+import {
+  DIFF_BODY_BORDER_HEIGHT,
+  expandedBodyBorderTop,
+  visibleFileRange,
+  visibleRowRange,
+} from "./model";
 import { nativeTextRuns } from "./native-text-runs";
 import { horizontalOffsetForPath, type DiffHorizontalOffsets } from "./horizontal-offsets";
 import { codeLineNumberTone } from "./palette";
@@ -438,22 +443,26 @@ function paintNativeRange(input: PaintNativeRangeInput): void {
       }
     });
   }
-  let borderFiles = input.model.files;
-  if (input.fileIndex !== undefined) {
-    const file = input.model.files[input.fileIndex];
-    borderFiles = file ? [file] : [];
-  }
-  for (const file of paintsFixedContent ? borderFiles : []) {
-    const borderTop = expandedBodyBorderTop(file);
-    const isVisible =
-      borderTop !== null &&
-      borderTop < input.scrollTop + input.viewportHeight &&
-      borderTop + DIFF_BODY_BORDER_HEIGHT > input.scrollTop;
-    if (!isVisible) continue;
-    input.canvas.drawRect(
-      Skia.XYWHRect(0, borderTop - input.scrollTop, input.viewportWidth, DIFF_BODY_BORDER_HEIGHT),
-      input.paints.border,
-    );
+  if (paintsFixedContent) {
+    const viewportBottom = input.scrollTop + input.viewportHeight;
+    const fileRange =
+      input.fileIndex !== undefined
+        ? { start: input.fileIndex, end: input.fileIndex + 1 }
+        : visibleFileRange(input.model.files, input.scrollTop, input.viewportHeight);
+    for (let fileIndex = fileRange.start; fileIndex < fileRange.end; fileIndex += 1) {
+      const file = input.model.files[fileIndex];
+      if (!file) continue;
+      const borderTop = expandedBodyBorderTop(file);
+      const isVisible =
+        borderTop !== null &&
+        borderTop < viewportBottom &&
+        borderTop + DIFF_BODY_BORDER_HEIGHT > input.scrollTop;
+      if (!isVisible) continue;
+      input.canvas.drawRect(
+        Skia.XYWHRect(0, borderTop - input.scrollTop, input.viewportWidth, DIFF_BODY_BORDER_HEIGHT),
+        input.paints.border,
+      );
+    }
   }
 }
 

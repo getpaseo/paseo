@@ -21,27 +21,39 @@ interface Range {
   to: number;
 }
 
-const jsxParser = jsParser.configure({ dialect: "ts jsx" });
+const tsxParser = jsParser.configure({ dialect: "ts jsx" });
 const typescriptParser = jsParser.configure({ dialect: "ts" });
+const jsxOnlyParser = jsParser.configure({ dialect: "jsx" });
 
 function findExpressions(text: string): Range[] {
   const ranges: Range[] = [];
-  for (let position = 0; position < text.length; position++) {
-    if (text.charCodeAt(position) !== 123) continue;
+  let position = text.indexOf("{");
+  while (position >= 0) {
     const closing = findClosingBrace(text, position + 1);
     if (closing < 0) break;
     ranges.push({ from: position, to: closing });
-    position = closing;
+    position = text.indexOf("{", closing + 1);
   }
   return ranges;
 }
 
-function maskExpressions(text: string): string {
-  const characters = text.split("");
-  for (const { from, to } of findExpressions(text)) {
-    for (let position = from + 1; position < to; position++) characters[position] = "a";
+export function maskExpressions(text: string): string {
+  const ranges = findExpressions(text);
+  if (ranges.length === 0) return text;
+
+  let result = "";
+  let cursor = 0;
+  for (let i = 0; i < ranges.length; i++) {
+    const { from, to } = ranges[i];
+    const maskLength = to - from - 1;
+    if (maskLength <= 0) continue;
+    result += text.slice(cursor, from + 1);
+    result += "a".repeat(maskLength);
+    cursor = to;
   }
-  return characters.join("");
+  if (cursor === 0) return text;
+  if (cursor < text.length) result += text.slice(cursor);
+  return result;
 }
 
 function expressionOverlays(node: SyntaxNodeRef, input: Input): Range[] | null {
@@ -119,7 +131,7 @@ function nestedLanguage(node: SyntaxNodeRef, input: Input): NestedParse | null {
     node.name === "AttributeValue";
   if (canContainExpression) {
     const overlay = expressionOverlays(node, input);
-    return overlay ? { parser: jsxParser, overlay } : null;
+    return overlay ? { parser: tsxParser, overlay } : null;
   }
   if (node.name === "StyleText") return { parser: cssParser };
   if (node.name !== "ScriptText" || !node.node.parent) return null;
@@ -127,11 +139,10 @@ function nestedLanguage(node: SyntaxNodeRef, input: Input): NestedParse | null {
   const attributes = getOpenTagAttributes(node.node.parent, input);
   if (attributes.src) return null;
   const language = (attributes.lang || attributes.type || "").toLowerCase();
-  let dialect = "";
-  if (language.includes("tsx")) dialect = "ts jsx";
-  else if (language.includes("typescript") || language === "ts") dialect = "ts";
-  else if (language.includes("jsx")) dialect = "jsx";
-  return { parser: dialect ? jsParser.configure({ dialect }) : jsParser };
+  if (language.includes("tsx")) return { parser: tsxParser };
+  if (language.includes("typescript") || language === "ts") return { parser: typescriptParser };
+  if (language.includes("jsx")) return { parser: jsxOnlyParser };
+  return { parser: jsParser };
 }
 
 class CompletedParse implements PartialParse {

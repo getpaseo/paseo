@@ -8,6 +8,7 @@ import {
   selectAllSource,
   selectCellSource,
   selectedSourceText,
+  selectionRectangles,
 } from "./hit-testing";
 import { buildDiffDocumentModel } from "./model";
 import type { BuildDiffDocumentModelInput, DiffCell, DiffSelection } from "./types";
@@ -239,6 +240,89 @@ describe("diff hit testing", () => {
     expect(selectedSourceText(model, selectAllSource(model, position(model, header!, 0))!)).toBe(
       "@@ -1,2 +1,0 @@\nold-one\nold-two",
     );
+  });
+
+  it("clamps selectionRectangles to visibleRowRange identically to filtering full rectangles", () => {
+    const file: ParsedDiffFile = {
+      path: "src/many.ts",
+      isNew: false,
+      isDeleted: false,
+      additions: 12,
+      deletions: 0,
+      hunks: [
+        {
+          oldStart: 1,
+          oldCount: 0,
+          newStart: 1,
+          newCount: 12,
+          lines: [
+            { type: "header", content: "@@ -1,0 +1,12 @@" },
+            ...Array.from({ length: 12 }, (_, index) => ({
+              type: "add" as const,
+              content: `line-${index} wrapped content for selection clamping check`,
+            })),
+          ],
+        },
+      ],
+    };
+    const model = buildModel("unused", { files: [file], viewportWidth: 140, wrapLines: true });
+    const allSelection = selectAllSource(model)!;
+    const partialSelection: DiffSelection = {
+      anchor: { fileIndex: 0, rowIndex: 10, cellIndex: 0, side: "new", sourceOffset: 12 },
+      focus: { fileIndex: 0, rowIndex: 2, cellIndex: 0, side: "new", sourceOffset: 5 },
+    };
+
+    for (const selection of [allSelection, partialSelection]) {
+      const full = selectionRectangles({ model, selection });
+      for (const range of [
+        { start: 0, end: model.rows.length },
+        { start: 0, end: 4 },
+        { start: 3, end: 8 },
+        { start: 7, end: model.rows.length },
+        { start: 5, end: 5 },
+        { start: 100, end: 110 },
+      ]) {
+        const clamped = selectionRectangles({ model, selection, visibleRowRange: range });
+        const visibleTopMin =
+          range.start < range.end && range.start < model.rows.length
+            ? model.rows[range.start]!.top
+            : Number.POSITIVE_INFINITY;
+        const lastVisible =
+          range.start < range.end
+            ? model.rows[Math.min(range.end, model.rows.length) - 1]
+            : undefined;
+        const visibleBottomMax = lastVisible
+          ? lastVisible.top + lastVisible.height
+          : Number.NEGATIVE_INFINITY;
+        const filtered = full.filter(
+          (rect) => rect.y >= visibleTopMin && rect.y + rect.height <= visibleBottomMax,
+        );
+        expect(clamped).toEqual(filtered);
+      }
+    }
+  });
+
+  it("clamps split-layout selectionRectangles to visibleRowRange identically to full rectangles", () => {
+    const model = buildModel("unused", { files: [splitFile()], layout: "split", wrapLines: false });
+    const lineRows = model.rows.filter(
+      (row) => row.kind === "line" && row.cells.length === 2 && row.cells.every(Boolean),
+    );
+    const firstRight = lineRows[0]!.kind === "line" ? lineRows[0]!.cells[1]! : null;
+    const secondRight = lineRows[1]!.kind === "line" ? lineRows[1]!.cells[1]! : null;
+    const selection: DiffSelection = {
+      anchor: position(model, firstRight!, 2),
+      focus: position(model, secondRight!, 5),
+    };
+    const full = selectionRectangles({ model, selection });
+    for (let rowIndex = 0; rowIndex < model.rows.length; rowIndex += 1) {
+      const range = { start: rowIndex, end: rowIndex + 1 };
+      const row = model.rows[rowIndex]!;
+      const clamped = selectionRectangles({ model, selection, visibleRowRange: range });
+      const filtered = full.filter(
+        (rect) => rect.y >= row.top && rect.y + rect.height <= row.top + row.height,
+      );
+      expect(clamped).toEqual(filtered);
+    }
   });
 });
 

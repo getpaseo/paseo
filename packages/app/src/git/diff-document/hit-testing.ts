@@ -224,17 +224,27 @@ interface SelectedCellRange {
 function selectedCellRanges(
   model: DiffDocumentModel,
   selection: DiffSelection,
+  visibleRowRange?: { start: number; end: number },
 ): SelectedCellRange[] {
   const { start, end } = orderedSelection(selection);
   const sameSplitSide = model.layout === "split" && start.cellIndex === end.cellIndex;
+  const firstRow = visibleRowRange
+    ? Math.max(start.rowIndex, visibleRowRange.start)
+    : start.rowIndex;
+  const lastRow = visibleRowRange ? Math.min(end.rowIndex, visibleRowRange.end - 1) : end.rowIndex;
   const ranges: SelectedCellRange[] = [];
-  for (let rowIndex = start.rowIndex; rowIndex <= end.rowIndex; rowIndex += 1) {
+  for (let rowIndex = firstRow; rowIndex <= lastRow; rowIndex += 1) {
     const row = model.rows[rowIndex];
     if (!row || row.kind !== "line") continue;
-    row.cells.forEach((cell, cellIndex) => {
-      if (!cell || (sameSplitSide && cellIndex !== start.cellIndex)) return;
-      const position = { rowIndex, cellIndex };
-      if (compareCell(position, start) < 0 || compareCell(position, end) > 0) return;
+    for (let cellIndex = 0; cellIndex < row.cells.length; cellIndex += 1) {
+      const cell = row.cells[cellIndex];
+      if (!cell || (sameSplitSide && cellIndex !== start.cellIndex)) continue;
+      if (
+        (rowIndex === start.rowIndex && cellIndex < start.cellIndex) ||
+        (rowIndex === end.rowIndex && cellIndex > end.cellIndex)
+      ) {
+        continue;
+      }
       const rangeStart =
         rowIndex === start.rowIndex && cellIndex === start.cellIndex ? start.sourceOffset : 0;
       const rangeEnd =
@@ -242,44 +252,43 @@ function selectedCellRanges(
           ? end.sourceOffset
           : cell.content.length;
       ranges.push({ cell, cellIndex, rowIndex, start: rangeStart, end: rangeEnd });
-    });
+    }
   }
   return ranges;
-}
-
-function compareCell(
-  left: Pick<DiffCharacterPosition, "rowIndex" | "cellIndex">,
-  right: Pick<DiffCharacterPosition, "rowIndex" | "cellIndex">,
-): number {
-  return left.rowIndex - right.rowIndex || left.cellIndex - right.cellIndex;
 }
 
 export function selectionRectangles(input: {
   model: DiffDocumentModel;
   selection: DiffSelection;
+  visibleRowRange?: { start: number; end: number };
 }): SelectionRectangle[] {
   const rectangles: SelectionRectangle[] = [];
-  for (const range of selectedCellRanges(input.model, input.selection)) {
+  for (const range of selectedCellRanges(input.model, input.selection, input.visibleRowRange)) {
     const row = input.model.rows[range.rowIndex];
     if (!row || row.kind !== "line") continue;
     const file = input.model.files[row.fileIndex];
     if (!file) continue;
     const columnWidth = input.model.viewportWidth / row.cells.length;
     const cell = range.cell;
+    const clipX = range.cellIndex * columnWidth + file.gutterWidth + CODE_LEFT_PADDING;
+    const clipWidth = columnWidth - file.gutterWidth - CODE_LEFT_PADDING;
     for (const fragment of cell.fragments) {
       const partStart = Math.max(fragment.start, range.start);
       const partEnd = Math.min(fragment.end, range.end);
       if (partEnd <= partStart) continue;
-      const before = fragmentWidthForRange(fragment, fragment.start, partStart);
+      const before =
+        partStart === fragment.start
+          ? 0
+          : fragmentWidthForRange(fragment, fragment.start, partStart);
       const selected = fragmentWidthForRange(fragment, partStart, partEnd);
       rectangles.push({
-        x: range.cellIndex * columnWidth + file.gutterWidth + CODE_LEFT_PADDING + before,
+        x: clipX + before,
         y: row.top + fragment.top,
         width: selected,
         height: input.model.lineHeight,
         fileIndex: row.fileIndex,
-        clipX: range.cellIndex * columnWidth + file.gutterWidth + CODE_LEFT_PADDING,
-        clipWidth: columnWidth - file.gutterWidth - CODE_LEFT_PADDING,
+        clipX,
+        clipWidth,
       });
     }
   }

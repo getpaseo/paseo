@@ -1,27 +1,78 @@
 // Scans JavaScript embedded in a template (Astro `{ }` expressions, Vue `{{ }}`
 // interpolations) for the brace that closes it, without parsing the code.
 
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "void",
+  "delete",
+  "yield",
+  "await",
+  "case",
+  "do",
+  "else",
+  "throw",
+  "extends",
+  "assert",
+  "with",
+]);
+
+const CHAR_OTHER = 0;
+const CHAR_DISALLOW_REGEX = 1;
+const CHAR_LOWER = 2;
+const CHAR_GT = 3;
+
+const REGEX_PREV_CLASS = new Uint8Array(128);
+const IDENT_PART = new Uint8Array(128);
+
+for (const code of [41, 93, 125, 60, 34, 39, 96, 95, 36]) {
+  REGEX_PREV_CLASS[code] = CHAR_DISALLOW_REGEX;
+}
+for (let code = 48; code <= 57; code++) {
+  REGEX_PREV_CLASS[code] = CHAR_DISALLOW_REGEX;
+  IDENT_PART[code] = 1;
+}
+for (let code = 65; code <= 90; code++) {
+  REGEX_PREV_CLASS[code] = CHAR_DISALLOW_REGEX;
+  IDENT_PART[code] = 1;
+}
+for (let code = 97; code <= 122; code++) {
+  REGEX_PREV_CLASS[code] = CHAR_LOWER;
+  IDENT_PART[code] = 1;
+}
+IDENT_PART[95] = 1;
+IDENT_PART[36] = 1;
+REGEX_PREV_CLASS[62] = CHAR_GT;
+
 function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13;
 }
 
-function isRegexStart(text: string, position: number): boolean {
+export function isRegexStart(text: string, position: number): boolean {
   let previous = position - 1;
   while (previous >= 0 && isSpace(text.charCodeAt(previous))) previous--;
   if (previous < 0) return true;
 
-  const character = text[previous];
-  if (/[)\]}<"'`\d]/.test(character)) return false;
   const code = text.charCodeAt(previous);
-  if (code === 62) return previous > 0 && text.charCodeAt(previous - 1) === 61;
-  if (!/[A-Za-z_$]/.test(character)) return true;
+  if (code >= 128) return true;
+  const kind = REGEX_PREV_CLASS[code];
+  if (kind === CHAR_DISALLOW_REGEX) return false;
+  if (kind === CHAR_OTHER) return true;
+  if (kind === CHAR_GT) return previous > 0 && text.charCodeAt(previous - 1) === 61;
 
-  let start = previous;
-  while (start >= 0 && /[A-Za-z0-9_$]/.test(text[start])) start--;
-  const keyword = text.slice(start + 1, previous + 1);
-  return /^(return|typeof|instanceof|in|of|new|void|delete|yield|await|case|do|else|throw|extends|assert|with)$/.test(
-    keyword,
-  );
+  let start = previous - 1;
+  while (start >= 0) {
+    const c = text.charCodeAt(start);
+    if (c >= 128 || IDENT_PART[c] === 0) break;
+    start--;
+  }
+  const length = previous - start;
+  if (length < 2 || length > 10) return false;
+  return REGEX_PRECEDING_KEYWORDS.has(text.slice(start + 1, previous + 1));
 }
 
 // Template strings nested deeper than this are treated as running to the end.

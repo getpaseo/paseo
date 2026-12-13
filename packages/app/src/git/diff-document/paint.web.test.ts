@@ -284,6 +284,42 @@ describe("web diff text shaping", () => {
       },
     ]);
   });
+
+  it("paints selection rectangles only for rows inside the visible viewport", () => {
+    const rowCount = 100;
+    const rows: DiffLineRow[] = Array.from({ length: rowCount }, (_, index) => ({
+      kind: "line",
+      index,
+      fileIndex: 0,
+      path: "src/selection.ts",
+      top: index * 18,
+      height: 18,
+      reviewHeight: 0,
+      cells: [selectionCell("new")],
+    }));
+    const largeModel: DiffDocumentModel = {
+      ...createSelectionModel("unified"),
+      files: [
+        {
+          ...createSelectionModel("unified").files[0]!,
+          bodyHeight: rowCount * 18,
+          bottom: rowCount * 18,
+          rowStart: 0,
+          rowEnd: rowCount,
+        },
+      ],
+      rows,
+      height: rowCount * 18,
+    };
+    const selection: DiffSelection = {
+      anchor: { fileIndex: 0, rowIndex: 0, cellIndex: 0, side: "new", sourceOffset: 0 },
+      focus: { fileIndex: 0, rowIndex: rowCount - 1, cellIndex: 0, side: "new", sourceOffset: 10 },
+    };
+    const paints = paintSelection(largeModel, selection);
+    // Viewport height is 100px at scrollTop 0 -> rows 0..5 (6 rows, y=0..90) are visible.
+    expect(paints).toHaveLength(6);
+    expect(paints.map((rect) => rect.y)).toEqual([0, 18, 36, 54, 72, 90]);
+  });
 });
 
 interface Rectangle {
