@@ -561,4 +561,32 @@ describe("shared messages attachments", () => {
       text: "Plain text",
     });
   });
+
+  it("keeps uploaded audio on sent messages and in the user message it records", () => {
+    const audio = {
+      type: "uploaded_file" as const,
+      id: "upload_a",
+      fileName: "note.m4a",
+      mimeType: "audio/mp4",
+      size: 4,
+      path: "/home/me/.paseo/uploads/upload_a/note.m4a",
+      role: "audio" as const,
+    };
+    const parsed = SendAgentMessageSchema.parse({
+      type: "send_agent_message",
+      agentId: "agent-1",
+      text: "What word did the audio say?",
+      attachments: [audio],
+    });
+    expect(parsed.attachments).toEqual([audio]);
+
+    const { type: _type, role: _role, ...uploaded } = audio;
+    expect(
+      AgentTimelineItemPayloadSchema.parse({
+        type: "user_message",
+        text: "What word did the audio say?",
+        audio: [uploaded],
+      }),
+    ).toEqual({ type: "user_message", text: "What word did the audio say?", audio: [uploaded] });
+  });
 });

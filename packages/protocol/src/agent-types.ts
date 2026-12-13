@@ -453,6 +453,9 @@ export interface UploadedImage {
   path: string;
 }
 
+/** An uploaded audio file the model heard. Same shape as an uploaded image. */
+export type UploadedAudio = UploadedImage;
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
@@ -460,6 +463,7 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      audio?: UploadedAudio[];
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

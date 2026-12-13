@@ -147,6 +147,7 @@ import {
   projectAgentMessages,
 } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
+import { splitUploadedMedia } from "./prompt-attachments.js";
 import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import {
@@ -648,11 +649,14 @@ function formatSubmittedTimelineItem(input: {
   const { item, clientMessageId, messageId, perMessageImages } = input;
   if (item.type !== "user_message") return item;
   const rowClientMessageId = item.clientMessageId ?? messageId ?? clientMessageId;
-  const rowImages = perMessageImages ? [...(perMessageImages.get(rowClientMessageId) ?? [])] : null;
+  const rowMedia = perMessageImages
+    ? splitUploadedMedia(perMessageImages.get(rowClientMessageId))
+    : null;
   return {
     ...item,
     ...(messageId ? { messageId: item.clientMessageId ?? messageId } : {}),
-    ...(rowImages && rowImages.length > 0 ? { images: rowImages } : {}),
+    ...(rowMedia && rowMedia.images.length > 0 ? { images: rowMedia.images } : {}),
+    ...(rowMedia && rowMedia.audio.length > 0 ? { audio: rowMedia.audio } : {}),
   };
 }
 
@@ -8508,13 +8512,14 @@ export class AgentManager {
       uploadedImagesByMessageId?: ReadonlyMap<string, readonly UploadedImage[]>;
     },
   ): Promise<void> {
-    const images = options?.uploadedImages ? [...options.uploadedImages] : [];
+    const { images, audio } = splitUploadedMedia(options?.uploadedImages);
     const perMessageImages = options?.uploadedImagesByMessageId;
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       clientMessageId,
       ...(images.length > 0 && !perMessageImages ? { images } : {}),
+      ...(audio.length > 0 && !perMessageImages ? { audio } : {}),
     });
     const providerPromptText = options?.providerPromptText ?? renderProviderPromptText(prompt);
     const writes: Promise<void>[] = [];

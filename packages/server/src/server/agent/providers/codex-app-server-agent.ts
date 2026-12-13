@@ -68,7 +68,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
@@ -3722,6 +3722,7 @@ export async function codexAppServerTurnInputFromPrompt(
       previousTextBlock = false;
       continue;
     }
+    if (block.type === "audio") refuseAudioBlock();
     const attachmentText = renderPromptAttachmentAsText(block);
     output.push(toCodexTextInput(previousTextBlock ? `\n\n${attachmentText}` : attachmentText));
     previousTextBlock = true;

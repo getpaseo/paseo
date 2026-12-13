@@ -17,7 +17,11 @@ import type {
   AgentPromptInput,
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
-import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
+import {
+  isAudioMimeType,
+  resolveAgentPrompt,
+  type ResolvedAgentPrompt,
+} from "../prompt-attachments.js";
 import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
@@ -413,10 +417,10 @@ function modeGroups(messages: readonly Admitted[]): Admitted[][] {
 
 function toUploadedImageAttachments(
   uploadedImages: readonly UploadedImage[] | undefined,
-): Array<UploadedFileAttachment & { role: "image" }> {
+): Array<UploadedFileAttachment & { role: "image" | "audio" }> {
   return (uploadedImages ?? []).map((image) => ({
     type: "uploaded_file",
-    role: "image",
+    role: isAudioMimeType(image.mimeType) ? "audio" : "image",
     id: image.id,
     fileName: image.fileName,
     mimeType: image.mimeType,
@@ -448,7 +452,7 @@ function directQueueContent(direct: DirectPrompt): {
   for (const block of direct.prompt) {
     if (isPlainTextBlock(block)) {
       textParts.push(block.text);
-    } else if (block.type !== "image") {
+    } else if (block.type !== "image" && block.type !== "audio") {
       otherAttachments.push(block);
     }
   }

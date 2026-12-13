@@ -871,6 +871,9 @@ export const UploadedImageSchema = z.object({
   path: z.string(),
 });
 
+/** An audio file the user uploaded and the model heard. Same shape as an uploaded image. */
+export const UploadedAudioSchema = UploadedImageSchema;
+
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
@@ -880,6 +883,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    audio: z.array(UploadedAudioSchema).optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -1479,7 +1483,8 @@ export const UploadedFileAttachmentSchema = z.object({
   mimeType: z.string(),
   size: z.number().int().nonnegative(),
   path: z.string(),
-  role: z.literal("image").optional(),
+  // "audio" needs a host advertising `features.audioAttachments`; older hosts drop it.
+  role: z.enum(["image", "audio"]).optional(),
 });
 
 export const AgentAttachmentSchema = z.discriminatedUnion("type", [
@@ -4666,6 +4671,9 @@ export const ServerInfoStatusPayloadSchema = z
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
+        // COMPAT(audioAttachments): added in v0.21.3, remove gate after 2027-07-01.
+        // Older hosts drop `role: "audio"` attachments, so the app offers audio only here.
+        audioAttachments: z.boolean().optional(),
       })
       .optional(),
   })
@@ -8933,6 +8941,7 @@ export type ForgeChangeRequestAttachment = z.infer<typeof ForgeChangeRequestAtta
 export type ForgeIssueAttachment = z.infer<typeof ForgeIssueAttachmentSchema>;
 export type UploadedFileAttachment = z.infer<typeof UploadedFileAttachmentSchema>;
 export type UploadedImage = z.infer<typeof UploadedImageSchema>;
+export type UploadedAudio = z.infer<typeof UploadedAudioSchema>;
 export type FirstAgentContext = z.infer<typeof FirstAgentContextSchema>;
 export type ReviewAttachment = z.infer<typeof ReviewAttachmentSchema>;
 export type ListProviderModelsRequestMessage = z.infer<

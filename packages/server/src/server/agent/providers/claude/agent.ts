@@ -90,7 +90,7 @@ import {
   ClaudeProviderOptionsSchema,
   type ClaudeProviderOptions,
 } from "./options.js";
-import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
 import {
   claudeQuery,
@@ -4474,6 +4474,8 @@ class ClaudeAgentSession implements AgentSession {
               },
             });
           }
+        } else if (chunk.type === "audio") {
+          refuseAudioBlock();
         } else {
           content.push({ type: "text", text: renderPromptAttachmentAsText(chunk) });
         }

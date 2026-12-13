@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { AgentSlashCommand } from "../../../agent-sdk-types.js";
+import { AUDIO_INPUT_NOT_ACCEPTED_MESSAGE } from "../../../prompt-attachments.js";
 import { prepareOpenCodePrompt } from "./prompt-input.js";
 
 const COMMANDS: readonly AgentSlashCommand[] = [
@@ -39,6 +40,18 @@ describe("prepareOpenCodePrompt", () => {
       text: "src/index.ts",
       files: [{ uri: "data:image/png;base64,BBBB" }],
     });
+  });
+
+  test("refuses audio instead of sending it as text", async () => {
+    await expect(
+      prepareOpenCodePrompt(
+        [
+          { type: "text", text: "Listen" },
+          { type: "audio", mimeType: "audio/wav", data: "UklGRg==" },
+        ],
+        async () => COMMANDS,
+      ),
+    ).rejects.toThrow(AUDIO_INPUT_NOT_ACCEPTED_MESSAGE);
   });
 
   test("skips loading commands when user text has no slash mention candidate", async () => {

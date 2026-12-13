@@ -1,5 +1,5 @@
 import type { AgentPromptInput, AgentSlashCommand } from "../../../agent-sdk-types.js";
-import { renderPromptAttachmentAsText } from "../../../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../../../prompt-attachments.js";
 
 export interface OpenCodeSkillMention {
   start: number;
@@ -69,6 +69,8 @@ function splitPrompt(prompt: AgentPromptInput): {
         text: part.text,
         isUserText: !("mimeType" in part) && !("contextKind" in part),
       });
+    } else if (part.type === "audio") {
+      refuseAudioBlock();
     } else {
       segments.push({ text: renderPromptAttachmentAsText(part), isUserText: false });
     }
