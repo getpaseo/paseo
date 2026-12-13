@@ -1,5 +1,5 @@
 import type { ModelRef, OpenCodeEvent, SessionInfo, TokenUsageInfo } from "@opencode/client";
-import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentUsage } from "../../../agent-sdk-types.js";
 import type { V2Api } from "./api.js";
 import { usageFromV2 } from "./mapping.js";
 
@@ -21,16 +21,23 @@ export class SessionUsage {
   private reports: Promise<void> = Promise.resolve();
   constructor(private readonly options: UsageOptions) {}
   observe(event: OpenCodeEvent) {
+    if (event.type === "session.execution.started") this.limits.clear();
     if (event.type !== "session.step.ended" && event.type !== "session.step.failed") return;
     const { tokens } = event.data;
     if (!tokens) return;
+
+    const info = this.options.info();
+    const model = info.model ? { ...info.model } : undefined;
+    const usage = {
+      ...usageFromV2(info),
+      contextWindowUsedTokens: contextWindowUsedTokens(tokens),
+    };
     // Reports stay in step order while a model's context limit is still being looked up.
     this.reports = this.reports
-      .then(() => this.report(tokens))
+      .then(() => this.report(usage, model))
       .catch((error: unknown) => this.options.reportError(error));
   }
-  private async report(tokens: TokenUsageInfo) {
-    const model = this.options.info().model;
+  private async report(usage: AgentUsage, model: ModelRef | undefined) {
     // A missing limit must not discard the step's observed token counts.
     const contextWindowMaxTokens = model
       ? await this.contextLimit(model).catch((error: unknown) => {
@@ -42,8 +49,7 @@ export class SessionUsage {
       type: "usage_updated",
       provider: "opencode",
       usage: {
-        ...usageFromV2(this.options.info()),
-        contextWindowUsedTokens: contextWindowUsedTokens(tokens),
+        ...usage,
         ...(contextWindowMaxTokens === undefined ? {} : { contextWindowMaxTokens }),
       },
     });
