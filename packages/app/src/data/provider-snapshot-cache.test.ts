@@ -705,6 +705,59 @@ it("stores and expands identical content once across directory associations", as
   ).toHaveLength(1);
 });
 
+it("names a server's held bodies newest first, within a bounded request", async () => {
+  const storage = createStorage();
+  const cache = createProviderSnapshotCache(storage);
+  const day = (index: number) => `2026-09-${String(index + 1).padStart(2, "0")}T00:00:00.000Z`;
+  for (let index = 0; index < 20; index++) {
+    await writeSnapshot(cache, {
+      cwd: "/repo",
+      label: `catalog-${index}`,
+      generatedAt: day(index),
+    });
+  }
+  await cache.write({
+    serverId: "server-2",
+    cwd: "/repo",
+    hash: "other-server",
+    generatedAt: day(27),
+    compactSnapshot: compactProviderSnapshot(snapshotEntries("other-server")),
+  });
+  // A directory confirming an old body makes it current again.
+  await writeSnapshot(cache, { cwd: "/worktree", label: "catalog-0", generatedAt: day(28) });
+
+  const known = await cache.knownHashes("server-1");
+  expect(known).toHaveLength(16);
+  expect(known.slice(0, 3)).toEqual(["catalog-0", "catalog-19", "catalog-18"]);
+  expect(await createProviderSnapshotCache(storage).knownHashes("server-1")).toEqual(known);
+  expect(await cache.knownHashes("server-2")).toEqual(["other-server"]);
+  expect(await cache.knownHashes("server-3")).toEqual([]);
+});
+
+it("names held bodies on an engine without Array.prototype.toSorted", async () => {
+  const cache = createProviderSnapshotCache(createStorage());
+  await writeSnapshot(cache, {
+    cwd: "/repo",
+    label: "older",
+    generatedAt: "2026-09-06T00:00:00.000Z",
+  });
+  await writeSnapshot(cache, {
+    cwd: "/worktree",
+    label: "newer",
+    generatedAt: "2026-09-07T00:00:00.000Z",
+  });
+  const held = await cache.readHash("server-1", "newer");
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
+  Reflect.deleteProperty(Array.prototype, "toSorted");
+
+  try {
+    expect(await cache.knownHashes("server-1")).toEqual(["newer", "older"]);
+    expect(await cache.readHash("server-1", "newer")).toBe(held);
+  } finally {
+    if (descriptor) Reflect.defineProperty(Array.prototype, "toSorted", descriptor);
+  }
+});
+
 it("coalesces missing bodies and keeps a newer pushed association when an older pull completes", async () => {
   const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
   const { applyProvidersSnapshotUpdate } = await import("./push-router");

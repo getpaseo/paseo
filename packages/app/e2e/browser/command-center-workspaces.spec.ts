@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createIdleAgent, createMockIdleAgent } from "../support/helpers/archive-tab";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 import {
   commandCenterSection,
@@ -174,7 +174,7 @@ test.describe("Command center workspaces", () => {
 
   test("archived workspaces follow active matches and open where they can be unarchived", async ({
     page,
-  }) => {
+  }, testInfo) => {
     const active = await seedWorkspace({
       repoPrefix: "command-center-archived-active-",
       title: "Billing dashboard",
@@ -184,7 +184,8 @@ test.describe("Command center workspaces", () => {
       title: "Billing cleanup",
     });
     try {
-      await createIdleAgent(archived.client, {
+      await active.client.renameProject(active.projectId, "Billing tools");
+      await createMockIdleAgent(archived.client, {
         cwd: archived.repoPath,
         workspaceId: archived.workspaceId,
         title: "Audit invoice totals",
@@ -200,20 +201,43 @@ test.describe("Command center workspaces", () => {
         `command-center-workspace-${getServerId()}:${archived.workspaceId}`,
       );
 
-      await test.step("an empty query never lists archived workspaces", async () => {
+      await test.step("an empty query previews archived workspaces after the active ones", async () => {
         await selectCommandCenterTab(panel, "Workspaces");
         await expect(activeRow).toBeVisible({ timeout: 30_000 });
-        await expect(archivedRow).toHaveCount(0);
+        await expect(archivedRow).toBeVisible({ timeout: 30_000 });
+        await expect(commandCenterSection(panel, "Archived workspaces")).toBeVisible();
+        await expect(panel.getByRole("button", { name: "Show all archived" })).toBeVisible();
       });
 
       await test.step("a query lists the archived workspace after the active one", async () => {
         await input.fill("billing");
         await expect(archivedRow).toBeVisible({ timeout: 30_000 });
-        await expect(archivedRow).toContainText("Archived");
-        await expect(activeRow).not.toContainText("Archived");
+        await expect(archivedRow.getByRole("button", { name: "Unarchive" })).toBeVisible();
+        await expect(activeRow.getByRole("button", { name: "Unarchive" })).toHaveCount(0);
         const activeTop = (await activeRow.boundingBox())?.y ?? Number.NaN;
         const archivedTop = (await archivedRow.boundingBox())?.y ?? Number.NaN;
         expect(archivedTop).toBeGreaterThan(activeTop);
+      });
+
+      await test.step("All places a project before matching active and archived workspaces", async () => {
+        await selectCommandCenterTab(panel, "All");
+        await input.fill("billing");
+        await expect(commandCenterSection(panel, "Projects")).toBeVisible();
+        const projectRow = panel.getByRole("button", { name: /^Billing tools/ });
+        await expect(projectRow).toBeVisible();
+        await expect(activeRow).toBeVisible();
+        await expect(archivedRow).toBeVisible();
+        const projectTop = (await projectRow.boundingBox())?.y ?? Number.NaN;
+        const activeTop = (await activeRow.boundingBox())?.y ?? Number.NaN;
+        const archivedTop = (await archivedRow.boundingBox())?.y ?? Number.NaN;
+        expect(projectTop).toBeLessThan(activeTop);
+        expect(activeTop).toBeLessThan(archivedTop);
+        const screenshot = testInfo.outputPath("cmd-k-project-and-archive.png");
+        await panel.screenshot({ path: screenshot, animations: "disabled" });
+        await testInfo.attach("Projects and archived matches in Cmd-K", {
+          path: screenshot,
+          contentType: "image/png",
+        });
       });
 
       await test.step("an agent title finds the archived workspace on All", async () => {
