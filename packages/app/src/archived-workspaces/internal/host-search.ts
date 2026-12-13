@@ -13,13 +13,6 @@ const HOST_REPLY_LIMIT = 200;
 /** One page of what is older than a host's head. */
 const OLDER_PAGE_SIZE = 50;
 
-/** One host's answer. */
-export interface HostReply {
-  workspaces: ArchivedWorkspace[];
-  /** The host holds more than it sent. */
-  hasMore: boolean;
-}
-
 /** A host that lists its archive, and its synced head. */
 export interface ArchiveListingHost {
   serverId: string;
@@ -65,21 +58,21 @@ export function isWorkspaceActive(serverId: string, workspaceId: string): boolea
   return useSessionStore.getState().sessions[serverId]?.workspaces.has(workspaceId) === true;
 }
 
-/** The host's latest archives, for a host whose head is not in memory. */
+/**
+ * The host's latest archives, for a host whose head is not in memory. A host that keeps no head
+ * cannot page past them: it predates the `before` cursor.
+ */
 export async function listRecent(
   host: ArchiveListingHost,
   includeBackground: boolean,
   signal: AbortSignal,
-): Promise<HostReply> {
+): Promise<ArchivedWorkspace[]> {
   const reply = await host.client.listArchivedWorkspaces({
     limit: HOST_REPLY_LIMIT,
     includeBackground,
     signal,
   });
-  return {
-    workspaces: reply.workspaces.map((payload) => fromPayload(host.serverId, payload)),
-    hasMore: reply.hasMore,
-  };
+  return reply.workspaces.map((payload) => fromPayload(host.serverId, payload));
 }
 
 /** Everything the host has archived that matches `query`. */
@@ -87,17 +80,14 @@ export async function searchListingHost(
   host: ArchiveListingHost,
   query: string,
   signal: AbortSignal,
-): Promise<HostReply> {
+): Promise<ArchivedWorkspace[]> {
   const reply = await host.client.listArchivedWorkspaces({
     limit: HOST_REPLY_LIMIT,
     query,
     includeBackground: true,
     signal,
   });
-  return {
-    workspaces: reply.workspaces.map((payload) => fromPayload(host.serverId, payload)),
-    hasMore: reply.hasMore,
-  };
+  return reply.workspaces.map((payload) => fromPayload(host.serverId, payload));
 }
 
 /**
@@ -142,7 +132,10 @@ export function listOlder(
 
 // COMPAT(workspaceArchiveList): added in v0.21.0, remove after 2027-06-07. A host without the
 // capability cannot list archived workspaces, so search infers them from its agent history.
-export async function inferFromHistory(host: HistoryHost, query: string): Promise<HostReply> {
+export async function inferFromHistory(
+  host: HistoryHost,
+  query: string,
+): Promise<ArchivedWorkspace[]> {
   const page = await fetchAgentHistoryPage({
     client: host.client,
     serverId: host.serverId,
@@ -156,10 +149,7 @@ export async function inferFromHistory(host: HistoryHost, query: string): Promis
       new Set(session.workspaces.keys()),
     ]),
   );
-  return {
-    workspaces: groupArchivedWorkspaces({ agents: page.agents, activeIds }),
-    hasMore: false,
-  };
+  return groupArchivedWorkspaces({ agents: page.agents, activeIds });
 }
 
 /**
@@ -167,10 +157,13 @@ export async function inferFromHistory(host: HistoryHost, query: string): Promis
  * the others; the first failure is thrown once they have all answered.
  */
 export async function* inArrivalOrder(
-  replies: readonly (() => Promise<HostReply>)[],
+  replies: readonly (() => Promise<ArchivedWorkspace[]>)[],
   signal: AbortSignal,
-): AsyncGenerator<HostReply> {
-  const pending = new Map<number, Promise<{ index: number; reply?: HostReply; error?: unknown }>>();
+): AsyncGenerator<ArchivedWorkspace[]> {
+  const pending = new Map<
+    number,
+    Promise<{ index: number; reply?: ArchivedWorkspace[]; error?: unknown }>
+  >();
   replies.forEach((start, index) => {
     pending.set(
       index,

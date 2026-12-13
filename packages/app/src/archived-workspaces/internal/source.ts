@@ -20,7 +20,6 @@ import {
   searchListingHost,
   type ArchiveListingHost,
   type ArchiveSearchHosts,
-  type HostReply,
 } from "./host-search";
 import { latestArchiveFirst, type ArchivedWorkspace, type ArchivedWorkspaceAgent } from "./hosts";
 
@@ -34,11 +33,6 @@ export interface ArchivedWorkspaceHit {
   kind: "archived-workspace";
   workspace: ArchivedWorkspace;
   matchedAgent: ArchivedWorkspaceAgent | null;
-}
-
-export interface ArchivedWorkspaceSource extends SearchSource<ArchiveScope, ArchivedWorkspaceHit> {
-  /** A host held more archives than it sent for the latest search. */
-  readonly cut: boolean;
 }
 
 interface Ranked {
@@ -172,7 +166,7 @@ export function createArchivedWorkspaceSource(
       const typed = query.trim();
       const hosts = readHosts();
       const inMemory: ArchivedWorkspace[] = [];
-      const replies: (() => Promise<HostReply>)[] = [];
+      const replies: (() => Promise<ArchivedWorkspace[]>)[] = [];
       const older: { host: ArchiveListingHost; before: ArchiveCursor }[] = [];
       for (const host of hosts.listing) {
         const head = headOf(host);
@@ -203,13 +197,13 @@ export function createArchivedWorkspaceSource(
       // Nothing typed lists rather than searches: the heads answer as a host that replied at once,
       // so they land in source order with the other lists.
       if (!typed && inMemory.length > 0) {
-        replies.unshift(async () => ({ workspaces: inMemory, hasMore: false }));
+        replies.unshift(async () => inMemory);
       }
 
       const now = typed ? rank(typed, inMemory, { fromHost: false }) : [];
       async function* later() {
-        for await (const reply of inArrivalOrder(replies, signal)) {
-          yield rank(typed, reply.workspaces, { fromHost: true });
+        for await (const workspaces of inArrivalOrder(replies, signal)) {
+          yield rank(typed, workspaces, { fromHost: true });
         }
       }
       async function* olderPages() {
