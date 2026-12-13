@@ -2,7 +2,7 @@
 
 ## 0.21.3 - 2026-12-13
 
-- **重新打开已关闭的标签页**：Cmd/Ctrl+Shift+T 会重新打开你最近关闭的标签页，关闭 Agent 标签页时会显示 **撤销** 提示。**新建终端** 的快捷键改为 `` Ctrl+Shift+` ``。([#13152](https://github.com/getpaseo/paseo/pull/13152))
+- **重新打开已关闭的标签页**：Cmd/Ctrl+Shift+T 会重新打开你最近关闭的标签页，关闭 Agent 标签页时会显示 **撤销** 提示。**新建终端** 的快捷键改为 Ctrl+Shift+`。([#13152](https://github.com/getpaseo/paseo/pull/13152))
 - **在任意标签页取消归档**：命令中心的 **全部** 和 **工作区** 标签页现会显示最近归档的工作区，每个已归档的条目都有 **取消归档** 按钮，Cmd/Ctrl+Y 可打开 **已归档**。([#13176](https://github.com/getpaseo/paseo/pull/13176))
 - **更小的 Android 应用**：Android 应用的下载体积减小约 37 MB。([#13167](https://github.com/getpaseo/paseo/pull/13167)，贡献者：[@luoph](https://github.com/luoph), [@RRD-dev](https://github.com/RRD-dev))
 
