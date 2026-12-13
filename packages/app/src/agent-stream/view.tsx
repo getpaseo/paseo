@@ -315,13 +315,13 @@ function resolveBottomOverlayControlOffset(clearance: number | undefined): numbe
 }
 
 /**
- * Owns expanded turn state across both active turns (live expanded rail) and closed turns,
- * keeping a completed turn expanded synchronously when the reader is detached or expanded a call.
+ * Owns expanded turn state across both active turns (live expanded rail) and closed turns.
+ * `expandedTurnHostIds` holds explicit reader intent only: a turn the reader opened, or a live
+ * turn that finishes while the reader had a tool call open inside it. Scroll position never
+ * keeps a finished turn open; the reading anchor absorbs the fold.
  */
 function useTurnCollapseControl(input: {
   agentId: string;
-  nearBottom: NearBottom;
-  isTimelineDetached: boolean;
   toolCallExpansion: ReturnType<typeof useAgentToolCallExpansion>;
 }) {
   const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
@@ -336,6 +336,9 @@ function useTurnCollapseControl(input: {
       if (trackedLiveTurnAgentId !== input.agentId) {
         setTrackedLiveTurnAgentId(input.agentId);
         setTrackedLiveTurn(nextLiveTurn);
+        if (expandedTurnHostIds.size > 0) {
+          setExpandedTurnHostIds(new Set());
+        }
         if (collapsedLiveTurnHostIds.size > 0) {
           setCollapsedLiveTurnHostIds(new Set());
         }
@@ -346,9 +349,7 @@ function useTurnCollapseControl(input: {
           const wasManuallyCollapsed = collapsedLiveTurnHostIds.has(trackedLiveTurn.hostId);
           const shouldAutoKeepOpen =
             !wasManuallyCollapsed &&
-            (!input.nearBottom.get() ||
-              input.isTimelineDetached ||
-              input.toolCallExpansion.hasManuallyExpandedCall(trackedLiveTurn.callIds));
+            input.toolCallExpansion.hasManuallyExpandedCall(trackedLiveTurn.callIds);
           if (shouldAutoKeepOpen && !expandedTurnHostIds.has(trackedLiveTurn.hostId)) {
             const nextExpanded = new Set(expandedTurnHostIds);
             nextExpanded.add(trackedLiveTurn.hostId);
@@ -375,8 +376,6 @@ function useTurnCollapseControl(input: {
       collapsedLiveTurnHostIds,
       expandedTurnHostIds,
       input.agentId,
-      input.isTimelineDetached,
-      input.nearBottom,
       input.toolCallExpansion,
       trackedLiveTurn,
       trackedLiveTurnAgentId,
@@ -642,8 +641,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isTurnActive = effectiveTurnPresentation.isActive;
     const turnCollapse = useTurnCollapseControl({
       agentId,
-      nearBottom,
-      isTimelineDetached,
       toolCallExpansion,
     });
     const { expandedTurnHostIds, collapsedLiveTurnHostIds } = turnCollapse;
