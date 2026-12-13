@@ -393,15 +393,18 @@ export class AgentStorage {
   }
 
   async listByProviderSession(
-    provider: string,
+    provider: string | readonly string[],
     providerHandleId: string,
     options?: { includePreviousSessions?: boolean },
   ): Promise<StoredAgentRecord[]> {
     await this.load();
     const includePrevious = options?.includePreviousSessions === true;
     const matchesHandle = (handle: StoredPersistenceHandle | null | undefined) =>
-      handle?.provider === provider &&
-      (handle.sessionId === providerHandleId || handle.nativeHandle === providerHandleId);
+      !!handle &&
+      (handle.sessionId === providerHandleId || handle.nativeHandle === providerHandleId) &&
+      (typeof provider === "string"
+        ? handle.provider === provider
+        : provider.includes(handle.provider));
     return Array.from(this.cache.values()).filter(
       (record) =>
         matchesHandle(record.persistence) ||

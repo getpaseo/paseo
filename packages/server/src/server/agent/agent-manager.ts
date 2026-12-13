@@ -1299,6 +1299,7 @@ export class AgentManager {
     string,
     RetiredInternalAgent & { expiresAt: number }
   >();
+  private readonly sessionStoreProviders = new Map<AgentProvider, readonly AgentProvider[]>();
   private readonly clients = new Map<AgentProvider, AgentClient>();
   private readonly providerAvailabilityCache = new Map<
     AgentProvider,
@@ -1485,10 +1486,22 @@ export class AgentManager {
     }
 
     this.clients.clear();
+    this.sessionStoreProviders.clear();
+    const stores = new Map<string, AgentProvider[]>();
     for (const [provider, client] of Object.entries(input.clients)) {
       if (client) {
         this.clients.set(provider, client);
+        const key = client.nativeSessionStoreKey?.();
+        if (!key) continue;
+        const group = stores.get(key) ?? [];
+        group.push(provider);
+        stores.set(key, group);
       }
+    }
+    for (const group of stores.values()) {
+      // The first id represents this store for import filtering and serialization.
+      group.sort();
+      for (const provider of group) this.sessionStoreProviders.set(provider, group);
     }
     this.invalidateProviderAvailability();
 
@@ -1503,6 +1516,10 @@ export class AgentManager {
         });
       }
     }
+  }
+
+  getSessionStoreProviders(provider: AgentProvider): readonly AgentProvider[] {
+    return this.sessionStoreProviders.get(provider) ?? [provider];
   }
 
   getRegisteredProviderIds(): AgentProvider[] {
@@ -9302,6 +9319,16 @@ export class AgentManager {
       return;
     }
     try {
+      // Both archive paths have already marked this owner archived. Older imports
+      // may still reference the same native thread through another profile.
+      const providers = this.getSessionStoreProviders(provider);
+      if (providers.length > 1 && this.registry) {
+        const owners = await this.registry.listByProviderSession(
+          providers,
+          persistence.nativeHandle ?? persistence.sessionId,
+        );
+        if (owners.some((owner) => !owner.archivedAt)) return;
+      }
       await sync.call(client, persistence);
     } catch (error) {
       this.logger.warn(

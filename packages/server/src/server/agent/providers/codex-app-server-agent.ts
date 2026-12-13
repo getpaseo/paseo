@@ -9234,6 +9234,10 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  nativeSessionStoreKey(): string {
+    return "codex:" + codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+  }
+
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.updateNativeThreadArchiveState(handle, "archive");
   }
