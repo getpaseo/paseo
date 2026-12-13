@@ -1258,3 +1258,33 @@ test("auto-completes an open autonomous turn when a foreground prompt starts", a
   subscribedEvents.close();
   await session.close();
 });
+
+test.each([
+  [
+    { type: "assistant", error: "authentication_failed", message: { content: "Denied" } },
+    "authentication_failed",
+  ],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, "rate_limit"],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } }, undefined],
+  [
+    {
+      type: "assistant",
+      error: "rate_limit",
+      parent_tool_use_id: "tool-1",
+      message: { content: "Denied" },
+    },
+    undefined,
+  ],
+] as const)("scopes SDK error codes to the failed parent turn (%#)", async (frame, code) => {
+  const id = "error-code-session";
+  const { session, query, turn } = await startSteeredTurn(id);
+  try {
+    query()?.emit({ ...frame, session_id: id });
+    query()?.emit(buildGenuineExecutionErrorResult(id));
+    const terminal = (await collectUntilTerminal(turn)).at(-1);
+    expect(terminal?.type).toBe("turn_failed");
+    if (terminal?.type === "turn_failed") expect(terminal.code).toBe(code);
+  } finally {
+    await session.close();
+  }
+});
