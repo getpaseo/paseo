@@ -13,6 +13,7 @@ import {
   createDaemonNotReadyError,
   DaemonInstanceError,
   readDaemonInstance,
+  waitForDaemonReady,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
 import { readPersistedConfig } from "./persisted-config.js";
@@ -222,8 +223,6 @@ export async function startDaemonInstance(input: {
   onReady?: (instance: PidLockInfo & { listen: string }) => void;
 }): Promise<{ instance: PidLockInfo; spawned: boolean; exitCode?: number }> {
   input.signal?.throwIfAborted();
-  const existing = await readDaemonInstance(input.home);
-  if (existing) return { instance: existing, spawned: false };
   const {
     foreground = false,
     timeoutMs = 600_000,
@@ -231,6 +230,19 @@ export async function startDaemonInstance(input: {
     onAcquired = () => {},
     onReady = () => {},
   } = input;
+  const deadline = foreground ? Infinity : Date.now() + timeoutMs;
+  async function existingResult(instance: PidLockInfo) {
+    const ready = instance.listen
+      ? instance
+      : await waitForDaemonReady(input.home, {
+          instance,
+          timeoutMs: deadline - Date.now(),
+          signal,
+        });
+    return { instance: ready, spawned: false };
+  }
+  const existing = await readDaemonInstance(input.home);
+  if (existing) return existingResult(existing);
   const child = spawn(input.command, input.args, {
     env: daemonLaunchEnvironment(input),
     detached: !foreground,
@@ -256,13 +268,12 @@ export async function startDaemonInstance(input: {
   };
   signal?.addEventListener("abort", cancel, { once: true });
   if (!foreground) child.unref();
-  const deadline = foreground ? Infinity : Date.now() + timeoutMs;
   let acquired: PidLockInfo | undefined;
   async function waitUntilReady() {
     while (true) {
       signal?.throwIfAborted();
       const instance = await readDaemonInstance(input.home);
-      if (instance && instance.pid !== child.pid) return { instance, spawned: false };
+      if (instance && instance.pid !== child.pid) return existingResult(instance);
       if (instance && !acquired) {
         acquired = instance;
         onAcquired(instance);
