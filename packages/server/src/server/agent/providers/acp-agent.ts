@@ -4565,15 +4565,33 @@ function coalesceDefined<T>(next: T | undefined, previous: T | undefined, fallba
 }
 
 // The typed `name` arrived after this SDK version; the other key is Zed's earlier convention.
-const ACPToolNameSchema = z.union([
+export const ACPToolNameSchema = z.union([
   z.object({ name: z.string().min(1) }).transform((update) => update.name),
   z
     .object({ _meta: z.object({ tool_name: z.string().min(1) }) })
     .transform((update) => update._meta.tool_name),
 ]);
 
+export function readACPToolName(update: unknown): string | undefined {
+  if (!isRecord(update)) {
+    return undefined;
+  }
+  const directName = update.name;
+  if (typeof directName === "string" && directName.length > 0) {
+    return directName;
+  }
+  const meta = update._meta;
+  if (isRecord(meta)) {
+    const metaToolName = meta.tool_name;
+    if (typeof metaToolName === "string" && metaToolName.length > 0) {
+      return metaToolName;
+    }
+  }
+  return undefined;
+}
+
 /** Later updates often omit the name, so a call keeps the one it was first given. */
-function readToolIdentity({
+export function readToolIdentity({
   update,
   previous,
   mcpServerNames,
@@ -4582,9 +4600,18 @@ function readToolIdentity({
   previous?: ACPToolSnapshot;
   mcpServerNames: readonly string[];
 }): Pick<ACPToolSnapshot, "name" | "mcp"> {
-  const name = ACPToolNameSchema.safeParse(update).data ?? previous?.name;
+  const name = readACPToolName(update) ?? previous?.name;
   const mcp = (name ? parseMcpToolName(name, mcpServerNames) : undefined) ?? previous?.mcp;
-  return { ...(name ? { name } : {}), ...(mcp ? { mcp } : {}) };
+  if (name && mcp) {
+    return { name, mcp };
+  }
+  if (name) {
+    return { name };
+  }
+  if (mcp) {
+    return { mcp };
+  }
+  return {};
 }
 
 function mergeToolSnapshot({

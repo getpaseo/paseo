@@ -8,28 +8,51 @@ import {
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
 } from "../provider-image-output.js";
-import { OmpImageContentSchema, type OmpImageContent } from "./rpc-types.js";
+import type { OmpImageContent } from "./rpc-types.js";
 import type { OmpToolResult } from "./tool-call-detail.js";
+
+function isOmpImageContent(value: unknown): value is OmpImageContent {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  return (
+    record.type === "image" &&
+    typeof record.data === "string" &&
+    typeof record.mimeType === "string"
+  );
+}
 
 export function splitOmpToolResultImages(result: OmpToolResult): {
   result: OmpToolResult;
   images: OmpImageContent[];
 } {
   const images: OmpImageContent[] = [];
-  if (
-    !result ||
-    typeof result === "string" ||
-    !result.content?.some((block) => block.type === "image")
-  ) {
+  if (!result || typeof result === "string" || !result.content) {
     return { result, images };
   }
 
-  const content = result.content.map((block) => {
-    if (block.type !== "image") return block;
-    const image = OmpImageContentSchema.safeParse(block);
-    if (image.success) images.push(image.data);
-    return { type: "text", text: "[image]" };
-  });
+  const rawContent = result.content;
+  let firstImageIndex = -1;
+  for (let i = 0; i < rawContent.length; i++) {
+    if (rawContent[i]?.type === "image") {
+      firstImageIndex = i;
+      break;
+    }
+  }
+  if (firstImageIndex === -1) {
+    return { result, images };
+  }
+
+  const content = rawContent.slice();
+  for (let i = firstImageIndex; i < rawContent.length; i++) {
+    const block = rawContent[i];
+    if (block?.type !== "image") continue;
+    if (isOmpImageContent(block)) {
+      images.push(block);
+    }
+    content[i] = { type: "text", text: "[image]" };
+  }
   return { result: { ...result, content }, images };
 }
 

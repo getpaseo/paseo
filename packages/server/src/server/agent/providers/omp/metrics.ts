@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { AgentMetric } from "../../agent-sdk-types.js";
 import {
   type MeasuredStep,
@@ -11,59 +10,57 @@ import type { OmpAgentMessage, OmpSessionStats } from "./rpc-types.js";
 // Fields OMP records on a message that only metrics read. Each one falls back on its
 // own: transcripts are read without validation, and a value of an unexpected shape
 // should cost that metric, not the message.
-const count = z.number().nonnegative().optional().catch(undefined);
-const label = z.string().min(1).optional().catch(undefined);
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const OmpUsageSchema = z.object({
-  input: z.number().nonnegative(),
-  /** Reasoning included. */
-  output: z.number().nonnegative(),
-  cacheRead: z.number().nonnegative(),
-  cacheWrite: z.number().nonnegative(),
-  cost: z.object({ total: z.number().nonnegative() }).optional().catch(undefined),
-});
+function nonnegativeCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
 
-const OmpReplyMetricsSchema = z.object({
-  model: label,
-  /** The model a router or gateway actually served. */
-  upstreamModel: label,
-  usage: OmpUsageSchema.optional().catch(undefined),
-  /** When the request was sent. */
-  timestamp: count,
-  duration: count,
-  ttft: count,
-  /** Local time OMP finished streaming the response. */
-  completedAt: count,
-  stopReason: label,
-  errorMessage: z.string().nullable().optional().catch(undefined),
-});
-
-const OmpPromptMetricsSchema = z.object({ timestamp: count });
+function nonEmptyLabel(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
 
 const UNFINISHED_STOP_REASONS = new Set(["toolUse", "error", "aborted"]);
 
 export function ompReplyStep(message: OmpAgentMessage): MeasuredStep | null {
   if (message.role !== "assistant") return null;
-  const reply = OmpReplyMetricsSchema.parse(message);
-  const usage = reply.usage;
+  const raw = message as Record<string, unknown>;
+  let tokens: MeasuredStep["tokens"] = null;
+  let costUsd: number | null = null;
+  const rawUsage = raw.usage;
+  if (isRecord(rawUsage)) {
+    const input = nonnegativeCount(rawUsage.input);
+    const output = nonnegativeCount(rawUsage.output);
+    const cacheRead = nonnegativeCount(rawUsage.cacheRead);
+    const cacheWrite = nonnegativeCount(rawUsage.cacheWrite);
+    if (
+      input !== undefined &&
+      output !== undefined &&
+      cacheRead !== undefined &&
+      cacheWrite !== undefined
+    ) {
+      tokens = { input, output, cacheRead, cacheWrite };
+      const rawCost = rawUsage.cost;
+      if (isRecord(rawCost)) {
+        costUsd = nonnegativeCount(rawCost.total) ?? null;
+      }
+    }
+  }
+  const timestamp = nonnegativeCount(raw.timestamp);
+  const duration = nonnegativeCount(raw.duration);
+  const ttft = nonnegativeCount(raw.ttft);
+  const completedAt = nonnegativeCount(raw.completedAt);
   const endedAt =
-    reply.completedAt ??
-    (reply.timestamp !== undefined && reply.duration !== undefined
-      ? reply.timestamp + reply.duration
-      : undefined);
+    completedAt ??
+    (timestamp !== undefined && duration !== undefined ? timestamp + duration : undefined);
   return {
-    model: reply.upstreamModel ?? reply.model ?? null,
-    tokens: usage
-      ? {
-          input: usage.input,
-          output: usage.output,
-          cacheRead: usage.cacheRead,
-          cacheWrite: usage.cacheWrite,
-        }
-      : null,
-    costUsd: usage?.cost?.total ?? null,
-    durationMs: reply.duration ?? null,
-    ttftMs: reply.ttft ?? null,
+    model: nonEmptyLabel(raw.upstreamModel) ?? nonEmptyLabel(raw.model) ?? null,
+    tokens,
+    costUsd,
+    durationMs: duration ?? null,
+    ttftMs: ttft ?? null,
     endedAt: endedAt ?? null,
   };
 }
@@ -76,7 +73,7 @@ function isFinalReply(message: OmpAgentMessage): boolean {
 const reader: TurnMessageReader<OmpAgentMessage> = {
   prompt: (message) =>
     message.role === "user"
-      ? { startedAt: OmpPromptMetricsSchema.parse(message).timestamp ?? null }
+      ? { startedAt: nonnegativeCount((message as Record<string, unknown>).timestamp) ?? null }
       : null,
   reply: (message) => {
     const step = ompReplyStep(message);
