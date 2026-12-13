@@ -7838,6 +7838,11 @@ export const UsageReportEntrySchema = z.object({
   sourceId: z.string(),
   sourceLabel: z.string(),
   icon: z.string().optional(),
+  /**
+   * Provider IDs whose agents run under this account, custom providers included, e.g. so the
+   * model picker can show a provider's usage. Absent on older hosts.
+   */
+  providers: z.array(z.string()).optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
   /** Absent means "automatic". */

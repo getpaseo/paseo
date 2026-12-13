@@ -843,6 +843,8 @@ export interface AgentUsageSession {
 export interface ProviderUsageEnvironment {
   /** Base provider ID (the provider a custom provider extends, or its own ID). */
   provider: string;
+  /** The configured provider's own ID (a custom provider's ID, not its base). Absent means `provider`. */
+  providerId?: string;
   /** Provider display label, used to name logins discovered through it. */
   label: string;
   /** Effective launch environment for the provider (sanitized at the usage registry boundary). */

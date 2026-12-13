@@ -73,6 +73,12 @@ import { useCurrentOverlayLayer } from "@/lib/overlay-root";
 import type { ModelFoldKind } from "@/provider-selection/model-curation";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
 import { useProviderSettingsStore } from "@/stores/provider-settings-store";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
+import {
+  ProviderUsageHoverCard,
+  useProviderUsage,
+  type ProviderUsage,
+} from "@/usage/provider-usage-card";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
 const TWO_PANE_WIDTH = 560;
@@ -372,6 +378,7 @@ function Rail({
     listKey: "rail",
     scrollRef,
   });
+  const usage = useProviderUsage(serverId);
   return (
     <View style={styles.rail} testID="model-picker-rail">
       <ScrollView
@@ -393,6 +400,7 @@ function Rail({
               <RailRow
                 item={item}
                 serverId={serverId}
+                usage={usage}
                 selected={item.key === projection.railKey}
                 focused={projection.focus === "rail"}
                 activeItemRef={reveal.activeItemRef}
@@ -411,6 +419,7 @@ function Rail({
 function RailRow({
   item,
   serverId,
+  usage,
   selected,
   focused,
   activeItemRef,
@@ -419,6 +428,7 @@ function RailRow({
 }: {
   item: ModelPickerRailItem;
   serverId: string | null;
+  usage: ProviderUsage;
   selected: boolean;
   focused: boolean;
   activeItemRef: RefObject<View | null>;
@@ -438,25 +448,36 @@ function RailRow({
     [providerId, serverId],
   );
   const trailingSlot = useMemo(() => <RailRowStatus item={item} />, [item]);
+  // A mouse reads usage from the hover card; where nothing hovers, the row carries it inline.
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const usageReports = useMemo(
+    () => (providerId === null ? [] : usage.reportsFor(providerId)),
+    [providerId, usage],
+  );
+  const usageSummary =
+    providerId !== null && revealsWithoutHover ? usage.summaryFor(providerId) : "";
   return (
-    <ModelBrowserRow
-      label={item.kind === "profiles" ? t("modelSelector.profiles") : item.label}
-      labelMuted={item.kind === "provider" && item.status === "error"}
-      leadingSlot={leadingSlot}
-      trailingSlot={trailingSlot}
-      // The open entry stays highlighted while the list has focus, like a list+detail sidebar.
-      active={selected}
-      tone={focused ? "elevated" : "default"}
-      spacing="provider"
-      activeItemRef={activeItemRef}
-      onActiveLayout={onActiveLayout}
-      onPress={handlePress}
-      testID={
-        item.kind === "profiles"
-          ? "model-picker-rail-profiles"
-          : `model-provider-${item.providerId}`
-      }
-    />
+    <ProviderUsageHoverCard serverId={serverId} reports={usageReports}>
+      <ModelBrowserRow
+        label={item.kind === "profiles" ? t("modelSelector.profiles") : item.label}
+        description={usageSummary || undefined}
+        labelMuted={item.kind === "provider" && item.status === "error"}
+        leadingSlot={leadingSlot}
+        trailingSlot={trailingSlot}
+        // The open entry stays highlighted while the list has focus, like a list+detail sidebar.
+        active={selected}
+        tone={focused ? "elevated" : "default"}
+        spacing="provider"
+        activeItemRef={activeItemRef}
+        onActiveLayout={onActiveLayout}
+        onPress={handlePress}
+        testID={
+          item.kind === "profiles"
+            ? "model-picker-rail-profiles"
+            : `model-provider-${item.providerId}`
+        }
+      />
+    </ProviderUsageHoverCard>
   );
 }
 

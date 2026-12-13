@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { useProviderUsage } from "@/usage/provider-usage-card";
 import { FlatList, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import AlertTriangle from "lucide-react-native/icons/triangle-alert";
@@ -265,6 +266,7 @@ export function MobileModelPageView({
 }: MobileModelPageViewProps) {
   const { t } = useTranslation();
   const { projection, dispatch } = page;
+  const usage = useProviderUsage(serverId);
   const profiledLookup = useMemo(
     () => groupProfilesByProviderModel(profiles ?? NO_PROFILES),
     [profiles],
@@ -378,10 +380,11 @@ export function MobileModelPageView({
         <ProviderSectionHeader
           section={singleProviderSection}
           serverId={serverId}
+          usageSummary={usage.summaryFor(singleProviderSection.providerId)}
           collapsible={false}
         />
       ) : undefined,
-    [serverId, singleProviderSection],
+    [serverId, singleProviderSection, usage],
   );
 
   if (projection.kind === "noProviders") {
@@ -458,6 +461,7 @@ export function MobileModelPageView({
             selectedIndex={section.expanded ? projection.selectedIndex : null}
             activeKey={section.expanded ? page.activeKey : null}
             serverId={serverId}
+            usageSummary={section.kind === "provider" ? usage.summaryFor(section.providerId) : ""}
             actions={actions}
             renderItem={renderItem}
             onToggle={dispatch}
@@ -560,6 +564,7 @@ function AccordionSectionCard({
   selectedIndex,
   activeKey,
   serverId,
+  usageSummary,
   actions,
   renderItem,
   onToggle,
@@ -569,6 +574,7 @@ function AccordionSectionCard({
   selectedIndex: number | null;
   activeKey: string | null;
   serverId: string | null;
+  usageSummary: string;
   actions: ModelPickerActions;
   renderItem: ModelItemRenderer;
   onToggle: (action: MobileModelPageAction) => void;
@@ -589,6 +595,7 @@ function AccordionSectionCard({
         <ProviderSectionHeader
           section={section}
           serverId={serverId}
+          usageSummary={usageSummary}
           collapsible
           onToggle={handleToggle}
         />
@@ -673,6 +680,7 @@ function computeBoundedListHeight(itemCount: number): number {
 function CollapsibleSectionHeader({
   leading,
   title,
+  detail,
   expanded,
   action,
   status,
@@ -681,6 +689,8 @@ function CollapsibleSectionHeader({
 }: {
   leading: ReactNode;
   title: string;
+  /** A muted reading after the title, such as the provider's usage. */
+  detail?: string;
   expanded: boolean;
   /** A control before the chevron; it takes its own presses. */
   action?: ReactNode;
@@ -705,6 +715,11 @@ function CollapsibleSectionHeader({
       <Text style={styles.sectionTitle} numberOfLines={1} testID={onToggle ? undefined : testID}>
         {title}
       </Text>
+      {detail ? (
+        <Text style={styles.sectionDetail} numberOfLines={1} testID={`${testID}-detail`}>
+          {detail}
+        </Text>
+      ) : null}
     </>
   );
   if (!onToggle) {
@@ -776,11 +791,14 @@ function ProfilesSectionHeader({
 function ProviderSectionHeader({
   section,
   serverId,
+  usageSummary,
   collapsible,
   onToggle,
 }: {
   section: MobileProviderSection;
   serverId: string | null;
+  /** The provider's usage, shown inline because a touch screen cannot hover for it. */
+  usageSummary: string;
   collapsible: boolean;
   onToggle?: () => void;
 }) {
@@ -820,6 +838,7 @@ function ProviderSectionHeader({
     <CollapsibleSectionHeader
       leading={leading}
       title={section.label}
+      detail={usageSummary}
       expanded={section.expanded}
       action={action}
       status={status}
@@ -1058,6 +1077,12 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
     color: theme.colors.foreground,
+  },
+  sectionDetail: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   sectionTrailing: {
     flexDirection: "row",

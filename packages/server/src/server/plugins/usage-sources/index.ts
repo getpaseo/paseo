@@ -37,6 +37,8 @@ interface Login {
   input: unknown;
   harness: string;
   provider?: string;
+  /** Configured providers whose launch environment found this login; absent for host-wide logins. */
+  providerIds?: readonly string[];
 }
 
 interface KnownReport {
@@ -109,6 +111,8 @@ interface DiscoverOptions {
   excludeOwner?: boolean;
   /** Names logins discovered in this scope; defaults to the account's harness or source label. */
   harness?: string;
+  /** Configured providers sharing this scope; recorded on its logins so clients can tell them apart. */
+  providerIds?: readonly string[];
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
   previous?: ReadonlyMap<string, KnownReport>;
   /** Request-scoped collector for reports already returned by discovery; never persisted. */
@@ -922,6 +926,7 @@ export class UsageSourceRegistry {
     const scopes: DiscoverOptions[] = [];
     for (const {
       provider,
+      providerId = provider,
       label,
       env,
       configuredEnvKeys,
@@ -945,6 +950,7 @@ export class UsageSourceRegistry {
           },
           ownerProvider: provider,
           harness: label,
+          providerIds: [providerId],
         });
       }
       if (!sanitizedEnv) continue;
@@ -953,6 +959,7 @@ export class UsageSourceRegistry {
         matchProvider: provider,
         ...(provider === "omp" ? { excludeOwner: true } : {}),
         harness: label,
+        providerIds: [providerId],
       });
     }
     return scopes;
@@ -977,7 +984,15 @@ export class UsageSourceRegistry {
         ...(entry.ownerProvider ? { ownerProvider: entry.ownerProvider } : {}),
         ...(entry.excludeOwner ? { excludeOwner: true } : {}),
       });
-      if (!unique.has(key)) unique.set(key, entry);
+      const first = unique.get(key);
+      if (!first) unique.set(key, entry);
+      else if (entry.providerIds) {
+        // Discovered once, but every provider sharing the environment still owns its logins.
+        unique.set(key, {
+          ...first,
+          providerIds: unionIds(first.providerIds, entry.providerIds),
+        });
+      }
     }
     return unique;
   }
@@ -1240,12 +1255,19 @@ export class UsageSourceRegistry {
       scope,
       forceRefresh = false,
       harness,
+      providerIds,
       previous = new Map(),
       discoveredReports,
       onSource,
     }: Pick<
       DiscoverOptions,
-      "scope" | "forceRefresh" | "harness" | "previous" | "discoveredReports" | "onSource"
+      | "scope"
+      | "forceRefresh"
+      | "harness"
+      | "providerIds"
+      | "previous"
+      | "discoveredReports"
+      | "onSource"
     >,
   ): Promise<Map<string, KnownReport>> {
     const reports = new Map<string, KnownReport>();
@@ -1270,6 +1292,7 @@ export class UsageSourceRegistry {
           input: account.input,
           harness: harness ?? account.harness ?? source.label,
           ...(account.provider ? { provider: account.provider } : {}),
+          ...(providerIds ? { providerIds } : {}),
         };
         if (account.report !== undefined) {
           this.discoveryReportedSources.add(source.id);
@@ -1679,8 +1702,19 @@ function mergeReports({ into, reports }: MergeReportsOptions): void {
       const existing = known.logins.find((candidate) => sameLogin(candidate, login));
       if (!existing) {
         known.logins.push(login);
-      } else if (!existing.provider && login.provider) {
+        continue;
+      }
+      if (!existing.provider && login.provider) {
         existing.provider = login.provider;
+      }
+      if (login.providerIds || existing.providerIds) {
+        // A host-wide login (no IDs) serves the source's own providers. Replaced, not mutated: the
+        // login object is shared with the scope it came from.
+        const hostWide = known.source.providers;
+        known.logins[known.logins.indexOf(existing)] = {
+          ...existing,
+          providerIds: unionIds(existing.providerIds ?? hostWide, login.providerIds ?? hostWide),
+        };
       }
     }
   }
@@ -1782,12 +1816,34 @@ function cacheIdentity(id: string, known: KnownReport): string {
 }
 
 // Labels describe the current discovery, while cached polls and history belong to login inputs.
+/**
+ * The providers an account serves: each configured provider whose environment found it, plus the
+ * source's own providers when a host-wide login found it.
+ */
+function reportProviders(known: KnownReport): string[] {
+  const ids = new Set<string>();
+  for (const login of known.logins) {
+    const loginIds = login.providerIds ?? known.source.providers ?? [];
+    for (const id of loginIds) ids.add(id);
+  }
+  return [...ids];
+}
+
+function unionIds(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly string[] {
+  return [...new Set([...(a ?? []), ...(b ?? [])])];
+}
+
 function presentReport({ entry, known }: PresentReportOptions): UsageReportEntry {
+  const providers = reportProviders(known);
   return {
     ...entry,
     sourceLabel: known.source.label,
     icon: known.source.icon,
     account: { label: known.label },
+    ...(providers.length > 0 ? { providers } : {}),
     ...(known.source.refresh === "manual" ? { refresh: "manual" as const } : {}),
     ...(entry.loginErrors
       ? {

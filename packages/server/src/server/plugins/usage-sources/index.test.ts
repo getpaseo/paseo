@@ -3819,3 +3819,50 @@ test("refreshing an expired discoveryCache key at capacity does not evict an unr
   await registry.listReports({ agentId: "agent-0" });
   expect(discoverCountAgent0).toBe(2);
 });
+
+test("reports name the providers whose launch environment found each account", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
+    hasAgent: () => false,
+    usageSession: () => null,
+    providerEnvironments: () => [
+      {
+        provider: "claude",
+        providerId: "claude-team",
+        label: "Claude (team)",
+        env: { CLAUDE_CONFIG_DIR: "/team" },
+      },
+      {
+        provider: "claude",
+        providerId: "claude-team-copy",
+        label: "Claude (team copy)",
+        env: { CLAUDE_CONFIG_DIR: "/team" },
+      },
+      {
+        provider: "claude",
+        providerId: "claude-default",
+        label: "Claude (default)",
+        env: { CLAUDE_CONFIG_DIR: "/default" },
+      },
+    ],
+  });
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    providers: ["claude", "pi"],
+    discover: async (scope) => {
+      if (scope.kind === "global") return [{ key: "default", input: "/default" }];
+      const dir = scope.env.CLAUDE_CONFIG_DIR;
+      return [{ key: dir === "/team" ? "team" : "default", input: dir }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  const reports = await registry.listReports();
+
+  expect(reports.map((entry) => [entry.id, entry.providers])).toEqual([
+    // Found host-wide and through a custom provider: serves both.
+    ["claude:default", ["claude", "pi", "claude-default"]],
+    // Two providers share one environment; it is discovered once and serves both.
+    ["claude:team", ["claude-team", "claude-team-copy"]],
+  ]);
+});
