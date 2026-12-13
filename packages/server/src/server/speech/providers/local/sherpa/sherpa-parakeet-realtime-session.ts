@@ -17,7 +17,8 @@ export class SherpaParakeetRealtimeTranscriptionSession
   private previousSegmentId: string | null = null;
   private lastPartialText = "";
 
-  private pcm16: Buffer = Buffer.alloc(0);
+  private pcmChunks: Buffer[] = [];
+  private pcmByteLength = 0;
   private lastDecodeAt = 0;
   private decoding = false;
   private pendingDecode = false;
@@ -45,7 +46,10 @@ export class SherpaParakeetRealtimeTranscriptionSession
     }
 
     try {
-      this.pcm16 = this.pcm16.length === 0 ? chunk : Buffer.concat([this.pcm16, chunk]);
+      if (chunk.length > 0) {
+        this.pcmChunks.push(chunk);
+        this.pcmByteLength += chunk.length;
+      }
       void this.maybeDecode(false);
     } catch (err) {
       this.emit("error", err instanceof Error ? err : new Error(String(err)));
@@ -71,7 +75,8 @@ export class SherpaParakeetRealtimeTranscriptionSession
         this.previousSegmentId = segmentId;
         this.currentSegmentId = uuidv4();
         this.lastPartialText = "";
-        this.pcm16 = Buffer.alloc(0);
+        this.pcmChunks.length = 0;
+        this.pcmByteLength = 0;
       } catch (err) {
         this.emit("error", err instanceof Error ? err : new Error(String(err)));
       }
@@ -82,7 +87,8 @@ export class SherpaParakeetRealtimeTranscriptionSession
     if (!this.connected) {
       return;
     }
-    this.pcm16 = Buffer.alloc(0);
+    this.pcmChunks.length = 0;
+    this.pcmByteLength = 0;
     this.currentSegmentId = uuidv4();
     this.lastPartialText = "";
   }
@@ -90,7 +96,20 @@ export class SherpaParakeetRealtimeTranscriptionSession
   close(): void {
     this.connected = false;
     this.currentSegmentId = null;
-    this.pcm16 = Buffer.alloc(0);
+    this.pcmChunks.length = 0;
+    this.pcmByteLength = 0;
+  }
+
+  private coalescePcm16(): Buffer {
+    if (this.pcmByteLength === 0) {
+      return Buffer.alloc(0);
+    }
+    if (this.pcmChunks.length === 1) {
+      return this.pcmChunks[0]!;
+    }
+    const coalesced = Buffer.concat(this.pcmChunks, this.pcmByteLength);
+    this.pcmChunks = [coalesced];
+    return coalesced;
   }
 
   private async maybeDecode(force: boolean): Promise<void> {
@@ -130,11 +149,12 @@ export class SherpaParakeetRealtimeTranscriptionSession
   }
 
   private async decodeNow(): Promise<string> {
-    if (this.pcm16.length === 0) {
+    if (this.pcmByteLength === 0) {
       return "";
     }
 
-    const peak = pcm16lePeakAbs(this.pcm16);
+    const pcm16 = this.coalescePcm16();
+    const peak = pcm16lePeakAbs(pcm16);
     const peakFloat = peak / 32768.0;
     const targetPeak = 0.6;
     const maxGain = 50;
@@ -143,7 +163,7 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     const stream = this.engine.createStream();
     try {
-      const floatSamples = pcm16leToFloat32(this.pcm16, gain);
+      const floatSamples = pcm16leToFloat32(pcm16, gain);
       this.engine.acceptWaveform(stream, this.engine.sampleRate, floatSamples);
       this.engine.recognizer.decode(stream);
       const result = this.engine.recognizer.getResult(stream);

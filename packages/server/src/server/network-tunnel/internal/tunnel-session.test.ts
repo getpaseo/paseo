@@ -382,4 +382,243 @@ describe("TunnelSession binary TCP multiplexer", () => {
     expect(session.activeStreamCount).toBe(0);
     expect(ws.closes.at(-1)).toMatchObject({ code: 1001 });
   });
+
+  it("flushes large backlogged outbound chunks in order with cursor compaction and GC clearing", async () => {
+    const serverSockets: Socket[] = [];
+    const { port } = await startTcpServer((socket) => attachKeepOpenHandler(serverSockets, socket));
+
+    const ws = new InMemoryTunnelSocket();
+    const session = new TunnelSession({
+      ws,
+      principalId: "owner",
+      logger,
+      maxFramePayloadBytes: 64,
+      initialStreamWindowBytes: 8,
+      initialConnectionWindowBytes: 8,
+    });
+    sessions.push(session);
+
+    ws.receiveFrame({ type: "open", streamId: 1, host: "127.0.0.1", port });
+    await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 1);
+
+    const internalStream = (
+      session as unknown as {
+        streams: Map<
+          number,
+          {
+            socket: Socket;
+            pendingOutboundChunks: Array<Uint8Array | undefined>;
+            pendingOutboundHead: number;
+            pendingOutboundBytes: number;
+          }
+        >;
+      }
+    ).streams.get(1)!;
+    expect(internalStream).toBeDefined();
+
+    // Exhaust the initial 8-byte window first so subsequent chunks queue up cleanly.
+    const initialChunk = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+    internalStream.socket.emit("data", initialChunk);
+    expect(collectSentData(ws).byteLength).toBe(8);
+
+    // Enqueue 200 distinct 8-byte chunks while credit is 0.
+    const chunkCount = 200;
+    const chunkSize = 8;
+    const queuedChunks: Buffer[] = [];
+    for (let i = 0; i < chunkCount; i += 1) {
+      const buf = Buffer.alloc(chunkSize);
+      buf.writeUInt32BE(i, 0);
+      buf.writeUInt32BE(i ^ 0x5a5a5a5a, 4);
+      queuedChunks.push(buf);
+      internalStream.socket.emit("data", buf);
+    }
+    expect(internalStream.pendingOutboundChunks.length).toBe(chunkCount);
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(chunkCount * chunkSize);
+
+    // Drain 64 chunks (< half of 200): cursor advances, consumed slots cleared for GC, no compaction yet.
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 64 * chunkSize });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 64 * chunkSize });
+    expect(internalStream.pendingOutboundHead).toBe(64);
+    expect(internalStream.pendingOutboundChunks.length).toBe(chunkCount);
+    expect(internalStream.pendingOutboundChunks[0]).toBeUndefined();
+    expect(internalStream.pendingOutboundChunks[63]).toBeUndefined();
+    expect(internalStream.pendingOutboundChunks[64]).toBeDefined();
+    expect(internalStream.pendingOutboundBytes).toBe((chunkCount - 64) * chunkSize);
+
+    // Drain 40 more chunks (total 104 >= 64 and 104 * 2 >= 200): triggers compaction and resets head to 0.
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 40 * chunkSize });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 40 * chunkSize });
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundChunks.length).toBe(chunkCount - 104);
+    expect(internalStream.pendingOutboundBytes).toBe((chunkCount - 104) * chunkSize);
+
+    // Signal remote EOF while backlog remains; half_close must wait until all chunks drain.
+    internalStream.socket.emit("end");
+    expect(ws.sentFrames.some((f) => f.type === "half_close")).toBe(false);
+
+    // Drain remaining 96 chunks.
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 96 * chunkSize });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 96 * chunkSize });
+
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundChunks.length).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(0);
+    expect(ws.sentFrames.some((f) => f.type === "half_close" && f.streamId === 1)).toBe(true);
+
+    const expectedPayload = Buffer.concat([initialChunk, ...queuedChunks]);
+    expect(Buffer.compare(collectSentData(ws), expectedPayload)).toBe(0);
+  });
+
+  it("splits oversized outbound chunks across frame payload caps and narrow window grants", async () => {
+    const serverSockets: Socket[] = [];
+    const { port } = await startTcpServer((socket) => attachKeepOpenHandler(serverSockets, socket));
+
+    const ws = new InMemoryTunnelSocket();
+    const session = new TunnelSession({
+      ws,
+      principalId: "owner",
+      logger,
+      maxFramePayloadBytes: 10,
+      initialStreamWindowBytes: 6,
+      initialConnectionWindowBytes: 11,
+    });
+    sessions.push(session);
+
+    ws.receiveFrame({ type: "open", streamId: 1, host: "127.0.0.1", port });
+    await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 1);
+
+    const internalStream = (
+      session as unknown as {
+        streams: Map<
+          number,
+          {
+            socket: Socket;
+            pendingOutboundChunks: Array<Uint8Array | undefined>;
+            pendingOutboundHead: number;
+            pendingOutboundBytes: number;
+          }
+        >;
+      }
+    ).streams.get(1)!;
+
+    // Queue 25-byte, 7-byte, and 13-byte chunks (45 bytes total).
+    const chunkA = Buffer.from("0123456789abcdefghijklmno", "utf8"); // 25 bytes
+    const chunkB = Buffer.from("PQRSTUV", "utf8"); // 7 bytes
+    const chunkC = Buffer.from("wxyz012345678", "utf8"); // 13 bytes
+
+    // Initial stream window is 6 (conn window 11): emits 6 bytes of chunkA, leaves 19 bytes at head 0.
+    internalStream.socket.emit("data", chunkA);
+    internalStream.socket.emit("data", chunkB);
+    internalStream.socket.emit("data", chunkC);
+
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(39);
+
+    // Grant 15 stream bytes -> conn window has 5 left, so emits 5 bytes (total 11 of chunkA).
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 15 });
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(34);
+
+    // Grant 18 conn bytes -> stream window has 10 left (capped by maxFramePayloadBytes=10), emits 10 bytes (21 of chunkA).
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 18 });
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(24);
+
+    // Grant 8 stream bytes -> emits remaining 4 bytes of chunkA (advancing head to 1), then 4 bytes of chunkB.
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 8 });
+    expect(internalStream.pendingOutboundHead).toBe(1);
+    expect(internalStream.pendingOutboundChunks[0]).toBeUndefined();
+    expect(internalStream.pendingOutboundBytes).toBe(16);
+
+    // Grant generous credit to finish remaining 3 bytes of chunkB + 13 bytes of chunkC (split into 10 + 3).
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 100 });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 100 });
+
+    expect(internalStream.pendingOutboundHead).toBe(0);
+    expect(internalStream.pendingOutboundChunks.length).toBe(0);
+    expect(internalStream.pendingOutboundBytes).toBe(0);
+
+    const dataFrames = ws.sentFrames.filter(
+      (f): f is Extract<DecodedNetworkTunnelFrame, { type: "data" }> => f.type === "data",
+    );
+    expect(dataFrames.map((f) => f.data.byteLength)).toEqual([6, 5, 10, 4, 4, 3, 10, 3]);
+    expect(collectSentData(ws).toString("utf8")).toBe(
+      "0123456789abcdefghijklmnoPQRSTUVwxyz012345678",
+    );
+  });
+
+  it("clears queued outbound chunks and cursor on client close and TCP reset", async () => {
+    const serverSockets: Socket[] = [];
+    const { port } = await startTcpServer((socket) => attachKeepOpenHandler(serverSockets, socket));
+
+    const ws = new InMemoryTunnelSocket();
+    const session = new TunnelSession({
+      ws,
+      principalId: "owner",
+      logger,
+      maxFramePayloadBytes: 32,
+      initialStreamWindowBytes: 4,
+      initialConnectionWindowBytes: 4,
+    });
+    sessions.push(session);
+
+    interface InternalStream {
+      socket: Socket;
+      pendingOutboundChunks: Array<Uint8Array | undefined>;
+      pendingOutboundHead: number;
+      pendingOutboundBytes: number;
+    }
+    const streamsMap = (session as unknown as { streams: Map<number, InternalStream> }).streams;
+
+    // Stream 1: client close while backlog is partially consumed.
+    ws.receiveFrame({ type: "open", streamId: 1, host: "127.0.0.1", port });
+    await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 1);
+    const stream1 = streamsMap.get(1)!;
+    for (let i = 0; i < 80; i += 1) {
+      stream1.socket.emit("data", Buffer.from([i, i + 1, i + 2, i + 3]));
+    }
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 40 });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 40 });
+    expect(stream1.pendingOutboundHead).toBe(10);
+    expect(stream1.pendingOutboundBytes).toBeGreaterThan(0);
+
+    const framesBeforeClose = ws.sentFrames.length;
+    ws.receiveFrame({
+      type: "close",
+      streamId: 1,
+      reason: NetworkTunnelCloseReason.Normal,
+    });
+    await waitForSocketClose(serverSockets[0]!);
+    expect(stream1.pendingOutboundChunks.length).toBe(0);
+    expect(stream1.pendingOutboundHead).toBe(0);
+    expect(stream1.pendingOutboundBytes).toBe(0);
+    expect(session.activeStreamCount).toBe(0);
+
+    // Late window updates must not emit any frames for closed stream 1.
+    ws.receiveFrame({ type: "window_update", streamId: 0, creditBytes: 1024 });
+    ws.receiveFrame({ type: "window_update", streamId: 1, creditBytes: 1024 });
+    expect(ws.sentFrames.length).toBe(framesBeforeClose);
+
+    // Stream 2: TCP ECONNRESET while backlog is queued.
+    ws.receiveFrame({ type: "open", streamId: 2, host: "127.0.0.1", port });
+    await ws.waitForFrame((frame) => frame.type === "opened" && frame.streamId === 2);
+    const stream2 = streamsMap.get(2)!;
+    for (let i = 0; i < 50; i += 1) {
+      stream2.socket.emit("data", Buffer.from([1, 2, 3, 4]));
+    }
+    expect(stream2.pendingOutboundBytes).toBeGreaterThan(0);
+
+    const resetError = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    stream2.socket.emit("error", resetError);
+
+    const resetClose = await ws.waitForFrame(
+      (frame) => frame.type === "close" && frame.streamId === 2,
+    );
+    expect(resetClose.type === "close" && resetClose.reason).toBe(NetworkTunnelCloseReason.Reset);
+    expect(stream2.pendingOutboundChunks.length).toBe(0);
+    expect(stream2.pendingOutboundHead).toBe(0);
+    expect(stream2.pendingOutboundBytes).toBe(0);
+    expect(session.activeStreamCount).toBe(0);
+  });
 });

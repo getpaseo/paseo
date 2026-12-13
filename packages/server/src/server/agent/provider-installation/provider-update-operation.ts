@@ -21,7 +21,8 @@ interface ProviderUpdateOperationOptions {
  */
 export class ProviderUpdateOperation {
   private state: ProviderInstallationUpdateOperation;
-  private readonly output: ProviderInstallationUpdateOutput[] = [];
+  private output: Array<ProviderInstallationUpdateOutput | undefined> = [];
+  private outputHead = 0;
   private outputLength = 0;
   private truncated = false;
 
@@ -43,9 +44,20 @@ export class ProviderUpdateOperation {
     this.output.push(kept);
     this.outputLength += kept.text.length;
     while (this.outputLength > limit) {
-      const dropped = this.output.shift()!;
+      const dropped = this.output[this.outputHead]!;
+      this.output[this.outputHead] = undefined;
+      this.outputHead += 1;
       this.outputLength -= dropped.text.length;
       this.truncated = true;
+    }
+    if (this.outputHead > 0) {
+      if (this.outputHead === this.output.length) {
+        this.output.length = 0;
+        this.outputHead = 0;
+      } else if (this.outputHead >= 64 && this.outputHead * 2 >= this.output.length) {
+        this.output = this.output.slice(this.outputHead);
+        this.outputHead = 0;
+      }
     }
     this.publish([kept]);
   }
@@ -69,7 +81,7 @@ export class ProviderUpdateOperation {
   snapshot(): ProviderInstallationUpdate {
     return {
       operation: this.state,
-      output: [...this.output],
+      output: this.output.slice(this.outputHead) as ProviderInstallationUpdateOutput[],
       ...(this.truncated ? { truncated: true } : {}),
     };
   }
