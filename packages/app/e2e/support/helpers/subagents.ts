@@ -591,7 +591,8 @@ export async function openSubagentsTrackRecordingRow(
 ): Promise<SubagentRowFrame[]> {
   await page.evaluate((rowId) => {
     const frames: SubagentRowFrame[] = [];
-    const start = performance.now();
+    // The window starts at the row's first painted frame, so a slow click cannot use it up.
+    let firstPaint: number | null = null;
     const read = (testId: string) =>
       document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
     const size = (element: HTMLElement) => `${element.offsetWidth}x${element.offsetHeight}`;
@@ -599,6 +600,7 @@ export async function openSubagentsTrackRecordingRow(
       const row = read(`subagents-track-row-${rowId}`);
       const panel = read("subagents-track-header-panel");
       if (row && panel) {
+        firstPaint ??= performance.now();
         frames.push({
           facts: read(`subagents-track-row-facts-${rowId}`)?.textContent ?? null,
           meta: read(`subagents-track-row-meta-${rowId}`)?.textContent ?? null,
@@ -606,8 +608,9 @@ export async function openSubagentsTrackRecordingRow(
           panelSize: size(panel),
         });
       }
-      if (performance.now() - start < 1_500) requestAnimationFrame(tick);
-      else (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames = frames;
+      if (firstPaint === null || performance.now() - firstPaint < 1_500) {
+        requestAnimationFrame(tick);
+      } else (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames = frames;
     };
     requestAnimationFrame(tick);
   }, childId);
