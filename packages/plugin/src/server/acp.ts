@@ -91,6 +91,11 @@ export interface AcpOptions {
     quietLimitMs?: number;
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /**
+     * Allow up to two concurrent `session/prompt` requests when a steer joins the running turn.
+     * Only enable this for agents that accept a follow-up before answering the previous prompt.
+     */
+    steerPendingPrompt?: boolean;
   };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {
