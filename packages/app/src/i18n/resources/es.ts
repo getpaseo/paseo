@@ -110,6 +110,9 @@ export const es: TranslationResources = {
       archivedWorkspaces: "Espacios de trabajo archivados",
       moreArchivedAgents: "Más agentes archivados",
       moreArchivedWorkspaces: "Más espacios de trabajo archivados",
+      recentlyArchived: "Archivados recientemente",
+      showAllArchived: "Mostrar todo lo archivado",
+      showAllArchivedAgents: "Mostrar todos los agentes archivados",
       archivedPlaceholder: "Buscar archivados...",
       noArchivedWorkspaces: "No hay espacios de trabajo archivados",
       tabs: {
@@ -3319,6 +3322,7 @@ export const es: TranslationResources = {
         newTerminal: "Nueva terminal",
         searchFiles: "Buscar archivos",
         toggleCommandCenter: "Alternar centro de comando",
+        showArchived: "Mostrar archivados",
         showKeyboardShortcuts: "Mostrar atajos de teclado",
         toggleLeftSidebar: "Alternar barra lateral izquierda",
         toggleRightSidebar: "Alternar panel lateral",

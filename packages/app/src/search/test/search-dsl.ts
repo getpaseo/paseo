@@ -2,6 +2,7 @@ import { expect, vi } from "vitest";
 import { COMMAND_CENTER_LIST_METRICS } from "@/command-center/list-metrics";
 import {
   projectCommandCenterRows,
+  type CommandCenterShowAllResult,
   type CommandCenterWorkspaceResult,
 } from "@/command-center/results";
 import { buildCommandCenterSections } from "@/command-center/sections";
@@ -186,6 +187,16 @@ const TITLES = {
   archivedWorkspaces: "Archived workspaces",
   moreArchivedAgents: "More archived agents",
   moreArchivedWorkspaces: "More archived workspaces",
+  recentlyArchived: "Recently archived",
+};
+
+function showAllRow(id: string): CommandCenterShowAllResult {
+  return { kind: "show-all", id, title: id, icon: () => null, testId: id, run: () => undefined };
+}
+
+const SHOW_ALL = {
+  archived: showAllRow("show-all-archived"),
+  archivedAgents: showAllRow("show-all-archived-agents"),
 };
 
 function workspaceResult(row: PlacedRow<TestValue>): CommandCenterWorkspaceResult {
@@ -229,7 +240,8 @@ function assertNoDuplicates(snapshot: SearchSnapshot<TestValue>) {
 
 export interface OpenSearch {
   type(query: string, scope?: Partial<TestScope>): void;
-  scrollToEnd(): void;
+  /** Scrolls to the list end. `from` names the sources the end pages; every source by default. */
+  scrollToEnd(from?: readonly string[]): void;
   /** The exact rows, in order. */
   shows(...keys: string[]): void;
   isSearching(): boolean;
@@ -292,8 +304,8 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
 
   return {
     type,
-    scrollToEnd() {
-      session.loadMore();
+    scrollToEnd(from) {
+      session.loadMore(from);
       check();
     },
     shows(...keys) {
@@ -324,6 +336,9 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
               placed: row.placed,
               value: workspaceResult(row),
             })),
+            archivedPreview: [],
+            archivedAgentsExpanded: false,
+            showAll: SHOW_ALL,
             showBackground: false,
             currentWorkspaceId: null,
             contributions: [],

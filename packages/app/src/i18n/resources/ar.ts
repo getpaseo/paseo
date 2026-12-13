@@ -109,6 +109,9 @@ export const ar: TranslationResources = {
       archivedWorkspaces: "مساحات العمل المؤرشفة",
       moreArchivedAgents: "المزيد من الوكلاء المؤرشفين",
       moreArchivedWorkspaces: "المزيد من مساحات العمل المؤرشفة",
+      recentlyArchived: "المؤرشفة مؤخرًا",
+      showAllArchived: "عرض كل المؤرشفة",
+      showAllArchivedAgents: "عرض كل الوكلاء المؤرشفين",
       archivedPlaceholder: "ابحث في المؤرشفة...",
       noArchivedWorkspaces: "لا توجد مساحات عمل مؤرشفة",
       tabs: {
@@ -3302,6 +3305,7 @@ export const ar: TranslationResources = {
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
         toggleCommandCenter: "تبديل مركز القيادة",
+        showArchived: "عرض المؤرشفة",
         showKeyboardShortcuts: "إظهار اختصارات لوحة المفاتيح",
         toggleLeftSidebar: "تبديل الشريط الجانبي الأيسر",
         toggleRightSidebar: "تبديل اللوحة الجانبية",

@@ -110,6 +110,9 @@ export const ru: TranslationResources = {
       archivedWorkspaces: "Архивные рабочие пространства",
       moreArchivedAgents: "Другие архивные агенты",
       moreArchivedWorkspaces: "Другие архивные рабочие пространства",
+      recentlyArchived: "Недавно архивированные",
+      showAllArchived: "Показать весь архив",
+      showAllArchivedAgents: "Показать все архивные агенты",
       archivedPlaceholder: "Поиск в архиве...",
       noArchivedWorkspaces: "Нет архивных рабочих пространств",
       tabs: {
@@ -3313,6 +3316,7 @@ export const ru: TranslationResources = {
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
         toggleCommandCenter: "Переключить командный центр",
+        showArchived: "Показать архив",
         showKeyboardShortcuts: "Показать сочетания клавиш",
         toggleLeftSidebar: "Переключить левую боковую панель",
         toggleRightSidebar: "Переключить боковую панель",

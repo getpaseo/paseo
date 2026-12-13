@@ -433,6 +433,19 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Ctrl+K",
     when: { mac: false, terminal: false },
   },
+  // --- Show archived: opens Command Center on Archived, or switches the open one to it ---
+  {
+    id: "command-center-archived-cmd-y-mac",
+    actionId: "paseo/command-center.archived",
+    combo: "Cmd+Y",
+    when: { mac: true },
+  },
+  {
+    id: "command-center-archived-ctrl-y-non-mac",
+    actionId: "paseo/command-center.archived",
+    combo: "Ctrl+Y",
+    when: { mac: false, terminal: false },
+  },
   // --- Keyboard shortcuts dialog ---
   {
     id: "shortcuts-dialog-toggle-question-mark",

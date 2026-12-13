@@ -110,6 +110,9 @@ export const ja: TranslationResources = {
       archivedWorkspaces: "アーカイブ済みのワークスペース",
       moreArchivedAgents: "その他のアーカイブ済みエージェント",
       moreArchivedWorkspaces: "その他のアーカイブ済みワークスペース",
+      recentlyArchived: "最近アーカイブ済み",
+      showAllArchived: "アーカイブ済みをすべて表示",
+      showAllArchivedAgents: "アーカイブ済みエージェントをすべて表示",
       archivedPlaceholder: "アーカイブを検索...",
       noArchivedWorkspaces: "アーカイブ済みのワークスペースはありません",
       tabs: {
@@ -3278,6 +3281,7 @@ export const ja: TranslationResources = {
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
         toggleCommandCenter: "コマンドセンターを切り替え",
+        showArchived: "アーカイブ済みを表示",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",
         toggleRightSidebar: "サイドパネルを切り替え",

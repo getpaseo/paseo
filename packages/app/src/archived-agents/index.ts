@@ -9,7 +9,6 @@ export type { ArchivedAgent } from "./internal/fetch";
 export { useHoldArchivedAgentHead } from "./internal/head";
 export { useCanListArchivedAgents, type WorkspaceRef } from "./internal/use-archived-agents";
 export {
-  ARCHIVED_AGENTS_MENU_LIMIT,
   showAllArchivedAgents,
   useArchivedAgentsMenu,
   type ArchivedAgentsMenu,

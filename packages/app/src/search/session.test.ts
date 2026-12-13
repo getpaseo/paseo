@@ -204,6 +204,18 @@ test("scrolling to the end pages older rows, one source at a time", async () => 
   search.shows("chat-1", "ws-1", "chat-0", "ws-0");
 });
 
+test("scrolling to the end pages only the sources it names", async () => {
+  const agents = scriptedSource("agents", { holds: ["chat-1"] });
+  const workspaces = scriptedSource("workspaces", { holds: ["ws-1"] });
+  const search = openSearch(agents, workspaces);
+  search.type("");
+
+  search.scrollToEnd(["workspaces"]);
+  await workspaces.olderPage("ws-0");
+
+  search.shows("chat-1", "ws-1", "ws-0");
+});
+
 test("scrolling to the end while a host is searching pages after its answer", async () => {
   const agents = scriptedSource("agents");
   const search = openSearch(agents);
