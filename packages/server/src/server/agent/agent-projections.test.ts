@@ -232,7 +232,7 @@ describe("toAgentPayload", () => {
     ]);
     const agent = createManagedAgent({
       pendingPermissions: pending,
-      lastUsage: { inputTokens: 10, outputTokens: 20 },
+      lastUsage: { inputTokens: 10, outputTokens: 20, cacheWriteTokens: 0, reasoningTokens: 3 },
       lastError: "boom",
     });
 
