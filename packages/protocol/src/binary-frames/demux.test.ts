@@ -104,3 +104,42 @@ it.each([
   if (routed?.kind !== "host_route") throw new Error("Missing host route");
   expect(decodeBinaryFrame(routed.frame.payload)).toEqual(expected);
 });
+
+describe("binary frame demux and host-route edge cases", () => {
+  it("returns null on empty buffer", () => {
+    expect(decodeBinaryFrame(new Uint8Array(0))).toBeNull();
+    expect(decodeHostRouteFrame(new Uint8Array(0))).toBeNull();
+  });
+
+  it("encodes and decodes 256-byte routeId with big-endian u16 length and non-zero byteOffset", () => {
+    const routeId = "r".repeat(MAX_HOST_ROUTE_ID_BYTES);
+    const payload = new Uint8Array([10, 20, 30]);
+    const wire = encodeHostRouteFrame(routeId, payload);
+    expect(wire[0]).toBe(0x30);
+    // 256 in big-endian u16 is [0x01, 0x00]
+    expect(wire[1]).toBe(0x01);
+    expect(wire[2]).toBe(0x00);
+
+    // Wrap with non-zero byteOffset to verify subarray indexing
+    const padded = new Uint8Array(wire.byteLength + 7);
+    padded.set(wire, 5);
+    const slice = padded.subarray(5, 5 + wire.byteLength);
+    expect(decodeHostRouteFrame(slice)).toEqual({ routeId, payload });
+  });
+
+  it("rejects multi-byte UTF-8 routeId exceeding 256 bytes and recovers fatal decoder after invalid UTF-8", () => {
+    // 86 * 3 = 258 UTF-8 bytes (> 256), even though string.length === 86 <= 256
+    expect(() => encodeHostRouteFrame("界".repeat(86), new Uint8Array())).toThrow(
+      "Invalid host route ID",
+    );
+    // 85 * 3 = 255 UTF-8 bytes (valid)
+    const validUtf8 = "界".repeat(85);
+    const validWire = encodeHostRouteFrame(validUtf8, new Uint8Array([1, 2]));
+    // Trigger fatal UTF-8 decode error first, then verify subsequent valid decode succeeds
+    expect(decodeHostRouteFrame(new Uint8Array([0x30, 0, 2, 0xc3, 0x28]))).toBeNull();
+    expect(decodeHostRouteFrame(validWire)).toEqual({
+      routeId: validUtf8,
+      payload: new Uint8Array([1, 2]),
+    });
+  });
+});

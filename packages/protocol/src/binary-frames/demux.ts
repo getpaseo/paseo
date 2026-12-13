@@ -19,15 +19,28 @@ export type BinaryFrame =
   | { kind: "file_transfer"; frame: FileTransferFrame }
   | { kind: "plugin"; frame: PluginFrame };
 
-export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
-  if (Object.values(DiffOpcode).some((opcode) => opcode === bytes[0])) {
-    return { kind: "diff", frame: decodeDiffFrame(bytes) };
-  }
-  return decodeExistingBinaryFrame(bytes);
+function isDiffOpcode(opcode: number | undefined): boolean {
+  return (
+    opcode === DiffOpcode.Begin ||
+    opcode === DiffOpcode.Bodies ||
+    opcode === DiffOpcode.End ||
+    opcode === DiffOpcode.Manifest
+  );
 }
 
-function decodeExistingBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
-  switch (bytes[0]) {
+export function decodeBinaryFrame(bytes: Uint8Array): BinaryFrame | null {
+  const opcode = bytes[0];
+  if (isDiffOpcode(opcode)) {
+    return { kind: "diff", frame: decodeDiffFrame(bytes) };
+  }
+  return decodeExistingBinaryFrame(bytes, opcode);
+}
+
+function decodeExistingBinaryFrame(
+  bytes: Uint8Array,
+  opcode: number | undefined,
+): BinaryFrame | null {
+  switch (opcode) {
     case HOST_ROUTE_OPCODE: {
       const frame = decodeHostRouteFrame(bytes);
       return frame ? { kind: "host_route", frame } : null;

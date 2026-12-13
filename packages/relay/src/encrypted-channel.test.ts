@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  base64EncryptedWireByteLength,
   createClientChannel,
   createDaemonChannel,
   EncryptedChannel,
+  maxBase64EncryptedPlaintextByteLength,
   Transport,
 } from "./encrypted-channel.js";
 import {
@@ -108,6 +110,53 @@ describe("EncryptedChannel", () => {
     completeSend?.();
     await sending;
     expect(completed).toBe(true);
+  });
+
+  it("sends the handshake backlog before sends issued from the open callback", async () => {
+    const frames: string[] = [];
+    let releaseFirstSend: (() => void) | undefined;
+    const transport: Transport = {
+      send: (data: string | ArrayBuffer) => {
+        frames.push(data as string);
+        if (frames.length === 1) {
+          return new Promise<void>((resolve) => {
+            releaseFirstSend = resolve;
+          });
+        }
+        return Promise.resolve();
+      },
+      close: () => undefined,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    const first = generateKeyPair();
+    const second = generateKeyPair();
+    const sharedKey = deriveSharedKey(first.secretKey, second.publicKey);
+    const channel = new EncryptedChannel(transport, sharedKey, {
+      onopen: () => {
+        void channel.send("from-open");
+      },
+    });
+
+    await channel.send("queued-during-handshake");
+    transport.onmessage?.({
+      data: JSON.stringify({ type: "e2ee_ready" }),
+      isBinary: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(frames).toHaveLength(1);
+
+    releaseFirstSend?.();
+    await vi.waitFor(() => expect(frames).toHaveLength(2));
+
+    const { decrypt } = await import("./crypto.js");
+    const { base64ToArrayBuffer } = await import("./base64.js");
+    const decode = (frame: string) =>
+      new TextDecoder().decode(decrypt(sharedKey, base64ToArrayBuffer(frame)));
+    expect(decode(frames[0])).toBe("queued-during-handshake");
+    expect(decode(frames[1])).toBe("from-open");
   });
 
   it("establishes encrypted channel between daemon and client", async () => {
@@ -530,5 +579,58 @@ describe("EncryptedChannel", () => {
     expect(typeof (daemonTransport.send as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe(
       "string",
     );
+  });
+
+  it("never returns a negative plaintext bound for a small wire budget", () => {
+    for (const wireBytes of [0, 1, 4, 40, 44, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(maxBase64EncryptedPlaintextByteLength(wireBytes)).toBe(0);
+    }
+    const bound = maxBase64EncryptedPlaintextByteLength(100);
+    expect(bound).toBe(35);
+    expect(base64EncryptedWireByteLength(bound)).toBeLessThanOrEqual(100);
+    expect(base64EncryptedWireByteLength(bound + 1)).toBeGreaterThan(100);
+  });
+
+  it("measures outboundWireByteLength identically to TextEncoder with and without Buffer", () => {
+    const daemonKeyPair = generateKeyPair();
+    const transport: Transport = {
+      send: vi.fn(),
+      close: vi.fn(),
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    const channel = new EncryptedChannel(transport, {
+      role: "daemon",
+      daemonKeyPair,
+    });
+    const encoder = new TextEncoder();
+    const samples = [
+      "",
+      "hello world",
+      "café naïve résumé — über",
+      "日本語テスト 中文测试 한국어",
+      "emoji 🚀🎉👨‍👩‍👧‍👦",
+      `lone surrogates \uD800 and \uDC00`,
+    ];
+
+    for (const sample of samples) {
+      const expectedBytes = encoder.encode(sample).byteLength;
+      expect(channel.outboundWireByteLength(sample)).toBe(
+        base64EncryptedWireByteLength(expectedBytes),
+      );
+    }
+
+    vi.stubGlobal("Buffer", undefined);
+    try {
+      for (const sample of samples) {
+        const expectedBytes = encoder.encode(sample).byteLength;
+        expect(channel.outboundWireByteLength(sample)).toBe(
+          base64EncryptedWireByteLength(expectedBytes),
+        );
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

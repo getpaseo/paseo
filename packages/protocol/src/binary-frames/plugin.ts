@@ -41,12 +41,17 @@ export function isPluginFrameOpcode(value: number | undefined): value is PluginF
   );
 }
 
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const idScratch = new Uint8Array(0xff);
+const hasOwn = Object.prototype.hasOwnProperty;
+
 export function encodePluginEventFrame(subscriptionId: string, payload: Uint8Array): Uint8Array {
-  return encodeFrame(PluginFrameOpcode.Event, subscriptionId, new Uint8Array(0), payload);
+  return encodeSimpleFrame(PluginFrameOpcode.Event, subscriptionId, payload);
 }
 
 export function encodePluginOutputFrame(requestId: string, payload: Uint8Array): Uint8Array {
-  return encodeFrame(PluginFrameOpcode.Output, requestId, new Uint8Array(0), payload);
+  return encodeSimpleFrame(PluginFrameOpcode.Output, requestId, payload);
 }
 
 export function encodePluginInputFrame(input: {
@@ -55,55 +60,75 @@ export function encodePluginInputFrame(input: {
   method: string;
   payload: Uint8Array;
 }): Uint8Array {
-  const header = new TextEncoder().encode(
+  const header = textEncoder.encode(
     JSON.stringify({ pluginId: input.pluginId, method: input.method }),
   );
   if (header.byteLength > 0xffff) throw new RangeError("Plugin input header is too long");
-  const prefix = new Uint8Array(2 + header.byteLength);
-  new DataView(prefix.buffer).setUint16(0, header.byteLength);
-  prefix.set(header, 2);
-  return encodeFrame(PluginFrameOpcode.Input, input.requestId, prefix, input.payload);
+  const idLength = encodeIdIntoScratch(input.requestId);
+  const headerLenOffset = 2 + idLength;
+  const payloadOffset = headerLenOffset + 2 + header.byteLength;
+  const frame = new Uint8Array(payloadOffset + input.payload.byteLength);
+  frame[0] = PluginFrameOpcode.Input;
+  frame[1] = idLength;
+  for (let i = 0; i < idLength; i += 1) {
+    frame[2 + i] = idScratch[i]!;
+  }
+  frame[headerLenOffset] = (header.byteLength >>> 8) & 0xff;
+  frame[headerLenOffset + 1] = header.byteLength & 0xff;
+  frame.set(header, headerLenOffset + 2);
+  if (input.payload.byteLength > 0) {
+    frame.set(input.payload, payloadOffset);
+  }
+  return frame;
 }
 
 export function decodePluginFrame(bytes: Uint8Array): PluginFrame | null {
   const opcode = bytes[0];
   if (bytes.byteLength < 2 || !isPluginFrameOpcode(opcode)) return null;
-  const idLength = bytes[1];
+  const idLength = bytes[1]!;
   if (idLength === 0 || idLength > bytes.byteLength - 2) return null;
-  const id = new TextDecoder().decode(bytes.subarray(2, 2 + idLength));
+  const id = textDecoder.decode(bytes.subarray(2, 2 + idLength));
   const body = bytes.subarray(2 + idLength);
   if (opcode === PluginFrameOpcode.Event) return { opcode, subscriptionId: id, payload: body };
   if (opcode === PluginFrameOpcode.Output) return { opcode, requestId: id, payload: body };
   if (body.byteLength < 2) return null;
-  const headerLength = new DataView(body.buffer, body.byteOffset, body.byteLength).getUint16(0);
+  const headerLength = (body[0]! << 8) | body[1]!;
   if (headerLength > body.byteLength - 2) return null;
   const header = decodeInputHeader(body.subarray(2, 2 + headerLength));
   if (!header) return null;
   return { opcode, requestId: id, ...header, payload: body.subarray(2 + headerLength) };
 }
 
-function encodeFrame(
-  opcode: PluginFrameOpcode,
+function encodeIdIntoScratch(id: string): number {
+  if (id.length === 0) throw new RangeError("Plugin frame ID is required");
+  if (id.length > 0xff) throw new RangeError("Plugin frame ID is too long");
+  const { read, written } = textEncoder.encodeInto(id, idScratch);
+  if (read < id.length) throw new RangeError("Plugin frame ID is too long");
+  return written;
+}
+
+function encodeSimpleFrame(
+  opcode: typeof PluginFrameOpcode.Event | typeof PluginFrameOpcode.Output,
   id: string,
-  prefix: Uint8Array,
   payload: Uint8Array,
 ): Uint8Array {
-  const idBytes = new TextEncoder().encode(id);
-  if (idBytes.byteLength === 0) throw new RangeError("Plugin frame ID is required");
-  if (idBytes.byteLength > 0xff) throw new RangeError("Plugin frame ID is too long");
-  const headerLength = 2 + idBytes.byteLength + prefix.byteLength;
+  const idLength = encodeIdIntoScratch(id);
+  const headerLength = 2 + idLength;
   const frame = new Uint8Array(headerLength + payload.byteLength);
   frame[0] = opcode;
-  frame[1] = idBytes.byteLength;
-  frame.set(idBytes, 2);
-  frame.set(prefix, 2 + idBytes.byteLength);
-  frame.set(payload, headerLength);
+  frame[1] = idLength;
+  for (let i = 0; i < idLength; i += 1) {
+    frame[2 + i] = idScratch[i]!;
+  }
+  if (payload.byteLength > 0) {
+    frame.set(payload, headerLength);
+  }
   return frame;
 }
 
 function decodeInputHeader(bytes: Uint8Array): { pluginId: string; method: string } | null {
   try {
-    const header: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    const header: unknown = JSON.parse(textDecoder.decode(bytes));
     if (typeof header !== "object" || header === null) return null;
     const pluginId = Reflect.get(header, "pluginId");
     const method = Reflect.get(header, "method");
@@ -127,26 +152,28 @@ export function assertPluginWireValue(value: unknown, label: string): void {
       );
     return;
   }
-  const nested = findNestedBytes(value, label);
-  if (nested)
+  const nested = findNestedBytes(value);
+  if (nested !== null)
     throw new TypeError(
-      `${nested} is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.`,
+      `${label}${nested} is a Uint8Array. Bytes cross the wire only as the whole value: send the Uint8Array itself, or encode it into the value.`,
     );
 }
 
-function findNestedBytes(value: unknown, path: string): string | null {
-  if (value instanceof Uint8Array) return path;
+function findNestedBytes(value: unknown): string | null {
   if (typeof value !== "object" || value === null) return null;
+  if (value instanceof Uint8Array) return "";
   if (Array.isArray(value)) {
     for (let index = 0; index < value.length; index += 1) {
-      const found = findNestedBytes(value[index], `${path}[${index}]`);
-      if (found) return found;
+      const found = findNestedBytes(value[index]);
+      if (found !== null) return `[${index}]${found}`;
     }
     return null;
   }
-  for (const [key, entry] of Object.entries(value)) {
-    const found = findNestedBytes(entry, `${path}.${key}`);
-    if (found) return found;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!hasOwn.call(record, key)) continue;
+    const found = findNestedBytes(record[key]);
+    if (found !== null) return `.${key}${found}`;
   }
   return null;
 }
