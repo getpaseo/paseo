@@ -1,6 +1,6 @@
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import type { SearchHit, SearchSource } from "@/search";
-import { selectHostFeature } from "@/runtime/host-features";
+import { onOnlineHostFeaturesChange, selectHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -29,12 +29,15 @@ function isUnarchived(agent: ArchivedAgent): boolean {
 export function createArchivedAgentSource(): SearchSource<ArchivedAgentScope, ArchivedAgent> {
   const emitted = new Map<string, ArchivedAgent>();
 
+  /** A page answered before an agent was restored still names it, so it is left out here. */
   function hitsOf(agents: readonly ArchivedAgent[]): SearchHit<ArchivedAgent>[] {
-    return agents.map((agent) => {
-      const key = `archived-agent:${agent.serverId}:${agent.id}`;
-      emitted.set(key, agent);
-      return { key, value: agent };
-    });
+    return agents
+      .filter((agent) => !isUnarchived(agent))
+      .map((agent) => {
+        const key = `archived-agent:${agent.serverId}:${agent.id}`;
+        emitted.set(key, agent);
+        return { key, value: agent };
+      });
   }
 
   return {
@@ -101,6 +104,11 @@ export function createArchivedAgentSource(): SearchSource<ArchivedAgentScope, Ar
         return false;
       }
       return scoreTextFields(query.trim(), [agent.title ?? ""], { typoTolerant: true }) !== null;
+    },
+
+    onChanged(listener) {
+      // COMPAT(archivedAgentsFilter): added in v0.21.0, remove gate after 2027-06-08.
+      return onOnlineHostFeaturesChange(["archivedAgentsFilter"], listener);
     },
 
     onGone(listener) {

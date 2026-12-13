@@ -1,5 +1,6 @@
 import { matchArchivedWorkspace } from "@getpaseo/protocol/search/archived-workspace-match";
 import { compareMatchClasses, type MatchClass } from "@getpaseo/protocol/search/text-match";
+import { onOnlineHostFeaturesChange } from "@/runtime/host-features";
 import type { SearchHit, SearchSource } from "@/search";
 import { useSessionStore } from "@/stores/session-store";
 import { readCurrentRecentArchive, readRecentArchive } from "./head";
@@ -199,6 +200,11 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
 
     stillMatches(query, _scope, hit) {
       return matchWorkspace(query.trim(), hit.value.workspace) !== null;
+    },
+
+    onChanged(listener) {
+      // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
+      return onOnlineHostFeaturesChange(["workspaceArchiveList", "agentHistorySearch"], listener);
     },
 
     onGone(listener) {

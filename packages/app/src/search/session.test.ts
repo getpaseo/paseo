@@ -46,6 +46,21 @@ test("sources release in order, whichever host answers first", async () => {
   search.shows("billing-retry", "billing chat", "billing-2019");
 });
 
+test("a source whose hosts change is asked the same query again and keeps its rows", async () => {
+  const archive = scriptedSource("archive", { holds: ["billing-retry"] });
+  const search = openSearch(archive);
+  search.type("bil");
+  await archive.hostAnswers("billing-2019");
+
+  await archive.changes();
+
+  expect(archive.asked()).toEqual(["bil", "bil"]);
+  search.shows("billing-retry", "billing-2019");
+  await archive.hostAnswers("billing-2019", "billing-2020");
+  search.shows("billing-retry", "billing-2019", "billing-2020");
+  search.nothingMoved();
+});
+
 test("a failed source does not hold the ones after it", async () => {
   const agents = scriptedSource("agents");
   const workspaces = scriptedSource("workspaces");

@@ -91,6 +91,8 @@ export interface ScriptedSource extends SearchSource<TestScope, TestValue> {
   /** One `older` batch, and no pages after it. */
   lastOlderPage(...keys: string[]): Promise<void>;
   gone(key: string): void;
+  /** What it would answer changed, as when one of its hosts comes online. */
+  changes(): Promise<void>;
   /** Queries whose `later` was iterated, in order. */
   asked(): string[];
 }
@@ -107,6 +109,7 @@ export function scriptedSource(
   const requests: { query: string; later: ReturnType<typeof scriptedStream> }[] = [];
   let older: ReturnType<typeof scriptedStream> | null = null;
   const goneListeners = new Set<(key: string) => void>();
+  const changeListeners = new Set<() => void>();
 
   /** The request the host received last. If the session is still debouncing, time passes until it sends one. */
   async function lastRequest() {
@@ -148,6 +151,10 @@ export function scriptedSource(
       goneListeners.add(listener);
       return () => goneListeners.delete(listener);
     },
+    onChanged(listener) {
+      changeListeners.add(listener);
+      return () => changeListeners.delete(listener);
+    },
     hostAnswers: (...keys) => reply({ batch: hits(keys, 3) }),
     hostFinishes: () => reply({ end: true }),
     hostFails: (message) => reply({ error: new Error(message) }),
@@ -158,6 +165,10 @@ export function scriptedSource(
     },
     gone(key) {
       for (const listener of goneListeners) listener(key);
+    },
+    async changes() {
+      for (const listener of changeListeners) listener();
+      await flush();
     },
     asked: () => requests.filter((each) => each.later.iterated).map((each) => each.query),
   };

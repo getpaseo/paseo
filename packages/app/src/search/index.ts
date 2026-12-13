@@ -25,6 +25,11 @@ export interface SearchSource<TScope, T> {
   stillMatches(query: string, scope: TScope, hit: SearchHit<T>): boolean;
   /** Keys that stopped qualifying while a list is open. */
   onGone?(listener: (key: string) => void): () => void;
+  /**
+   * The source would answer the open ask differently, as when one of its hosts comes online. The
+   * session asks it again: every placed row stays, and only what is new lands below them.
+   */
+  onChanged?(listener: () => void): () => void;
 }
 
 export interface PlacedRow<T> {

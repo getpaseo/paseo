@@ -931,6 +931,52 @@ describe("CommandCenter jank-free search", () => {
     );
     expect(prematureStaleMarks).toEqual([]);
   });
+
+  it("never lists an agent restored while its host's answer was on the way", async () => {
+    const agentRequests: AgentHistoryRequest[] = [];
+    const client = createFakeArchiveClient(requests);
+    Object.assign(client, { fetchAgentHistory: recordAgentHistory(agentRequests) });
+    setHostRuntimeState(SERVER_ID, {
+      client,
+      connectionStatus: "online",
+      agentDirectoryStatus: "ready",
+      hasEverLoadedAgentDirectory: true,
+      hasEverSettledConnection: true,
+    });
+    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+      serverId: SERVER_ID,
+      hostname: "Local",
+      version: "0.21.0",
+      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
+    });
+    routerState.pathname = buildHostWorkspaceRoute(SERVER_ID, "active-1");
+    useKeyboardShortcutsStore.setState({
+      commandCenterOpen: true,
+      commandCenterTab: "archived",
+      commandCenterSublist: null,
+    });
+
+    const view = mountCommandCenter();
+    await answerLatestLists(requests);
+    await waitFor(() => expect(agentRequests.length).toBeGreaterThan(0));
+    act(() => {
+      useSessionStore
+        .getState()
+        .setAgents(
+          SERVER_ID,
+          new Map([["arch-agent-1", unarchivedAgent("arch-agent-1", "Audit invoices")]]),
+        );
+    });
+    await answerAgentHistory(agentRequests, undefined, [
+      archivedAgentEntry("arch-agent-1", "Audit invoices"),
+      archivedAgentEntry("arch-agent-2", "Docs cleanup"),
+    ]);
+
+    await waitFor(() =>
+      expect(view.getByTestId("command-center-archived-agent-arch-agent-2")).toBeTruthy(),
+    );
+    expect(view.queryByTestId("command-center-archived-agent-arch-agent-1")).toBeNull();
+  });
 });
 
 interface AgentHistoryRequest {
@@ -1252,6 +1298,25 @@ describe.each([
     });
 
     expectEveryPlacedRowHeld(geometry);
+  });
+
+  it("a host that comes online while Archived is open adds its archive below the rows placed", async () => {
+    setHostRuntimeState(SECOND_SERVER_ID, { connectionStatus: "connecting" });
+    useKeyboardShortcutsStore.setState({ commandCenterTab: "archived" });
+    const view = mountCommandCenter();
+    const placed = [archivedPayload("placed", "Billing cleanup", "2026-12-01T10:00:00.000Z")];
+    await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
+    await view.findByTestId(rowTestId(SERVER_ID, "placed"));
+
+    act(() => setHostRuntimeState(SECOND_SERVER_ID, { connectionStatus: "online" }));
+    await resolveArchiveRequest(second, undefined, {
+      workspaces: [archivedPayload("arrived", "Receipts export", "2026-12-02T10:00:00.000Z")],
+      hasMore: false,
+    });
+    await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
+
+    await view.findByTestId(rowTestId(SECOND_SERVER_ID, "arrived"));
+    expect(view.getByTestId(rowTestId(SERVER_ID, "placed"))).toBeTruthy();
   });
 
   it("on Archived inside a workspace, workspaces answering before agents never push rows down", async () => {

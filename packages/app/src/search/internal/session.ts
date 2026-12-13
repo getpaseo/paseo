@@ -65,7 +65,13 @@ export function createSearchSession<TScope, T>(options: {
   let asked = false;
   let closed = false;
 
-  const stopWatchingGone = sources.map((source) => source.onGone?.(removeGone) ?? (() => {}));
+  /** The open ask's input, so a source that changes can be asked it again. */
+  let lastAsk: { query: string; scope: TScope } | null = null;
+
+  const stopWatching = sources.flatMap((source) => [
+    source.onGone?.(removeGone) ?? (() => {}),
+    source.onChanged?.(askAgain) ?? (() => {}),
+  ]);
 
   function publish() {
     const ask = current;
@@ -78,6 +84,11 @@ export function createSearchSession<TScope, T>(options: {
       errors,
     };
     for (const listener of listeners) listener();
+  }
+
+  /** Asks the open query again. Every placed row stays; only what is new lands below them. */
+  function askAgain() {
+    if (lastAsk) startAsk(lastAsk.query, lastAsk.scope, "keep placed rows");
   }
 
   function removeGone(key: string) {
@@ -199,6 +210,60 @@ export function createSearchSession<TScope, T>(options: {
     for (const run of ask.runs) void run.older?.return?.();
   }
 
+  function startAsk(
+    query: string,
+    scope: TScope,
+    placement: "carry still matching" | "keep placed rows",
+  ) {
+    if (closed) return;
+    lastAsk = { query, scope };
+    const previous = current;
+    if (previous) cancel(previous);
+    const abort = new AbortController();
+    const next: Ask<T> = {
+      query,
+      abort,
+      runs: [],
+      gone: new Set(),
+      debounce: null,
+      pulling: false,
+      pullWhenSettled: false,
+    };
+    const nowRows: PlacedRow<T>[] = [];
+    const nowKeys = new Set<string>();
+    for (const source of sources) {
+      const answer = source.search(query, scope, abort.signal);
+      for (const hit of answer.now) {
+        if (nowKeys.has(hit.key)) continue;
+        nowKeys.add(hit.key);
+        nowRows.push({ key: hit.key, value: hit.value, source: source.id, placed: "now" });
+      }
+      next.runs.push({
+        source,
+        later: answer.later,
+        laterStream: { state: answer.later ? "waiting" : "ended", held: [] },
+        older: answer.older?.[Symbol.asyncIterator](),
+        olderEnded: false,
+      });
+    }
+    if (placement === "keep placed rows") {
+      const placed = new Set(rows.map((row) => row.key));
+      rows = [...rows, ...nowRows.filter((row) => !placed.has(row.key))];
+    } else {
+      rows = [...nowRows, ...carriedRows(query, scope, nowKeys)];
+    }
+    errors = [];
+    current = next;
+
+    const debounced = asked && query.trim() !== "" && query !== previous?.query;
+    asked = true;
+    if (next.runs.some((run) => run.later)) {
+      if (debounced) next.debounce = setTimeout(() => startLater(next), debounceMs);
+      else startLater(next);
+    }
+    publish();
+  }
+
   return {
     getSnapshot: () => snapshot,
 
@@ -210,47 +275,7 @@ export function createSearchSession<TScope, T>(options: {
     },
 
     ask(query, scope) {
-      if (closed) return;
-      const previous = current;
-      if (previous) cancel(previous);
-      const abort = new AbortController();
-      const ask: Ask<T> = {
-        query,
-        abort,
-        runs: [],
-        gone: new Set(),
-        debounce: null,
-        pulling: false,
-        pullWhenSettled: false,
-      };
-      const nowRows: PlacedRow<T>[] = [];
-      const nowKeys = new Set<string>();
-      for (const source of sources) {
-        const answer = source.search(query, scope, abort.signal);
-        for (const hit of answer.now) {
-          if (nowKeys.has(hit.key)) continue;
-          nowKeys.add(hit.key);
-          nowRows.push({ key: hit.key, value: hit.value, source: source.id, placed: "now" });
-        }
-        ask.runs.push({
-          source,
-          later: answer.later,
-          laterStream: { state: answer.later ? "waiting" : "ended", held: [] },
-          older: answer.older?.[Symbol.asyncIterator](),
-          olderEnded: false,
-        });
-      }
-      rows = [...nowRows, ...carriedRows(query, scope, nowKeys)];
-      errors = [];
-      current = ask;
-
-      const debounced = asked && query.trim() !== "" && query !== previous?.query;
-      asked = true;
-      if (ask.runs.some((run) => run.later)) {
-        if (debounced) ask.debounce = setTimeout(() => startLater(ask), debounceMs);
-        else startLater(ask);
-      }
-      publish();
+      startAsk(query, scope, "carry still matching");
     },
 
     loadMore() {
@@ -268,7 +293,7 @@ export function createSearchSession<TScope, T>(options: {
       if (closed) return;
       closed = true;
       if (current) cancel(current);
-      for (const stop of stopWatchingGone) stop();
+      for (const stop of stopWatching) stop();
       listeners.clear();
     },
   };
