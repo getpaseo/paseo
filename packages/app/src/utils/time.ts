@@ -15,6 +15,21 @@ const DAY_MS = 24 * HOUR_MS;
 /** Past a week the elapsed count stops meaning anything; the date itself is more use. */
 const ABSOLUTE_AFTER_MS = 7 * DAY_MS;
 
+const EN_US_SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
 /**
  * How long ago something was, before it's worded. The prose and compact formatters share this so
  * their thresholds can't drift apart; they differ only in how much room they have to say it.
@@ -53,7 +68,8 @@ function describeAge(date: Date, now: Date): Age {
     return { kind: "elapsed", value: `${Math.floor(elapsedMs / DAY_MS)}d`, resolution: "day" };
   }
 
-  const month = date.toLocaleDateString("en-US", { month: "short" });
+  const month =
+    EN_US_SHORT_MONTHS[date.getMonth()] ?? date.toLocaleDateString("en-US", { month: "short" });
   return { kind: "date", value: `${month} ${date.getDate()}`, resolution: "static" };
 }
 
@@ -121,6 +137,24 @@ function getTimeFormatter(): Intl.DateTimeFormat {
   return cachedTimeFormatter;
 }
 
+let cachedWeekdayFormatter: Intl.DateTimeFormat | null = null;
+function getWeekdayFormatter(): Intl.DateTimeFormat {
+  if (cachedWeekdayFormatter) return cachedWeekdayFormatter;
+  cachedWeekdayFormatter = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+  return cachedWeekdayFormatter;
+}
+
+let cachedDateLabelFormatter: Intl.DateTimeFormat | null = null;
+function getDateLabelFormatter(): Intl.DateTimeFormat {
+  if (cachedDateLabelFormatter) return cachedDateLabelFormatter;
+  cachedDateLabelFormatter = new Intl.DateTimeFormat(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+  return cachedDateLabelFormatter;
+}
+
 /** A clock time in the device's 12h/24h preference: "3:00 PM" or "15:00". */
 export function formatTimeOfDay(date: Date): string {
   return getTimeFormatter().format(date);
@@ -141,15 +175,11 @@ export function formatMessageTimestamp(date: Date, now: Date = new Date()): stri
   }
 
   if (daysAgo > 0 && daysAgo < 7) {
-    const weekday = date.toLocaleDateString(undefined, { weekday: "long" });
+    const weekday = getWeekdayFormatter().format(date);
     return `${weekday} ${time}`;
   }
 
-  const dateLabel = date.toLocaleDateString(undefined, {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
+  const dateLabel = getDateLabelFormatter().format(date);
   return `${dateLabel}, ${time}`;
 }
 

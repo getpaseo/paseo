@@ -1,6 +1,53 @@
 import { i18n } from "@/i18n/i18next";
+import { compareText } from "@/utils/collation";
 import { formatTimeOfDay, localCalendarDaysBetween } from "@/utils/time";
 import type { AggregatedSchedule } from "./aggregated-schedules";
+
+const MAX_FORMATTER_CACHE_SIZE = 32;
+
+interface LocaleCache<T> {
+  defaultValue?: T;
+  byLocale: Map<string, T>;
+}
+
+function createLocaleCache<T>(): LocaleCache<T> {
+  return { byLocale: new Map() };
+}
+
+function getDateTimeFormatter(
+  cache: LocaleCache<Intl.DateTimeFormat>,
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions,
+): Intl.DateTimeFormat {
+  if (locale === undefined) {
+    return (cache.defaultValue ??= new Intl.DateTimeFormat(undefined, options));
+  }
+  const existing = cache.byLocale.get(locale);
+  if (existing !== undefined) return existing;
+  const created = new Intl.DateTimeFormat(locale, options);
+  if (cache.byLocale.size >= MAX_FORMATTER_CACHE_SIZE) {
+    const oldest = cache.byLocale.keys().next().value;
+    if (oldest !== undefined) cache.byLocale.delete(oldest);
+  }
+  cache.byLocale.set(locale, created);
+  return created;
+}
+
+const WEEKDAY_OPTIONS: Intl.DateTimeFormatOptions = {
+  weekday: "short",
+};
+const DAY_MONTH_OPTIONS: Intl.DateTimeFormatOptions = {
+  day: "numeric",
+  month: "short",
+};
+
+const weekdayFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
+const dayMonthFormatterCache = createLocaleCache<Intl.DateTimeFormat>();
+
+interface DecoratedSchedule {
+  schedule: AggregatedSchedule;
+  nextRun: number;
+}
 
 /**
  * An agent's heartbeats: the schedules that send it prompts. They are part of how the agent is set
@@ -10,22 +57,35 @@ export function selectAgentHeartbeats(
   schedules: readonly AggregatedSchedule[],
   target: { serverId: string; agentId: string },
 ): AggregatedSchedule[] {
-  return schedules
-    .filter(
-      (schedule) =>
-        schedule.serverId === target.serverId &&
-        schedule.target.type === "agent" &&
-        schedule.target.agentId === target.agentId &&
-        schedule.status !== "completed",
-    )
-    .sort(compareByNextRun);
+  const { serverId, agentId } = target;
+  const matched: AggregatedSchedule[] = [];
+  for (let i = 0; i < schedules.length; i++) {
+    const schedule = schedules[i]!;
+    if (
+      schedule.serverId === serverId &&
+      schedule.target.type === "agent" &&
+      schedule.target.agentId === agentId &&
+      schedule.status !== "completed"
+    ) {
+      matched.push(schedule);
+    }
+  }
+  if (matched.length <= 1) return matched;
+
+  const decorated: DecoratedSchedule[] = Array.from({ length: matched.length }, (_, i) => {
+    const schedule = matched[i]!;
+    return { schedule, nextRun: nextRunTime(schedule) };
+  });
+  decorated.sort(compareDecoratedByNextRun);
+  for (let i = 0; i < decorated.length; i++) {
+    matched[i] = decorated[i]!.schedule;
+  }
+  return matched;
 }
 
-function compareByNextRun(left: AggregatedSchedule, right: AggregatedSchedule): number {
-  const leftNext = nextRunTime(left);
-  const rightNext = nextRunTime(right);
-  if (leftNext !== rightNext) return leftNext - rightNext;
-  return left.createdAt.localeCompare(right.createdAt);
+function compareDecoratedByNextRun(left: DecoratedSchedule, right: DecoratedSchedule): number {
+  if (left.nextRun !== right.nextRun) return left.nextRun - right.nextRun;
+  return compareText(left.schedule.createdAt, right.schedule.createdAt);
 }
 
 function nextRunTime(schedule: AggregatedSchedule): number {
@@ -65,8 +125,11 @@ export function formatHeartbeatRunTime(date: Date, now: Date = new Date()): stri
   if (daysAhead <= 0) return time;
   const locale = i18n.resolvedLanguage;
   if (daysAhead < 7) {
-    return `${date.toLocaleDateString(locale, { weekday: "short" })} ${time}`;
+    const weekday = getDateTimeFormatter(weekdayFormatterCache, locale, WEEKDAY_OPTIONS).format(
+      date,
+    );
+    return `${weekday} ${time}`;
   }
-  const day = date.toLocaleDateString(locale, { day: "numeric", month: "short" });
+  const day = getDateTimeFormatter(dayMonthFormatterCache, locale, DAY_MONTH_OPTIONS).format(date);
   return `${day}, ${time}`;
 }

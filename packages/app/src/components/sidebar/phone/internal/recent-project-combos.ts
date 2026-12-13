@@ -93,19 +93,54 @@ function collectEligiblePlacements(input: {
   return eligibleByPlacement;
 }
 
-function indexWorkspaces(workspaces: readonly RecentProjectWorkspaceRecord[]): {
-  workspaceByKey: Map<string, RecentProjectWorkspaceRecord>;
+const TOP_K_LINEAR_THRESHOLD = 32;
+
+interface ActivityCandidate {
+  combo: RecentProjectCombo;
+  activityAtMs: number;
+}
+
+function isBetterCandidate(left: ActivityCandidate, right: ActivityCandidate): boolean {
+  if (left.activityAtMs !== right.activityAtMs) {
+    return left.activityAtMs > right.activityAtMs;
+  }
+  return compareCombosAlphabetically(left.combo, right.combo) < 0;
+}
+
+function collectMruWorkspaceIds(mru: readonly ActiveWorkspaceSelection[]): Set<string> | null {
+  if (mru.length === 0) return null;
+  const ids = new Set<string>();
+  for (const visit of mru) {
+    const trimmed = visit.workspaceId.trim();
+    if (trimmed) ids.add(trimmed);
+  }
+  return ids.size > 0 ? ids : null;
+}
+
+function indexWorkspaces(
+  workspaces: readonly RecentProjectWorkspaceRecord[],
+  mruWorkspaceIds: ReadonlySet<string> | null,
+): {
+  workspaceByKey: Map<string, RecentProjectWorkspaceRecord> | null;
   latestActivityByPlacement: Map<string, number>;
 } {
-  const workspaceByKey = new Map<string, RecentProjectWorkspaceRecord>();
+  const workspaceByKey =
+    mruWorkspaceIds !== null ? new Map<string, RecentProjectWorkspaceRecord>() : null;
   const latestActivityByPlacement = new Map<string, number>();
 
   for (const workspace of workspaces) {
-    const trimmedId = workspace.workspaceId.trim();
-    if (!trimmedId) continue;
-    workspaceByKey.set(workspaceLookupKey(workspace.serverId, trimmedId), workspace);
+    if (workspaceByKey !== null && mruWorkspaceIds !== null) {
+      const trimmedId = workspace.workspaceId.trim();
+      if (!trimmedId) continue;
+      if (mruWorkspaceIds.has(trimmedId)) {
+        workspaceByKey.set(`${workspace.serverId}\u0000${trimmedId}`, workspace);
+      }
+      if (workspace.background || workspace.archivingAt) continue;
+    } else {
+      if (workspace.background || workspace.archivingAt) continue;
+      if (!workspace.workspaceId.trim()) continue;
+    }
 
-    if (workspace.background || workspace.archivingAt) continue;
     const pKey = placementKey(workspace.serverId, workspace.projectId);
     const prev = latestActivityByPlacement.get(pKey) ?? -1;
     if (workspace.activityAtMs > prev) {
@@ -116,6 +151,114 @@ function indexWorkspaces(workspaces: readonly RecentProjectWorkspaceRecord[]): {
   return { workspaceByKey, latestActivityByPlacement };
 }
 
+function beatsCandidate(
+  combo: RecentProjectCombo,
+  activityAtMs: number,
+  other: ActivityCandidate,
+): boolean {
+  if (activityAtMs !== other.activityAtMs) {
+    return activityAtMs > other.activityAtMs;
+  }
+  return compareCombosAlphabetically(combo, other.combo) < 0;
+}
+
+function selectTopByActivityLinear(
+  eligibleByPlacement: ReadonlyMap<string, RecentProjectCombo>,
+  selectedPlacements: ReadonlySet<string>,
+  latestActivityByPlacement: ReadonlyMap<string, number>,
+  slots: number,
+): ActivityCandidate[] {
+  const top: ActivityCandidate[] = [];
+  const hasSelected = selectedPlacements.size > 0;
+
+  for (const [pKey, combo] of eligibleByPlacement) {
+    if (hasSelected && selectedPlacements.has(pKey)) continue;
+    const activityAtMs = latestActivityByPlacement.get(pKey) ?? -1;
+
+    if (top.length < slots) {
+      const entry: ActivityCandidate = { combo, activityAtMs };
+      let idx = top.length;
+      top.push(entry);
+      while (idx > 0 && isBetterCandidate(entry, top[idx - 1]!)) {
+        top[idx] = top[idx - 1]!;
+        idx -= 1;
+      }
+      top[idx] = entry;
+      continue;
+    }
+
+    const worst = top[slots - 1]!;
+    if (!beatsCandidate(combo, activityAtMs, worst)) continue;
+    worst.combo = combo;
+    worst.activityAtMs = activityAtMs;
+    let idx = slots - 1;
+    while (idx > 0 && isBetterCandidate(worst, top[idx - 1]!)) {
+      top[idx] = top[idx - 1]!;
+      idx -= 1;
+    }
+    top[idx] = worst;
+  }
+
+  return top;
+}
+
+function siftDownWorstHeap(heap: ActivityCandidate[], slots: number, half: number): void {
+  const entry = heap[0]!;
+  let idx = 0;
+  while (idx < half) {
+    let worstChildIdx = (idx << 1) + 1;
+    const rightIdx = worstChildIdx + 1;
+    if (rightIdx < slots && isBetterCandidate(heap[worstChildIdx]!, heap[rightIdx]!)) {
+      worstChildIdx = rightIdx;
+    }
+    const worstChild = heap[worstChildIdx]!;
+    if (!isBetterCandidate(entry, worstChild)) break;
+    heap[idx] = worstChild;
+    idx = worstChildIdx;
+  }
+  heap[idx] = entry;
+}
+
+function selectTopByActivityHeap(
+  eligibleByPlacement: ReadonlyMap<string, RecentProjectCombo>,
+  selectedPlacements: ReadonlySet<string>,
+  latestActivityByPlacement: ReadonlyMap<string, number>,
+  slots: number,
+): ActivityCandidate[] {
+  // Min-heap by priority: root heap[0] is the worst among the current top `slots` candidates.
+  const heap: ActivityCandidate[] = [];
+  const half = slots >> 1;
+  const hasSelected = selectedPlacements.size > 0;
+
+  for (const [pKey, combo] of eligibleByPlacement) {
+    if (hasSelected && selectedPlacements.has(pKey)) continue;
+    const activityAtMs = latestActivityByPlacement.get(pKey) ?? -1;
+
+    if (heap.length < slots) {
+      const entry: ActivityCandidate = { combo, activityAtMs };
+      let idx = heap.length;
+      heap.push(entry);
+      while (idx > 0) {
+        const parentIdx = (idx - 1) >> 1;
+        const parent = heap[parentIdx]!;
+        if (!isBetterCandidate(parent, entry)) break;
+        heap[idx] = parent;
+        idx = parentIdx;
+      }
+      heap[idx] = entry;
+      continue;
+    }
+
+    const worst = heap[0]!;
+    if (!beatsCandidate(combo, activityAtMs, worst)) continue;
+    worst.combo = combo;
+    worst.activityAtMs = activityAtMs;
+    siftDownWorstHeap(heap, slots, half);
+  }
+
+  return heap;
+}
+
 function fillRemainingByActivity(input: {
   selected: RecentProjectCombo[];
   selectedPlacements: ReadonlySet<string>;
@@ -123,24 +266,26 @@ function fillRemainingByActivity(input: {
   latestActivityByPlacement: ReadonlyMap<string, number>;
   limit: number;
 }): void {
-  const remaining: Array<{ combo: RecentProjectCombo; activityAtMs: number }> = [];
-  for (const [pKey, combo] of input.eligibleByPlacement) {
-    if (input.selectedPlacements.has(pKey)) continue;
-    remaining.push({
-      combo,
-      activityAtMs: input.latestActivityByPlacement.get(pKey) ?? -1,
-    });
-  }
+  const slots = input.limit - input.selected.length;
+  if (slots <= 0) return;
 
-  remaining.sort(
-    (left, right) =>
-      right.activityAtMs - left.activityAtMs ||
-      compareCombosAlphabetically(left.combo, right.combo),
-  );
+  const top =
+    slots <= TOP_K_LINEAR_THRESHOLD
+      ? selectTopByActivityLinear(
+          input.eligibleByPlacement,
+          input.selectedPlacements,
+          input.latestActivityByPlacement,
+          slots,
+        )
+      : selectTopByActivityHeap(
+          input.eligibleByPlacement,
+          input.selectedPlacements,
+          input.latestActivityByPlacement,
+          slots,
+        );
 
-  for (const candidate of remaining) {
-    if (input.selected.length >= input.limit) break;
-    input.selected.push(candidate.combo);
+  for (const entry of top) {
+    input.selected.push(entry.combo);
   }
 }
 
@@ -163,21 +308,29 @@ export function selectRecentProjectCombos(input: {
 
   const eligibleByPlacement = collectEligiblePlacements(input);
   if (eligibleByPlacement.size === 0) return [];
+  if (eligibleByPlacement.size <= limit) {
+    return Array.from(eligibleByPlacement.values()).sort(compareCombosAlphabetically);
+  }
 
-  const { workspaceByKey, latestActivityByPlacement } = indexWorkspaces(input.workspaces);
+  const { workspaceByKey, latestActivityByPlacement } = indexWorkspaces(
+    input.workspaces,
+    collectMruWorkspaceIds(input.mru),
+  );
   const selected: RecentProjectCombo[] = [];
   const selectedPlacements = new Set<string>();
 
-  for (const visit of input.mru) {
-    if (selected.length >= limit) break;
-    const workspace = workspaceByKey.get(workspaceLookupKey(visit.serverId, visit.workspaceId));
-    if (!workspace) continue;
-    const pKey = placementKey(visit.serverId, workspace.projectId);
-    if (selectedPlacements.has(pKey)) continue;
-    const combo = eligibleByPlacement.get(pKey);
-    if (!combo) continue;
-    selectedPlacements.add(pKey);
-    selected.push(combo);
+  if (workspaceByKey !== null) {
+    for (const visit of input.mru) {
+      if (selected.length >= limit) break;
+      const workspace = workspaceByKey.get(workspaceLookupKey(visit.serverId, visit.workspaceId));
+      if (!workspace) continue;
+      const pKey = placementKey(visit.serverId, workspace.projectId);
+      if (selectedPlacements.has(pKey)) continue;
+      const combo = eligibleByPlacement.get(pKey);
+      if (!combo) continue;
+      selectedPlacements.add(pKey);
+      selected.push(combo);
+    }
   }
 
   if (selected.length < limit) {
