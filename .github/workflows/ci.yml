@@ -463,6 +463,12 @@ jobs:
             metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
             metro-cache-desktop-${{ runner.os }}-
 
+      - name: Export Electron web app
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          npm run build --workspace=@getpaseo/expo-two-way-audio
+          cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web
+
       - name: Verify Windows daemon process control
         if: ${{ runner.os == 'Windows' }}
         run: npx vitest run packages/cli/src/commands/daemon/lifecycle.e2e.test.ts --bail=1 --maxWorkers=1 -t "Windows unbound|managed two-home"
@@ -489,11 +495,15 @@ jobs:
       - name: Run desktop renderer E2E
         if: ${{ runner.os == 'Linux' }}
         run: npm run test:e2e:renderer --workspace=@getpaseo/desktop
+        env:
+          E2E_WORKERS: "3"
+          E2E_WEB_DIST_DIR: packages/app/dist
 
       - name: Run desktop browser E2E
         if: ${{ runner.os == 'Linux' }}
         run: npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop
         env:
+          E2E_WEB_DIST_DIR: packages/app/dist
           PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR: ${{ runner.temp }}/desktop-browser-e2e
 
       - name: Upload desktop browser diagnostics
@@ -672,10 +682,10 @@ jobs:
       - name: Run Playwright E2E tests
         run: npm run test:e2e --workspace=@getpaseo/app -- --shard=${{ env.PLAYWRIGHT_SHARD }}
         env:
-          E2E_WORKERS: "2"
+          E2E_WORKERS: "3"
           E2E_WEB_DIST_DIR: packages/app/dist
-          # File groups are weighted from static-export shard timings and verified directly against `playwright test --list --shard=1..8`.
-          PWTEST_SHARD_WEIGHTS: "126:126:142:128:124:126:124:104"
+          # File groups are weighted from 3-worker static-export shard wall-clock timings on CI.
+          PWTEST_SHARD_WEIGHTS: "130:132:134:143:103:120:128:110"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
