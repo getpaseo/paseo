@@ -8,16 +8,17 @@ import type {
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useGlobalSearchParams, usePathname } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
-import { type View } from "react-native";
+import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import {
   SidebarPopoverRoot,
   SidebarPopoverSurface,
   useSidebarPopoverAnchor,
 } from "@/components/sidebar/sidebar-popover";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { openPluginScreen } from "../navigation";
@@ -36,7 +37,11 @@ import { currentPluginScreen } from "../surface-contribution";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import type { PluginSidebarSection } from "../types";
-import { SidebarItemFrameContext, type SidebarItemFrame } from "./frame";
+import {
+  SidebarItemFrameContext,
+  type SidebarItemFrame,
+  type SidebarItemPresentation,
+} from "./frame";
 import { LegacyPluginSidebarRow } from "./legacy";
 import { resolvePluginPlatform } from "../platform";
 
@@ -58,6 +63,8 @@ interface PluginSidebarItemEntryProps {
   /** Anchors a popover opened by an item that renders no kit component. */
   fallbackAnchorRef: RefObject<View | null>;
   onBeforeNavigate?: () => void;
+  /** How its kit rows draw. A header item draws as rows and a footer item inline by default. */
+  presentation?: SidebarItemPresentation;
 }
 
 type PluginSidebarItemHostProps = Omit<PluginSidebarItemEntryProps, "group"> & {
@@ -81,26 +88,23 @@ function PluginSidebarItemHost({
   section,
   fallbackAnchorRef,
   onBeforeNavigate,
+  presentation = section === "footer" ? "inline" : "row",
   theme,
 }: PluginSidebarItemHostProps & { theme: PluginTheme }) {
   const pathname = usePathname();
   const routeParams = useGlobalSearchParams();
   const { plugin, item } = selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
-  const client = useHostRuntimeClient(plugin.serverId);
   const toast = useToast();
   // The content outlives `open` so the surface can play its exit and native sheet teardown.
   const [popover, setPopover] = useState<PopoverContent | null>(null);
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const environment = useMemo<PluginEnvironment | null>(
-    () =>
-      client
-        ? {
-            installation: plugin,
-            toast,
-            state: createPluginClientStateSource(plugin.serverId),
-          }
-        : null,
-    [client, plugin, toast],
+  const environment = useMemo<PluginEnvironment>(
+    () => ({
+      installation: plugin,
+      toast,
+      state: createPluginClientStateSource(plugin.serverId),
+    }),
+    [plugin, toast],
   );
   const showPopover = useCallback((content: PopoverContent | null) => {
     // A function passed to a state setter is an updater, so wrap the component.
@@ -110,7 +114,6 @@ function PluginSidebarItemHost({
   const handleOpenChange = useCallback((open: boolean) => {
     if (!open) setPopoverOpen(false);
   }, []);
-  if (!environment) return null;
   return (
     <SurfaceErrorBoundary
       installation={plugin}
@@ -123,6 +126,7 @@ function PluginSidebarItemHost({
             plugin={plugin}
             item={item}
             section={section}
+            presentation={presentation}
             theme={theme}
             currentScreen={currentPluginScreen(plugin, pathname, routeParams)}
             environment={environment}
@@ -139,10 +143,53 @@ function PluginSidebarItemHost({
 
 const ThemedPluginSidebarItem = withUnistyles(PluginSidebarItemHost);
 
+function SidebarItemPopoverHost({
+  plugin,
+  item,
+  section,
+  frame,
+  environment,
+  occurrenceContext,
+  Popover,
+  hostProps,
+  close,
+  openScreen,
+}: {
+  plugin: PluginSidebarTarget["plugin"];
+  item: PluginSidebarTarget["item"];
+  section: PluginSidebarSection;
+  frame: SidebarItemFrame;
+  environment: PluginEnvironment;
+  occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
+  Popover: PopoverContent;
+  hostProps: PluginHostProps;
+  close: () => void;
+  openScreen: (screen: PluginOpenScreenInput) => void;
+}) {
+  return (
+    <SidebarPopoverSurface
+      section={section}
+      title={plugin.i18n.resolve(item.title, plugin.locale)}
+      testID={`${frame.testID}-popover`}
+    >
+      <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
+        <PluginEnvironmentProvider environment={environment}>
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginPopoverContent>
+              <Popover {...hostProps} close={close} openScreen={openScreen} />
+            </PluginPopoverContent>
+          </MarkdownOccurrenceContext.Provider>
+        </PluginEnvironmentProvider>
+      </SurfaceErrorBoundary>
+    </SidebarPopoverSurface>
+  );
+}
+
 function SidebarItemContent({
   plugin,
   item,
   section,
+  presentation,
   theme,
   currentScreen,
   environment,
@@ -154,6 +201,7 @@ function SidebarItemContent({
   plugin: PluginSidebarTarget["plugin"];
   item: PluginSidebarTarget["item"];
   section: PluginSidebarSection;
+  presentation: SidebarItemPresentation;
   theme: PluginTheme;
   currentScreen: PluginScreenLocation | null;
   environment: PluginEnvironment;
@@ -201,6 +249,7 @@ function SidebarItemContent({
   const frame = useMemo<SidebarItemFrame>(
     () => ({
       section,
+      presentation,
       title: plugin.i18n.resolve(item.title, plugin.locale),
       testID:
         section === "header"
@@ -210,32 +259,40 @@ function SidebarItemContent({
       offerAnchor,
       releaseAnchor,
     }),
-    [anchorTo, item.id, item.title, offerAnchor, plugin, releaseAnchor, section],
+    [anchorTo, item.id, item.title, offerAnchor, plugin, presentation, releaseAnchor, section],
   );
   const itemProps = useMemo<PluginSidebarItemProps>(
     () => ({ ...hostProps, currentScreen, openScreen, openPopover }),
     [currentScreen, hostProps, openPopover, openScreen],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-item:${plugin.serverId}:${plugin.id}:${item.id}`,
+      ephemeral: true,
+    }),
+    [item.id, plugin.id, plugin.serverId],
+  );
   const Item = item.Component;
   const Popover = popover;
   return (
     <SidebarItemFrameContext.Provider value={frame}>
-      <Item {...itemProps} />
-      {Popover ? (
-        <SidebarPopoverSurface
-          section={section}
-          title={plugin.i18n.resolve(item.title, plugin.locale)}
-          testID={`${frame.testID}-popover`}
-        >
-          <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
-            <PluginEnvironmentProvider environment={environment}>
-              <PluginPopoverContent>
-                <Popover {...hostProps} close={close} openScreen={openScreen} />
-              </PluginPopoverContent>
-            </PluginEnvironmentProvider>
-          </SurfaceErrorBoundary>
-        </SidebarPopoverSurface>
-      ) : null}
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Item {...itemProps} />
+        {Popover ? (
+          <SidebarItemPopoverHost
+            plugin={plugin}
+            item={item}
+            section={section}
+            frame={frame}
+            environment={environment}
+            occurrenceContext={occurrenceContext}
+            Popover={Popover}
+            hostProps={hostProps}
+            close={close}
+            openScreen={openScreen}
+          />
+        ) : null}
+      </MarkdownOccurrenceContext.Provider>
     </SidebarItemFrameContext.Provider>
   );
 }

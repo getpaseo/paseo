@@ -32,8 +32,10 @@ export type ImportSessionAgentManager = AgentLoaderManager &
     | "archiveSnapshot"
     | "closeAgent"
     | "getTimeline"
+    | "hasStoredHistory"
     | "importProviderSession"
     | "notifyAgentState"
+    | "reconcileProviderHistory"
     | "unarchiveSnapshot"
   >;
 
@@ -238,6 +240,10 @@ async function importProviderSessionNow(
     ) {
       labelPatch[PARENT_AGENT_ID_LABEL] = requestedParentAgentId;
     }
+    // Capture whether Paseo already owns a timeline before loading; when true,
+    // ensureAgentLoaded keeps that history without reading the provider, so
+    // reconcileProviderHistory appends any turns added externally on disk.
+    const historyPresent = await input.agentManager.hasStoredHistory(archivedRecord.id);
     await unarchiveAgentState(input.agentStorage, input.agentManager, archivedRecord.id, {
       workspaceId,
       labels: Object.keys(labelPatch).length > 0 ? labelPatch : undefined,
@@ -248,8 +254,11 @@ async function importProviderSessionNow(
         agentStorage: input.agentStorage,
         logger: input.logger,
       });
+      if (historyPresent) {
+        await input.agentManager.reconcileProviderHistory(archivedRecord.id);
+      }
       return {
-        snapshot,
+        snapshot: input.agentManager.getAgent(archivedRecord.id) ?? snapshot,
         timelineSize: (await input.agentManager.getTimeline(snapshot.id)).length,
       };
     } catch (error) {

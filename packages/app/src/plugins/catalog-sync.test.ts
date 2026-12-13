@@ -39,6 +39,8 @@ class FakeDaemonClient extends DaemonClient {
   observations = 0;
   releases = 0;
   activeObservations = 0;
+  rpcCalls: Array<{ pluginId: string; method: string; input: unknown }> = [];
+  configGets = 0;
   private readonly observers = new Set<Observer>();
 
   constructor(readonly name: string) {
@@ -48,6 +50,25 @@ class FakeDaemonClient extends DaemonClient {
   override async getPluginCatalog(): Promise<Catalog> {
     this.fetches += 1;
     return this.catalog;
+  }
+
+  override async invokePluginRpc(pluginId: string, method: string, input: unknown) {
+    this.rpcCalls.push({ pluginId, method, input });
+    return { from: this.name };
+  }
+
+  override async getDaemonConfig(): ReturnType<DaemonClient["getDaemonConfig"]> {
+    this.configGets += 1;
+    return {
+      requestId: `cfg-${this.name}`,
+      config: { pluginsEnabled: true } as Awaited<
+        ReturnType<DaemonClient["getDaemonConfig"]>
+      >["config"],
+    };
+  }
+
+  emitUpdate(message: Parameters<Observer["update"]>[0]): void {
+    for (const observer of this.observers) observer.update(message);
   }
 
   override observeEvents(): Observation {
@@ -357,7 +378,7 @@ it("synchronously removes the host, clears pending approvals, and releases obser
   await expect.poll(() => client.activeObservations).toBe(0);
 });
 
-it("restarts sync with a new DaemonClient without calling removeHost", async () => {
+it("preserves unchanged installations across C1 -> C2 make-before-break client swap", async () => {
   const h = createHarness({ "host-a": { alpha: "approved" } });
   const firstClient = new FakeDaemonClient("first");
   firstClient.catalog = probeCatalog("alpha");
@@ -369,18 +390,148 @@ it("restarts sync with a new DaemonClient without calling removeHost", async () 
   h.start();
 
   await expect.poll(() => h.registry.getSnapshot().length).toBe(1);
-  const firstInstallation = h.registry.getSnapshot()[0];
+  const firstInstallation = h.registry.getSnapshot()[0]!;
+  firstInstallation.queryClient.setQueryData(["probe"], "kept");
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+
+  const statusChanges: string[] = [];
+  const unsubStatus = h.registry.subscribe(() => {
+    statusChanges.push(h.registry.getCatalogStatus("host-a"));
+  });
 
   h.hosts.setHost("host-a", { client: secondClient, connected: true });
 
   expect(h.removedHosts).toEqual([]);
+  expect(h.clearedPending).toEqual([]);
   await expect.poll(() => firstClient.releases).toBe(1);
   await expect.poll(() => secondClient.fetches).toBe(1);
-  await expect.poll(() => h.registry.getSnapshot()[0] !== firstInstallation).toBe(true);
+  unsubStatus();
+
+  expect(h.registry.getSnapshot()).toEqual([firstInstallation]);
+  expect(firstInstallation.lifetime.signal.aborted).toBe(false);
+  expect(firstInstallation.queryClient.getQueryData(["probe"])).toBe("kept");
+  expect(h.evaluations()).toBe(1);
+  expect(h.disposals()).toBe(0);
   expect(h.removedHosts).toEqual([]);
+  expect(h.clearedPending).toEqual([]);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  expect(statusChanges).not.toContain("loading");
+
+  // RPCs and Paseo calls route transparently to C2.
+  await expect(firstInstallation.invoke("ping", { ok: true })).resolves.toEqual({ from: "second" });
+  await expect(firstInstallation.paseo.config.get()).resolves.toMatchObject({
+    requestId: "cfg-second",
+  });
 });
 
-it("removes the host when its client becomes null", async () => {
+it("preserves installations, catalogStatus, and pending approvals across C1 -> null -> C2 failover", async () => {
+  const h = createHarness({ "host-a": { alpha: "approved" } });
+  const firstClient = new FakeDaemonClient("first");
+  firstClient.catalog = [...probeCatalog("alpha"), ...probeCatalog("pending-beta")];
+  const secondClient = new FakeDaemonClient("second");
+  secondClient.catalog = [...probeCatalog("alpha"), ...probeCatalog("pending-beta")];
+
+  h.hosts.setHost("host-a", { client: firstClient, connected: true });
+  h.features.setServerInfo("host-a", serverInfo("host-a", true));
+  h.start();
+
+  await expect.poll(() => h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("pending-beta");
+  const installation = h.registry.getSnapshot()[0]!;
+  installation.queryClient.setQueryData(["state"], 42);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  h.clearedPending.length = 0;
+
+  // Failover step 1: client drops to null.
+  h.hosts.setHost("host-a", { client: null, connected: false });
+
+  expect(h.removedHosts).toEqual([]);
+  expect(h.clearedPending).toEqual([]);
+  expect(h.disposals()).toBe(0);
+  expect(h.registry.getSnapshot()).toEqual([installation]);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  expect(installation.lifetime.signal.aborted).toBe(false);
+  expect(h.approvals.getQueueState().current?.pluginId).toBe("pending-beta");
+  await expect.poll(() => firstClient.releases).toBe(1);
+
+  // Calls while disconnected reject cleanly without tearing down the plugin.
+  await expect(installation.invoke("ping", {})).rejects.toThrow("disconnected");
+  expect(() => installation.paseo.config.get()).toThrow("disconnected");
+
+  // Failover step 2: C2 connects.
+  h.hosts.setHost("host-a", { client: secondClient, connected: true });
+
+  await expect.poll(() => secondClient.fetches).toBe(1);
+  expect(h.evaluations()).toBe(1);
+  expect(h.disposals()).toBe(0);
+  expect(h.removedHosts).toEqual([]);
+  expect(h.clearedPending).toEqual([]);
+  expect(h.registry.getSnapshot()).toEqual([installation]);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  expect(installation.queryClient.getQueryData(["state"])).toBe(42);
+
+  // Calls now hit C2 and new catalog updates on C2 are observed.
+  await expect(installation.invoke("ping", {})).resolves.toEqual({ from: "second" });
+  await expect(installation.paseo.config.get()).resolves.toMatchObject({
+    requestId: "cfg-second",
+  });
+  secondClient.catalog = [];
+  secondClient.emitUpdate({
+    type: "status",
+    payload: { status: "plugin_catalog_changed", pluginId: "alpha" },
+  });
+  await expect.poll(() => h.registry.getSnapshot()).toEqual([]);
+});
+
+it("removes the host and clears pending approvals synchronously when removed while client is null", async () => {
+  const h = createHarness({ "host-a": { alpha: "approved" } });
+  const client = new FakeDaemonClient("a");
+  client.catalog = [...probeCatalog("alpha"), ...probeCatalog("pending-beta")];
+
+  h.hosts.setHost("host-a", { client, connected: true });
+  h.features.setServerInfo("host-a", serverInfo("host-a", true));
+  h.start();
+
+  await expect.poll(() => h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("pending-beta");
+
+  h.hosts.setHost("host-a", { client: null, connected: false });
+  expect(h.registry.getSnapshot()).toHaveLength(1);
+  h.clearedPending.length = 0;
+  h.removedHosts.length = 0;
+
+  h.hosts.removeHost("host-a");
+
+  expect(h.removedHosts).toEqual(["host-a"]);
+  expect(h.clearedPending).toContain("host-a");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.approvals.getQueueState().current).toBeNull();
+});
+
+it("removes the host and clears pending approvals synchronously when features.plugins becomes false", async () => {
+  const h = createHarness({ "host-a": { alpha: "approved" } });
+  const client = new FakeDaemonClient("a");
+  client.catalog = [...probeCatalog("alpha"), ...probeCatalog("pending-beta")];
+
+  h.hosts.setHost("host-a", { client, connected: true });
+  h.features.setServerInfo("host-a", serverInfo("host-a", true));
+  h.start();
+
+  await expect.poll(() => h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("pending-beta");
+  h.clearedPending.length = 0;
+  h.removedHosts.length = 0;
+
+  h.features.setServerInfo("host-a", serverInfo("host-a", false));
+
+  expect(h.removedHosts).toEqual(["host-a"]);
+  expect(h.clearedPending).toContain("host-a");
+  expect(h.registry.getSnapshot()).toEqual([]);
+  expect(h.registry.getCatalogStatus("host-a")).toBe("ready");
+  expect(h.approvals.getQueueState().current).toBeNull();
+});
+
+it("enforces local approval revocation immediately while client is null", async () => {
   const h = createHarness({ "host-a": { alpha: "approved" } });
   const client = new FakeDaemonClient("a");
   client.catalog = probeCatalog("alpha");
@@ -389,13 +540,14 @@ it("removes the host when its client becomes null", async () => {
   h.features.setServerInfo("host-a", serverInfo("host-a", true));
   h.start();
 
-  await expect.poll(() => h.registry.getSnapshot().length).toBe(1);
+  await expect.poll(() => h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
 
   h.hosts.setHost("host-a", { client: null, connected: false });
+  expect(h.registry.getSnapshot()).toHaveLength(1);
 
-  expect(h.removedHosts).toEqual(["host-a"]);
+  h.approvals.setDecision("host-a", "alpha", "declined");
   expect(h.registry.getSnapshot()).toEqual([]);
-  await expect.poll(() => client.releases).toBe(1);
+  expect(h.removedHosts).toEqual([]);
 });
 
 it("keeps installations across connected true -> false -> true transitions", async () => {

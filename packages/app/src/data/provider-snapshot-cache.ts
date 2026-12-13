@@ -18,6 +18,9 @@ const CACHE_KEY_PREFIX = "@paseo/provider-snapshot/v2";
 const CACHE_INDEX_VERSION = 3;
 const CACHE_INDEX_KEY = "@paseo/provider-snapshot-index/v3";
 const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024;
+// Bodies outlive the catalogs they described until the byte budget evicts them. Naming only
+// the most recently confirmed keeps a request far smaller than the body it can save.
+const MAX_KNOWN_HASHES = 16;
 
 interface ProviderSnapshotStorage {
   getItem(key: string): Promise<string | null>;
@@ -76,6 +79,8 @@ export interface CachedProviderSnapshot extends StoredProviderSnapshot {
 export interface ProviderSnapshotCache {
   read(serverId: string, cwd: string | null): Promise<CachedProviderSnapshot | null>;
   readHash(serverId: string, hash: string): Promise<CachedProviderSnapshot | null>;
+  /** Hashes of the bodies held for a server, most recently confirmed first. */
+  knownHashes(serverId: string): Promise<string[]>;
   materialize(serverId: string, snapshot: SnapshotPayload): Promise<SnapshotPayload>;
   write(input: {
     serverId: string;
@@ -88,7 +93,7 @@ export interface ProviderSnapshotCache {
   }): Promise<void>;
 }
 
-export class ProviderSnapshotCacheMissError extends Error {
+class ProviderSnapshotCacheMissError extends Error {
   constructor() {
     super("Daemon returned not-modified without a cached provider snapshot");
     this.name = "ProviderSnapshotCacheMissError";
@@ -335,7 +340,11 @@ export function createProviderSnapshotCache(
   async function readRecord(key: string): Promise<StoredProviderSnapshot | null> {
     const currentIndex = await ensureCacheIndex();
     const value = await storage.getItem(key);
-    if (value === null) return null;
+    if (value === null) {
+      // Storage shared with another window can lose a record this index still lists.
+      if (currentIndex.some((entry) => entry.key === key)) await reconcileCache();
+      return null;
+    }
     try {
       const stored = parseStoredProviderSnapshot(key, value);
       if (!stored) throw new SyntaxError("Invalid provider snapshot");
@@ -420,6 +429,20 @@ export function createProviderSnapshotCache(
     },
     readHash(serverId, hash) {
       return safely(() => readBody(serverId, hash), null);
+    },
+    knownHashes(serverId) {
+      return safely(async () => {
+        const held: string[] = [];
+        // Hermes has no `toSorted`.
+        const newestFirst = [...(await ensureCacheIndex())].sort((left, right) =>
+          oldestFirst(right, left),
+        );
+        for (const entry of newestFirst) {
+          const [server, kind, hash] = decodeCacheKey(entry.key);
+          if (server === serverId && kind === "hash" && hash !== null) held.push(hash);
+        }
+        return held.slice(0, MAX_KNOWN_HASHES);
+      }, []);
     },
     read(serverId, cwd) {
       return safely(async () => {

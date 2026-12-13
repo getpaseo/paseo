@@ -6,6 +6,7 @@ import path from "node:path";
 import pino from "pino";
 import { expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { HubRelationshipController } from "./relationship-controller.js";
 import { DirectHubRelationshipRemote } from "./relationship-remote.js";
 
@@ -64,7 +65,7 @@ test("a silently lost Hub connection leaves connected state and reconnects when 
     paseoHome: home,
     hostname: "test-daemon",
     serverId: "server-1",
-    daemonPublicKey: "public-key",
+    daemonKeyFingerprint: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
     logger: pino({ level: "silent" }),
     remote: new DirectHubRelationshipRemote(),
     clock: {
@@ -95,6 +96,7 @@ test("a silently lost Hub connection leaves connected state and reconnects when 
       hubUrl: `http://127.0.0.1:${proxyPort}`,
       token: "test-token",
       permissions: ["hub.execute"],
+      callerPermissions: () => OWNER_PERMISSIONS,
     });
     await expect.poll(() => controller.status().state).toBe("connected");
     const connectedAt = controller.status().connectedAt;

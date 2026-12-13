@@ -1,11 +1,12 @@
 import { EventEmitter } from "node:events";
 import { once } from "node:events";
-import { fork, type ChildProcess } from "node:child_process";
+import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
 import {
+  forkLocalSpeechWorker,
   LocalSpeechWorkerClient,
   WorkerBackedSpeechToTextProvider,
   WorkerBackedTextToSpeechProvider,
@@ -145,6 +146,41 @@ describe("LocalSpeechWorkerClient", () => {
     const { workers } = createClient();
 
     expect(workers).toHaveLength(0);
+  });
+
+  it("forks the local speech worker with windowsHide enabled", async () => {
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const workers: FakeLocalSpeechWorker[] = [];
+    const client = new LocalSpeechWorkerClient({
+      logger: pino({ level: "silent" }),
+      config: {
+        modelsDir: "/tmp/models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      forkWorker: () =>
+        forkLocalSpeechWorker((_modulePath, _args, options) => {
+          observedOptions.push(options);
+          const worker = new FakeLocalSpeechWorker();
+          workers.push(worker);
+          return worker as unknown as ChildProcess;
+        }),
+    });
+
+    const pending = client.synthesizeSpeech("hello");
+    expect(observedOptions).toEqual([
+      expect.objectContaining({
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+        windowsHide: true,
+      }),
+    ]);
+    workers[0].respond(workers[0].sent[0], {
+      audio: bufferToWorkerBytes(Buffer.from([1])),
+      format: "pcm;rate=24000",
+    });
+    await pending;
+    client.shutdown();
   });
 
   it("sends TTS requests through the worker and returns the audio stream", async () => {

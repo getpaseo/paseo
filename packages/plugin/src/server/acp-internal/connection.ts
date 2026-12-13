@@ -1337,6 +1337,14 @@ class AcpRuntime {
     }
   }
 
+  /** An agent that ends a tool call has withdrawn the permission it asked for that call. */
+  private dropToolPermission(toolCallId: string): void {
+    const permissionId = `permission:${toolCallId}`;
+    const pending = this.permissions.get(permissionId);
+    if (pending?.kind !== "tool") return;
+    this.resolvePermission(permissionId, pending, { outcome: { outcome: "cancelled" } });
+  }
+
   private resolvePermission(
     permissionId: string,
     pending: PendingToolPermission,
@@ -2092,6 +2100,9 @@ class AcpRuntime {
     update: Extract<SessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>,
     wireSeq: number,
   ): void {
+    if (update.status === "completed" || update.status === "failed") {
+      this.dropToolPermission(update.toolCallId);
+    }
     if (
       update.sessionUpdate === "tool_call_update" &&
       this.canceledToolCallIds.has(update.toolCallId)

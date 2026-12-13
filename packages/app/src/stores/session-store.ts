@@ -38,6 +38,7 @@ import type {
   AgentPersistenceHandle,
 } from "@getpaseo/protocol/agent-types";
 import type {
+  ActiveTurnBehavior,
   AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
@@ -146,6 +147,8 @@ export interface WorkspaceDescriptor {
   statusEnteredAt: Date | null;
   /** What the workspace's agents wait on in total. Absent from older daemons. */
   waitingOn?: number;
+  /** The active heartbeats on the workspace's agents. Absent from older daemons. */
+  heartbeatCount?: number;
   archivingAt: string | null;
   diffStat: { additions: number; deletions: number } | null;
   scripts: WorkspaceDescriptorPayload["scripts"];
@@ -194,6 +197,7 @@ export function normalizeWorkspaceDescriptor(
     status: payload.status,
     statusEnteredAt,
     waitingOn: payload.waitingOn,
+    heartbeatCount: payload.heartbeatCount,
     archivingAt: payload.archivingAt ?? null,
     diffStat: payload.diffStat ?? null,
     scripts: (payload.scripts ?? []).map((s) => Object.assign({}, s)),
@@ -547,6 +551,20 @@ export function selectAgentTurnPresentation(
       TURN_LIVENESS_IDLE,
     hasActiveMessageSubmission(session?.messageSubmissions.get(agentId)),
   );
+}
+
+/** Active turn and steering capability for optimistic turn membership on direct steer sends. */
+export function selectAgentOptimisticSteerContext(
+  session: SessionState | undefined,
+  agentId: string,
+  activeTurnBehavior: ActiveTurnBehavior | undefined,
+): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
+  if (activeTurnBehavior !== "steer") return {};
+  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+  return {
+    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
+    supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
+  };
 }
 
 /** Turn state for the chat's own timeline. Every other surface reads the true status above. */

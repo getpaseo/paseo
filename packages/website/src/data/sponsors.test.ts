@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SPONSORS, sponsorHref } from "./sponsors";
+import { SPONSORS, SPONSOR_CONTACT_HREF, sponsorHref } from "./sponsors";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const WEBSITE_PUBLIC = fileURLToPath(new URL("../../public", import.meta.url));
@@ -23,8 +23,8 @@ const ACME = {
 
 describe("sponsorHref", () => {
   it("tags a website link with the surface it is shown on", () => {
-    expect(sponsorHref(ACME, "website", "docs-toc")).toBe(
-      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-toc",
+    expect(sponsorHref(ACME, "website", "docs-footer")).toBe(
+      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-footer",
     );
   });
 
@@ -72,4 +72,10 @@ describe("SPONSORS", () => {
       ]);
     },
   );
+});
+
+describe("SPONSOR_CONTACT_HREF", () => {
+  it("opens an email to Mo about sponsorship", () => {
+    expect(SPONSOR_CONTACT_HREF).toBe("mailto:mo@paseo.sh?subject=Paseo%20sponsorship");
+  });
 });

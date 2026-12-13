@@ -29,6 +29,7 @@ function lucideIconStub(file) {
 }`;
 
 export default defineConfig({
+  ...(process.env.PASEO_VITEST_CACHE_DIR ? { cacheDir: process.env.PASEO_VITEST_CACHE_DIR } : {}),
   plugins: [
     {
       name: "lucide-icon-stubs",
@@ -182,6 +183,7 @@ export default defineConfig({
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
             "modules/**/*.{test,spec}.{ts,tsx}",
+            "plugins/**/*.{test,spec}.{ts,tsx}",
             "native-release-version.test.ts",
             "app.config.test.ts",
             "vitest-environment.test.ts",
@@ -219,6 +221,7 @@ export default defineConfig({
               },
             }),
             headless: true,
+            viewport: { width: 1280, height: 800 },
             connectTimeout: 180_000,
             instances: [{ browser: "chromium" }],
             screenshotDirectory: ".vitest-screenshots",
@@ -234,7 +237,9 @@ export default defineConfig({
      * keeps `process.send` intact so the app tests can boot before hitting the intentional failures.
      */
     pool: "forks",
-    maxWorkers: 2,
+    // On 4-CPU CI runners, capping unit tests at 2 workers leaves half the machine idle.
+    // Browser shards set fileParallelism: false and manage their own concurrency in run-tests.mjs.
+    maxWorkers: process.env.CI ? "100%" : 2,
     server: {
       deps: {
         fallbackCJS: true,

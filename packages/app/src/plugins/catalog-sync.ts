@@ -6,6 +6,7 @@ import type { DaemonServerInfo } from "@/stores/session-store";
 import { syncPluginCatalog } from "./catalog-sync-model";
 import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
+import { createHostServerChannel, type ServerChannel } from "./server-channel";
 
 export interface PluginCatalogSyncDeps {
   hosts: {
@@ -24,7 +25,7 @@ export interface PluginCatalogSyncDeps {
     PluginRegistry,
     "installCatalog" | "getSnapshot" | "removeHost" | "setCatalogStatus"
   > &
-    Partial<Pick<PluginRegistry, "isCompatible" | "pruneDisallowed">>;
+    Partial<Pick<PluginRegistry, "getCatalogStatus" | "isCompatible" | "pruneDisallowed">>;
   approvals?: Pick<
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
@@ -46,6 +47,13 @@ interface ActiveHostSync {
   stop: () => void;
 }
 
+interface HostEntry {
+  channel: ServerChannel;
+  sync: ActiveHostSync | null;
+  offlineApprovalsUnsub: (() => void) | null;
+  unsupported: boolean;
+}
+
 const activeSyncsByRegistry = new WeakMap<PluginCatalogSyncDeps["registry"], () => void>();
 
 function sameHostSyncInput(left: HostSyncInput, right: HostSyncInput): boolean {
@@ -59,8 +67,8 @@ function sameHostSyncInput(left: HostSyncInput, right: HostSyncInput): boolean {
 }
 
 /**
- * Owns plugin catalog sync and host teardown lifetimes outside React so route transitions
- * and root tree remounts never dispose active plugin clients.
+ * Owns plugin catalog sync and host teardown lifetimes outside React so route transitions,
+ * root tree remounts, and transient DaemonClient failovers/swaps never dispose active plugins.
  */
 export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void {
   const existingStop = activeSyncsByRegistry.get(deps.registry);
@@ -69,46 +77,89 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
   }
 
   let stopped = false;
-  const active = new Map<string, ActiveHostSync>();
+  const hostEntries = new Map<string, HostEntry>();
   const lastServerInfoByHost = new Map<string, DaemonServerInfo | null>();
+
+  function getOrCreateHostEntry(serverId: string): HostEntry {
+    let entry = hostEntries.get(serverId);
+    if (!entry) {
+      entry = {
+        channel: createHostServerChannel(deps.hosts, serverId),
+        sync: null,
+        offlineApprovalsUnsub: null,
+        unsupported: false,
+      };
+      hostEntries.set(serverId, entry);
+    }
+    return entry;
+  }
+
+  function stopHostObservation(entry: HostEntry): void {
+    if (entry.sync) {
+      entry.sync.stop();
+      entry.sync = null;
+    }
+  }
+
+  function stopOfflineApprovals(entry: HostEntry): void {
+    if (entry.offlineApprovalsUnsub) {
+      entry.offlineApprovalsUnsub();
+      entry.offlineApprovalsUnsub = null;
+    }
+  }
 
   function syncHost(serverId: string): void {
     if (stopped) return;
+    const entry = getOrCreateHostEntry(serverId);
     const client = deps.hosts.getClient(serverId);
     const serverInfo = deps.features.get(serverId);
     lastServerInfoByHost.set(serverId, serverInfo);
 
-    if (!client) {
-      const existing = active.get(serverId);
-      if (existing) {
-        active.delete(serverId);
-        existing.stop();
+    const supported = serverInfo ? hostSupportsFeature(serverInfo, "plugins") : null;
+    if (supported === false) {
+      if (!entry.unsupported) {
+        entry.unsupported = true;
+        stopHostObservation(entry);
+        stopOfflineApprovals(entry);
         deps.approvals?.clearHostPending(serverId);
         deps.registry.removeHost(serverId);
+        deps.registry.setCatalogStatus(serverId, "ready");
       }
       return;
     }
+    entry.unsupported = false;
+
+    if (!client) {
+      // Transient null client (e.g. failover): pause catalog observation only.
+      // Never call removeHost or clearHostPending, and keep ready catalogStatus intact.
+      stopHostObservation(entry);
+      entry.offlineApprovalsUnsub ??=
+        deps.approvals?.subscribe(() => {
+          deps.registry.pruneDisallowed?.(serverId);
+        }) ?? null;
+      return;
+    }
+
+    stopOfflineApprovals(entry);
 
     const nextInput: HostSyncInput = {
       client,
       connected: isHostRuntimeConnected(deps.hosts.getSnapshot(serverId)),
-      supported: serverInfo ? hostSupportsFeature(serverInfo, "plugins") : null,
+      supported,
       supportsProviderSnapshots: hostSupportsFeature(serverInfo, "providersSnapshot"),
       pluginManagementSupported: hostSupportsFeature(serverInfo, "pluginManagement"),
     };
 
-    const existing = active.get(serverId);
-    if (existing && sameHostSyncInput(existing.input, nextInput)) {
+    if (entry.sync && sameHostSyncInput(entry.sync.input, nextInput)) {
       return;
     }
 
-    if (existing) {
-      existing.stop();
-    }
+    stopHostObservation(entry);
 
     const stop = syncPluginCatalog({
       serverId,
       client: nextInput.client,
+      channel: entry.channel,
       audio: deps.audio,
       connected: nextInput.connected,
       supported: nextInput.supported,
@@ -118,7 +169,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       approvals: deps.approvals,
       onCatalogChanged: () => deps.onCatalogChanged(serverId),
     });
-    active.set(serverId, { input: nextInput, stop });
+    entry.sync = { input: nextInput, stop };
   }
 
   function reconcileHosts(): void {
@@ -126,11 +177,12 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     const hosts = deps.hosts.getHosts();
     const currentIds = new Set(hosts.map((host) => host.serverId));
 
-    for (const [serverId, entry] of active) {
+    for (const [serverId, entry] of hostEntries) {
       if (currentIds.has(serverId)) continue;
-      active.delete(serverId);
+      hostEntries.delete(serverId);
       lastServerInfoByHost.delete(serverId);
-      entry.stop();
+      stopHostObservation(entry);
+      stopOfflineApprovals(entry);
       deps.approvals?.clearHostPending(serverId);
       deps.registry.removeHost(serverId);
     }
@@ -170,10 +222,11 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     unsubscribeHostList();
     unsubscribeAll();
     unsubscribeFeatures();
-    for (const entry of active.values()) {
-      entry.stop();
+    for (const entry of hostEntries.values()) {
+      stopHostObservation(entry);
+      stopOfflineApprovals(entry);
     }
-    active.clear();
+    hostEntries.clear();
     lastServerInfoByHost.clear();
   };
 

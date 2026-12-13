@@ -837,6 +837,36 @@ describe("ForgeService", () => {
     expect(computeGithubNextInterval(stableStatus, 4)).toBe(EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS);
   });
 
+  it("throws instead of classifying a pull request as same-repository when isCrossRepository is missing", async () => {
+    const withoutProvenance = JSON.parse(pullRequestCheckoutTargetJson());
+    delete withoutProvenance.data.repository.pullRequest.isCrossRepository;
+    const runner = createRunner([repoViewJson(), JSON.stringify(withoutProvenance)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when isCrossRepository is malformed on a pull request checkout target", async () => {
+    const malformed = JSON.parse(pullRequestCheckoutTargetJson());
+    malformed.data.repository.pullRequest.isCrossRepository = "yes";
+    const runner = createRunner([repoViewJson(), JSON.stringify(malformed)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({
@@ -5815,5 +5845,103 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     expect(refB).toBe("upstream/widgets");
     expect(repoViewCalls.filter((call) => call.repo === "alice/widgets")).toHaveLength(1);
     expect(repoViewCalls.filter((call) => call.repo === null)).toHaveLength(2);
+  });
+
+  it("evicts least-recently-used primary cache, repoView, and per-cwd host/slug entries past their caps", async () => {
+    let hostCalls = 0;
+    let slugCalls = 0;
+    let repoViewCalls = 0;
+    let prViewCalls = 0;
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+      resolveRepoHost: async () => {
+        hostCalls += 1;
+        return "github.com";
+      },
+      resolveRepoSlug: async () => {
+        slugCalls += 1;
+        return "acme/repo";
+      },
+      resolveOriginRepository: async (cwd) => `acme/${cwd.slice(1)}`,
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          repoViewCalls += 1;
+          return {
+            stdout: JSON.stringify({
+              name: "repo",
+              owner: { login: "acme" },
+              parent: { name: "repo", owner: { login: "upstream" } },
+            }),
+            stderr: "",
+          };
+        }
+        if (args[0] === "pr" && args[1] === "view") {
+          prViewCalls += 1;
+          const prNumber = Number(args[2] ?? prViewCalls);
+          return {
+            stdout: JSON.stringify({
+              number: prNumber,
+              url: `https://github.com/acme/repo/pull/${prNumber}`,
+              title: "PR",
+              state: "OPEN",
+              isDraft: false,
+              baseRefName: "main",
+              headRefName: "feat",
+              body: null,
+              labels: [],
+              updatedAt: "2026-12-01T00:00:00Z",
+              mergedAt: null,
+              statusCheckRollup: [],
+              reviewDecision: null,
+            }),
+            stderr: "",
+          };
+        }
+        return { stdout: "[]", stderr: "" };
+      },
+    });
+
+    // Overflow per-cwd host cache (512) and default repoViewByKey cache (512) + primary cache (1024).
+    const CWD_CAP = 512;
+    const CACHE_CAP = 1024;
+    for (let i = 0; i < CWD_CAP + 4; i++) {
+      await service.getReferenceRepository?.({ cwd: `/repo-${i}` });
+    }
+    expect(hostCalls).toBe(CWD_CAP + 4);
+    expect(repoViewCalls).toBe(CWD_CAP + 4);
+
+    // Most recent cwd stays cached in repoHostByCwd; evicted oldest cwd must re-resolve host.
+    await service.isAuthenticated({ cwd: `/repo-${CWD_CAP + 3}` });
+    expect(hostCalls).toBe(CWD_CAP + 4);
+    await service.isAuthenticated({ cwd: "/repo-0" });
+    expect(hostCalls).toBe(CWD_CAP + 5);
+
+    // Overflow primary response cache past 1024 entries (which also evicts earlier getReferenceRepository entries).
+    for (let i = 0; i < CACHE_CAP + 4; i++) {
+      await service.getPullRequest({
+        cwd: `/repo-${i % 10}`,
+        number: i + 1,
+      });
+    }
+    const callsAfterFill = prViewCalls;
+    // Most recent PR stays cached.
+    await service.getPullRequest({
+      cwd: `/repo-${(CACHE_CAP + 3) % 10}`,
+      number: CACHE_CAP + 4,
+    });
+    expect(prViewCalls).toBe(callsAfterFill);
+
+    // Oldest PR was evicted and must re-query.
+    await service.getPullRequest({
+      cwd: "/repo-0",
+      number: 1,
+    });
+    expect(prViewCalls).toBe(callsAfterFill + 1);
+
+    // Evicted repoViewByKey entry for /repo-1 must re-query repo view.
+    await service.getReferenceRepository?.({ cwd: "/repo-1" });
+    expect(repoViewCalls).toBe(CWD_CAP + 5);
+    expect(slugCalls).toBe(0);
   });
 });

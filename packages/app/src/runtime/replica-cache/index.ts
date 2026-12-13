@@ -219,6 +219,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  supportsActiveTurnSteering: z.boolean().optional(),
 });
 
 const StoredProjectCheckoutSchema = z.union([
@@ -370,6 +371,9 @@ const StoredWorkspaceSchema = z.strictObject({
   // Required, with null for a daemon that does not send it: a row cached without the key would
   // restore as "waiting on nothing" and the current cursor would never bring the count back.
   waitingOn: z.number().int().nonnegative().nullable(),
+  // Required for the same reason as waitingOn: a row cached without it would restore with no
+  // heartbeats under a current cursor.
+  heartbeatCount: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -776,6 +780,9 @@ function serializeAgentCapabilities(
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
       : {}),
+    ...(capabilities.supportsActiveTurnSteering !== undefined
+      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
+      : {}),
   };
 }
 
@@ -849,6 +856,7 @@ function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
     ...stored,
     createdAt: stored.createdAt ?? undefined,
     waitingOn: stored.waitingOn ?? undefined,
+    heartbeatCount: stored.heartbeatCount ?? undefined,
   });
 }
 
@@ -876,6 +884,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
     waitingOn: workspace.waitingOn ?? null,
+    heartbeatCount: workspace.heartbeatCount ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,

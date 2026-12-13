@@ -566,9 +566,15 @@ export class WorkspaceDirectory {
     for (const [workspaceId, descriptor] of descriptorsByWorkspaceId) {
       descriptor.status = aggregation.statusHolders.get(workspaceId)?.status ?? "done";
       descriptor.statusEnteredAt = enteredAtByWorkspaceId.get(workspaceId) ?? null;
-      descriptor.waitingOn = (
-        aggregation.contributingAgentsByWorkspaceId.get(workspaceId) ?? []
-      ).reduce((total, agent) => total + getAgentWaitingOn(agent), 0);
+      const contributingAgents = aggregation.contributingAgentsByWorkspaceId.get(workspaceId) ?? [];
+      descriptor.waitingOn = contributingAgents.reduce(
+        (total, agent) => total + getAgentWaitingOn(agent),
+        0,
+      );
+      descriptor.heartbeatCount = contributingAgents.reduce(
+        (total, agent) => total + (agent.backgroundWork?.heartbeatCount ?? 0),
+        0,
+      );
     }
 
     return descriptorsByWorkspaceId;

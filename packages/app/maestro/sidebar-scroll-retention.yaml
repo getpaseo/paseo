@@ -49,5 +49,11 @@ appId: sh.paseo.debug
     id: sidebar-workspace-row-${SCROLLED_WORKSPACE}
 - assertNotVisible:
     id: sidebar-workspace-row-${TOP_WORKSPACE}
-- tapOn:
-    id: sidebar-close
+# The close button leads the nav rows, which have scrolled away with the list.
+- swipe:
+    start: "90%,50%"
+    end: "5%,50%"
+    duration: 300
+- waitForAnimationToEnd
+- assertNotVisible:
+    id: sidebar-project-workspace-list-scroll

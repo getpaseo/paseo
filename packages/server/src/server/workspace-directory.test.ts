@@ -271,6 +271,10 @@ class WorkspaceStatus {
     return (await this.workspaceDescriptor()).waitingOn;
   }
 
+  async heartbeatCount(): Promise<number | undefined> {
+    return (await this.workspaceDescriptor()).heartbeatCount;
+  }
+
   async workspaceDescriptor(): Promise<WorkspaceDescriptorPayload> {
     const entries = await this.directory.listFetchEntries({
       type: "fetch_workspaces_request",
@@ -386,6 +390,54 @@ describe("WorkspaceDirectory", () => {
       archivedAt: "2026-03-01T12:00:00.000Z",
     });
     await expect(workspace.waitingOn()).resolves.toBe(1);
+  });
+
+  test("a workspace's heartbeatCount is the sum of its agents' active heartbeats", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({
+      id: "lead",
+      status: "idle",
+      backgroundWork: { count: 2, runningCount: 0, heartbeatCount: 2 },
+      waitingOn: 0,
+    });
+    workspace.hasDelegatedAgent({
+      id: "helper",
+      status: "idle",
+      backgroundWork: { count: 1, runningCount: 0, heartbeatCount: 1 },
+      waitingOn: 0,
+    });
+    await expect(workspace.heartbeatCount()).resolves.toBe(3);
+  });
+
+  test("heartbeats leave a done workspace done and waiting on nothing", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({
+      id: "lead",
+      status: "idle",
+      backgroundWork: { count: 1, runningCount: 0, heartbeatCount: 1 },
+      waitingOn: 0,
+    });
+    await expect(workspace.workspaceStatus()).resolves.toBe("done");
+    await expect(workspace.waitingOn()).resolves.toBe(0);
+    await expect(workspace.heartbeatCount()).resolves.toBe(1);
+  });
+
+  test("a background agent and an archived agent add no heartbeats", async () => {
+    const workspace = new WorkspaceStatus();
+    const heartbeats = { count: 1, runningCount: 0, heartbeatCount: 1 };
+    workspace.hasRootAgent({
+      id: "classifier",
+      status: "idle",
+      backgroundWork: heartbeats,
+      background: true,
+    });
+    workspace.hasRootAgent({
+      id: "archived",
+      status: "idle",
+      backgroundWork: heartbeats,
+      archivedAt: "2026-03-01T12:00:00.000Z",
+    });
+    await expect(workspace.heartbeatCount()).resolves.toBe(0);
   });
 
   test("a workspace with nothing to wait on has waitingOn 0", async () => {

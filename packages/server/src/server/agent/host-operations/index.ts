@@ -37,6 +37,7 @@ import {
   type PaseoToolResult,
 } from "../tools/types.js";
 import type { AgentCallerPolicy } from "../agent-caller-policy.js";
+import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -467,17 +468,18 @@ export function createHostResolver(input: {
                 if (isAmbiguousPromptFailure(error)) throw error;
                 throw new HostOperationRejectedError(error);
               });
+            // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
+            // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
+            const queuedGuidance = input.callerAgentId
+              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
+              : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
             return result({
               success: true,
               ...receipt,
               status: agent.status,
               guidance:
                 receipt.deliveryStatus === "queued"
-                  ? `${
-                      // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
-                      // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
-                      receipt.guidance ?? "Queued for delivery after the current turn ends."
-                    } You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
+                  ? queuedGuidance
                   : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
             });
           },

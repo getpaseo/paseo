@@ -1,11 +1,13 @@
 import {
+  ChildProcess,
   execFile,
   spawn,
-  type ChildProcess,
   type ChildProcessWithoutNullStreams,
   type SpawnOptions,
 } from "node:child_process";
+import os from "node:os";
 import { extname } from "node:path";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import {
   findWindowsCommand,
@@ -48,13 +50,236 @@ function namesCmd(shell: boolean | string | undefined): boolean {
   );
 }
 
+const WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH = "NoDefaultCurrentDirectoryInExePath";
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+const MAX_WINDOWS_COMMAND_CACHE_ENTRIES = 128;
+
+// Real cmd.exe internal commands that have no standalone executable on PATH.
+const CMD_SHELL_BUILTINS = new Set([
+  "assoc",
+  "break",
+  "call",
+  "cd",
+  "chdir",
+  "cls",
+  "color",
+  "copy",
+  "date",
+  "del",
+  "dir",
+  "echo",
+  "echo.",
+  "endlocal",
+  "erase",
+  "exit",
+  "for",
+  "ftype",
+  "goto",
+  "if",
+  "md",
+  "mkdir",
+  "mklink",
+  "move",
+  "path",
+  "pause",
+  "popd",
+  "prompt",
+  "pushd",
+  "rd",
+  "rem",
+  "ren",
+  "rename",
+  "rmdir",
+  "set",
+  "setlocal",
+  "shift",
+  "start",
+  "time",
+  "title",
+  "type",
+  "ver",
+  "verify",
+  "vol",
+]);
+
+const windowsCommandCache = new Map<string, string>();
+
+class MissingCommandError extends Error implements NodeJS.ErrnoException {
+  readonly code = "ENOENT";
+  readonly errno = -os.constants.errno.ENOENT;
+  readonly syscall: string;
+  readonly path: string;
+
+  constructor(command: string) {
+    super(`spawn ${command} ENOENT`);
+    this.syscall = `spawn ${command}`;
+    this.path = command;
+  }
+}
+
+function readPathCacheEnv(env: NodeJS.ProcessEnv): { path: string; pathext: string } | undefined {
+  let pathValue: string | undefined;
+  let pathCount = 0;
+  let pathextValue: string | undefined;
+  let pathextCount = 0;
+  for (const key of Object.keys(env)) {
+    const lower = key.toLowerCase();
+    if (lower === "path") {
+      pathValue = env[key];
+      pathCount++;
+    } else if (lower === "pathext") {
+      pathextValue = env[key];
+      pathextCount++;
+    }
+  }
+  if (pathCount > 1 || pathextCount > 1) return undefined;
+  return {
+    path: pathValue ?? "",
+    pathext: pathextValue || DEFAULT_WINDOWS_PATHEXT,
+  };
+}
+
+function findCachedWindowsCommand(
+  command: string,
+  env: NodeJS.ProcessEnv,
+): { path: string | undefined; cacheKey?: string } {
+  const cacheEnv = readPathCacheEnv(env);
+  if (
+    !cacheEnv ||
+    command.includes("\0") ||
+    cacheEnv.path.includes("\0") ||
+    cacheEnv.pathext.includes("\0")
+  ) {
+    return { path: findWindowsCommand(command, env) };
+  }
+  const cacheKey = `${command}\0${cacheEnv.path}\0${cacheEnv.pathext}`;
+  const cached = windowsCommandCache.get(cacheKey);
+  if (cached !== undefined) {
+    windowsCommandCache.delete(cacheKey);
+    windowsCommandCache.set(cacheKey, cached);
+    return { path: cached, cacheKey };
+  }
+  const found = findWindowsCommand(command, env);
+  if (found !== undefined) {
+    if (windowsCommandCache.size >= MAX_WINDOWS_COMMAND_CACHE_ENTRIES) {
+      const oldestKey = windowsCommandCache.keys().next().value;
+      if (oldestKey !== undefined) windowsCommandCache.delete(oldestKey);
+    }
+    windowsCommandCache.set(cacheKey, found);
+    return { path: found, cacheKey };
+  }
+  return { path: undefined };
+}
+
+function createStdioPipe(stdio: SpawnOptions["stdio"], index: number): PassThrough | null {
+  if (stdio === undefined || stdio === "pipe") return new PassThrough();
+  if (!Array.isArray(stdio)) return null;
+  const entry = stdio[index];
+  return entry === undefined || entry === "pipe" ? new PassThrough() : null;
+}
+
+function createMissingCommandChildProcess(
+  error: MissingCommandError,
+  stdioOption: SpawnOptions["stdio"],
+): ChildProcess {
+  const child = new ChildProcess();
+  const stdin = createStdioPipe(stdioOption, 0);
+  const stdout = createStdioPipe(stdioOption, 1);
+  const stderr = createStdioPipe(stdioOption, 2);
+  child.stdin = stdin;
+  child.stdout = stdout;
+  child.stderr = stderr;
+  Object.defineProperty(child, "stdio", {
+    value: [stdin, stdout, stderr, null, null],
+    configurable: true,
+    writable: true,
+  });
+  process.nextTick(() => {
+    stdin?.destroy();
+    stdout?.push(null);
+    stderr?.push(null);
+    child.emit("error", error);
+    child.emit("close", error.errno, null);
+  });
+  return child;
+}
+
+export function withWindowsChildEnv(
+  env: NodeJS.ProcessEnv | undefined,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv | undefined {
+  if (platform !== "win32") return env;
+  const base = env ?? process.env;
+  const hasKey = Object.keys(base).some(
+    (key) =>
+      key.toLowerCase() === WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH.toLowerCase() &&
+      base[key] !== undefined,
+  );
+  if (hasKey) return env;
+  return { ...base, [WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH]: "1" };
+}
+
+function resolveSpawnInvocationWithCacheKey(
+  command: string,
+  args: readonly string[],
+  requestedShell: boolean | string | undefined,
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): { invocation: SpawnInvocation; cacheKey?: string } {
+  if (platform !== "win32") {
+    return { invocation: { command, args: [...args], shell: requestedShell ?? false } };
+  }
+  if (typeof requestedShell === "string" && !namesCmd(requestedShell)) {
+    return { invocation: { command, args: [...args], shell: requestedShell } };
+  }
+  const hasPathSeparator = /[\\/]/u.test(command);
+  const bareName = !hasPathSeparator && !extname(command);
+  const isBuiltinName = !hasPathSeparator && CMD_SHELL_BUILTINS.has(command.toLowerCase());
+  const lookup = bareName ? findCachedWindowsCommand(command, env) : { path: undefined };
+  const found = lookup.path;
+  if ((bareName || isBuiltinName) && !found) {
+    if (requestedShell === false || !isBuiltinName) {
+      throw new MissingCommandError(command);
+    }
+    return {
+      invocation: {
+        command: typeof requestedShell === "string" ? requestedShell : windowsCommandShell(env),
+        args: ["/d", "/s", "/c", windowsCommandLine(command, args, { commandScript: false })],
+        shell: false,
+        windowsVerbatimArguments: true,
+      },
+    };
+  }
+  const target = found ?? command;
+  const commandScript = isWindowsCommandScript(target, platform);
+  if (!commandScript && !namesCmd(requestedShell)) {
+    return {
+      invocation: { command: target, args: [...args], shell: false },
+      cacheKey: lookup.cacheKey,
+    };
+  }
+  // A cmd.exe the caller names runs the line; otherwise the child's ComSpec does.
+  return {
+    invocation: {
+      command: typeof requestedShell === "string" ? requestedShell : windowsCommandShell(env),
+      args: ["/d", "/s", "/c", windowsCommandLine(target, args, { commandScript })],
+      shell: false,
+      windowsVerbatimArguments: true,
+    },
+    cacheKey: lookup.cacheKey,
+  };
+}
+
 /**
  * How `spawnProcess` and `execCommand` start `command` on `platform`.
  *
- * On Windows a bare name is first found on `PATH`, as cmd.exe would find it, unless the caller
- * passes `shell: false`. A program then starts directly. A `.cmd` or `.bat` script, a name that is not on `PATH` (a cmd.exe builtin), or a
- * `shell: true` launch runs as `cmd.exe /d /s /c "..."`, quoted by `windowsCommandLine`. A shell
- * the caller names other than cmd.exe gets the command and arguments as given.
+ * On Windows a bare name is always resolved on `PATH` regardless of `shell`, so `CreateProcess`
+ * never searches child `cwd` first. A program then starts directly. A `.cmd` or `.bat` script,
+ * an allowlisted `cmd.exe` builtin (when `shell !== false`), or a `shell: true` launch runs as
+ * `cmd.exe /d /s /c "..."`, quoted by `windowsCommandLine`. An unfound bare name that is not an
+ * allowlisted `cmd.exe` builtin throws an `ENOENT` error instead of falling back to `cmd.exe` or
+ * letting libuv search `cwd`. A shell the caller names other than `cmd.exe` gets the command and
+ * arguments as given.
  */
 export function resolveSpawnInvocation(
   command: string,
@@ -63,27 +288,8 @@ export function resolveSpawnInvocation(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): SpawnInvocation {
-  if (platform !== "win32") return { command, args: [...args], shell: requestedShell ?? false };
-  if (typeof requestedShell === "string" && !namesCmd(requestedShell)) {
-    return { command, args: [...args], shell: requestedShell };
-  }
-  const bareName = !/[\\/]/u.test(command) && !extname(command);
-  // `shell: false` starts a bare name directly, and Windows searches PATH without blocking Node.
-  const found = bareName && requestedShell !== false ? findWindowsCommand(command, env) : undefined;
-  const target = found ?? command;
-  const commandScript = isWindowsCommandScript(target, platform);
-  // Only cmd.exe knows a builtin, so a bare name off `PATH` goes to it unless the caller said no shell.
-  const builtin = bareName && !found && requestedShell === undefined;
-  if (!commandScript && !namesCmd(requestedShell) && !builtin) {
-    return { command: target, args: [...args], shell: false };
-  }
-  // A cmd.exe the caller names runs the line; otherwise the child's ComSpec does.
-  return {
-    command: typeof requestedShell === "string" ? requestedShell : windowsCommandShell(env),
-    args: ["/d", "/s", "/c", windowsCommandLine(target, args, { commandScript })],
-    shell: false,
-    windowsVerbatimArguments: true,
-  };
+  return resolveSpawnInvocationWithCacheKey(command, args, requestedShell, platform, env)
+    .invocation;
 }
 
 export interface SpawnProcessOptions extends SpawnOptions {
@@ -112,13 +318,28 @@ export function spawnProcess(
 ): ChildProcess {
   const { wrap, ...spawnOptions } = options ?? {};
   const env = options?.env ?? process.env;
-  const invocation = wrap
-    ? resolveSpawnInvocation(wrap[0], [...wrap.slice(1), command, ...args], false, undefined, env)
-    : resolveSpawnInvocation(command, args, spawnOptions.shell, undefined, env);
+  let resolved: { invocation: SpawnInvocation; cacheKey?: string };
+  try {
+    resolved = wrap
+      ? resolveSpawnInvocationWithCacheKey(
+          wrap[0],
+          [...wrap.slice(1), command, ...args],
+          false,
+          undefined,
+          env,
+        )
+      : resolveSpawnInvocationWithCacheKey(command, args, spawnOptions.shell, undefined, env);
+  } catch (error) {
+    if (error instanceof MissingCommandError) {
+      return createMissingCommandChildProcess(error, spawnOptions.stdio);
+    }
+    throw error;
+  }
 
-  return spawn(invocation.command, invocation.args, {
+  const { invocation, cacheKey } = resolved;
+  const child = spawn(invocation.command, invocation.args, {
     ...spawnOptions,
-    env: options?.env,
+    env: withWindowsChildEnv(options?.env),
     shell: invocation.shell,
     // Paseo's own cmd.exe line is verbatim; a direct launch keeps the caller's choice.
     windowsVerbatimArguments:
@@ -126,6 +347,15 @@ export function spawnProcess(
     signal: options?.signal,
     windowsHide: true,
   });
+  if (cacheKey !== undefined) {
+    // Evict stale cache entries if spawning the cached path fails without touching an "error" listener.
+    child.once("close", (code) => {
+      if (child.pid === undefined && code !== 0) {
+        windowsCommandCache.delete(cacheKey);
+      }
+    });
+  }
+  return child;
 }
 
 export async function execCommand(
@@ -133,26 +363,49 @@ export async function execCommand(
   args: string[],
   options?: ExecCommandOptions,
 ): Promise<ExecCommandResult> {
-  const invocation = resolveSpawnInvocation(
+  const env = options?.env ?? process.env;
+  const childEnv = withWindowsChildEnv(options?.env);
+  const runInvocation = (invocation: SpawnInvocation) =>
+    execFileAsync(invocation.command, invocation.args, {
+      cwd: options?.cwd,
+      env: childEnv,
+      encoding: options?.encoding ?? "utf8",
+      signal: options?.signal,
+      killSignal: options?.killSignal,
+      timeout: options?.timeout,
+      maxBuffer: options?.maxBuffer,
+      shell: invocation.shell,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      windowsHide: true,
+    }) as Promise<ExecCommandResult>;
+
+  const { invocation, cacheKey } = resolveSpawnInvocationWithCacheKey(
     command,
     args,
     options?.shell,
     undefined,
-    options?.env ?? process.env,
+    env,
   );
 
-  return execFileAsync(invocation.command, invocation.args, {
-    cwd: options?.cwd,
-    env: options?.env,
-    encoding: options?.encoding ?? "utf8",
-    signal: options?.signal,
-    killSignal: options?.killSignal,
-    timeout: options?.timeout,
-    maxBuffer: options?.maxBuffer,
-    shell: invocation.shell,
-    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    windowsHide: true,
-  }) as Promise<ExecCommandResult>;
+  try {
+    return await runInvocation(invocation);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" && cacheKey !== undefined) {
+      windowsCommandCache.delete(cacheKey);
+      const { invocation: retryInvocation } = resolveSpawnInvocationWithCacheKey(
+        command,
+        args,
+        options?.shell,
+        undefined,
+        env,
+      );
+      if (retryInvocation.command !== invocation.command) {
+        return await runInvocation(retryInvocation);
+      }
+    }
+    throw error;
+  }
 }
 
 /** Force-stop a CLI, including descendants behind Windows command-script launchers. */

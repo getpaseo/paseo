@@ -77,6 +77,29 @@ describe("plugin registry", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("loads a registry index when categories is omitted and falls back gracefully", async () => {
+    const indexWithoutCategories = {
+      schemaVersion: 1,
+      registry: { name: "Internal", url: "https://example.test" },
+      plugins: [plugin],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    const server = createServer((_request, response) => {
+      response.end(JSON.stringify(indexWithoutCategories));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing address");
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const loaded = await loadRegistryIndex(base, { cache: null, waitUntil: () => undefined });
+      expect(loaded.categories).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
   it("features listed plugins once each, in the registry's order, dropping IDs that are not listed", () => {
     const listed = [
       { ...plugin, id: "acme/first" },
@@ -412,6 +435,30 @@ describe("plugin registry", () => {
       );
     }
     expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/themes</loc>");
+  });
+
+  it("includes dynamic index.categories in sitemap-plugins.xml", async () => {
+    const cache = memoryKv();
+    const index = {
+      schemaVersion: 1,
+      registry: { name: "Test", url: "https://registry.example.test" },
+      categories: [{ slug: "workflows", label: "Workflows" }],
+      plugins: [{ ...plugin, categories: ["workflows"] }],
+      featured: [],
+      generatedAt: "2026-10-03",
+    };
+    await cache.put(
+      "plugins:index:v1:https://registry.example.test",
+      JSON.stringify({ fetchedAt: Date.now(), value: index }),
+    );
+    const response = await handlePluginRegistryRequest(
+      new Request("https://paseo.sh/sitemap-plugins.xml"),
+      { PLUGINS_REGISTRY_URL: "https://registry.example.test" },
+      { cache, waitUntil: () => undefined },
+    );
+    const xml = (await response?.text()) ?? "";
+    expect(xml).toContain("<loc>https://paseo.sh/plugins/category/workflows</loc>");
+    expect(xml).toContain("<loc>https://paseo.sh/zh-CN/plugins/category/workflows</loc>");
   });
 
   it("strips the README title and quoted description that the page already shows", () => {

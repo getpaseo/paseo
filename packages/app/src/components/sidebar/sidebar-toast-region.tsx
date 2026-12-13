@@ -33,6 +33,7 @@ interface SidebarToastCoverage {
 
 /** What a stage needs to paint the region's toasts. */
 interface SidebarToastStageState {
+  active: boolean;
   toast: ToastState | null;
   persistentToast: ToastState | null;
   dismiss: (id: number) => void;
@@ -92,8 +93,8 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
     [coverageHeight],
   );
   const stage = useMemo<SidebarToastStageState>(
-    () => ({ toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
-    [dismiss, handleCoverageChange, persistentToast, toast],
+    () => ({ active, toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
+    [active, dismiss, handleCoverageChange, persistentToast, toast],
   );
 
   return (
@@ -123,7 +124,7 @@ export function SidebarToastStage({ children }: { children?: ReactNode }) {
   return (
     <View style={styles.stage} pointerEvents="box-none">
       {children}
-      {stage ? (
+      {stage && stage.active ? (
         <ToastViewport
           toast={stage.toast}
           persistentToast={stage.persistentToast}

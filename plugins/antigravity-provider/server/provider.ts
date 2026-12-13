@@ -132,7 +132,7 @@ const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
 const VERSION_CACHE_LIMIT = 32;
 
-const agyVersionCache = new Map<string, string | undefined>();
+const agyVersionCache = new Map<string, string>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
 
 function parseSemverTriplet(version: string): readonly [number, number, number] | null {
@@ -182,9 +182,8 @@ async function readAgyVersion(
   const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
   const cacheKey = await agyVersionCacheKey(launch, prefix);
   if (cacheKey !== null) {
-    if (agyVersionCache.has(cacheKey)) {
-      return agyVersionCache.get(cacheKey);
-    }
+    const cached = agyVersionCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const existing = agyVersionInFlight.get(cacheKey);
     if (existing) return existing;
   }
@@ -196,7 +195,8 @@ async function readAgyVersion(
   }).then(({ stdout }) => {
     const firstLine = stdout.trim().split("\n")[0]?.trim();
     const version = /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
-    if (cacheKey !== null) {
+    // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
+    if (cacheKey !== null && version !== undefined) {
       if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
       agyVersionCache.set(cacheKey, version);
     }

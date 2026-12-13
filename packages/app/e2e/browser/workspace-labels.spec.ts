@@ -172,6 +172,20 @@ test.describe("Workspace labels", () => {
       await expect(
         page.getByTestId(`sidebar-workspace-row-${getServerId()}:${seeded.workspaceId}`),
       ).toBeVisible();
+
+      // Re-apply the empty filter from the still-open Labels page, close the menu, and clear from
+      // the empty-state action row.
+      await page.getByTestId("sidebar-label-filter-option-Unused").click();
+      await page.keyboard.press("Escape");
+      const clearRow = page
+        .getByTestId("sidebar-filter-empty-state")
+        .getByRole("button", { name: "Clear filters", exact: true });
+      await expect(clearRow).toBeVisible();
+      await clearRow.click();
+      await expect(page.getByTestId("sidebar-filter-empty-state")).toBeHidden();
+      await expect(
+        page.getByTestId(`sidebar-workspace-row-${getServerId()}:${seeded.workspaceId}`),
+      ).toBeVisible();
     } finally {
       await seeded.cleanup();
     }

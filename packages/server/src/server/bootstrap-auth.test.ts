@@ -591,4 +591,104 @@ describe("daemon bearer auth", () => {
       message: "Pair again",
     });
   });
+
+  test("passwordless daemon admits stale localCredential without returning incorrect_password", async () => {
+    const daemonHandle = await createTestPaseoDaemon();
+    try {
+      const ws = new WebSocket(`ws://127.0.0.1:${daemonHandle.port}/ws`);
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      const serverInfo = new Promise<Record<string, unknown>>((resolve, reject) => {
+        ws.once("message", (data) =>
+          resolve(JSON.parse(data.toString()) as Record<string, unknown>),
+        );
+        ws.once("close", (code, reason) =>
+          reject(new Error(`closed (${code}: ${reason.toString()})`)),
+        );
+      });
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "stale-passwordless-local-cred",
+          clientType: "cli",
+          protocolVersion: 1,
+          auth: { kind: "localCredential", token: "stale-local-token" },
+        }),
+      );
+      await expect(serverInfo).resolves.toMatchObject({
+        type: "session",
+        message: { payload: { status: "server_info", localCredentialAuth: false } },
+      });
+      ws.close();
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
+  test("admits matching localCredential even with forwarded external headers and falls back to password when stale", async () => {
+    const daemonHandle = await createTestPaseoDaemon({ auth: { password: CORRECT_PASSWORD_HASH } });
+    const target = `127.0.0.1:${daemonHandle.port}`;
+    await writeFile(join(daemonHandle.paseoHome, "paseo.pid"), JSON.stringify({ listen: target }));
+
+    // Valid local-credential works with zero password prompt even when forwarded headers are present.
+    const validLocalClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-nonloopback-local-cred",
+      clientType: "browser",
+      localCredential: async () =>
+        readLocalCredentialForTarget(daemonHandle.paseoHome, target) ?? undefined,
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, {
+          headers: { ...options?.headers, "X-Forwarded-For": "203.0.113.9" },
+        }),
+      reconnect: { enabled: false },
+    });
+
+    // Stale/rejected local-credential falls back cleanly to explicit password without looping.
+    const fallbackClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-stale-local-fallback",
+      clientType: "browser",
+      password: "correct-password",
+      localCredential: async () => "stale-local-token",
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, { headers: options?.headers }),
+      reconnect: { enabled: false },
+    });
+
+    const wrongPasswordClient = new DaemonClient({
+      url: `ws://${target}/ws`,
+      clientId: "desktop-stale-local-wrong-pw",
+      clientType: "browser",
+      password: "wrong-password",
+      localCredential: async () => "stale-local-token",
+      webSocketFactory: (url, options) =>
+        new WebSocket(url, options?.protocols, { headers: options?.headers }),
+      reconnect: { enabled: false },
+    });
+
+    try {
+      await validLocalClient.connect();
+      expect(validLocalClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(true);
+
+      await fallbackClient.connect();
+      expect(fallbackClient.getLastServerInfoMessage()?.serverId).toBe(
+        daemonHandle.daemon.getServerId(),
+      );
+      expect(fallbackClient.getLastServerInfoMessage()?.localCredentialAuth).toBe(false);
+
+      await expect(wrongPasswordClient.connect()).rejects.toThrow(DaemonAuthenticationError);
+      expect(wrongPasswordClient.helloRejection).toEqual({
+        reason: "incorrect_password",
+        accepts: ["password"],
+      });
+    } finally {
+      await validLocalClient.close();
+      await fallbackClient.close();
+      await wrongPasswordClient.close();
+      await daemonHandle.close();
+    }
+  });
 });

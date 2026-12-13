@@ -110,12 +110,14 @@ import {
 import { FAQItem } from "~/components/faq-item";
 import { SiteFooter } from "~/components/site-footer";
 import { HomepageBackingSection, SponsorShowcase } from "~/components/sponsorship";
+import type { Contributors } from "~/contributors";
 import "~/styles.css";
 
 interface LandingPageProps {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   pluginCount: Promise<number | null>;
+  contributors: Promise<Contributors | null>;
   showHubEyebrow?: boolean;
 }
 
@@ -123,6 +125,7 @@ export function LandingPage({
   title,
   subtitle,
   pluginCount,
+  contributors,
   showHubEyebrow = false,
 }: LandingPageProps) {
   return (
@@ -194,7 +197,7 @@ export function LandingPage({
             </div>
             <ChapterDivider />
             <div className="py-16 md:py-20">
-              <HomepageBackingSection />
+              <HomepageBackingSection contributors={contributors} />
             </div>
           </ChapterBand>
 
@@ -1296,14 +1299,11 @@ function ClosingCtaSection() {
   const { t } = useTranslation();
   return (
     <section aria-labelledby="closing-cta-heading" className="text-center">
-      <div className="mb-6 flex justify-center">
-        <span className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-brand-green/40 bg-brand-green/15 text-accent-text">
-          <PaseoMark className="h-6 w-6" />
-        </span>
+      <div className="mb-5 flex justify-center">
+        <PaseoMark className="h-8 w-8 text-foreground" />
       </div>
       <SectionOpener
         align="center"
-        eyebrow={t("landing.closingCta.eyebrow")}
         headingId="closing-cta-heading"
         title={t("landing.closingCta.title")}
         description={t("landing.closingCta.description")}

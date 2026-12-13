@@ -18,6 +18,8 @@ export interface PaseoSubagentRow {
   description: null;
   subtitle: null;
   status: Agent["status"];
+  /** Absent from older daemons. Lets a row find the workspace the agent runs in. */
+  workspaceId?: Agent["workspaceId"];
   backgroundWork?: Agent["backgroundWork"];
   waitingOn?: Agent["waitingOn"];
   turn: Agent["turn"];
@@ -67,6 +69,7 @@ function toSubagentRow(agent: Agent): SubagentRow {
     description: null,
     subtitle: null,
     status: agent.status,
+    workspaceId: agent.workspaceId,
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
     turn: agent.turn,

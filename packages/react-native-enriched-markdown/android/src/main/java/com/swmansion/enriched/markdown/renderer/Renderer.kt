@@ -13,6 +13,7 @@ class Renderer {
   private var cachedStyle: StyleConfig? = null
   private var cachedContext: Context? = null
   private var cachedOnLatexError: LatexErrorReporter? = null
+  private var cachedMeasureOnly: Boolean = false
 
   private val collectedImageSpans = mutableListOf<ImageSpan>()
   private var lastElementMarginBottom: Float = 0f
@@ -21,15 +22,24 @@ class Renderer {
     style: StyleConfig,
     context: Context,
     onLatexError: LatexErrorReporter? = null,
+    measureOnly: Boolean = false,
   ) {
-    if (cachedStyle === style && cachedContext === context && cachedOnLatexError === onLatexError) return
+    if (
+      cachedStyle === style &&
+      cachedContext === context &&
+      cachedOnLatexError === onLatexError &&
+      cachedMeasureOnly == measureOnly
+    ) {
+      return
+    }
 
     cachedStyle = style
     cachedContext = context
     cachedOnLatexError = onLatexError
+    cachedMeasureOnly = measureOnly
     cachedFactory =
       RendererFactory(
-        RendererConfig(style, onLatexError),
+        RendererConfig(style, onLatexError, measureOnly),
         context,
       ) { span -> reportImageSpan(span) }
   }

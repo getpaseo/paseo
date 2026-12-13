@@ -35,6 +35,7 @@ class ImageSpan(
   styleConfig: StyleConfig,
   val isInline: Boolean = false,
   val altText: String = "",
+  val measureOnly: Boolean = false,
 ) : AndroidImageSpan(
     Color.TRANSPARENT.toDrawable(),
     imageUrl,
@@ -68,11 +69,24 @@ class ImageSpan(
   private var viewRef: WeakReference<TextView>? = null
   private var sourceDrawable: Drawable? = null
   private var onBoxHeightChanged: (() -> Unit)? = null
+  private var measuredIntrinsicSize: Pair<Int, Int>? = null
 
   private fun intrinsicImageSize(): Pair<Int, Int> {
     sourceDrawable?.let { return it.intrinsicWidth to it.intrinsicHeight }
-    val cached = ImageCache.getOriginal(imageUrl) ?: return 0 to 0
-    return cached.width to cached.height
+    val cached = ImageCache.getOriginal(imageUrl)
+    if (cached != null) return cached.width to cached.height
+    if (measureOnly) {
+      measuredIntrinsicSize?.let { return it }
+      val scheme = Uri.parse(imageUrl).scheme?.lowercase()
+      if (scheme != "http" && scheme != "https") {
+        val bounds = LocalImageLoader.decodeBounds(context, imageUrl)
+        if (bounds != null) {
+          measuredIntrinsicSize = bounds
+          return bounds
+        }
+      }
+    }
+    return 0 to 0
   }
 
   // Sizing precedence: aspectRatio > maxHeight > height. Returns the legacy fixed
@@ -103,7 +117,9 @@ class ImageSpan(
   }
 
   init {
-    loadImage()
+    if (!measureOnly) {
+      loadImage()
+    }
   }
 
   private fun loadImage() {
@@ -117,11 +133,17 @@ class ImageSpan(
       }
     } else {
       val cached = ImageCache.getOriginal(imageUrl)
-      val bitmap = cached ?: LocalImageLoader.load(context, imageUrl)
-      if (bitmap != null) {
-        if (cached == null) ImageCache.putOriginal(imageUrl, bitmap)
-        sourceDrawable = bitmap.toDrawable(context.resources)
+      if (cached != null) {
+        sourceDrawable = cached.toDrawable(context.resources)
         wrapAndAssignDrawable()
+      } else {
+        val maxDimension = if (isInline) height.coerceAtLeast(1) else null
+        LocalImageLoader.loadAsync(context, imageUrl, maxDimension) { bitmap ->
+          if (bitmap != null) {
+            sourceDrawable = bitmap.toDrawable(context.resources)
+            wrapAndAssignDrawable()
+          }
+        }
       }
     }
   }

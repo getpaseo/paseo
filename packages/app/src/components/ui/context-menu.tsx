@@ -1,8 +1,15 @@
 import {
+  Children,
+  createContext,
+  Fragment,
+  isValidElement,
   useCallback,
+  useContext,
+  useMemo,
   type ComponentProps,
   type PropsWithChildren,
   type ReactElement,
+  type ReactNode,
   type Ref,
 } from "react";
 import {
@@ -14,6 +21,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { isNative, isWeb } from "@/constants/platform";
+import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import {
   MenuHint,
   MenuItem,
@@ -42,18 +50,71 @@ export { MenuSeparator as ContextMenuSeparator };
 export { MenuHint as ContextMenuHint };
 export type { ActionStatus } from "@/components/ui/menu";
 
+const ContextMenuConfigContext = createContext<{
+  enabledOnMobile: boolean;
+  skipContent: boolean;
+}>({
+  enabledOnMobile: true,
+  skipContent: false,
+});
+
+function hasMobileDisabledTrigger(children: ReactNode): boolean {
+  let disabled = false;
+  Children.forEach(children, (child) => {
+    if (
+      disabled ||
+      !isValidElement<{ children?: ReactNode; enabledOnMobile?: boolean; enabled?: boolean }>(child)
+    ) {
+      return;
+    }
+    if (child.type === ContextMenuContent) {
+      return;
+    }
+    if (child.type === ContextMenuTrigger) {
+      if (child.props.enabledOnMobile === false || child.props.enabled === false) {
+        disabled = true;
+      }
+      return;
+    }
+    if (typeof child.type === "string" || child.type === Fragment || child.type === View) {
+      if (hasMobileDisabledTrigger(child.props.children)) {
+        disabled = true;
+      }
+    }
+  });
+  return disabled;
+}
+
 /**
  * Context menus use the mobile menu convention by default: long press opens a bottom sheet on a
  * compact layout, while right click opens an anchored popover on a wide layout.
  */
 export function ContextMenu({
   compactMode = "sheet",
+  enabledOnMobile,
+  open,
+  children,
   ...props
-}: ComponentProps<typeof MenuRoot>): ReactElement {
-  return <MenuRoot {...props} compactMode={compactMode} />;
+}: ComponentProps<typeof MenuRoot> & { enabledOnMobile?: boolean }): ReactElement {
+  const { finePointer } = usePointerCapabilities();
+  const resolvedEnabledOnMobile = enabledOnMobile ?? !hasMobileDisabledTrigger(children);
+  const skipContent = !finePointer && !resolvedEnabledOnMobile;
+  const config = useMemo(
+    () => ({ enabledOnMobile: resolvedEnabledOnMobile, skipContent }),
+    [resolvedEnabledOnMobile, skipContent],
+  );
+  return (
+    <ContextMenuConfigContext.Provider value={config}>
+      <MenuRoot {...props} open={skipContent ? false : open} compactMode={compactMode}>
+        {children}
+      </MenuRoot>
+    </ContextMenuConfigContext.Provider>
+  );
 }
 
 export function ContextMenuContent(props: MenuSurfaceProps): ReactElement | null {
+  const { skipContent } = useContext(ContextMenuConfigContext);
+  if (skipContent) return null;
   return <MenuSurface {...props} />;
 }
 
@@ -121,8 +182,12 @@ export function ContextMenuTrigger({
   }
 >): ReactElement {
   const ctx = useMenuContext("ContextMenuTrigger");
+  const { finePointer } = usePointerCapabilities();
+  const menuConfig = useContext(ContextMenuConfigContext);
 
-  const shouldEnableOnThisPlatform = enabled && (isWeb ? enabledOnWeb : enabledOnMobile);
+  const effectiveEnabledOnMobile = enabledOnMobile && menuConfig.enabledOnMobile;
+  const shouldEnableOnThisPlatform =
+    enabled && (finePointer ? enabledOnWeb : effectiveEnabledOnMobile);
 
   const openAtEvent = useCallback(
     (event: unknown) => {
