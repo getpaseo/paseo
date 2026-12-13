@@ -529,6 +529,7 @@ function wrapClientProvider(
     get capabilities() {
       return inner.capabilities;
     },
+    nativeSessionStoreKey: inner.nativeSessionStoreKey?.bind(inner),
     catalogRefresh: inner.catalogRefresh,
     supportsLaunchWrap,
     createSession: async (config, launchContext, options) =>
