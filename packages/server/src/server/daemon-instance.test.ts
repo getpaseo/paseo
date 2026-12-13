@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -155,7 +155,7 @@ describe("background daemon working directory", () => {
     const reportCwd = `
       const { writeFileSync } = require("node:fs");
       let cwd;
-      try { cwd = process.cwd(); } catch (error) { cwd = "ERROR " + error.code; }
+      try { cwd = require("node:fs").realpathSync.native(process.cwd()); } catch (error) { cwd = "ERROR " + error.code; }
       writeFileSync(${JSON.stringify(reportPath)}, cwd);
     `;
     process.chdir(callerCwd);
@@ -172,7 +172,7 @@ describe("background daemon working directory", () => {
     ).rejects.toMatchObject({ code: "DAEMON_START_FAILED" });
 
     const daemonCwd = await readFile(reportPath, "utf8");
-    expect(daemonCwd).not.toBe(await realpath(callerCwd));
-    expect(daemonCwd).toBe(await realpath(paseoHome));
+    expect(daemonCwd).not.toBe(realpathSync.native(callerCwd));
+    expect(daemonCwd).toBe(realpathSync.native(paseoHome));
   });
 });
