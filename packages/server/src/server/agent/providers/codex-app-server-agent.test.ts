@@ -5108,6 +5108,15 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("refuses audio in a format Codex cannot read before writing it", async () => {
+    await expect(
+      codexAppServerTurnInputFromPrompt(
+        [{ type: "audio", mimeType: "audio/flac", data: "ZmxhYw==", fileName: "take.flac" }],
+        logger,
+      ),
+    ).rejects.toThrow("Codex cannot read take.flac (audio/flac)");
+  });
+
   test("maps localAudio in a replayed user message to its audio", async () => {
     const item = await threadItemToTimeline({
       type: "userMessage",

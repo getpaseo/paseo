@@ -1214,6 +1214,21 @@ const CODEX_AUDIO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   flac: "audio/flac",
 };
 
+// codex-cli 0.177.4 reads these and refuses others with "unsupported audio format; use wav, mp3,
+// m4a, webm, or ogg".
+const CODEX_READABLE_AUDIO_MIME_TYPES = new Set([
+  "audio/wav",
+  "audio/wave",
+  "audio/x-wav",
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/webm",
+  "audio/ogg",
+]);
+
 function codexUserAudioSource(record: Record<string, unknown> | undefined): string | null {
   if (record?.type === "localAudio" && typeof record.path === "string") return record.path;
   if (record?.type === "audio" && typeof record.url === "string") return record.url;
@@ -3771,6 +3786,11 @@ export async function codexAppServerTurnInputFromPrompt(
     }
     if (block.type === "audio") {
       // Unlike an image, a clip the model cannot hear has no useful text stand-in: fail the turn.
+      if (!CODEX_READABLE_AUDIO_MIME_TYPES.has(block.mimeType.toLowerCase())) {
+        throw new Error(
+          `Codex cannot read ${block.fileName ?? "this audio"} (${block.mimeType}). Use WAV, MP3, M4A, WebM or Ogg audio.`,
+        );
+      }
       const { path: filePath } = await materializeProviderAudio({
         data: block.data,
         mimeType: block.mimeType,
