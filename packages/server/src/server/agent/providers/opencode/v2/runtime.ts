@@ -34,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import type { OpenCodeBridge } from "../bridge.js";
 
 export interface V2Connection {
+  readonly owned?: boolean;
   client: V2Api;
   release(): Promise<void>;
   retain(): V2Connection;
@@ -45,6 +46,7 @@ export interface V2Connection {
   readonly exited: Promise<Error>;
 }
 interface Generation {
+  readonly owned?: boolean;
   client: V2Api;
   users: number;
   stop(): Promise<void>;
@@ -174,6 +176,7 @@ export class V2Runtime {
     };
     return {
       client: generation.client,
+      owned: generation.owned,
       release,
       retain: () => this.lease(generation, pending),
       releaseStopsServer: () => !released && generation.users === 1 && this.current !== pending,
@@ -339,6 +342,7 @@ export class V2Runtime {
       await client.server.info({ signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
       const generation: Generation = {
         client,
+        owned: true,
         users: 0,
         stop,
         exited,
