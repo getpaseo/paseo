@@ -79,6 +79,7 @@ afterEach(() => {
   pluginExecutionApprovals.clearHost("host-a");
   pluginExecutionApprovals.clearHost("host-b");
   Reflect.deleteProperty(globalThis, "__pluginCleanups");
+  Reflect.deleteProperty(globalThis, "__disposalOrder");
 });
 
 describe("PluginRegistry", () => {
@@ -273,5 +274,231 @@ describe("PluginRegistry", () => {
 
     expect(() => pluginRegistry.removeHost("host-a")).not.toThrow();
     expect(pluginRegistry.getSnapshot()).toEqual([]);
+  });
+
+  it("handles large multi-host catalogs, reconnects, and partial churn with exact sort and disposal order", () => {
+    function trackedBundle(label: string): string {
+      return `(function() {
+        return { default: function(plugin) {
+          plugin.addSurface("main", function() { return ${JSON.stringify(label)}; });
+          return function() {
+            globalThis.__disposalOrder = globalThis.__disposalOrder || [];
+            globalThis.__disposalOrder.push(${JSON.stringify(label)});
+          };
+        } };
+      })`;
+    }
+
+    const hostACatalog = Array.from({ length: 60 }, (_, index) => {
+      let id: string;
+      if (index % 3 === 0) {
+        id = `Plugin-${String(60 - index).padStart(3, "0")}`;
+      } else if (index % 3 === 1) {
+        id = `plugin_${String(index).padStart(3, "0")}`;
+      } else {
+        id = `alpha-${String((index * 17) % 60).padStart(3, "0")}-${index}`;
+      }
+      return { id, clientBundle: trackedBundle(`a:${id}:v1`) };
+    });
+    const hostBCatalog = Array.from({ length: 40 }, (_, index) => {
+      const id = `shared-${String(40 - index).padStart(3, "0")}`;
+      return { id, clientBundle: trackedBundle(`b:${id}:v1`) };
+    });
+
+    pluginRegistry.installCatalog("host-a", hostACatalog);
+    pluginRegistry.installCatalog("host-b", hostBCatalog);
+
+    const initialSnapshot = pluginRegistry.getSnapshot();
+    const expectedInitialKeys = [
+      ...hostACatalog.map((entry) => `host-a/${entry.id}`),
+      ...hostBCatalog.map((entry) => `host-b/${entry.id}`),
+    ].sort((left, right) => left.localeCompare(right));
+    expect(initialSnapshot.map((plugin) => `${plugin.serverId}/${plugin.id}`)).toEqual(
+      expectedInitialKeys,
+    );
+
+    const initialByKey = new Map(
+      initialSnapshot.map((plugin) => [`${plugin.serverId}/${plugin.id}`, plugin]),
+    );
+
+    // Reconnect with identical catalog keeps exact snapshot reference and disposes nothing.
+    const listener = vi.fn();
+    const unsubReconnect = pluginRegistry.subscribe(listener);
+    expect(pluginRegistry.installCatalog("host-a", hostACatalog)).toBe(false);
+    unsubReconnect();
+    expect(pluginRegistry.getSnapshot()).toBe(initialSnapshot);
+    expect(listener).not.toHaveBeenCalled();
+    expect(Reflect.get(globalThis, "__disposalOrder")).toBeUndefined();
+
+    // Partial churn on host-a: drop every 5th, update every 7th, force-replace index 2, add 5 new.
+    const replaceTarget = hostACatalog[2]!.id;
+    const expectedDisposedLabels: string[] = [];
+    const nextHostACatalog: Array<{ id: string; clientBundle: string }> = [];
+    for (let i = 0; i < hostACatalog.length; i += 1) {
+      const entry = hostACatalog[i]!;
+      if (i % 5 === 0) {
+        expectedDisposedLabels.push(`a:${entry.id}:v1`);
+        continue;
+      }
+      if (i % 7 === 0) {
+        expectedDisposedLabels.push(`a:${entry.id}:v1`);
+        nextHostACatalog.push({ id: entry.id, clientBundle: trackedBundle(`a:${entry.id}:v2`) });
+        continue;
+      }
+      if (entry.id === replaceTarget) {
+        expectedDisposedLabels.push(`a:${entry.id}:v1`);
+      }
+      nextHostACatalog.push(entry);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const id = `zz-new-${i}`;
+      nextHostACatalog.push({ id, clientBundle: trackedBundle(`a:${id}:v1`) });
+    }
+
+    const publishedCounts: number[] = [];
+    const unsubChurn = pluginRegistry.subscribe(() => {
+      publishedCounts.push(pluginRegistry.getSnapshot().length);
+    });
+    pluginRegistry.installCatalog("host-a", nextHostACatalog, { replacePluginId: replaceTarget });
+    unsubChurn();
+
+    // First publish removes disposed plugins; second publish installs updated/new plugins.
+    expect(publishedCounts).toEqual([
+      hostBCatalog.length + hostACatalog.length - expectedDisposedLabels.length,
+      hostBCatalog.length + nextHostACatalog.length,
+    ]);
+    expect(Reflect.get(globalThis, "__disposalOrder")).toEqual(expectedDisposedLabels);
+
+    const finalSnapshot = pluginRegistry.getSnapshot();
+    const expectedFinalKeys = [
+      ...nextHostACatalog.map((entry) => `host-a/${entry.id}`),
+      ...hostBCatalog.map((entry) => `host-b/${entry.id}`),
+    ].sort((left, right) => left.localeCompare(right));
+    expect(finalSnapshot.map((plugin) => `${plugin.serverId}/${plugin.id}`)).toEqual(
+      expectedFinalKeys,
+    );
+
+    // Unchanged plugins retain identical queryClient and active lifetime.
+    for (const plugin of finalSnapshot) {
+      if (plugin.serverId !== "host-a") continue;
+      const key = `host-a/${plugin.id}`;
+      const prev = initialByKey.get(key);
+      const wasUpdatedOrReplaced =
+        plugin.id === replaceTarget || !prev || prev.clientBundle !== plugin.clientBundle;
+      if (wasUpdatedOrReplaced) {
+        if (prev) {
+          expect(plugin.queryClient).not.toBe(prev.queryClient);
+          expect(prev.lifetime.signal.aborted).toBe(true);
+        }
+      } else {
+        expect(plugin.queryClient).toBe(prev.queryClient);
+        expect(plugin.lifetime.signal.aborted).toBe(false);
+      }
+    }
+  });
+
+  it("preserves exact first-match semantics for duplicate plugin IDs", () => {
+    function trackedBundle(label: string): string {
+      return `(function() {
+        return { default: function(plugin) {
+          plugin.addSurface("main", function() { return ${JSON.stringify(label)}; });
+          return function() {
+            globalThis.__disposalOrder = globalThis.__disposalOrder || [];
+            globalThis.__disposalOrder.push(${JSON.stringify(label)});
+          };
+        } };
+      })`;
+    }
+
+    const bundleA = trackedBundle("dup-a");
+    const bundleB = trackedBundle("dup-b");
+    const bundleC = trackedBundle("dup-c");
+
+    // Duplicate IDs with different bundles: both preserved on reconnect.
+    pluginRegistry.installCatalog("host-a", [
+      { id: "dup", clientBundle: bundleA },
+      { id: "dup", clientBundle: bundleB },
+    ]);
+    const initial = pluginRegistry.getSnapshot();
+    expect(initial).toHaveLength(2);
+    const [firstA, firstB] = initial;
+
+    pluginRegistry.installCatalog("host-a", [
+      { id: "dup", clientBundle: bundleA },
+      { id: "dup", clientBundle: bundleB },
+    ]);
+    const afterReconnect = pluginRegistry.getSnapshot();
+    expect(afterReconnect[0]?.queryClient).toBe(firstA?.queryClient);
+    expect(afterReconnect[1]?.queryClient).toBe(firstB?.queryClient);
+    expect(Reflect.get(globalThis, "__disposalOrder")).toBeUndefined();
+
+    // Replace only the first bundle while keeping the second bundle: only dup-a is disposed.
+    pluginRegistry.installCatalog("host-a", [
+      { id: "dup", clientBundle: bundleC },
+      { id: "dup", clientBundle: bundleB },
+    ]);
+    const afterPartial = pluginRegistry.getSnapshot();
+    expect(Reflect.get(globalThis, "__disposalOrder")).toEqual(["dup-a"]);
+    expect(afterPartial[0]?.clientBundle).toBe(bundleC);
+    expect(afterPartial[1]?.queryClient).toBe(firstB?.queryClient);
+
+    // Duplicate IDs with identical bundles: matches first previous entry (.find semantics).
+    Reflect.deleteProperty(globalThis, "__disposalOrder");
+    pluginRegistry.installCatalog("host-a", [
+      { id: "same", clientBundle: bundleA },
+      { id: "same", clientBundle: bundleA },
+    ]);
+    const [sameFirst, sameSecond] = pluginRegistry.getSnapshot();
+    expect(sameFirst?.queryClient).not.toBe(sameSecond?.queryClient);
+
+    pluginRegistry.installCatalog("host-a", [
+      { id: "same", clientBundle: bundleA },
+      { id: "same", clientBundle: bundleA },
+    ]);
+    const afterSameReconnect = pluginRegistry.getSnapshot();
+    expect(afterSameReconnect[0]?.queryClient).toBe(sameFirst?.queryClient);
+    expect(afterSameReconnect[1]?.queryClient).toBe(sameFirst?.queryClient);
+    expect(sameFirst?.lifetime.signal.aborted).toBe(false);
+    expect(sameSecond?.lifetime.signal.aborted).toBe(true);
+  });
+
+  it("matches baseline behavior for requirements changes, disallowed entries, and stale evaluation errors", () => {
+    const validReq = { paseo: `>=${appPackage.version}` };
+    const altValidReq = { paseo: `>=0.0.1` };
+    const bundleV1 = bundle("v1");
+
+    pluginExecutionApprovals.setDecision("host-a", "req-plugin", "approved");
+    pluginExecutionApprovals.setDecision("host-a", "blocked-plugin", "declined");
+    pluginExecutionApprovals.setDecision("host-a", "bad-plugin", "approved");
+
+    registry.installCatalog(
+      "host-a",
+      [
+        { id: "req-plugin", clientBundle: bundleV1, requirements: validReq },
+        { id: "blocked-plugin", clientBundle: bundleV1, requirements: validReq },
+        { id: "bad-plugin", clientBundle: "throw new Error('boom')", requirements: validReq },
+        { id: "empty-plugin", clientBundle: "", requirements: validReq },
+      ],
+      { client: daemonClient, audio },
+    );
+
+    const first = registry.getSnapshot();
+    expect(first.map((plugin) => plugin.id)).toEqual(["req-plugin"]);
+    expect(registry.getEvaluationError("host-a", "bad-plugin")).toBeDefined();
+    expect(registry.getEvaluationError("host-a", "blocked-plugin")).toBeUndefined();
+
+    // Changing requirements forces replacement even with identical clientBundle,
+    // and removing bad-plugin clears its stale evaluation error.
+    registry.installCatalog(
+      "host-a",
+      [{ id: "req-plugin", clientBundle: bundleV1, requirements: altValidReq }],
+      { client: daemonClient, audio },
+    );
+
+    const second = registry.getSnapshot();
+    expect(second).toHaveLength(1);
+    expect(second[0]?.queryClient).not.toBe(first[0]?.queryClient);
+    expect(first[0]?.lifetime.signal.aborted).toBe(true);
+    expect(registry.getEvaluationError("host-a", "bad-plugin")).toBeUndefined();
   });
 });

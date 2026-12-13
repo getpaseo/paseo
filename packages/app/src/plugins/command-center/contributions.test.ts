@@ -371,4 +371,218 @@ describe("plugin Command Center contributions", () => {
       }),
     ).toEqual([]);
   });
+
+  it("preserves first-match semantics when a plugin registers duplicate action IDs", () => {
+    const installed = plugin(() => undefined);
+    installed.actions = [
+      { id: "dup", title: "First duplicate", icon: "Scan", context: "global" },
+      { id: "dup", title: "Second duplicate", icon: "Folder", context: "agent" },
+    ];
+    installed.commandCenterItems = [{ id: "dup-item", action: "dup", keywords: ["first"] }];
+
+    const rows = buildPluginCommandCenterContributions({
+      plugins: [installed],
+      state: stateSource(),
+      workspaceId: null,
+      agentId: null,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: () => [["mod", "d"]],
+      pluginName: () => "Review",
+      canDispatch: () => true,
+      dispatch() {},
+    });
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: "review:dup-item",
+      group: "plugin:review",
+      groupRank: 5,
+      rank: 0,
+      keywords: ["first"],
+      visibility: "always",
+      presentation: {
+        kind: "action",
+        title: "First duplicate",
+        sectionTitle: "Review",
+        shortcutKeys: [["mod", "d"]],
+      },
+    });
+    expect(rows[0]?.presentation.icon).toBeDefined();
+  });
+
+  it("skips items referencing missing actions without shifting subsequent item ranks", () => {
+    const installed = plugin(() => undefined);
+    installed.actions = [{ id: "present", title: "Present action", context: "global" }];
+    installed.commandCenterItems = [
+      { id: "missing-0", action: "does-not-exist" },
+      { id: "present-1", action: "present" },
+      { id: "missing-2", action: "also-missing" },
+      {
+        id: "legacy-3",
+        title: "Legacy global",
+        icon: "Scan",
+        context: "global",
+        onSelect: () => {},
+      },
+    ];
+
+    const rows = buildPluginCommandCenterContributions({
+      plugins: [installed],
+      state: stateSource(),
+      workspaceId: null,
+      agentId: null,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: () => null,
+      pluginName: () => "Review",
+      canDispatch: () => true,
+      dispatch() {},
+    });
+
+    expect(rows.map((row) => ({ id: row.id, rank: row.rank }))).toEqual([
+      { id: "review:present-1", rank: 1 },
+      { id: "review:legacy-3", rank: 3 },
+    ]);
+    // Action without icon omits the `icon` property.
+    expect("icon" in rows[0]!.presentation).toBe(false);
+    expect("shortcutKeys" in rows[0]!.presentation).toBe(false);
+  });
+
+  it("hoists pluginName once per plugin with emitted items and skips plugins with no emitted items", () => {
+    const pluginWithItems = plugin(() => undefined);
+    pluginWithItems.id = "active";
+
+    const pluginWithEmptyItems = plugin(() => undefined);
+    pluginWithEmptyItems.id = "empty";
+    pluginWithEmptyItems.commandCenterItems = [];
+
+    const pluginAllFiltered = plugin(() => undefined);
+    pluginAllFiltered.id = "filtered";
+    pluginAllFiltered.commandCenterItems = [{ id: "only-missing", action: "nope" }];
+
+    const pluginNameCalls: string[] = [];
+    const rows = buildPluginCommandCenterContributions({
+      plugins: [pluginWithItems, pluginWithEmptyItems, pluginAllFiltered],
+      state: stateSource(),
+      workspaceId: workspace.id,
+      agentId: agent.id,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: () => null,
+      pluginName: (pluginId) => {
+        pluginNameCalls.push(pluginId);
+        return `Display:${pluginId}`;
+      },
+      canDispatch: () => true,
+      dispatch() {},
+    });
+
+    expect(rows).toHaveLength(4);
+    expect(pluginNameCalls).toEqual(["active"]);
+    expect(
+      rows.every(
+        (row) =>
+          row.presentation.kind === "action" && row.presentation.sectionTitle === "Display:active",
+      ),
+    ).toBe(true);
+  });
+
+  it("produces exact equivalence with baseline across a large multi-plugin catalog", () => {
+    const contexts = ["global", "workspace", "agent"] as const;
+    const actionTargetFor = (i: number): string => {
+      if (i % 17 === 0) return `missing-${i}`;
+      if (i % 25 === 0) return `dup-${Math.floor(i / 25)}`;
+      return `action-${i}`;
+    };
+    const plugins: InstalledPlugin[] = [];
+    for (let p = 0; p < 10; p++) {
+      const installed = plugin(() => undefined);
+      installed.id = `plugin-${p}`;
+      installed.actions = Array.from({ length: 120 }, (_, i) => ({
+        id: i % 25 === 0 ? `dup-${Math.floor(i / 25)}` : `action-${i}`,
+        title: `Plugin ${p} Action ${i}`,
+        ...(i % 3 !== 0 ? { icon: "Scan" as const } : {}),
+        context: contexts[i % 3]!,
+      }));
+      installed.commandCenterItems = Array.from({ length: 120 }, (_, i) => {
+        if (i % 10 === 0) {
+          return {
+            id: `legacy-${i}`,
+            title: `Legacy ${p}-${i}`,
+            icon: "Scan" as const,
+            context: contexts[(i / 10) % 3]!,
+            keywords: [`kw-${i}`],
+            onSelect: () => {},
+          };
+        }
+        return {
+          id: `item-${i}`,
+          action: actionTargetFor(i),
+          ...(i % 2 === 0 ? { keywords: [`k-${p}-${i}`] } : {}),
+        };
+      });
+      plugins.push(installed);
+    }
+
+    const source = {
+      plugins,
+      state: stateSource(),
+      workspaceId: workspace.id,
+      agentId: agent.id,
+      navigation: {
+        openSettings() {},
+        openSurface() {},
+        openWorkspacePanel() {},
+        openAgentPanel() {},
+      },
+      reportError() {},
+      shortcutKeys: (actionId: string) =>
+        actionId.endsWith("2") ? ([["mod", "k"]] as [["mod", "k"]]) : null,
+      pluginName: (pluginId: string) => `Name(${pluginId})`,
+      canDispatch: (actionId: string) => !actionId.endsWith("7"),
+      dispatch() {},
+    };
+
+    const normalize = (rows: ReturnType<typeof buildPluginCommandCenterContributions>) =>
+      rows.map(({ run: _run, ...rest }) => rest);
+
+    // Run twice to exercise both cold and warm WeakMap cache paths.
+    const first = buildPluginCommandCenterContributions(source);
+    const second = buildPluginCommandCenterContributions(source);
+    expect(normalize(second)).toEqual(normalize(first));
+
+    // Spot-check expected properties against a direct linear scan of actions.
+    const expectedIds: string[] = [];
+    for (const p of plugins) {
+      for (const item of p.commandCenterItems) {
+        if ("action" in item) {
+          const action = p.actions.find((candidate) => candidate.id === item.action);
+          if (!action) continue;
+          const actionId = `plugin-${p.id}/${action.id}`;
+          if (!source.canDispatch(actionId)) continue;
+          expectedIds.push(`${p.id}:${item.id}`);
+        } else {
+          expectedIds.push(`${p.id}:${item.id}`);
+        }
+      }
+    }
+    expect(first.map((row) => row.id)).toEqual(expectedIds);
+    expect(first.length).toBeGreaterThan(900);
+  });
 });
