@@ -119,7 +119,9 @@ describe("SQLite timeline backend against the memory backend", () => {
   it("stores the same history and serves the same pages on seeded randomized timelines", () => {
     const random = seededRandom(0x5eed_0001);
     const memory = new MemoryTimelineBackend();
-    const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase());
+    // Use an in-memory SQLite DB so 4,800 differential transactions do not contend on NTFS fsync;
+    // file durability is covered separately in "SQLite timeline durability" below.
+    const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase(":memory:"));
     const backends = [memory, sqlite] as const;
     for (let scenario = 0; scenario < 40; scenario++) {
       const scenarioScope: TimelineScope = { agentId: `agent-${scenario}` };

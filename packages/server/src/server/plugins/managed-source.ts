@@ -37,6 +37,39 @@ import {
 
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0" } as const;
+const PLACE_RENAME_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+const PLACE_RENAME_RETRIES = 5;
+const PLACE_RENAME_RETRY_DELAY_MS = 100;
+
+export interface RenameDirectoryWithRetryDeps {
+  renameFn?: typeof rename;
+  delayMs?: number;
+}
+
+/**
+ * Retries transient directory rename errors (`EBUSY`/`EPERM`/`EACCES`) that Windows
+ * raises when an antivirus scanner or recently exited git process briefly holds a handle.
+ */
+export async function renameDirectoryWithRetry(
+  source: string,
+  target: string,
+  deps: RenameDirectoryWithRetryDeps = {},
+): Promise<void> {
+  const renameFn = deps.renameFn ?? rename;
+  const delayMs = deps.delayMs ?? PLACE_RENAME_RETRY_DELAY_MS;
+  for (let attempt = 0; attempt < PLACE_RENAME_RETRIES; attempt += 1) {
+    try {
+      await renameFn(source, target);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!code || !PLACE_RENAME_RETRY_CODES.has(code) || attempt === PLACE_RENAME_RETRIES - 1) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs * (attempt + 1)));
+    }
+  }
+}
 // COMPAT(plugin-source-record): v0.8.0; accept and strip pre-correction selector/revision/root copies until daemon floor supports artifact-derived metadata.
 const ManagedPluginRecordSchema = z.union([
   z.object({
@@ -217,7 +250,7 @@ export class ManagedPluginSources {
     await assertRealContainment(this.root, pluginRoot);
     const versionRoot = path.join(pluginRoot, randomUUID());
     const relativeDirectory = path.relative(candidate.versionRoot, candidate.directory);
-    await rename(candidate.versionRoot, versionRoot);
+    await renameDirectoryWithRetry(candidate.versionRoot, versionRoot);
     return { ...candidate, directory: path.join(versionRoot, relativeDirectory), versionRoot };
   }
 
