@@ -8939,6 +8939,48 @@ describe("Codex app-server provider", () => {
     },
   );
 
+  // Run with --execArgv=--no-regexp-optimization to reproduce #12716 in a fresh V8 isolate.
+  test("replays a saved imageGeneration with a large raw base64 result", async () => {
+    const session = createSession();
+    const item = {
+      type: "imageGeneration",
+      id: "saved-image",
+      status: "completed",
+      savedPath: "/tmp/generated.png",
+      result: "A".repeat(4_200_200),
+    };
+    session.client = {
+      request: vi.fn(async () => ({ thread: { turns: [{ items: [item] }] } })),
+    };
+
+    await expect(Array.fromAsync(session.streamHistory())).resolves.toMatchObject([
+      {
+        type: "timeline",
+        item: {
+          type: "assistant_message",
+          text: "\n\n![Image](file:///tmp/generated.png)\n\n",
+        },
+      },
+    ]);
+  });
+
+  test("materializes a large raw base64 imageGeneration without a saved path", async () => {
+    const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0xfb);
+    const item = await threadItemToTimeline({
+      type: "imageGeneration",
+      id: "inline-image",
+      status: "completed",
+      result: bytes.toString("base64"),
+    });
+    if (item?.type !== "assistant_message") throw new Error("Expected a rendered image");
+    const source = markdownImageSource(item.text);
+    try {
+      expect(readFileSync(source).equals(bytes)).toBe(true);
+    } finally {
+      rmSync(source, { force: true });
+    }
+  });
+
   test("materializes imageGeneration base64 results before rendering markdown", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
