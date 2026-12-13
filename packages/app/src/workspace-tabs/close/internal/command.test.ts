@@ -42,12 +42,17 @@ function createFakeDaemon() {
       requests.push(["updateAgent", agentId, Object.values(updates.labels ?? {})]);
     },
     missingAgentIds: new Set<string>(),
+    refreshErrors: new Map<string, string>(),
     failedBulkAgentIds: new Set<string>(),
     archivePromiseFactory: null as null | ((agentIds: string[]) => Promise<unknown>),
     async refreshAgent(agentId: string) {
       requests.push(["refreshAgent", agentId]);
       if (daemon.missingAgentIds.has(agentId)) {
-        throw new Error("Agent not found");
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      const customError = daemon.refreshErrors.get(agentId);
+      if (customError) {
+        throw new Error(customError);
       }
       return { historyDiverged: false };
     },
@@ -907,5 +912,25 @@ describe("closed-tab recovery and archive undo toast", () => {
     const stack = closedTabs.getState()[WORKSPACE_KEY] ?? [];
     expect(stack).toHaveLength(10);
     expect(stack.every((entry) => entry.batchId === undefined)).toBe(true);
+  });
+
+  it("keeps the reopened agent tab and reports the error when resume fails with a generic 'not found' provider error", async () => {
+    const { closeTab, reopenClosedTab, daemon, errors } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const olderTab = open({ kind: "file", path: "src/older.ts" });
+    seedAgent("a-cli-missing");
+    const agentTab = open({ kind: "agent", agentId: "a-cli-missing" });
+
+    await expect(closeTab(WORKSPACE_KEY, olderTab)).resolves.toBe(true);
+    await expect(closeTab(WORKSPACE_KEY, agentTab)).resolves.toBe(true);
+
+    seedAgent("a-cli-missing", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.refreshErrors.set("a-cli-missing", "command not found on PATH");
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(errors).toEqual(["command not found on PATH"]);
+    });
+    expect(mainTabIds()).toEqual([keepTab, agentTab]);
   });
 });

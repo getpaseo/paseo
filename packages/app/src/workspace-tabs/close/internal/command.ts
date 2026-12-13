@@ -106,8 +106,11 @@ function getAgent(serverId: string, agentId: string): Agent | null {
   return session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId) ?? null;
 }
 
-function isNotFoundErrorMessage(message: string): boolean {
-  return /agent not found|not found/i.test(message);
+function isMissingAgentRecordError(error: unknown, message: string): boolean {
+  if (error instanceof Error && error.name === "AgentNotFoundError") {
+    return true;
+  }
+  return /^agent not found(?:$|\s|:)/i.test(message.trim());
 }
 
 function captureTabSnapshot(
@@ -446,7 +449,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       });
     } catch (error) {
       const message = toErrorMessage(error);
-      if (isNotFoundErrorMessage(message)) {
+      if (isMissingAgentRecordError(error, message)) {
         if (openedTabId) {
           removeTab(workspaceKey, serverId, openedTabId, entry.target);
         }
