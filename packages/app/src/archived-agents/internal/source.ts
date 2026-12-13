@@ -86,15 +86,20 @@ export function createArchivedAgentSource(): SearchSource<ArchivedAgentScope, Ar
       async function* later() {
         yield hitsOf((await firstPage()).agents);
       }
-      async function* older() {
-        let cursor = (await firstPage()).nextCursor;
-        while (cursor) {
-          const page = await fetchPage(cursor);
-          yield hitsOf(page.agents);
-          cursor = page.nextCursor;
-        }
-      }
-      return { now: [], later: later(), older: older() };
+      // The next page to read, once the first is in. It moves on only when a page arrives, so
+      // iterating again after a failure asks for the failed page.
+      let cursor: string | null | undefined;
+      const older = {
+        async *[Symbol.asyncIterator]() {
+          if (cursor === undefined) cursor = (await firstPage()).nextCursor;
+          while (cursor) {
+            const page = await fetchPage(cursor);
+            cursor = page.nextCursor;
+            yield hitsOf(page.agents);
+          }
+        },
+      };
+      return { now: [], later: later(), older };
     },
 
     stillMatches(query, scope, hit) {

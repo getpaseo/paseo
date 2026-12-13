@@ -11,7 +11,10 @@ export interface SearchAnswer<T> {
   now: readonly SearchHit<T>[];
   /** What it finds elsewhere, one batch per reply. Nothing is sent until the session iterates. */
   later?: SearchBatches<T>;
-  /** Further pages of the same answer. The session pulls one batch per `loadMore()`. */
+  /**
+   * Further pages of the same answer. The session pulls one batch per `loadMore()`. After a page
+   * fails, the next `loadMore()` iterates it afresh, which resumes at the page that failed.
+   */
   older?: SearchBatches<T>;
 }
 

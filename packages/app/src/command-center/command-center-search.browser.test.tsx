@@ -86,7 +86,12 @@ function setHostRuntimeState(
         next: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
       ) => void;
     }
-  ).updateSnapshot(patch);
+  ).updateSnapshot(
+    // A host that comes online records when, as the runtime does.
+    patch.connectionStatus === "online" && patch.lastOnlineAt === undefined
+      ? { ...patch, lastOnlineAt: new Date().toISOString() }
+      : patch,
+  );
 }
 
 function createFakeArchiveClient(
@@ -932,6 +937,93 @@ describe("CommandCenter jank-free search", () => {
     expect(prematureStaleMarks).toEqual([]);
   });
 
+  it("reopens Archived on a fresh list after the host reconnected, since changes made while away were missed", async () => {
+    useKeyboardShortcutsStore.setState({ commandCenterTab: "archived" });
+    const view = mountCommandCenter();
+    const before = [archivedPayload("before", "Billing cleanup", "2026-12-01T10:00:00.000Z")];
+    await resolveArchiveRequest(requests, undefined, { workspaces: before, hasMore: false });
+    await view.findByTestId(`command-center-workspace-${SERVER_ID}:before`);
+    act(() => useKeyboardShortcutsStore.getState().setCommandCenterOpen(false));
+
+    act(() => setHostRuntimeState(SERVER_ID, { connectionStatus: "offline" }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    act(() => setHostRuntimeState(SERVER_ID, { connectionStatus: "online" }));
+    const asked = requests.length;
+    act(() => useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" }));
+
+    await waitFor(() => expect(requests.length).toBeGreaterThan(asked));
+    await resolveArchiveRequest(requests, undefined, {
+      workspaces: [
+        archivedPayload("while-away", "Receipts export", "2026-12-02T10:00:00.000Z"),
+        ...before,
+      ],
+      hasMore: false,
+    });
+    await view.findByTestId(`command-center-workspace-${SERVER_ID}:while-away`);
+  });
+
+  it("asks again for an older page of archived agents that failed, on the next scroll to the end", async () => {
+    const pages: AgentHistoryPageRequest[] = [];
+    const client = createFakeArchiveClient(requests);
+    Object.assign(client, { fetchAgentHistory: recordAgentHistoryPages(pages) });
+    setHostRuntimeState(SERVER_ID, {
+      client,
+      connectionStatus: "online",
+      agentDirectoryStatus: "ready",
+      hasEverLoadedAgentDirectory: true,
+      hasEverSettledConnection: true,
+    });
+    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+      serverId: SERVER_ID,
+      hostname: "Local",
+      version: "0.21.0",
+      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
+    });
+    routerState.pathname = buildHostWorkspaceRoute(SERVER_ID, "active-1");
+    useKeyboardShortcutsStore.setState({
+      commandCenterOpen: true,
+      commandCenterTab: "archived",
+      commandCenterSublist: null,
+    });
+
+    const view = mountCommandCenter();
+    await answerLatestLists(requests);
+    await waitFor(() => expect(pages).toHaveLength(1));
+    const firstPage = Array.from({ length: 50 }, (_, index) =>
+      archivedAgentEntry(`agent-${index}`, `Agent ${index}`),
+    );
+    await act(async () => {
+      pages[0]!.resolve({
+        entries: firstPage,
+        pageInfo: { hasMore: true, nextCursor: "page-2", prevCursor: null },
+      });
+    });
+    await view.findByTestId("command-center-archived-agent-agent-0");
+    const results = view.getByTestId("command-center-results");
+
+    scrollResults(results, "end");
+    await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2"]));
+    await act(async () => {
+      pages[1]!.reject(new Error("Host disconnected"));
+    });
+    expect((await view.findByTestId("command-center-search-error")).textContent).toContain(
+      "Host disconnected",
+    );
+
+    scrollResults(results, "start");
+    await frames(2);
+    scrollResults(results, "end");
+    await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2", "page-2"]));
+    await act(async () => {
+      pages[2]!.resolve({
+        entries: [archivedAgentEntry("agent-older", "Older agent")],
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      });
+    });
+    await view.findByTestId("command-center-archived-agent-agent-older");
+    expect(view.queryByTestId("command-center-search-error")).toBeNull();
+  });
+
   it("never lists an agent restored while its host's answer was on the way", async () => {
     const agentRequests: AgentHistoryRequest[] = [];
     const client = createFakeArchiveClient(requests);
@@ -993,6 +1085,33 @@ interface AgentHistoryRequest {
     }>;
     pageInfo: { hasMore: boolean; nextCursor: null; prevCursor: null };
   }): void;
+}
+
+interface AgentHistoryPageRequest {
+  cursor: string | undefined;
+  resolve(payload: {
+    entries: ReturnType<typeof archivedAgentEntry>[];
+    pageInfo: { hasMore: boolean; nextCursor: string | null; prevCursor: null };
+  }): void;
+  reject(error: Error): void;
+}
+
+/** A host's agent history that answers or fails each page when the test says. */
+function recordAgentHistoryPages(pages: AgentHistoryPageRequest[]) {
+  return (input: { page?: { cursor?: string } }) =>
+    new Promise((resolve, reject) => pages.push({ cursor: input.page?.cursor, resolve, reject }));
+}
+
+function askedCursors(pages: readonly AgentHistoryPageRequest[]) {
+  return pages.map((request) => request.cursor);
+}
+
+/** Scrolls the results list the way a wheel does, so the list sees a scroll event. */
+function scrollResults(results: HTMLElement, to: "start" | "end") {
+  act(() => {
+    results.scrollTop = to === "end" ? results.scrollHeight : 0;
+    results.dispatchEvent(new Event("scroll"));
+  });
 }
 
 /** A host's agent history that answers when the test says. */

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { queryClient } from "@/data/query-client";
+import { receivedOverCurrentConnection } from "@/runtime/host-runtime";
 import { mergeHostArchives, type ArchivedWorkspace, type HostArchive } from "./hosts";
 import { archivedWorkspacesQueryKey, useArchiveHosts, type ArchiveHostClient } from "./live-hosts";
 import {
@@ -30,14 +31,16 @@ export function readRecentArchive(serverId: string): HostArchive | undefined {
 
 /**
  * The host's latest archives if its last reply still stands. An archive change on the host
- * invalidates the reply (see `./live-hosts`), so a reply that was not invalidated is current.
+ * invalidates the reply (see `./live-hosts`), so a reply that was not invalidated since the host
+ * last connected is current. One from an earlier connection may miss changes made while away.
  */
 export function readCurrentRecentArchive(
   serverId: string,
   includeBackground: boolean,
 ): HostArchive | undefined {
   const state = queryClient.getQueryState<HostArchive>(recentQueryKey(serverId, includeBackground));
-  return state?.data && !state.isInvalidated ? state.data : undefined;
+  if (!state?.data || state.isInvalidated) return undefined;
+  return receivedOverCurrentConnection(serverId, state.dataUpdatedAt) ? state.data : undefined;
 }
 
 /** Asks the host for its latest archives. Shares the request and the cache with the head. */

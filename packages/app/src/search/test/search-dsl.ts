@@ -88,6 +88,8 @@ export interface ScriptedSource extends SearchSource<TestScope, TestValue> {
   hostFails(message: string): Promise<void>;
   /** One `older` batch. */
   olderPage(...keys: string[]): Promise<void>;
+  /** The next `older` page fails. */
+  olderPageFails(message: string): Promise<void>;
   /** One `older` batch, and no pages after it. */
   lastOlderPage(...keys: string[]): Promise<void>;
   gone(key: string): void;
@@ -159,6 +161,7 @@ export function scriptedSource(
     hostFinishes: () => reply({ end: true }),
     hostFails: (message) => reply({ error: new Error(message) }),
     olderPage: (...keys) => page({ batch: hits(keys, 3) }),
+    olderPageFails: (message) => page({ error: new Error(message) }),
     async lastOlderPage(...keys) {
       await page({ batch: hits(keys, 3) });
       await page({ end: true });

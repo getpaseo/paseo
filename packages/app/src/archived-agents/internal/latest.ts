@@ -1,5 +1,6 @@
 import type { InfiniteData } from "@tanstack/react-query";
 import { queryClient } from "@/data/query-client";
+import { receivedOverCurrentConnection } from "@/runtime/host-runtime";
 import { archivedAgentsQueryKey } from "./archive-changes";
 import {
   fetchArchivedAgentsPage,
@@ -17,7 +18,10 @@ export function latestArchivedAgentsQueryKey(workspace: WorkspaceRef, pageSize: 
   return [...archivedAgentsQueryKey(workspace.serverId, workspace.workspaceId), pageSize] as const;
 }
 
-/** The first page of the workspace's latest archived agents, if the cached one still stands. */
+/**
+ * The first page of the workspace's latest archived agents, if the cached one still stands: not
+ * invalidated, and received since the host last connected.
+ */
 export function readCurrentLatestArchivedAgents(
   workspace: WorkspaceRef,
   pageSize: number,
@@ -25,7 +29,9 @@ export function readCurrentLatestArchivedAgents(
   const state = queryClient.getQueryState<InfiniteData<ArchivedAgentsPage>>(
     latestArchivedAgentsQueryKey(workspace, pageSize),
   );
-  return state?.data && !state.isInvalidated ? state.data.pages[0] : undefined;
+  if (!state?.data || state.isInvalidated) return undefined;
+  const current = receivedOverCurrentConnection(workspace.serverId, state.dataUpdatedAt);
+  return current ? state.data.pages[0] : undefined;
 }
 
 /** Asks the host for the first page and caches it for the next list to open. */

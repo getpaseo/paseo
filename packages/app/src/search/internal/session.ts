@@ -23,8 +23,11 @@ interface SourceRun<T> {
   source: SearchSource<unknown, T>;
   later: SearchBatches<T> | undefined;
   laterStream: Stream<T>;
+  olderPages: SearchBatches<T> | undefined;
   older: AsyncIterator<readonly SearchHit<T>[]> | undefined;
   olderEnded: boolean;
+  /** The older page that failed last. The next `loadMore()` asks for it again. */
+  olderError: SearchError | null;
 }
 
 /** Everything that belongs to one `ask`. A newer ask replaces it whole. */
@@ -119,9 +122,18 @@ export function createSearchSession<TScope, T>(options: {
     return true;
   }
 
-  function fail(run: SourceRun<T>, error: unknown) {
+  function fail(run: SourceRun<T>, error: unknown): SearchError {
     const message = error instanceof Error ? error.message : String(error);
-    errors = [...errors, { source: run.source.id, message }];
+    const failure = { source: run.source.id, message };
+    errors = [...errors, failure];
+    return failure;
+  }
+
+  function clearOlderError(run: SourceRun<T>) {
+    if (!run.olderError) return;
+    const cleared = run.olderError;
+    errors = errors.filter((error) => error !== cleared);
+    run.olderError = null;
   }
 
   /** Places held `later` batches of every source whose turn has come. */
@@ -187,11 +199,13 @@ export function createSearchSession<TScope, T>(options: {
           continue;
         }
         place(run, next.value, ask);
+        clearOlderError(run);
       } catch (error) {
         if (ask !== current) return;
-        run.olderEnded = true;
-        fail(run, error);
-        continue;
+        // The failed page stays next: a fresh iterator resumes at it on the next `loadMore()`.
+        clearOlderError(run);
+        run.olderError = fail(run, error);
+        run.older = run.olderPages?.[Symbol.asyncIterator]();
       }
       break;
     }
@@ -248,8 +262,10 @@ export function createSearchSession<TScope, T>(options: {
         source,
         later: answer.later,
         laterStream: { state: answer.later ? "waiting" : "ended", held: [] },
+        olderPages: answer.older,
         older: answer.older?.[Symbol.asyncIterator](),
         olderEnded: false,
+        olderError: null,
       });
     }
     if (placement === "carry still matching") landed = false;

@@ -78,6 +78,24 @@ test("a list that landed stays landed while a changed source is asked again", as
   expect(search.hasLanded()).toBe(false);
 });
 
+test("an older page that failed is asked again on the next scroll, below the rows shown", async () => {
+  const archive = scriptedSource("archive", { holds: ["billing-retry"] });
+  const search = openSearch(archive);
+  search.type("bil");
+  await archive.hostAnswers("billing-2019");
+  await archive.hostFinishes();
+  search.scrollToEnd();
+  await archive.olderPageFails("Host disconnected");
+  expect(search.failed()).toEqual(["archive"]);
+
+  search.scrollToEnd();
+  await archive.lastOlderPage("billing-2018");
+
+  search.shows("billing-retry", "billing-2019", "billing-2018");
+  expect(search.failed()).toEqual([]);
+  search.nothingMoved();
+});
+
 test("a failed source does not hold the ones after it", async () => {
   const agents = scriptedSource("agents");
   const workspaces = scriptedSource("workspaces");
