@@ -45,6 +45,7 @@ const IDLE: CommandCenterArchiveSearch = {
     query: "",
     rows: [],
     pending: false,
+    landed: false,
     hasMore: false,
     loadingMore: false,
     errors: [],

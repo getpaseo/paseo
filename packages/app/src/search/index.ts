@@ -51,6 +51,11 @@ export interface SearchSnapshot<T> {
   readonly rows: readonly PlacedRow<T>[];
   /** A source has not finished. Empty `rows` is not "no matches" until this is false. */
   readonly pending: boolean;
+  /**
+   * Every source has answered this query once. Asking it again because a source changed keeps
+   * it true, so a list that landed stays on screen while it is asked again.
+   */
+  readonly landed: boolean;
   /** `loadMore()` would ask a source for an older page. */
   readonly hasMore: boolean;
   readonly loadingMore: boolean;

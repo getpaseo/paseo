@@ -230,6 +230,8 @@ export interface OpenSearch {
   /** The exact rows, in order. */
   shows(...keys: string[]): void;
   isSearching(): boolean;
+  /** Every source answered the query once. */
+  hasLanded(): boolean;
   failed(): string[];
   /** Every snapshot since the last `type` kept its earlier rows first, same objects, same order. */
   nothingMoved(): void;
@@ -296,6 +298,7 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
       expect(session.getSnapshot().rows.map((row) => row.key)).toEqual(keys);
     },
     isSearching: () => session.getSnapshot().pending,
+    hasLanded: () => session.getSnapshot().landed,
     failed: () => session.getSnapshot().errors.map((error) => error.source),
     nothingMoved() {
       check();

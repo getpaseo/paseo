@@ -1016,7 +1016,7 @@ async function answerAgentHistory(
   });
 }
 
-async function waitForAsk(requests: PendingRequest[], query: string) {
+async function waitForAsk(requests: PendingRequest[], query: string | undefined) {
   await waitFor(() => expect(requests.some((request) => request.query === query)).toBe(true));
 }
 
@@ -1071,6 +1071,10 @@ async function connectHost(
   );
   useSessionStore.getState().setHasHydratedWorkspaces(serverId, true);
   useSessionStore.getState().setAgents(serverId, new Map());
+}
+
+function bringOnline(serverId: string) {
+  act(() => setHostRuntimeState(serverId, { connectionStatus: "online" }));
 }
 
 function nextFrame(): Promise<void> {
@@ -1308,15 +1312,23 @@ describe.each([
     await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
     await view.findByTestId(rowTestId(SERVER_ID, "placed"));
 
-    act(() => setHostRuntimeState(SECOND_SERVER_ID, { connectionStatus: "online" }));
-    await resolveArchiveRequest(second, undefined, {
-      workspaces: [archivedPayload("arrived", "Receipts export", "2026-12-02T10:00:00.000Z")],
-      hasMore: false,
-    });
-    await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
+    const geometry = await recordRowGeometry(async () => {
+      bringOnline(SECOND_SERVER_ID);
+      await waitForAsk(second, undefined);
+      await frames(2);
+      // While the new host is asked, the list stays as it was.
+      expect(view.queryByTestId("command-center-archived-skeleton")).toBeNull();
+      expect(view.getByTestId(rowTestId(SERVER_ID, "placed"))).toBeTruthy();
 
-    await view.findByTestId(rowTestId(SECOND_SERVER_ID, "arrived"));
-    expect(view.getByTestId(rowTestId(SERVER_ID, "placed"))).toBeTruthy();
+      await resolveArchiveRequest(second, undefined, {
+        workspaces: [archivedPayload("arrived", "Receipts export", "2026-12-02T10:00:00.000Z")],
+        hasMore: false,
+      });
+      await resolveArchiveRequest(first, undefined, { workspaces: placed, hasMore: false });
+      await view.findByTestId(rowTestId(SECOND_SERVER_ID, "arrived"));
+    });
+
+    expectEveryPlacedRowHeld(geometry);
   });
 
   it("on Archived inside a workspace, workspaces answering before agents never push rows down", async () => {

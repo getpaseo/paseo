@@ -683,14 +683,15 @@ function workspaceResultId(workspace: WorkspaceRef | null): string | null {
 
 /**
  * Archived with nothing typed lists the archive rather than searching it, and lands whole: its
- * skeleton holds until every list has answered, then the whole list paints at once.
+ * skeleton holds until every list has answered once, then the whole list paints at once. A list
+ * asked again because a host came online stays on screen.
  */
 function isArchivedListLanding(
   search: CommandCenterArchiveSearch,
   archivedTab: boolean,
   query: string,
 ): boolean {
-  return archivedTab && !query.trim() && search.asked && search.snapshot.pending;
+  return archivedTab && !query.trim() && search.asked && !search.snapshot.landed;
 }
 
 function useArchivedRows(input: {

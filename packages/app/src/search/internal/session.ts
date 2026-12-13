@@ -44,6 +44,7 @@ const EMPTY_SNAPSHOT: SearchSnapshot<never> = {
   query: "",
   rows: [],
   pending: false,
+  landed: false,
   hasMore: false,
   loadingMore: false,
   errors: [],
@@ -63,6 +64,8 @@ export function createSearchSession<TScope, T>(options: {
   let errors: SearchError[] = [];
   let current: Ask<T> | null = null;
   let asked = false;
+  /** Every source answered the open query once. */
+  let landed = false;
   let closed = false;
 
   /** The open ask's input, so a source that changes can be asked it again. */
@@ -75,10 +78,13 @@ export function createSearchSession<TScope, T>(options: {
 
   function publish() {
     const ask = current;
+    const pending = ask ? ask.runs.some((run) => run.laterStream.state !== "ended") : false;
+    landed ||= ask !== null && !pending;
     snapshot = {
       query: ask?.query ?? "",
       rows,
-      pending: ask ? ask.runs.some((run) => run.laterStream.state !== "ended") : false,
+      pending,
+      landed,
       hasMore: ask ? ask.runs.some((run) => run.older && !run.olderEnded) : false,
       loadingMore: ask?.pulling ?? false,
       errors,
@@ -246,6 +252,7 @@ export function createSearchSession<TScope, T>(options: {
         olderEnded: false,
       });
     }
+    if (placement === "carry still matching") landed = false;
     if (placement === "keep placed rows") {
       const placed = new Set(rows.map((row) => row.key));
       rows = [...rows, ...nowRows.filter((row) => !placed.has(row.key))];

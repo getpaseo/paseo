@@ -61,6 +61,23 @@ test("a source whose hosts change is asked the same query again and keeps its ro
   search.nothingMoved();
 });
 
+test("a list that landed stays landed while a changed source is asked again", async () => {
+  const archive = scriptedSource("archive");
+  const search = openSearch(archive);
+  search.type("bil");
+  expect(search.hasLanded()).toBe(false);
+  await archive.hostAnswers("billing-2019");
+  await archive.hostFinishes();
+  expect(search.hasLanded()).toBe(true);
+
+  await archive.changes();
+
+  expect(search.isSearching()).toBe(true);
+  expect(search.hasLanded()).toBe(true);
+  search.type("rec");
+  expect(search.hasLanded()).toBe(false);
+});
+
 test("a failed source does not hold the ones after it", async () => {
   const agents = scriptedSource("agents");
   const workspaces = scriptedSource("workspaces");
