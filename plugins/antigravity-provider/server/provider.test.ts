@@ -194,6 +194,35 @@ it("memoizes agy --version by binary stat across repeated status() checks", asyn
   expect(afterModify).toHaveLength(2);
 });
 
+describe("agy --version that fails once", () => {
+  // The first probe misbehaves, later probes print a release. Same binary, so the stat key is stable.
+  const flakyVersionAgent = (firstProbe: string) => `
+    const { existsSync, writeFileSync } = require("node:fs");
+    if (process.argv.includes("--version")) {
+      const marker = process.env.CAPTURE + ".probed";
+      if (!existsSync(marker)) {
+        writeFileSync(marker, "");
+        ${firstProbe}
+      }
+      console.log("1.5.30");
+    }
+  `;
+
+  it("reads the version on the next check after a probe that exited 0 with no output", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(0);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
+
+  it("reads the version on the next check after a probe that exited non-zero", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(1);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
+});
+
 const versionedCliAgent = `
   if (process.argv.includes("--version")) {
     console.log("1.5.18");
