@@ -84,7 +84,8 @@ export function createLinuxBackend(
 class LinuxBackend implements ObservationBackend {
   private readonly watchers = new Map<string, WatchedDirectory>();
   private readonly classifications = new Set<Promise<void>>();
-  private readonly classificationQueue: Classification[] = [];
+  private readonly classificationQueue: Array<Classification | undefined> = [];
+  private classificationQueueHead = 0;
   private readonly pendingScopes = new Set<string>();
   private readonly statPath: typeof stat;
   private readonly readDir: typeof readdir;
@@ -137,16 +138,17 @@ class LinuxBackend implements ObservationBackend {
   }
 
   getDiagnostics(): BackendDiagnostics {
+    const queuedClassifications = this.classificationQueue.length - this.classificationQueueHead;
     return {
       nativeHandleCount: this.watchers.size,
       nativeTrackedFileCount: 0,
       pendingReconciliationWorkCount:
         this.pendingScopes.size +
         this.classifications.size +
-        this.classificationQueue.length +
+        queuedClassifications +
         this.queueDepth +
         Number(this.timer !== null),
-      pendingClassificationCount: this.classifications.size + this.classificationQueue.length,
+      pendingClassificationCount: this.classifications.size + queuedClassifications,
       reconciliationInFlight: this.inFlight,
     };
   }
@@ -154,6 +156,7 @@ class LinuxBackend implements ObservationBackend {
   private async finishClose(): Promise<void> {
     await this.reconcileTail;
     this.classificationQueue.length = 0;
+    this.classificationQueueHead = 0;
     await Promise.allSettled(this.classifications);
     for (const entry of this.watchers.values()) entry.watcher.close();
     this.watchers.clear();
@@ -544,7 +547,10 @@ class LinuxBackend implements ObservationBackend {
   }
 
   private classify(classification: Classification): void {
-    if (this.classificationQueue.length >= MAX_QUEUED_CLASSIFICATIONS) {
+    if (
+      this.classificationQueue.length - this.classificationQueueHead >=
+      MAX_QUEUED_CLASSIFICATIONS
+    ) {
       // This backend has no file-level inventory and no full-tree safety
       // audit to fall back on (see the comment on MAX_QUEUED_CLASSIFICATIONS
       // above), so a shed here would silently and permanently lose this
@@ -563,22 +569,41 @@ class LinuxBackend implements ObservationBackend {
 
   private discardIgnoredClassifications(): void {
     let kept = 0;
-    for (const classification of this.classificationQueue) {
-      if (!this.host.isIgnored(classification.path)) {
+    for (
+      let index = this.classificationQueueHead;
+      index < this.classificationQueue.length;
+      index += 1
+    ) {
+      const classification = this.classificationQueue[index];
+      if (classification && !this.host.isIgnored(classification.path)) {
         this.classificationQueue[kept++] = classification;
       }
     }
     this.classificationQueue.length = kept;
+    this.classificationQueueHead = 0;
   }
 
   private pumpClassifications(): void {
     while (
       this.classifications.size < MAX_CONCURRENT_CLASSIFICATIONS &&
-      this.classificationQueue.length > 0
+      this.classificationQueueHead < this.classificationQueue.length
     ) {
-      const next = this.classificationQueue.shift();
-      if (!next) return;
+      const next = this.classificationQueue[this.classificationQueueHead];
+      this.classificationQueue[this.classificationQueueHead] = undefined;
+      this.classificationQueueHead += 1;
+      if (!next) continue;
       this.startClassification(next);
+    }
+    if (this.classificationQueueHead === this.classificationQueue.length) {
+      this.classificationQueue.length = 0;
+      this.classificationQueueHead = 0;
+    } else if (
+      this.classificationQueueHead >= 64 &&
+      this.classificationQueueHead * 2 >= this.classificationQueue.length
+    ) {
+      this.classificationQueue.copyWithin(0, this.classificationQueueHead);
+      this.classificationQueue.length -= this.classificationQueueHead;
+      this.classificationQueueHead = 0;
     }
   }
 

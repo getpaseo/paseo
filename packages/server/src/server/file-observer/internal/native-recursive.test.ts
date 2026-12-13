@@ -668,3 +668,126 @@ test("readDirectory yields mid-directory and emits no deletes if the directory b
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("native classification queue drains a full-capacity burst cleanly across compactions", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-classify-burst-"));
+  const existingFiles = Array.from({ length: 64 }, (_, i) => join(root, `real-${i}.txt`));
+  await Promise.all(existingFiles.map((file) => writeFile(file, "ok")));
+  const paths = createObserverPaths(process.platform);
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const events: FileChange[] = [];
+  let active = true;
+  const backend = createNativeRecursiveBackend(
+    {
+      root,
+      metrics,
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: (type, path) => events.push({ type, path }),
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_root, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event, onError) => notifications.on(event, onError),
+      };
+    },
+  );
+  try {
+    await backend.start();
+    events.length = 0;
+    // Emit exactly 2,048 queued + 32 in-flight = 2,080 events (at the exact boundary).
+    const total = 2_080;
+    for (let i = 0; i < total; i += 1) {
+      const target = i < existingFiles.length ? existingFiles[i]! : join(root, `missing-${i}.txt`);
+      notifications.emit("change", "rename", target);
+    }
+    expect(backend.getDiagnostics().pendingClassificationCount).toBe(total);
+    await expect
+      .poll(() => backend.getDiagnostics().pendingClassificationCount, { timeout: 10_000 })
+      .toBe(0);
+    expect(metrics.nativeClassificationCount).toBe(total);
+    const created = new Set(events.filter((e) => e.type === "create").map((e) => e.path));
+    for (const file of existingFiles) {
+      expect(created.has(file)).toBe(true);
+    }
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("native discardIgnoredClassifications preserves remaining non-ignored items after partial drain", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-discard-head-"));
+  const ignored = join(root, "generated");
+  await mkdir(ignored);
+  const keptFiles = Array.from({ length: 10 }, (_, i) => join(root, `kept-${i}.txt`));
+  await Promise.all(keptFiles.map((file) => writeFile(file, "kept")));
+  const paths = createObserverPaths(process.platform);
+  const notifications = new EventEmitter();
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const created = new Set<string>();
+  let active = true;
+  let ignoreGenerated = false;
+  const backend = createNativeRecursiveBackend(
+    {
+      root,
+      metrics,
+      isActive: () => active,
+      isIgnored: (path) => ignoreGenerated && paths.isInside(ignored, path),
+      isIgnoredRoot: (path) => ignoreGenerated && path === ignored,
+      isPathInside: paths.isInside,
+      queueEvent: (type, path) => {
+        if (type === "create") created.add(path);
+      },
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (_root, listener) => {
+      notifications.on("change", listener);
+      return {
+        close: () => notifications.removeAllListeners(),
+        on: (event, onError) => notifications.on(event, onError),
+      };
+    },
+  );
+  try {
+    await backend.start();
+    created.clear();
+    // Queue 1,500 ignored files followed by 10 kept files.
+    for (let i = 0; i < 1_500; i += 1) {
+      notifications.emit("change", "rename", join(ignored, `gen-${i}.js`));
+    }
+    for (const file of keptFiles) {
+      notifications.emit("change", "rename", file);
+    }
+    // Wait for a small prefix to be popped so head > 0 while many ignored items remain queued.
+    await expect.poll(() => metrics.nativeClassificationCount).toBeGreaterThanOrEqual(40);
+    ignoreGenerated = true;
+    await backend.updateIgnore();
+    await expect
+      .poll(() => backend.getDiagnostics().pendingClassificationCount, { timeout: 10_000 })
+      .toBe(0);
+    for (const file of keptFiles) {
+      expect(created.has(file)).toBe(true);
+    }
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
