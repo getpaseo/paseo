@@ -5443,7 +5443,9 @@ export class AgentManager {
         options,
         promptStart,
       });
-      if (startedTurn === null) {
+      // Stop can release the run while accepted provider handoff is still cleaning up refs.
+      if (startedTurn === null || this.runs.getPendingRun(agentId) !== pendingRun) {
+        if (startedTurn !== null) this.clearPendingSubmittedPrompt(options);
         const canceledEvent: AgentStreamEvent = {
           type: "turn_canceled",
           provider: agent.provider,

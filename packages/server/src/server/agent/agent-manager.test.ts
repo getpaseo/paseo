@@ -19293,6 +19293,117 @@ test("turn capture clears a retained comparison when uncaptured foreground work 
   }
 });
 
+test("turn capture cleanup cannot publish a canceled start over its replacement", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-cleanup-race-"));
+  const cwd = join(scratch, "repo");
+  mkdirSync(cwd);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git("init", "-b", "main");
+  writeFileSync(join(cwd, "file.txt"), "baseline\n");
+  const registry = new AgentStorage(join(scratch, "agents"), logger);
+  let manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry,
+    latestTurnChangesEnabled: true,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    await drainAsyncGenerator(manager.streamAgent(agent.id, "captured"));
+    await manager.closeAgent(agent.id);
+    await manager.flushForShutdown();
+
+    const client = new TestAgentClient();
+    const session = new TestAgentSession({ provider: "codex", cwd });
+    vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+    vi.spyOn(session, "startTurn")
+      .mockResolvedValueOnce({ turnId: "canceled" })
+      .mockResolvedValueOnce({ turnId: "replacement" });
+    manager = new AgentManager({
+      clients: { codex: client },
+      registry,
+      rescueTimeouts: { interruptSessionMs: 10 },
+      logger,
+    });
+    const reopened = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: registry,
+      logger,
+    });
+    expect(reopened.latestTurnChanges?.turnId).toEqual(expect.any(String));
+
+    const cleanupEntered = deferred<void>();
+    const releaseCleanup = deferred<void>();
+    const releaseComparison = turnChanges.releaseTurnComparison;
+    const cleanup = vi
+      .spyOn(turnChanges, "releaseTurnComparison")
+      .mockImplementationOnce(async (...args) => {
+        cleanupEntered.resolve();
+        await releaseCleanup.promise;
+        await releaseComparison(...args);
+      });
+    const startedTurnIds: string[] = [];
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream" && event.event.type === "turn_started") {
+          startedTurnIds.push(event.event.turnId);
+        }
+      },
+      { agentId: agent.id, replayState: false },
+    );
+    const canceled = manager.streamAgent(agent.id, "canceled");
+    const canceledStart = canceled.next();
+    void canceledStart.catch(() => undefined);
+    let replacement: AsyncGenerator<AgentStreamEvent> | undefined;
+    try {
+      await cleanupEntered.promise;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const stop = manager.cancelAgentRun(agent.id);
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(stop).resolves.toEqual({ status: "settled" });
+      vi.useRealTimers();
+
+      replacement = manager.streamAgent(agent.id, "replacement");
+      await expect(replacement.next()).resolves.toMatchObject({
+        value: { type: "turn_started", turnId: "replacement" },
+        done: false,
+      });
+      releaseCleanup.resolve();
+      const canceledEvent = await canceledStart;
+
+      expect(manager.getAgent(agent.id)).toMatchObject({
+        activeForegroundTurnId: "replacement",
+        lifecycle: "running",
+        latestTurnChanges: null,
+      });
+      expect(startedTurnIds).toEqual(["replacement"]);
+      expect(canceledEvent).toEqual({
+        value: { type: "turn_canceled", provider: "codex", reason: "interrupted" },
+        done: false,
+      });
+      expect(git("for-each-ref", "refs/paseo/turn-changes/")).toBe("");
+
+      session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "replacement" });
+      await drainAsyncGenerator(replacement);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    } finally {
+      releaseCleanup.resolve();
+      vi.useRealTimers();
+      await canceledStart.catch(() => undefined);
+      await canceled.return(undefined);
+      await replacement?.return(undefined);
+      unsubscribe();
+      cleanup.mockRestore();
+    }
+  } finally {
+    await manager.closeAgent(agent.id);
+    await manager.flushForShutdown();
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 class LaunchWrapRecordingClient extends TestAgentClient {
   readonly sessions: CloseRecordingTestAgentSession[] = [];
   readonly launchContexts: Array<AgentLaunchContext | undefined> = [];
