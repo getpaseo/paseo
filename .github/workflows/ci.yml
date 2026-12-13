@@ -50,14 +50,14 @@ jobs:
       nix_hash: ${{ steps.filter.outputs.nix_hash }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
+      # PR paths come from the GitHub API. Every other event already runs every contract.
       - name: Detect affected CI contracts
+        if: github.event_name == 'pull_request'
         id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
         with:
@@ -170,10 +170,10 @@ jobs:
           cache: "npm"
 
       - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+        run: node scripts/npm-retry.mjs ci --include-workspace-root --workspace=@getpaseo/plugin
 
       - name: Build plugin SDK
-        run: npm run build:relay && npm run build:client && npm run build:plugin
+        run: npm run build:client && npm run build:plugin
 
       - name: Run plugin SDK tests
         run: npm run test --workspace=@getpaseo/plugin
@@ -303,9 +303,13 @@ jobs:
         if: ${{ needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' }}
         run: git fetch --no-tags origin main:refs/remotes/origin/main
 
+      # Keep the root tools and the daemon stack. The mobile app alone pulls in
+      # Skia's Android and Apple binaries on every OS, including Windows.
       - &server_install
         name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+        run: >-
+          node scripts/npm-retry.mjs ci --include-workspace-root
+          --workspace=@getpaseo/server --workspace=@getpaseo/cli --workspace=@getpaseo/builtin-plugins
 
       - &server_agent_clis
         name: Install agent CLIs for provider tests
@@ -392,8 +396,7 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+      - *server_install
 
       - name: Build server dependencies
         run: npm run build:server-deps
@@ -663,14 +666,17 @@ jobs:
       - name: Extract E2E build outputs
         run: tar -xzf "${RUNNER_TEMP}/e2e-build-outputs/e2e-build-outputs.tar.gz"
 
-      - name: Restore Metro transform cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Only the development entrypoints (startup and error recovery) start Metro.
+      # Their worker fixtures currently land on the last shard. A move costs a cold build.
+      - name: Cache development Metro transforms
+        if: env.PLAYWRIGHT_SHARD == '8/8'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/metro-cache
-          key: metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          key: metro-cache-dev-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
           restore-keys: |
-            metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
-            metro-cache-web-${{ runner.os }}-
+            metro-cache-dev-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-dev-${{ runner.os }}-
 
       - name: Install Playwright browsers
         timeout-minutes: 10
@@ -682,10 +688,11 @@ jobs:
       - name: Run Playwright E2E tests
         run: npm run test:e2e --workspace=@getpaseo/app -- --shard=${{ env.PLAYWRIGHT_SHARD }}
         env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
           E2E_WORKERS: "3"
           E2E_WEB_DIST_DIR: packages/app/dist
           # File groups are weighted from 3-worker static-export shard wall-clock timings on CI.
-          PWTEST_SHARD_WEIGHTS: "130:132:134:143:103:120:128:110"
+          PWTEST_SHARD_WEIGHTS: "180:190:158:219:153:180:173:149"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -786,8 +793,7 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+      - *server_install
 
       - name: Install agent CLIs for provider tests
         run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai
@@ -795,6 +801,8 @@ jobs:
       # The local runner builds its dependencies and shards its own E2E files.
       - name: Run CLI E2E tests
         run: npm run test:local --workspace=@getpaseo/cli
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
 
       # Source tests do not read PASEO_CLI_TEST_SHARD. Run them once, on shard 1/3
       # (shorter than shard 2/3's E2E load), after its runner has built the server stack.
