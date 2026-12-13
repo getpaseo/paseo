@@ -1128,7 +1128,8 @@ function setupSingleInstanceLock(): boolean {
 
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
-    app.quit();
+    // Only the primary instance should run before-quit and stop its managed daemon.
+    app.exit(0);
     return false;
   }
 
