@@ -73,6 +73,22 @@ ANDROID_SERIAL=emulator-5562 ./gradlew :react-native-svg:connectedDebugAndroidTe
   --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
 ```
 
+The same patch makes `SVGLength` read a length that is not a number, such as the `-inf` Inkscape writes
+into filter regions, as no length. Without it, a repository `logo.svg` containing one throws
+`NumberFormatException` on the Android UI thread and closes the app when the workspace sidebar
+renders. `SvgLengthTest` covers it. Run it by replacing the class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgLengthTest`. Font size, letter
+spacing and `baseline-shift` parse through `PropHelper.fromRelative`, which the hunk does not cover.
+Remove the hunk when the installed `react-native-svg` ignores invalid lengths.
+
+It also makes `PathParser.parse` stop at the first malformed segment or number and keep the segments
+before it. Without it, a repository or provider SVG whose `<path d>` has a truncated command or a
+non-numeric token (the parser's `Invalid number formating character` error) throws on the Android UI
+thread inside `PathView.setD` and closes the app. `SvgPathTest` covers it. Run it by replacing the
+class argument above with
+`-Pandroid.testInstrumentationRunnerArguments.class=com.horcrux.svg.SvgPathTest`. Remove the hunk when
+the installed `react-native-svg` ignores malformed path data.
+
 The locked `expo-modules-core@57.0.23` needs the patch installed by `npm install`.
 It backports
 [Expo's Activity-result launcher fix](https://github.com/expo/expo/pull/49634): changing
@@ -134,6 +150,16 @@ Run the display density regression tests the same way:
 ```
 
 These check that React Native sizes text at the window's density when the window is on another display, such as Samsung DeX.
+
+`modules/paseo-saved-state` makes `MainActivity` save nothing. The activity calls `onCreate(null)`, so it
+never restores state, but Android still parcels the window's view hierarchy into the binder
+transaction of `onStop()`, and a large view tree overflows it (`TransactionTooLargeException`).
+Its test mounts a view tree that parcels to over 500 KB and checks that the override leaves a
+near-empty bundle:
+
+```bash
+./gradlew :paseo-saved-state:connectedDebugAndroidTest --no-daemon --max-workers=2 -Dorg.gradle.parallel=false
+```
 
 ### Diagnostic logs without ADB
 
@@ -213,6 +239,27 @@ cd packages/app/android
 Register this package before React Native's core package through its Expo config plugin. Normal
 Android builds use the prebuilt `react-android` library, so patching Java under `node_modules` does
 not change the shipped scroll view. Keep this behavior in the app's compiled native module.
+
+## View preallocation is off
+
+`plugins/with-android-disable-view-preallocation.js` forces `disableViewPreallocationAndroid` to
+`true` from `MainApplication.onCreate`. React Native 0.86 preallocates Fabric views before the mount
+batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
+registers its tag with no view behind it, and a later child removal crashes in
+`SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
+ViewGroup" (Play fingerprint `103391ea5a`, [react-native#60018](https://github.com/facebook/react-native/issues/60018)).
+The cost is that view creation moves from the preallocation phase into the mount batch.
+
+`DefaultNewArchitectureEntryPoint` installs the Stable flag defaults and has no public way to add
+one more flag. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
+`loadReactNative(this)` with a provider that delegates to the same Stable defaults and overrides
+only that flag. It runs before the lazy `reactHost` exists and before Fabric reads the flag.
+
+Remove the plugin and its `app.config.js` entry when React Native ships the fix
+([react-native#60019](https://github.com/facebook/react-native/pull/60019), 0.86 pick
+[react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
+Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
+(react-native#60660).
 
 ## F-Droid / source-only Android builds
 

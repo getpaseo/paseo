@@ -107,13 +107,18 @@ export const ptBR: TranslationResources = {
       files: "Arquivos",
       workspaces: "Espaços de trabalho",
       recentWorkspaces: "Espaços de trabalho recentes",
-      archivedWorkspaces: "Workspaces arquivados",
+      archivedWorkspaces: "Espaços de trabalho arquivados",
+      moreArchivedAgents: "Mais agentes arquivados",
+      moreArchivedWorkspaces: "Mais espaços de trabalho arquivados",
+      recentlyArchived: "Arquivados recentemente",
+      showAllArchived: "Mostrar todos os arquivados",
+      showAllArchivedAgents: "Mostrar todos os agentes arquivados",
       archivedPlaceholder: "Pesquisar arquivados...",
-      archivedCut: "Os {{count}} mais recentes. Digite para pesquisar.",
-      archivedMatchesCut: "{{count}} resultados mais recentes. Refine a busca.",
+      noArchivedWorkspaces: "Nenhum workspace arquivado",
       tabs: {
         all: "Tudo",
         workspaces: "Espaços de trabalho",
+        archived: "Arquivados",
         actions: "Ações",
       },
       newAgent: "Novo agente",
@@ -346,7 +351,6 @@ export const ptBR: TranslationResources = {
   },
   archivedAgents: {
     title: "Agentes arquivados",
-    placeholder: "Buscar agentes arquivados...",
     empty: "Nenhum agente arquivado",
     showAll: "Mostrar todos",
     loading: "Carregando...",
@@ -800,6 +804,7 @@ export const ptBR: TranslationResources = {
         preparingTerminal: "Preparando aba de terminal",
         preparingTerminalTooltip: "Preparando terminal...",
         newBrowser: "Novo navegador",
+        reopenClosedTab: "Reabrir aba fechada",
         maximizePane: "Maximizar painel",
         restorePane: "Restaurar painel",
         closePane: "Fechar painel",
@@ -832,6 +837,9 @@ export const ptBR: TranslationResources = {
           "Agente recarregado, mas o histórico do provedor não corresponde a este chat, então não foi sincronizado",
         failedToReloadAgent: "Falha ao recarregar agente",
         failedToCloseAgent: "Falha ao fechar agente",
+        agentArchived: "Agente arquivado",
+        agentsArchivedCount: "{{count}} agentes arquivados",
+        undoArchive: "Desfazer",
       },
       confirmations: {
         unsavedTitle: "Alterações não salvas",
@@ -1122,6 +1130,10 @@ export const ptBR: TranslationResources = {
           deletedLines: "{{count}} linhas removidas",
           unpushedCommit: "{{count}} commit não enviado",
           unpushedCommits: "{{count}} commits não enviados",
+          runningAgent:
+            "{{count}} agente em execução será interrompido (Desfazer não retoma um turno interrompido)",
+          runningAgents:
+            "{{count}} agentes em execução serão interrompidos (Desfazer não retoma um turno interrompido)",
         },
       },
       diff: {
@@ -1501,7 +1513,19 @@ export const ptBR: TranslationResources = {
       confirmations: {
         removeTitle: "Remover projeto?",
         removeMessage:
-          'Remover "{{projectName}}" da barra lateral?\n\nOs arquivos no disco não serão alterados.',
+          'Remover "{{projectName}}"?\n\nIsso removerá o projeto do Paseo. Os arquivos no disco não serão alterados.',
+        removeMessageWithWorkspaces:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e fechará os terminais. Os arquivos no disco não serão alterados.',
+        removeMessageWithAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, e fechará os terminais. Os arquivos no disco não serão alterados.',
+        removeMessageWithRunningAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e interromperá {{runningAgents}} (arquivando {{agents}} e fechando os terminais). Os arquivos no disco não serão alterados.',
+        workspaceCount_one: "{{count}} workspace",
+        workspaceCount_other: "{{count}} workspaces",
+        agentCount_one: "{{count}} agente",
+        agentCount_other: "{{count}} agentes",
+        runningAgentCount_one: "{{count}} agente em execução",
+        runningAgentCount_other: "{{count}} agentes em execução",
         removeConfirm: "Remover",
         cancel: "Cancelar",
       },
@@ -2584,7 +2608,6 @@ export const ptBR: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalhes do turno",
-    working: "Trabalhando",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar mais",
     showLess: "Mostrar menos",
@@ -3285,6 +3308,7 @@ export const ptBR: TranslationResources = {
         archiveWorkspace: "Arquivar workspace",
         newTab: "Nova aba",
         closeCurrentTab: "Fechar aba atual",
+        reopenClosedTab: "Reabrir aba fechada",
         jumpToWorkspace: "Ir para workspace",
         switchRecentWorkspace: "Alternar workspace recente",
         switchRecentWorkspaceReverse: "Alternar workspace recente (reverso)",
@@ -3307,6 +3331,7 @@ export const ptBR: TranslationResources = {
         newTerminal: "Novo terminal",
         searchFiles: "Pesquisar arquivos",
         toggleCommandCenter: "Alternar central de comandos",
+        showArchived: "Mostrar arquivados",
         showKeyboardShortcuts: "Mostrar atalhos de teclado",
         toggleLeftSidebar: "Alternar barra lateral esquerda",
         toggleRightSidebar: "Alternar painel lateral",

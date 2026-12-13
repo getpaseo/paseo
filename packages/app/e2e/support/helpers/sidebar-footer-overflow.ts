@@ -6,6 +6,7 @@ const FOOTER_LINE_TEST_IDS = [
   "sidebar-usage-icon",
   "sidebar-hosts-trigger",
   "sidebar-schedules",
+  "sidebar-archived",
   "sidebar-help",
   "sidebar-footer-overflow",
   "sidebar-settings",

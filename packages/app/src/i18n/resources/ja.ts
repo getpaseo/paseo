@@ -107,13 +107,18 @@ export const ja: TranslationResources = {
       files: "ファイル",
       workspaces: "ワークスペース",
       recentWorkspaces: "最近のワークスペース",
-      archivedWorkspaces: "アーカイブ済みワークスペース",
+      archivedWorkspaces: "アーカイブ済みのワークスペース",
+      moreArchivedAgents: "その他のアーカイブ済みエージェント",
+      moreArchivedWorkspaces: "その他のアーカイブ済みワークスペース",
+      recentlyArchived: "最近アーカイブ済み",
+      showAllArchived: "アーカイブ済みをすべて表示",
+      showAllArchivedAgents: "アーカイブ済みエージェントをすべて表示",
       archivedPlaceholder: "アーカイブを検索...",
-      archivedCut: "最新{{count}}件を表示中。入力してすべて検索。",
-      archivedMatchesCut: "最新{{count}}件の一致を表示中。さらに入力して絞り込み。",
+      noArchivedWorkspaces: "アーカイブ済みのワークスペースはありません",
       tabs: {
         all: "すべて",
         workspaces: "ワークスペース",
+        archived: "アーカイブ済み",
         actions: "アクション",
       },
       newAgent: "新しいエージェント",
@@ -347,7 +352,6 @@ export const ja: TranslationResources = {
   },
   archivedAgents: {
     title: "アーカイブ済みのエージェント",
-    placeholder: "アーカイブ済みのエージェントを検索...",
     empty: "アーカイブ済みのエージェントはありません",
     showAll: "すべて表示",
     loading: "読み込み中...",
@@ -802,6 +806,7 @@ export const ja: TranslationResources = {
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
         newBrowser: "新しいブラウザ",
+        reopenClosedTab: "閉じたタブを開く",
         maximizePane: "ペインを最大化",
         restorePane: "ペインを元に戻す",
         closePane: "ペインを閉じる",
@@ -834,6 +839,9 @@ export const ja: TranslationResources = {
           "エージェントを再読み込みしましたが、プロバイダーの履歴がこのチャットと一致しないため同期しませんでした",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
         failedToCloseAgent: "エージェントを閉じられませんでした",
+        agentArchived: "エージェントをアーカイブしました",
+        agentsArchivedCount: "{{count}}件のエージェントをアーカイブしました",
+        undoArchive: "元に戻す",
       },
       confirmations: {
         unsavedTitle: "未保存の変更",
@@ -1112,6 +1120,10 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          runningAgent:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          runningAgents:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
         },
       },
       diff: {
@@ -1488,7 +1500,19 @@ export const ja: TranslationResources = {
       confirmations: {
         removeTitle: "プロジェクトを削除しますか？",
         removeMessage:
-          '"{{projectName}}"をサイドバーから削除しますか？\n\nディスク上のファイルは変更されません。',
+          '"{{projectName}}"を削除しますか？\n\nプロジェクトが Paseo から削除されます。ディスク上のファイルは変更されません。',
+        removeMessageWithWorkspaces:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithRunningAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、{{runningAgents}}を停止します（{{agents}}をアーカイブし、ターミナルを閉じます）。ディスク上のファイルは変更されません。',
+        workspaceCount_one: "{{count}}件のワークスペース",
+        workspaceCount_other: "{{count}}件のワークスペース",
+        agentCount_one: "{{count}}件のエージェント",
+        agentCount_other: "{{count}}件のエージェント",
+        runningAgentCount_one: "実行中のエージェント{{count}}件",
+        runningAgentCount_other: "実行中のエージェント{{count}}件",
         removeConfirm: "削除",
         cancel: "キャンセル",
       },
@@ -2568,7 +2592,6 @@ export const ja: TranslationResources = {
   },
   turnSummary: {
     details: "ターンの詳細を表示",
-    working: "作業中",
     sentBy: "{{name}} から送信",
     showMore: "もっと見る",
     showLess: "折りたたむ",
@@ -3263,6 +3286,7 @@ export const ja: TranslationResources = {
         archiveWorkspace: "ワークスペースをアーカイブ",
         newTab: "新しいタブ",
         closeCurrentTab: "現在のタブを閉じる",
+        reopenClosedTab: "閉じたタブを開く",
         jumpToWorkspace: "ワークスペースにジャンプ",
         switchRecentWorkspace: "最近のワークスペースを切り替え",
         switchRecentWorkspaceReverse: "最近のワークスペースを切り替え（逆順）",
@@ -3285,6 +3309,7 @@ export const ja: TranslationResources = {
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
         toggleCommandCenter: "コマンドセンターを切り替え",
+        showArchived: "アーカイブ済みを表示",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",
         toggleRightSidebar: "サイドパネルを切り替え",

@@ -10,7 +10,7 @@ import {
 } from "./managed-source/registry.js";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import compareVersions from "semver/functions/compare.js";
@@ -25,6 +25,7 @@ import {
   type PluginUpdateTarget,
 } from "@getpaseo/protocol/messages";
 import { runGitCommand } from "../../utils/run-git-command.js";
+import { renameWithWindowsRetry } from "../atomic-file.js";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
 import { readPluginManifest, type PluginManifest } from "./manifest.js";
 import {
@@ -217,7 +218,7 @@ export class ManagedPluginSources {
     await assertRealContainment(this.root, pluginRoot);
     const versionRoot = path.join(pluginRoot, randomUUID());
     const relativeDirectory = path.relative(candidate.versionRoot, candidate.directory);
-    await rename(candidate.versionRoot, versionRoot);
+    await renameWithWindowsRetry(candidate.versionRoot, versionRoot);
     return { ...candidate, directory: path.join(versionRoot, relativeDirectory), versionRoot };
   }
 

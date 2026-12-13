@@ -79,7 +79,7 @@ import {
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import type { JsonValue, ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
-import { toStoredAgentRecord } from "./agent-projections.js";
+import { sessionCanSteer, toStoredAgentRecord } from "./agent-projections.js";
 import { sanitizeAgentMetrics, withModelMetric } from "./agent-metrics.js";
 import {
   applyProviderOptionsPatch,
@@ -190,6 +190,7 @@ const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsRewindConversation: false,
   supportsRewindFiles: false,
   supportsRewindBoth: false,
+  supportsActiveTurnSteering: false,
 };
 
 type TimeoutResult = "completed" | "timed_out";
@@ -1762,7 +1763,7 @@ export class AgentManager {
    * steerActiveTurn. A provider can still refuse one steer; the prompt then replaces the turn.
    */
   canSteer(agentId: string): boolean {
-    return Boolean(this.agents.get(agentId)?.session?.steerActiveTurn);
+    return sessionCanSteer(this.agents.get(agentId)?.session);
   }
 
   private reserveProviderSwitch(
@@ -4694,6 +4695,33 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
+  /**
+   * Replaces the prompt and tool policy kept for a closed agent, so its next open starts from them.
+   * A reload that fails after closing the old session leaves the agent closed with the config it had
+   * before the reload. A live agent is left alone: its config is the one its session runs with.
+   */
+  async rewriteClosedAgentConfig(options: {
+    agentId: string;
+    config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
+  }): Promise<void> {
+    const { agentId, config } = options;
+    await this.runLifecycleMutation(agentId, async () => {
+      if (this.agents.has(agentId)) return;
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) return;
+      const { systemPrompt: _systemPrompt, toolPolicy: _toolPolicy, ...rest } = record.config ?? {};
+      await registry.upsert({
+        ...record,
+        config: {
+          ...rest,
+          ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
+          ...(config.toolPolicy ? { toolPolicy: structuredClone(config.toolPolicy) } : {}),
+        },
+      });
+    });
+  }
+
   async updateAgentMetadata(
     agentId: string,
     updates: {
@@ -7197,7 +7225,10 @@ export class AgentManager {
       owner: options?.owner,
       launchEnv: options?.launchEnv,
       session,
-      capabilities: session.capabilities,
+      capabilities: {
+        ...session.capabilities,
+        supportsActiveTurnSteering: sessionCanSteer(session),
+      },
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,
@@ -8762,6 +8793,12 @@ export class AgentManager {
     finishedTurnId?: string,
   ): void {
     if (isDelegatedAgent(agent)) {
+      return;
+    }
+
+    // A handoff and the final reply can share one unread timestamp. Save the
+    // notification for the reply, without changing unread state or worker delivery.
+    if (reason === "finished" && (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0) {
       return;
     }
 
