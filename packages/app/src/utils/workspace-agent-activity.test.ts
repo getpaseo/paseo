@@ -126,7 +126,7 @@ describe("workspace agent activity index", () => {
     expect(result.get("workspace-lead")?.status).toBe("waiting");
   });
 
-  it("keeps the latest active root agent for each workspace", () => {
+  it("derives activity for each workspace", () => {
     const index = buildWorkspaceAgentActivityIndex(
       new Map([
         [
@@ -181,6 +181,91 @@ describe("workspace agent activity index", () => {
         ],
       ]),
     );
+  });
+
+  it("keeps an older permission request over a newer running root", () => {
+    const permission = agent({
+      id: "permission",
+      workspaceId: "workspace-a",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+      pendingPermissionCount: 1,
+    });
+    const running = agent({
+      id: "running",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [permission, running],
+      [running, permission],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")).toEqual({
+        agentId: "permission",
+        status: "needs_input",
+        enteredAt: new Date("2026-06-01T10:00:00.000Z"),
+      });
+    }
+  });
+
+  it("prefers a running root over a newer unread finish, matching the daemon order", () => {
+    const running = agent({
+      id: "running",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    });
+    const finished = agent({
+      id: "finished",
+      workspaceId: "workspace-a",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [running, finished],
+      [finished, running],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")).toEqual({
+        agentId: "running",
+        status: "running",
+        enteredAt: new Date("2026-06-01T10:00:00.000Z"),
+      });
+    }
+  });
+
+  it("chooses the most recent activity when root statuses have equal urgency", () => {
+    const older = agent({
+      id: "older",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:00:00.000Z",
+    });
+    const newer = agent({
+      id: "newer",
+      workspaceId: "workspace-a",
+      status: "running",
+      updatedAt: "2026-06-01T10:05:00.000Z",
+    });
+
+    for (const agents of [
+      [older, newer],
+      [newer, older],
+    ]) {
+      const index = buildWorkspaceAgentActivityIndex(
+        new Map(agents.map((item) => [item.id, item])),
+      );
+      expect(index.get("workspace-a")?.agentId).toBe("newer");
+    }
   });
 
   it("does not let a running background agent change root workspace activity", () => {
