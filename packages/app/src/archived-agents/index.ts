@@ -1,7 +1,8 @@
 /**
  * Archived agents: the agents a workspace closed, listed from its host so they can be opened
- * again. Integration points: the workspace header menu (`useArchivedAgentsMenu`) and the Command
- * Center Archived tab (`createArchivedAgentSource`).
+ * again. Integration points: the workspace header menu (`useArchivedAgentsMenu`), the empty
+ * new-tab launcher (`useArchivedAgentsLauncher`), and the Command Center Archived tab
+ * (`createArchivedAgentSource`).
  */
 export type { ArchivedAgent } from "./internal/fetch";
 export { archivedAgentsQueryKey } from "./internal/archive-changes";
@@ -16,5 +17,10 @@ export {
   useArchivedAgentsMenu,
   type ArchivedAgentsMenu,
 } from "./internal/menu";
-export { openArchivedAgent } from "./internal/open";
+export {
+  ARCHIVED_AGENTS_LAUNCHER_LIMIT,
+  useArchivedAgentsLauncher,
+  type ArchivedAgentsLauncher,
+} from "./internal/launcher";
+export { openArchivedAgent, openArchivedAgentInTab } from "./internal/open";
 export { createArchivedAgentSource, type ArchivedAgentScope } from "./internal/source";

@@ -87,6 +87,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
         labelKey: "settings.shortcuts.help.closeCurrentTab",
       },
       {
+        actionId: "paseo/workspace.tab.reopen-closed",
+        labelKey: "settings.shortcuts.help.reopenClosedTab",
+      },
+      {
         actionId: "paseo/workspace.tab.navigate.index",
         labelKey: "settings.shortcuts.help.jumpToTab",
       },

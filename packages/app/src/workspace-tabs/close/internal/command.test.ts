@@ -33,13 +33,28 @@ function createFakeDaemon() {
     },
     async archiveAgent(agentId: string) {
       requests.push(["archiveAgent", agentId]);
+      if (daemon.archivePromiseFactory) {
+        await daemon.archivePromiseFactory([agentId]);
+      }
       return { archivedAt: "2026-11-01T00:00:00.000Z" };
     },
     async updateAgent(agentId: string, updates: { labels?: Record<string, string> }) {
       requests.push(["updateAgent", agentId, Object.values(updates.labels ?? {})]);
     },
+    missingAgentIds: new Set<string>(),
+    archivePromiseFactory: null as null | ((agentIds: string[]) => Promise<unknown>),
+    async refreshAgent(agentId: string) {
+      requests.push(["refreshAgent", agentId]);
+      if (daemon.missingAgentIds.has(agentId)) {
+        throw new Error("Agent not found");
+      }
+      return { historyDiverged: false };
+    },
     async closeItems(items: { agentIds?: string[]; terminalIds?: string[] }) {
       requests.push(["closeItems", items]);
+      if (daemon.archivePromiseFactory && items.agentIds?.length) {
+        await daemon.archivePromiseFactory(items.agentIds);
+      }
       return { agents: [], terminals: [], requestId: "close-items" };
     },
   };
@@ -68,13 +83,29 @@ function setup() {
   const daemon = createFakeDaemon();
   const dialog = createFakeDialog();
   const errors: string[] = [];
+  const warnings: string[] = [];
+  const toasts: Array<{
+    count: number;
+    dismissed: boolean;
+    onUndo: () => void;
+    onDismiss: () => void;
+  }> = [];
   const queryClient = new QueryClient();
   let connected = true;
   useSessionStore.getState().updateSessionClient(SERVER_ID, daemon as unknown as DaemonClient);
   const tabs = createWorkspaceTabClose({
     confirm: dialog.confirm,
     reportError: (message) => errors.push(message),
+    reportWarning: (message) => warnings.push(message),
     getClient: () => (connected ? (daemon as unknown as DaemonClient) : null),
+    isConnected: () => connected,
+    showAgentArchivedToast: ({ count, onUndo, onDismiss }) => {
+      const record = { count, dismissed: false, onUndo, onDismiss };
+      toasts.push(record);
+      return () => {
+        record.dismissed = true;
+      };
+    },
     queryClient,
   });
   return {
@@ -82,6 +113,8 @@ function setup() {
     daemon,
     dialog,
     errors,
+    warnings,
+    toasts,
     queryClient,
     disconnect: () => {
       connected = false;
@@ -485,5 +518,191 @@ describe("closing a pane", () => {
     expect(daemon.requests).toEqual([]);
     expect(paneIds()).toContain(paneId);
     expect(openTabIds()).toEqual(expect.arrayContaining(tabIds));
+  });
+});
+
+function mainTabIds(): string[] {
+  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+  return [...(collectAllPanes(layout.root)[0]?.tabIds ?? [])];
+}
+
+describe("closed-tab recovery and archive undo toast", () => {
+  it("records closed agent and utility tabs, skips terminals/drafts/new_tab/browser, and isolates stacks per workspace", async () => {
+    const OTHER_WORKSPACE_KEY = `${SERVER_ID}:workspace-2`;
+    const { closeTab, closedTabs, reopenClosedTab, dialog } = setup();
+    dialog.answer(true);
+    seedAgent("a-rec");
+
+    const fileTab = open({ kind: "file", path: "src/index.ts" });
+    const diffTab = open({ kind: "working_diff" });
+    const changesTab = open({ kind: "changes_tree" });
+    const prTab = open({ kind: "pull_request" });
+    const pluginTab = open({
+      kind: "plugin",
+      pluginId: "plug-a",
+      panelId: "panel-a",
+      context: "workspace",
+    });
+    const agentTab = open({ kind: "agent", agentId: "a-rec" });
+    const terminalTab = open({ kind: "terminal", terminalId: "t-skip" });
+    const draftTab = open({ kind: "draft", draftId: "d-skip" });
+    const browserTab = open({ kind: "browser", browserId: "b-skip" });
+    const newTab = useWorkspaceLayoutStore
+      .getState()
+      .openTab({ workspaceKey: WORKSPACE_KEY, target: { kind: "new_tab" }, intent: "new" })!;
+
+    for (const id of [
+      fileTab,
+      diffTab,
+      changesTab,
+      prTab,
+      pluginTab,
+      agentTab,
+      terminalTab,
+      draftTab,
+      browserTab,
+      newTab,
+    ]) {
+      await expect(closeTab(WORKSPACE_KEY, id)).resolves.toBe(true);
+    }
+
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.map((entry) => entry.target.kind)).toEqual([
+      "agent",
+      "plugin",
+      "pull_request",
+      "changes_tree",
+      "working_diff",
+      "file",
+    ]);
+    expect(closedTabs.getState()[OTHER_WORKSPACE_KEY]).toBeUndefined();
+    await expect(reopenClosedTab(OTHER_WORKSPACE_KEY)).resolves.toBe(false);
+
+    // Reopen in LIFO order: agent first (unarchived), then plugin, PR, changes, working_diff, file.
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toBeUndefined();
+  });
+
+  it("caps closed-tab stack at 10 entries per workspace", async () => {
+    const { closeTab, closedTabs } = setup();
+    const tabIds = Array.from({ length: 12 }, (_, index) =>
+      open({ kind: "file", path: `src/file-${index}.ts` }),
+    );
+    for (const tabId of tabIds) {
+      await expect(closeTab(WORKSPACE_KEY, tabId)).resolves.toBe(true);
+    }
+    const stack = closedTabs.getState()[WORKSPACE_KEY] ?? [];
+    expect(stack).toHaveLength(10);
+    expect(stack[0]?.target).toEqual({ kind: "file", path: "src/file-11.ts" });
+    expect(stack[9]?.target).toEqual({ kind: "file", path: "src/file-2.ts" });
+  });
+
+  it("reopening a closed agent tab unarchives it live and focuses it at its original position", async () => {
+    const { closeTab, reopenClosedTab, daemon } = setup();
+    seedAgent("a-first");
+    seedAgent("a-mid");
+    seedAgent("a-last");
+    const firstTab = open({ kind: "agent", agentId: "a-first" });
+    const midTab = open({ kind: "agent", agentId: "a-mid" });
+    const lastTab = open({ kind: "agent", agentId: "a-last" });
+
+    await expect(closeTab(WORKSPACE_KEY, midTab)).resolves.toBe(true);
+    expect(mainTabIds()).toEqual([firstTab, lastTab]);
+
+    // Simulate the daemon marking a-mid archived after closing.
+    seedAgent("a-mid", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.requests.length = 0;
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toEqual([["refreshAgent", "a-mid"]]);
+    });
+    expect(mainTabIds()).toEqual([firstTab, midTab, lastTab]);
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+    const pane = collectAllPanes(layout.root)[0];
+    expect(pane?.focusedTabId).toBe(midTab);
+  });
+
+  it("removes the dead tab and opens the next closed entry if a closed agent was deleted on the host", async () => {
+    const { closeTab, reopenClosedTab, daemon } = setup();
+    const keepTab = open({ kind: "file", path: "src/keep.ts" });
+    const fallbackTab = open({ kind: "file", path: "src/fallback.ts" });
+    seedAgent("a-gone");
+    const goneTab = open({ kind: "agent", agentId: "a-gone" });
+
+    await expect(closeTab(WORKSPACE_KEY, fallbackTab)).resolves.toBe(true);
+    await expect(closeTab(WORKSPACE_KEY, goneTab)).resolves.toBe(true);
+
+    seedAgent("a-gone", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.missingAgentIds.add("a-gone");
+
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+    await vi.waitFor(() => {
+      expect(mainTabIds()).toEqual([keepTab, fallbackTab]);
+    });
+  });
+
+  it("shows a single Agent archived toast with Undo that awaits in-flight archive and unarchives live", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-undo");
+    const stayedTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-undo" });
+
+    let resolveArchive!: () => void;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        resolveArchive = resolve;
+      });
+
+    const closePromise = closeTab(WORKSPACE_KEY, agentTab);
+    // Toast is shown immediately once the tab closes; click Undo while archive is in flight.
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+    expect(toasts[0]?.count).toBe(1);
+    expect(mainTabIds()).toEqual([stayedTab]);
+
+    toasts[0]!.onUndo();
+    resolveArchive();
+    await expect(closePromise).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "a-undo"]);
+    });
+    expect(mainTabIds()).toEqual([stayedTab, agentTab]);
+  });
+
+  it("shows ONE Agent archived toast on bulk tab close and restores the batch on Undo without spamming", async () => {
+    const { closeTabs, daemon, dialog, toasts } = setup();
+    seedAgent("b1");
+    seedAgent("b2");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab1 = open({ kind: "agent", agentId: "b1" });
+    const agentTab2 = open({ kind: "agent", agentId: "b2" });
+    const fileTab = open({ kind: "file", path: "src/extra.ts" });
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [agentTab1, agentTab2, fileTab], "others")).resolves.toBe(
+      true,
+    );
+
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.count).toBe(2);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    seedAgent("b1", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    seedAgent("b2", { archivedAt: new Date("2026-11-01T00:00:00.000Z") });
+    daemon.requests.length = 0;
+
+    toasts[0]!.onUndo();
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "b1"]);
+      expect(daemon.requests).toContainEqual(["refreshAgent", "b2"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, agentTab1, agentTab2, fileTab]);
   });
 });
