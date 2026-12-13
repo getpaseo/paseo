@@ -37,6 +37,7 @@ interface TestPaseoDaemonOptions {
   daemonStatusRpcCapability?: boolean;
   relayConfigCapability?: boolean;
   agentClients?: Partial<Record<AgentProvider, AgentClient>>;
+  agentRescueTimeouts?: PaseoDaemonConfig["agentRescueTimeouts"];
   providerOverrides?: PaseoDaemonConfig["providerOverrides"];
   providerCatalogRefreshTimeoutMs?: PaseoDaemonConfig["providerCatalogRefreshTimeoutMs"];
   paseoHomeRoot?: string;
@@ -206,6 +207,7 @@ async function prepareTestDaemonConfig(
     mcpDebug: options.mcpDebug ?? false,
     isDev: options.isDev,
     agentClients: options.agentClients ?? createTestAgentClients(),
+    agentRescueTimeouts: options.agentRescueTimeouts,
     providerOverrides: options.providerOverrides,
     providerCatalogRefreshTimeoutMs: options.providerCatalogRefreshTimeoutMs,
     agentStoragePath: path.join(paseoHome, "agents"),

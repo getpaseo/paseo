@@ -641,10 +641,11 @@ function wrapClientProvider(
         }
       : undefined,
     archiveNativeSession: archiveNativeSession
-      ? async (handle) => await archiveNativeSession({ ...handle, provider: inner.provider })
+      ? (handle, options) => archiveNativeSession({ ...handle, provider: inner.provider }, options)
       : undefined,
     unarchiveNativeSession: unarchiveNativeSession
-      ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
+      ? (handle, options) =>
+          unarchiveNativeSession({ ...handle, provider: inner.provider }, options)
       : undefined,
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     installation: inner.installation,

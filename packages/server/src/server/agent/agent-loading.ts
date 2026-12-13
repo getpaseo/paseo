@@ -24,7 +24,12 @@ export type AgentLoaderManager = Pick<
   AgentManager,
   "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
+  Partial<
+    Pick<
+      AgentManager,
+      "waitForAgentClose" | "reconcilePendingProviderSwitch" | "hasPendingSendRestore"
+    >
+  >;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
@@ -143,7 +148,8 @@ export async function ensureAgentLoaded(
         {
           ...extractTimestamps(record),
           attention: extractAttention(record),
-          approveProjectResources: !record.archivedAt,
+          approveProjectResources:
+            !record.archivedAt || Boolean(deps.agentManager.hasPendingSendRestore?.(agentId)),
         },
         deps.purpose ? { purpose: deps.purpose } : undefined,
       );

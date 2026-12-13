@@ -95,6 +95,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   internal: z.boolean().optional(),
   background: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
+  pendingNativeRestore: z.boolean().optional(),
   owner: AgentOwnerSchema.optional(),
 });
 
@@ -200,6 +201,7 @@ function mergeStoredAgentSnapshot(
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
+  if (existing?.pendingNativeRestore) record.pendingNativeRestore = true;
   if (existing?.background) {
     record.background = true;
   }

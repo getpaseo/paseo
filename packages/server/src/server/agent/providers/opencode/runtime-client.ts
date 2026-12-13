@@ -199,13 +199,27 @@ export class OpenCodeRuntimeClient implements AgentClient {
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
     return (await this.client()).importSession(input, context);
   }
-  async archiveNativeSession(handle: AgentPersistenceHandle) {
+  async archiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    options?.signal?.throwIfAborted();
     const client = await this.client();
-    if (client instanceof OpenCodeAgentClient) await client.archiveNativeSession(handle);
+    options?.signal?.throwIfAborted();
+    if (!(client instanceof OpenCodeAgentClient)) return false;
+    await client.archiveNativeSession(handle);
+    return true;
   }
-  async unarchiveNativeSession(handle: AgentPersistenceHandle) {
+  async unarchiveNativeSession(
+    handle: AgentPersistenceHandle,
+    options?: { signal?: AbortSignal },
+  ): Promise<boolean> {
+    options?.signal?.throwIfAborted();
     const client = await this.client();
-    if (client instanceof OpenCodeAgentClient) await client.unarchiveNativeSession(handle);
+    options?.signal?.throwIfAborted();
+    if (!(client instanceof OpenCodeAgentClient)) return false;
+    await client.unarchiveNativeSession(handle);
+    return true;
   }
   async shutdown() {
     const selected = await this.selected?.catch(() => null);
