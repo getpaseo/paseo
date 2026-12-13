@@ -182,7 +182,9 @@ export function createSearchSession<TScope, T>(options: {
     publish();
   }
 
+  /** Nothing typed lists each source afresh, so it carries nothing over. */
   function carriedRows(query: string, scope: unknown, nowKeys: ReadonlySet<string>) {
+    if (!query.trim()) return [];
     const bySource = new Map(sources.map((source) => [source.id, source]));
     return rows.filter((row) => {
       if (row.placed !== "later" || nowKeys.has(row.key)) return false;

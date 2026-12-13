@@ -100,8 +100,7 @@ export function createArchivedAgentSource(): SearchSource<ArchivedAgentScope, Ar
       if (workspace?.serverId !== agent.serverId || workspace.workspaceId !== agent.workspaceId) {
         return false;
       }
-      const typed = query.trim();
-      return !typed || scoreTextFields(typed, [agent.title ?? ""], { typoTolerant: true }) !== null;
+      return scoreTextFields(query.trim(), [agent.title ?? ""], { typoTolerant: true }) !== null;
     },
 
     onGone(listener) {

@@ -82,6 +82,17 @@ test("the next keystroke keeps late rows that still match and drops the rest", a
   search.shows("billing-retry", "billing-2019");
 });
 
+test("clearing the query lists afresh and carries no late row", async () => {
+  const archive = scriptedSource("archive", { holds: ["receipts", "billing-retry"] });
+  const search = openSearch(archive);
+  search.type("bil");
+  await archive.hostAnswers("billing-2019");
+
+  search.type("");
+
+  search.shows("receipts", "billing-retry");
+});
+
 test("fast typing asks the host once", async () => {
   const archive = scriptedSource("archive");
   const search = openSearch(archive);

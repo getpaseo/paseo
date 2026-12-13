@@ -198,8 +198,7 @@ export function createArchivedWorkspaceSource(): ArchivedWorkspaceSource {
     },
 
     stillMatches(query, _scope, hit) {
-      const typed = query.trim();
-      return typed !== "" && matchWorkspace(typed, hit.value.workspace) !== null;
+      return matchWorkspace(query.trim(), hit.value.workspace) !== null;
     },
 
     onGone(listener) {

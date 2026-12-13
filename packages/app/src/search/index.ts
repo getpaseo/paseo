@@ -18,7 +18,10 @@ export interface SearchAnswer<T> {
 export interface SearchSource<TScope, T> {
   readonly id: string;
   search(query: string, scope: TScope, signal: AbortSignal): SearchAnswer<T>;
-  /** Whether a row placed under the previous query still belongs under this one. */
+  /**
+   * Whether a late row placed under the previous query still belongs under this one. Asked only
+   * for a typed query: nothing typed carries no row over.
+   */
   stillMatches(query: string, scope: TScope, hit: SearchHit<T>): boolean;
   /** Keys that stopped qualifying while a list is open. */
   onGone?(listener: (key: string) => void): () => void;
