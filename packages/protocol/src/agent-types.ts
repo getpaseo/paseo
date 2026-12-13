@@ -102,6 +102,8 @@ export interface AgentModelDefinition {
   defaultThinkingOptionId?: string;
   /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
   legacy?: boolean;
+  /** What the model accepts in a user turn ("text", "image", "audio"), when its provider says. */
+  inputModalities?: string[];
 }
 
 export interface AgentSelectOption {

@@ -122,6 +122,8 @@ export interface AgentModelDefinition {
   defaultThinkingOptionId?: string;
   /** A previous-release model. Pickers fold it behind the current models; search still finds it. */
   legacy?: boolean;
+  /** What the model accepts in a user turn ("text", "image", "audio"), when its provider says. */
+  inputModalities?: string[];
 }
 
 export interface AgentSelectOption {
@@ -888,6 +890,8 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
+  /** Whether the session's current model hears audio blocks. Without it, audio is refused. */
+  acceptsAudioInput?(): boolean;
   subscribe(callback: (event: AgentStreamEvent) => void): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;

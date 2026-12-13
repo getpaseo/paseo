@@ -11019,3 +11019,52 @@ describe("Codex interrupt recovery", () => {
     );
   });
 });
+
+describe("Codex audio input", () => {
+  test("hears audio only when the model's catalog entry lists audio", async () => {
+    const modelList = () => ({
+      data: [
+        { id: "hears-audio", isDefault: true, inputModalities: ["text", "image", "audio"] },
+        { id: "sees-images", inputModalities: ["text", "image"] },
+      ],
+    });
+    const audioServer = createFakeCodexAppServer({ "model/list": modelList });
+    const audioSession = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "hears-audio" }),
+      null,
+      createTestLogger(),
+      async () => audioServer.child,
+    );
+    const imageServer = createFakeCodexAppServer({ "model/list": modelList });
+    const imageSession = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project", model: "sees-images" }),
+      null,
+      createTestLogger(),
+      async () => imageServer.child,
+    );
+    let audioPath: string | undefined;
+    try {
+      await audioSession.startTurn([
+        { type: "text", text: "What word did the audio say?" },
+        { type: "audio", mimeType: "audio/mp4", data: Buffer.from("m4a").toString("base64") },
+      ]);
+      const turnStart = audioServer.requests().find((request) => request.method === "turn/start");
+      const input = (turnStart?.params as { input?: Array<Record<string, unknown>> })?.input ?? [];
+      audioPath = input.find((entry) => entry.type === "localAudio")?.path as string | undefined;
+      expect(input).toEqual([
+        { type: "text", text: "What word did the audio say?", text_elements: [] },
+        { type: "localAudio", path: expect.stringMatching(/\.m4a$/) },
+      ]);
+      expect(audioSession.acceptsAudioInput()).toBe(true);
+
+      await imageSession.startTurn([{ type: "text", text: "hello" }]);
+      expect(imageSession.acceptsAudioInput()).toBe(false);
+      audioServer.assertNoErrors();
+      imageServer.assertNoErrors();
+    } finally {
+      if (audioPath) rmSync(audioPath, { force: true });
+      await audioSession.close();
+      await imageSession.close();
+    }
+  });
+});

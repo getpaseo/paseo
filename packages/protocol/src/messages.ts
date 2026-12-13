@@ -503,6 +503,7 @@ const AgentModelDefinitionSchema = z.object({
   thinkingOptions: z.array(AgentSelectOptionSchema).optional(),
   defaultThinkingOptionId: z.string().optional(),
   legacy: z.boolean().optional(),
+  inputModalities: z.array(z.string()).optional(),
 }) satisfies z.ZodType<AgentModelDefinition>;
 
 export const ProviderSnapshotEntrySchema = z.object({
