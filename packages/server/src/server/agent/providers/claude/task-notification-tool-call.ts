@@ -1,75 +1,55 @@
 import { createHash } from "node:crypto";
-import { z } from "zod";
 
 import type { AgentTimelineItem } from "../../agent-sdk-types.js";
 
 const TASK_NOTIFICATION_MARKER = "<task-notification>";
-const TAG_NAME_PATTERN = /[.*+?^${}()|[\]\\]/g;
+const TASK_NOTIFICATION_CLOSE_MARKER = "</task-notification>";
 
-const OptionalNonEmptyTrimmedStringSchema = z.preprocess(
-  (value) => (typeof value === "string" ? value.trim() : value),
-  z.string().min(1).optional(),
-);
+const TAG_TOOL_USE_ID_HYPHEN = /<tool-use-id>\s*([\s\S]*?)\s*<\/tool-use-id>/i;
+const TAG_TOOL_USE_ID_UNDERSCORE = /<tool_use_id>\s*([\s\S]*?)\s*<\/tool_use_id>/i;
+const TAG_STATUS = /<status>\s*([\s\S]*?)\s*<\/status>/i;
+const TAG_SUMMARY = /<summary>\s*([\s\S]*?)\s*<\/summary>/i;
+const TAG_OUTPUT_FILE_HYPHEN = /<output-file>\s*([\s\S]*?)\s*<\/output-file>/i;
+const TAG_OUTPUT_FILE_UNDERSCORE = /<output_file>\s*([\s\S]*?)\s*<\/output_file>/i;
+const TASK_ID_TAG_PATTERN = /<task-id>([\s\S]*?)<\/task-id>/gi;
+const REPLAY_WRAPPER_TAG_PATTERN = /<\/?task-notification>/gi;
+const REPLAY_KNOWN_FIELD_TAG_PATTERN =
+  /<(task-id|tool-use-id|tool_use_id|status|summary|output-file|output_file)>[\s\S]*?<\/\1>/gi;
 
-const TaskNotificationEnvelopeSchema = z.object({
-  notificationId: z.string().optional(),
-  messageId: z.string().nullable(),
-  taskIds: z.array(z.string()),
-  toolUseId: z.string().nullable(),
-  status: z.string().nullable(),
-  summary: z.string().nullable(),
-  outputFile: z.string().nullable(),
-  rawText: z.string().nullable(),
-});
+export interface TaskNotificationEnvelope {
+  notificationId?: string | undefined;
+  messageId: string | null;
+  taskIds: string[];
+  toolUseId: string | null;
+  status: string | null;
+  summary: string | null;
+  outputFile: string | null;
+  rawText: string | null;
+}
 
-const TaskNotificationUserContentBlockSchema = z
-  .object({
-    text: z.string().optional(),
-    input: z.string().optional(),
-  })
-  .passthrough();
+export interface MapTaskNotificationUserContentToToolCallInput {
+  content?: unknown;
+  messageId?: string | null | undefined;
+  notificationId?: string | undefined;
+}
 
-const TaskNotificationUserContentSchema = z.union([
-  z.string(),
-  z.array(TaskNotificationUserContentBlockSchema),
-]);
-
-const TaskNotificationHistoryRecordSchema = z
-  .object({
-    notificationId: z.string().optional(),
-    type: z.string().optional(),
-    operation: z.string().optional(),
-    subtype: z.string().optional(),
-    uuid: z.string().optional(),
-    message_id: z.string().optional(),
-    task_id: z.string().optional(),
-    tool_use_id: z.string().optional(),
-    origin: z
-      .object({ kind: z.literal("task-notification") })
-      .optional()
-      .catch(undefined),
-    status: z.string().optional(),
-    summary: z.string().optional(),
-    output_file: z.string().optional(),
-    content: z.string().optional(),
-    message: z.object({ content: z.unknown().optional() }).passthrough().optional(),
-  })
-  .passthrough();
-
-const MapTaskNotificationUserContentToToolCallInputSchema = z.object({
-  content: z.unknown(),
-  messageId: z.string().optional().nullable(),
-  notificationId: z.string().optional(),
-});
-
-export type TaskNotificationEnvelope = z.infer<typeof TaskNotificationEnvelopeSchema>;
-
-export type MapTaskNotificationUserContentToToolCallInput = z.infer<
-  typeof MapTaskNotificationUserContentToToolCallInputSchema
->;
-
-type TaskNotificationUserContent = z.infer<typeof TaskNotificationUserContentSchema>;
-type TaskNotificationHistoryRecord = z.infer<typeof TaskNotificationHistoryRecordSchema>;
+interface TaskNotificationHistoryRecord {
+  notificationId?: string;
+  type?: string;
+  operation?: string;
+  subtype?: string;
+  uuid?: string;
+  message_id?: string;
+  task_id?: string;
+  tool_use_id?: string;
+  origin?: unknown;
+  status?: string;
+  summary?: string;
+  output_file?: string;
+  content?: string;
+  message?: { content?: unknown; [key: string]: unknown };
+  [key: string]: unknown;
+}
 
 type TaskNotificationLifecycle =
   | { status: "completed"; error: null }
@@ -87,11 +67,6 @@ export interface TaskNotificationSystemMessageLike {
   content?: string;
 }
 
-interface ReadTaskNotificationTagInput {
-  text: string;
-  tagName: string;
-}
-
 interface BuildTaskNotificationStatusInput {
   status: string | null;
   summary: string | null;
@@ -99,22 +74,82 @@ interface BuildTaskNotificationStatusInput {
 
 type TaskNotificationToolCallItem = Extract<AgentTimelineItem, { type: "tool_call" }>;
 
-function toNonEmptyString(value: unknown): string | null {
-  const parsed = OptionalNonEmptyTrimmedStringSchema.safeParse(value);
-  if (!parsed.success) {
-    return null;
-  }
-  return parsed.data ?? null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function collectUserContentParts(content: TaskNotificationUserContent): string[] {
-  if (typeof content === "string") {
-    const normalized = toNonEmptyString(content);
-    return normalized ? [normalized] : [];
-  }
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
 
+function toNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function hasTaskNotificationOrigin(origin: unknown): boolean {
+  return isRecord(origin) && origin.kind === "task-notification";
+}
+
+function validateTaskNotificationHistoryRecord(
+  record: Record<string, unknown>,
+): TaskNotificationHistoryRecord | null {
+  if (
+    !isOptionalString(record.notificationId) ||
+    !isOptionalString(record.type) ||
+    !isOptionalString(record.operation) ||
+    !isOptionalString(record.subtype) ||
+    !isOptionalString(record.uuid) ||
+    !isOptionalString(record.message_id) ||
+    !isOptionalString(record.task_id) ||
+    !isOptionalString(record.tool_use_id) ||
+    !isOptionalString(record.status) ||
+    !isOptionalString(record.summary) ||
+    !isOptionalString(record.output_file) ||
+    !isOptionalString(record.content)
+  ) {
+    return null;
+  }
+  const message = record.message;
+  if (message !== undefined && !isRecord(message)) {
+    return null;
+  }
+  return record as TaskNotificationHistoryRecord;
+}
+
+function hasTaskNotificationInUserContentBlocks(blocks: readonly unknown[]): boolean {
+  let hasMarker = false;
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i];
+    if (!isRecord(block)) {
+      return false;
+    }
+    const text = block.text;
+    if (text !== undefined && typeof text !== "string") {
+      return false;
+    }
+    const input = block.input;
+    if (input !== undefined && typeof input !== "string") {
+      return false;
+    }
+    if (
+      !hasMarker &&
+      ((typeof text === "string" && text.includes(TASK_NOTIFICATION_MARKER)) ||
+        (typeof input === "string" && input.includes(TASK_NOTIFICATION_MARKER)))
+    ) {
+      hasMarker = true;
+    }
+  }
+  return hasMarker;
+}
+
+function joinValidatedUserContentBlocks(blocks: readonly unknown[]): string | null {
   const parts: string[] = [];
-  for (const block of content) {
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i] as Record<string, unknown>;
     const text = toNonEmptyString(block.text);
     if (text) {
       parts.push(text);
@@ -124,25 +159,21 @@ function collectUserContentParts(content: TaskNotificationUserContent): string[]
       parts.push(input);
     }
   }
-  return parts;
+  return parts.length > 0 ? parts.join("\n\n") : null;
 }
 
-function extractUserContentText(content: unknown): string | null {
-  const parsedContent = TaskNotificationUserContentSchema.safeParse(content);
-  if (!parsedContent.success) {
+function extractTaskNotificationUserContentText(content: unknown): string | null {
+  if (typeof content === "string") {
+    return content.includes(TASK_NOTIFICATION_MARKER) ? content.trim() : null;
+  }
+  if (!Array.isArray(content) || !hasTaskNotificationInUserContentBlocks(content)) {
     return null;
   }
-  const parts = collectUserContentParts(parsedContent.data);
-  if (parts.length === 0) {
-    return null;
-  }
-  return parts.join("\n\n");
+  return joinValidatedUserContentBlocks(content);
 }
 
-function readTaskNotificationTagValue(input: ReadTaskNotificationTagInput): string | null {
-  const escapedTagName = input.tagName.replace(TAG_NAME_PATTERN, "\\$&");
-  const pattern = new RegExp(`<${escapedTagName}>\\s*([\\s\\S]*?)\\s*</${escapedTagName}>`, "i");
-  const match = input.text.match(pattern);
+function readTaskNotificationTagValue(text: string, pattern: RegExp): string | null {
+  const match = pattern.exec(text);
   if (!match) {
     return null;
   }
@@ -150,87 +181,116 @@ function readTaskNotificationTagValue(input: ReadTaskNotificationTagInput): stri
 }
 
 function readTaskNotificationTaskIds(rawText: string | null, structuredTaskId?: string): string[] {
-  const taskIds = [];
+  const taskIds: string[] = [];
   const taskId = toNonEmptyString(structuredTaskId);
   if (taskId) taskIds.push(taskId);
   if (rawText) {
-    for (const match of rawText.matchAll(/<task-id>([\s\S]*?)<\/task-id>/gi)) {
+    for (const match of rawText.matchAll(TASK_ID_TAG_PATTERN)) {
       const taggedTaskId = toNonEmptyString(match[1]);
-      if (taggedTaskId) taskIds.push(taggedTaskId);
+      if (taggedTaskId && !taskIds.includes(taggedTaskId)) {
+        taskIds.push(taggedTaskId);
+      }
     }
   }
-  return [...new Set(taskIds)];
+  return taskIds;
 }
 
-function parseTaskNotificationFromUserContent(
-  input: MapTaskNotificationUserContentToToolCallInput,
-): TaskNotificationEnvelope | null {
-  const parsedInput = MapTaskNotificationUserContentToToolCallInputSchema.safeParse(input);
-  if (!parsedInput.success) {
-    return null;
-  }
-
-  const rawText = extractUserContentText(parsedInput.data.content);
-  if (!rawText || !rawText.includes(TASK_NOTIFICATION_MARKER)) {
-    return null;
-  }
-
-  return TaskNotificationEnvelopeSchema.parse({
-    notificationId: parsedInput.data.notificationId,
-    messageId: toNonEmptyString(parsedInput.data.messageId),
+function buildUserContentEnvelope(
+  rawText: string,
+  messageId: string | null | undefined,
+  notificationId: string | undefined,
+): TaskNotificationEnvelope {
+  return {
+    notificationId,
+    messageId: toNonEmptyString(messageId),
     taskIds: readTaskNotificationTaskIds(rawText),
     toolUseId:
-      readTaskNotificationTagValue({ text: rawText, tagName: "tool-use-id" }) ??
-      readTaskNotificationTagValue({ text: rawText, tagName: "tool_use_id" }),
-    status: readTaskNotificationTagValue({ text: rawText, tagName: "status" }),
-    summary: readTaskNotificationTagValue({ text: rawText, tagName: "summary" }),
+      readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_HYPHEN) ??
+      readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_UNDERSCORE),
+    status: readTaskNotificationTagValue(rawText, TAG_STATUS),
+    summary: readTaskNotificationTagValue(rawText, TAG_SUMMARY),
     outputFile:
-      readTaskNotificationTagValue({ text: rawText, tagName: "output-file" }) ??
-      readTaskNotificationTagValue({ text: rawText, tagName: "output_file" }),
+      readTaskNotificationTagValue(rawText, TAG_OUTPUT_FILE_HYPHEN) ??
+      readTaskNotificationTagValue(rawText, TAG_OUTPUT_FILE_UNDERSCORE),
     rawText,
-  });
+  };
 }
 
-function parseTaskNotificationFromSystemRecord(record: unknown): TaskNotificationEnvelope | null {
-  const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
-  if (!parsedRecord.success) {
-    return null;
-  }
-
-  const systemRecord: TaskNotificationHistoryRecord = parsedRecord.data;
-  const isSystemTaskNotification =
-    systemRecord.type === "system" && systemRecord.subtype === "task_notification";
-  const isQueuedTaskNotification =
-    systemRecord.type === "queue-operation" && isTaskNotificationUserContent(systemRecord.content);
-  if (!isSystemTaskNotification && !isQueuedTaskNotification) {
-    return null;
-  }
+function buildSystemRecordEnvelope(
+  systemRecord: TaskNotificationHistoryRecord,
+): TaskNotificationEnvelope {
   const rawText = toNonEmptyString(systemRecord.content);
-
-  return TaskNotificationEnvelopeSchema.parse({
+  return {
     notificationId: systemRecord.notificationId,
     messageId: toNonEmptyString(systemRecord.uuid) ?? toNonEmptyString(systemRecord.message_id),
     taskIds: readTaskNotificationTaskIds(rawText, systemRecord.task_id),
     toolUseId:
       toNonEmptyString(systemRecord.tool_use_id) ??
       (rawText
-        ? (readTaskNotificationTagValue({ text: rawText, tagName: "tool-use-id" }) ??
-          readTaskNotificationTagValue({ text: rawText, tagName: "tool_use_id" }))
+        ? (readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_HYPHEN) ??
+          readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_UNDERSCORE))
         : null),
     status:
       toNonEmptyString(systemRecord.status) ??
-      (rawText ? readTaskNotificationTagValue({ text: rawText, tagName: "status" }) : null),
+      (rawText ? readTaskNotificationTagValue(rawText, TAG_STATUS) : null),
     summary:
       toNonEmptyString(systemRecord.summary) ??
-      (rawText ? readTaskNotificationTagValue({ text: rawText, tagName: "summary" }) : null),
+      (rawText ? readTaskNotificationTagValue(rawText, TAG_SUMMARY) : null),
     outputFile:
       toNonEmptyString(systemRecord.output_file) ??
       (rawText
-        ? (readTaskNotificationTagValue({ text: rawText, tagName: "output-file" }) ??
-          readTaskNotificationTagValue({ text: rawText, tagName: "output_file" }))
+        ? (readTaskNotificationTagValue(rawText, TAG_OUTPUT_FILE_HYPHEN) ??
+          readTaskNotificationTagValue(rawText, TAG_OUTPUT_FILE_UNDERSCORE))
         : null),
     rawText,
-  });
+  };
+}
+
+function parseTaskNotificationFromUserContent(
+  input: MapTaskNotificationUserContentToToolCallInput,
+): TaskNotificationEnvelope | null {
+  if (!isRecord(input)) {
+    return null;
+  }
+  const messageId = input.messageId;
+  if (messageId !== undefined && messageId !== null && typeof messageId !== "string") {
+    return null;
+  }
+  const notificationId = input.notificationId;
+  if (notificationId !== undefined && typeof notificationId !== "string") {
+    return null;
+  }
+
+  const rawText = extractTaskNotificationUserContentText(input.content);
+  if (rawText === null) {
+    return null;
+  }
+
+  return buildUserContentEnvelope(rawText, messageId, notificationId);
+}
+
+function parseTaskNotificationFromSystemRecord(record: unknown): TaskNotificationEnvelope | null {
+  if (!isRecord(record)) {
+    return null;
+  }
+  const type = record.type;
+  if (type === "system") {
+    if (record.subtype !== "task_notification") {
+      return null;
+    }
+  } else if (type === "queue-operation") {
+    if (typeof record.content !== "string" || !record.content.includes(TASK_NOTIFICATION_MARKER)) {
+      return null;
+    }
+  } else {
+    return null;
+  }
+
+  const systemRecord = validateTaskNotificationHistoryRecord(record);
+  if (!systemRecord) {
+    return null;
+  }
+  return buildSystemRecordEnvelope(systemRecord);
 }
 
 /** Normalize notification identity for one transcript traversal. Queue bookkeeping and delivery
@@ -241,26 +301,52 @@ export async function* assignTaskNotificationReplayIds<T>(
 ): AsyncGenerator<T> {
   const occurrences = new Map<string, Map<string, number>>();
   for await (const entry of entries) {
-    const record = TaskNotificationHistoryRecordSchema.safeParse(entry);
-    if (!record.success) {
+    if (!isRecord(entry)) {
       yield entry;
       continue;
     }
-    const data = record.data;
-    const envelope =
-      data.type === "user"
-        ? parseTaskNotificationFromUserContent({ content: data.message?.content })
-        : parseTaskNotificationFromSystemRecord(data);
-    if (!envelope?.taskIds.length || !data.type) {
+    const type = entry.type;
+    let envelope: TaskNotificationEnvelope | null = null;
+    let source: string | null = null;
+    if (type === "user") {
+      const message = entry.message;
+      if (isRecord(message)) {
+        const rawText = extractTaskNotificationUserContentText(message.content);
+        if (rawText !== null && validateTaskNotificationHistoryRecord(entry) !== null) {
+          envelope = buildUserContentEnvelope(rawText, undefined, undefined);
+          source = "user";
+        }
+      }
+    } else if (type === "system") {
+      if (entry.subtype === "task_notification") {
+        const validated = validateTaskNotificationHistoryRecord(entry);
+        if (validated !== null) {
+          envelope = buildSystemRecordEnvelope(validated);
+          source = "system";
+        }
+      }
+    } else if (type === "queue-operation") {
+      if (typeof entry.content === "string" && entry.content.includes(TASK_NOTIFICATION_MARKER)) {
+        const validated = validateTaskNotificationHistoryRecord(entry);
+        if (validated !== null) {
+          envelope = buildSystemRecordEnvelope(validated);
+          source = `queue-${validated.operation}`;
+        }
+      }
+    }
+
+    if (!envelope || envelope.taskIds.length === 0 || source === null) {
       yield entry;
       continue;
     }
     const signature = taskNotificationReplaySignature(envelope);
-    const source = data.type === "queue-operation" ? `queue-${data.operation}` : data.type;
-    const counts = occurrences.get(signature) ?? new Map<string, number>();
+    let counts = occurrences.get(signature);
+    if (!counts) {
+      counts = new Map<string, number>();
+      occurrences.set(signature, counts);
+    }
     const occurrence = (counts.get(source) ?? 0) + 1;
     counts.set(source, occurrence);
-    occurrences.set(signature, counts);
     yield { ...entry, notificationId: `task_notification_${signature}_${occurrence}` };
   }
 }
@@ -269,11 +355,8 @@ function taskNotificationReplaySignature(envelope: TaskNotificationEnvelope): st
   // Known fields are canonical across XML user/queue records and structured system records.
   // Keep the remaining body too: Monitor events share a summary but carry different <event>s.
   const remainder = (envelope.rawText ?? "")
-    .replace(/<\/?task-notification>/gi, "")
-    .replace(
-      /<(task-id|tool-use-id|tool_use_id|status|summary|output-file|output_file)>[\s\S]*?<\/\1>/gi,
-      "",
-    )
+    .replace(REPLAY_WRAPPER_TAG_PATTERN, "")
+    .replace(REPLAY_KNOWN_FIELD_TAG_PATTERN, "")
     .trim();
   return createHash("sha1")
     .update(
@@ -394,11 +477,13 @@ function toTaskNotificationToolCall(
 }
 
 export function isTaskNotificationUserContent(content: unknown): boolean {
-  const rawText = extractUserContentText(content);
-  if (!rawText) {
+  if (typeof content === "string") {
+    return content.includes(TASK_NOTIFICATION_MARKER);
+  }
+  if (!Array.isArray(content)) {
     return false;
   }
-  return rawText.includes(TASK_NOTIFICATION_MARKER);
+  return hasTaskNotificationInUserContentBlocks(content);
 }
 
 export function mapTaskNotificationUserContentToToolCall(
@@ -422,41 +507,86 @@ export function mapTaskNotificationSystemRecordToToolCall(
 }
 
 export function readTaskNotificationToolUseIdFromHistoryRecord(record: unknown): string | null {
-  const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
-  return parsedRecord.success
-    ? (parseTaskNotificationHistoryRecord(parsedRecord.data)?.toolUseId ?? null)
-    : null;
+  if (!isRecord(record)) {
+    return null;
+  }
+  const type = record.type;
+  if (type === "user") {
+    const message = record.message;
+    if (!isRecord(message)) {
+      return null;
+    }
+    const rawText = extractTaskNotificationUserContentText(message.content);
+    if (rawText === null) {
+      return null;
+    }
+    if (validateTaskNotificationHistoryRecord(record) === null) {
+      return null;
+    }
+    return (
+      readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_HYPHEN) ??
+      readTaskNotificationTagValue(rawText, TAG_TOOL_USE_ID_UNDERSCORE)
+    );
+  }
+  if (type === "system" || type === "queue-operation") {
+    return parseTaskNotificationFromSystemRecord(record)?.toolUseId ?? null;
+  }
+  return null;
 }
 
 export function readTaskNotificationOutcomeFromHistoryRecord(
   record: unknown,
 ): TaskNotificationEnvelope | null {
-  const parsedRecord = TaskNotificationHistoryRecordSchema.safeParse(record);
-  if (!parsedRecord.success) return null;
-  const entry = parsedRecord.data;
-  if (entry.type === "user" && entry.origin?.kind !== "task-notification") return null;
-  if (entry.type === "queue-operation") {
-    const content = entry.content?.trim();
+  if (!isRecord(record)) {
+    return null;
+  }
+  const type = record.type;
+  if (type === "user") {
+    if (!hasTaskNotificationOrigin(record.origin)) {
+      return null;
+    }
+    const message = record.message;
+    if (!isRecord(message)) {
+      return null;
+    }
+    const rawText = extractTaskNotificationUserContentText(message.content);
+    if (rawText === null) {
+      return null;
+    }
+    const validated = validateTaskNotificationHistoryRecord(record);
+    if (validated === null) {
+      return null;
+    }
+    return buildUserContentEnvelope(rawText, validated.uuid ?? validated.message_id, undefined);
+  }
+  if (type === "queue-operation") {
+    if (typeof record.content !== "string") {
+      return null;
+    }
+    const trimmed = record.content.trim();
     if (
-      !content?.startsWith(TASK_NOTIFICATION_MARKER) ||
-      !content.endsWith("</task-notification>")
+      !trimmed.startsWith(TASK_NOTIFICATION_MARKER) ||
+      !trimmed.endsWith(TASK_NOTIFICATION_CLOSE_MARKER)
     ) {
       return null;
     }
+    const validated = validateTaskNotificationHistoryRecord(record);
+    if (validated === null) {
+      return null;
+    }
+    return buildSystemRecordEnvelope(validated);
   }
-  return parseTaskNotificationHistoryRecord(entry);
-}
-
-function parseTaskNotificationHistoryRecord(
-  record: TaskNotificationHistoryRecord,
-): TaskNotificationEnvelope | null {
-  if (record.type === "user" && record.message) {
-    return parseTaskNotificationFromUserContent({
-      content: record.message.content,
-      messageId: record.uuid ?? record.message_id,
-    });
+  if (type === "system") {
+    if (record.subtype !== "task_notification") {
+      return null;
+    }
+    const validated = validateTaskNotificationHistoryRecord(record);
+    if (validated === null) {
+      return null;
+    }
+    return buildSystemRecordEnvelope(validated);
   }
-  return parseTaskNotificationFromSystemRecord(record);
+  return null;
 }
 
 export function coerceTaskNotificationHistoryRecordToSystemMessage(
