@@ -2187,6 +2187,10 @@ export const GetProvidersSnapshotRequestMessageSchema = z.object({
   cwd: z.string().optional(),
   // COMPAT(compactProviderSnapshots): old daemons ignore this field and return a full snapshot.
   ifNoneMatch: z.string().optional(),
+  // COMPAT(providerSnapshotKnownHashes): added in v0.21.3. Hashes of the snapshot bodies the
+  // client holds, whichever directory they came from. Daemons before it compare only
+  // `ifNoneMatch`; clients stop sending that after 2027-06-13.
+  knownHashes: z.array(z.string()).optional(),
   requestId: z.string(),
 });
 

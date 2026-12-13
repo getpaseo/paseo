@@ -133,7 +133,10 @@ export class ProviderCatalogSession {
     };
   }
 
-  private snapshotPayload(snapshot: ProviderSnapshot, request?: { ifNoneMatch?: string }) {
+  private snapshotPayload(
+    snapshot: ProviderSnapshot,
+    request?: { ifNoneMatch?: string; knownHashes?: string[] },
+  ) {
     const { records } = snapshot;
     const customModeIcons = this.host.supportsCustomModeIcons();
     const compact = this.host.supportsCompactProviderSnapshots();
@@ -176,7 +179,14 @@ export class ProviderCatalogSession {
         )
       : undefined;
     const identified = { ...envelope, entries: [], snapshotHash, fetchedAt };
-    if (request && request.ifNoneMatch === snapshotHash) {
+    // The body is identified by its content, so a hash the client holds for another
+    // directory answers this one too.
+    // COMPAT(providerSnapshotKnownHashes): clients before v0.21.3 name only `ifNoneMatch`;
+    // stop reading it after 2027-06-13 once the client floor is v0.21.3.
+    if (
+      request &&
+      (request.ifNoneMatch === snapshotHash || request.knownHashes?.includes(snapshotHash))
+    ) {
       return { ...identified, notModified: true as const };
     }
     if (!request && references) return identified;
@@ -460,7 +470,7 @@ export class ProviderCatalogSession {
     this.host.emit({
       type: "get_providers_snapshot_response",
       payload: {
-        ...this.snapshotPayload(snapshot, { ifNoneMatch: msg.ifNoneMatch }),
+        ...this.snapshotPayload(snapshot, msg),
         requestId: msg.requestId,
       },
     });

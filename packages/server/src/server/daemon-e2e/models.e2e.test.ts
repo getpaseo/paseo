@@ -283,6 +283,43 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
   }
 }
 
+test("answers a directory the client never asked about with a hash it already holds", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-known-hashes-"));
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const settled = (cwd: string) =>
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.getProvidersSnapshot({ cwd });
+        expect(snapshot.entries.map((entry) => entry.status)).not.toContain("loading");
+        return snapshot;
+      },
+      { timeout: 30_000 },
+    );
+  try {
+    await client.connect();
+    const repo = await settled(path.join(root, "repo"));
+    expect(repo.entries.some((entry) => entry.status === "ready")).toBe(true);
+    const worktree = path.join(root, "worktree");
+    // The daemon discovers the worktree on its own; this client has no hash recorded for it.
+    expect((await settled(worktree)).snapshotHash).toBe(repo.snapshotHash);
+
+    const reply = await client.getProvidersSnapshot({
+      cwd: worktree,
+      knownHashes: ["another-held-hash", repo.snapshotHash!],
+    });
+    expect(reply).toMatchObject({
+      notModified: true,
+      snapshotHash: repo.snapshotHash,
+      entries: [],
+    });
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-fx-optin-"));
   const record = path.join(root, "launches.txt");
