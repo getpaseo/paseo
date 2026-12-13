@@ -433,7 +433,8 @@ export function createProviderSnapshotCache(
     knownHashes(serverId) {
       return safely(async () => {
         const held: string[] = [];
-        const newestFirst = (await ensureCacheIndex()).toSorted((left, right) =>
+        // Hermes has no `toSorted`.
+        const newestFirst = [...(await ensureCacheIndex())].sort((left, right) =>
           oldestFirst(right, left),
         );
         for (const entry of newestFirst) {

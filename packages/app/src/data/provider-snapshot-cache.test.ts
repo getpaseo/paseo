@@ -734,6 +734,30 @@ it("names a server's held bodies newest first, within a bounded request", async 
   expect(await cache.knownHashes("server-3")).toEqual([]);
 });
 
+it("names held bodies on an engine without Array.prototype.toSorted", async () => {
+  const cache = createProviderSnapshotCache(createStorage());
+  await writeSnapshot(cache, {
+    cwd: "/repo",
+    label: "older",
+    generatedAt: "2026-09-06T00:00:00.000Z",
+  });
+  await writeSnapshot(cache, {
+    cwd: "/worktree",
+    label: "newer",
+    generatedAt: "2026-09-07T00:00:00.000Z",
+  });
+  const held = await cache.readHash("server-1", "newer");
+  const descriptor = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
+  Reflect.deleteProperty(Array.prototype, "toSorted");
+
+  try {
+    expect(await cache.knownHashes("server-1")).toEqual(["newer", "older"]);
+    expect(await cache.readHash("server-1", "newer")).toBe(held);
+  } finally {
+    if (descriptor) Reflect.defineProperty(Array.prototype, "toSorted", descriptor);
+  }
+});
+
 it("coalesces missing bodies and keeps a newer pushed association when an older pull completes", async () => {
   const { QueryClient, QueryObserver } = await import("@tanstack/react-query");
   const { applyProvidersSnapshotUpdate } = await import("./push-router");
