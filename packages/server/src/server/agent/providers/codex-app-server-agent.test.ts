@@ -10144,6 +10144,31 @@ process.stdin.on("data", (chunk) => {
     }
   }
 
+  test("keeps the same generated image in live and replayed replies despite a stale saved path", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const item = {
+      type: "imageGeneration",
+      id: "preview",
+      status: "completed",
+      savedPath: "/tmp/overwritten.png",
+      result: { data: ONE_BY_ONE_PNG_BASE64, mimeType: "image/png" },
+    };
+    await asInternals(session).handleNotification("item/completed", { item });
+    session.client = { request: vi.fn(async () => ({ thread: { turns: [{ items: [item] }] } })) };
+    const [live] = events;
+    if (live?.type !== "timeline" || live.item.type !== "assistant_message")
+      throw new Error("Missing reply");
+    const source = markdownImageSource(live.item.text);
+    expect(path.basename(source)).toMatch(/^[a-f0-9]{64}\.png$/);
+    expect(readFileSync(source, "base64")).toBe(ONE_BY_ONE_PNG_BASE64);
+    expect(live.item.messageId).toBe("tool-image:preview:0");
+    await expect(Array.fromAsync(session.streamHistory())).resolves.toMatchObject([
+      { item: live.item },
+    ]);
+  });
+
   test("replays a saved imageGeneration with a large raw base64 result", async () => {
     warmUpDistinctRegexps();
     const session = createSession();
@@ -10163,7 +10188,7 @@ process.stdin.on("data", (chunk) => {
         type: "timeline",
         item: {
           type: "assistant_message",
-          text: "\n\n![Image](file:///tmp/generated.png)\n\n",
+          text: expect.stringMatching(/paseo-attachments\/[a-f0-9]{64}\.png/),
         },
       },
     ]);
