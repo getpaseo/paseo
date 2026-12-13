@@ -83,7 +83,10 @@ function setHostRuntimeState(
   ).updateSnapshot(patch);
 }
 
-function createFakeArchiveClient(requests: PendingRequest[]) {
+function createFakeArchiveClient(
+  requests: PendingRequest[],
+  activeWorkspaces: WorkspaceDescriptor[] = [activeWorkspaceDescriptor()],
+) {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1/cc-search",
     clientId: "command-center-search-browser-test",
@@ -112,7 +115,7 @@ function createFakeArchiveClient(requests: PendingRequest[]) {
     }),
     fetchWorkspaces: async () => ({
       requestId: "workspaces",
-      entries: [activeWorkspaceDescriptor()],
+      entries: activeWorkspaces,
       emptyProjects: [],
       pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
       sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
@@ -121,7 +124,7 @@ function createFakeArchiveClient(requests: PendingRequest[]) {
       subscriptionId: "workspaces-cc-search",
       ready: Promise.resolve({
         subscriptionId: "workspaces-cc-search",
-        entries: [activeWorkspaceDescriptor()],
+        entries: activeWorkspaces,
         emptyProjects: [],
         pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
         sync: { generation: "g", headSeq: 1, mode: "snapshot" as const, removals: [] },
@@ -666,5 +669,202 @@ describe("CommandCenter jank-free search", () => {
     await waitFor(() => {
       expect(view.getByTestId("command-center-archived-agent-arch-agent-2")).toBeTruthy();
     });
+  });
+
+  it("keeps the active highlight painted on every rAF frame and never mutates match marks on stale rows across keystrokes", async () => {
+    const workspaces = new Map<string, WorkspaceDescriptor>([
+      [
+        "ws-delta",
+        {
+          ...activeWorkspaceDescriptor(),
+          id: "ws-delta",
+          name: "Delta monitor",
+          worktreeSlug: "feat/delta",
+          statusEnteredAt: new Date("2026-12-05T10:00:00.000Z"),
+        },
+      ],
+      [
+        "ws-alpha",
+        {
+          ...activeWorkspaceDescriptor(),
+          id: "ws-alpha",
+          name: "Alpha release",
+          worktreeSlug: "feat/alpha",
+          statusEnteredAt: new Date("2026-12-04T10:00:00.000Z"),
+        },
+      ],
+      [
+        "ws-gamma",
+        {
+          ...activeWorkspaceDescriptor(),
+          id: "ws-gamma",
+          name: "Gamma tools",
+          worktreeSlug: "feat/gamma",
+          statusEnteredAt: new Date("2026-12-03T10:00:00.000Z"),
+        },
+      ],
+    ]);
+    const workspaceList = Array.from(workspaces.values());
+    const client = createFakeArchiveClient(requests, workspaceList);
+    setHostRuntimeState(SERVER_ID, {
+      client,
+      connectionStatus: "online",
+      agentDirectoryStatus: "ready",
+      hasEverLoadedAgentDirectory: true,
+      hasEverSettledConnection: true,
+    });
+    seedSessionWorkspaces(SERVER_ID, workspaces);
+
+    const view = mountCommandCenter();
+    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false });
+
+    const panel = await view.findByTestId("command-center-panel");
+    const input = await view.findByTestId("command-center-input");
+    const deltaTestId = `command-center-workspace-${SERVER_ID}:ws-delta`;
+    const alphaTestId = `command-center-workspace-${SERVER_ID}:ws-alpha`;
+    const gammaTestId = `command-center-workspace-${SERVER_ID}:ws-gamma`;
+    await view.findByTestId(deltaTestId);
+    await view.findByTestId(alphaTestId);
+    await view.findByTestId(gammaTestId);
+
+    const isOpaqueFill = (bg: string) =>
+      bg !== "" && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)";
+
+    const readMarkedTitleText = (row: HTMLElement, titleText: string): string => {
+      const title = Array.from(row.querySelectorAll<HTMLElement>('[dir="auto"]')).find(
+        (node) => node.textContent === titleText,
+      );
+      if (!title) return "";
+      const markedSpans = Array.from(title.querySelectorAll<HTMLElement>("*")).filter((node) => {
+        if (node.children.length > 0) return false;
+        return isOpaqueFill(getComputedStyle(node).backgroundColor);
+      });
+      return markedSpans.map((node) => node.textContent ?? "").join("");
+    };
+
+    interface Sample {
+      source: "raf" | "mutation";
+      inputValue: string;
+      rowIds: string[];
+      selectedRowIds: string[];
+      deltaMarked: string | null;
+      alphaMarked: string | null;
+    }
+
+    const rowSurface = (row: HTMLElement): HTMLElement =>
+      row.closest<HTMLElement>('[role="button"]') ?? row;
+
+    const samples: Sample[] = [];
+    const captureSample = (source: "raf" | "mutation") => {
+      const rows = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          `[data-testid^="command-center-workspace-${SERVER_ID}:"]`,
+        ),
+      );
+      if (rows.length === 0) return;
+      const rowIds = rows.map((row) => row.getAttribute("data-testid") ?? "");
+      const selectedRowIds = rows
+        .filter((row) => isOpaqueFill(getComputedStyle(rowSurface(row)).backgroundColor))
+        .map((row) => row.getAttribute("data-testid") ?? "");
+      const deltaRow = panel.querySelector<HTMLElement>(`[data-testid="${deltaTestId}"]`);
+      const alphaRow = panel.querySelector<HTMLElement>(`[data-testid="${alphaTestId}"]`);
+      samples.push({
+        source,
+        inputValue: (input as HTMLInputElement).value,
+        rowIds,
+        selectedRowIds,
+        deltaMarked: deltaRow ? readMarkedTitleText(deltaRow, "Delta monitor") : null,
+        alphaMarked: alphaRow ? readMarkedTitleText(alphaRow, "Alpha release") : null,
+      });
+    };
+
+    // Wait for initial active highlight to settle before sampling keystrokes.
+    await waitFor(() => {
+      const deltaRow = view.getByTestId(deltaTestId);
+      expect(isOpaqueFill(getComputedStyle(rowSurface(deltaRow)).backgroundColor)).toBe(true);
+    });
+
+    let rafId = 0;
+    let sampling = true;
+    const tick = () => {
+      if (!sampling) return;
+      captureSample("raf");
+      rafId = requestAnimationFrame(tick);
+    };
+    const observer = new MutationObserver(() => captureSample("mutation"));
+    observer.observe(panel, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class", "style"],
+    });
+    rafId = requestAnimationFrame(tick);
+
+    try {
+      await userEvent.click(input);
+      await userEvent.keyboard("a");
+      await waitFor(() => {
+        const deltaRow = view.getByTestId(deltaTestId);
+        expect(readMarkedTitleText(deltaRow, "Delta monitor").toLowerCase()).toBe("a");
+      });
+
+      await userEvent.keyboard("l");
+      await waitFor(() => {
+        expect(view.queryByTestId(deltaTestId)).toBeNull();
+        expect(view.getByTestId(alphaTestId)).toBeTruthy();
+        expect(
+          readMarkedTitleText(view.getByTestId(alphaTestId), "Alpha release").toLowerCase(),
+        ).toBe("al");
+      });
+
+      await userEvent.keyboard("{Backspace}");
+      await waitFor(() => {
+        expect(view.getByTestId(deltaTestId)).toBeTruthy();
+        expect(
+          readMarkedTitleText(view.getByTestId(deltaTestId), "Delta monitor").toLowerCase(),
+        ).toBe("a");
+      });
+
+      await userEvent.keyboard("{Backspace}");
+      await waitFor(() => {
+        expect(readMarkedTitleText(view.getByTestId(deltaTestId), "Delta monitor")).toBe("");
+      });
+
+      await userEvent.keyboard("g");
+      await waitFor(() => {
+        expect(view.queryByTestId(deltaTestId)).toBeNull();
+        expect(view.getByTestId(gammaTestId)).toBeTruthy();
+        expect(
+          readMarkedTitleText(view.getByTestId(gammaTestId), "Gamma tools").toLowerCase(),
+        ).toBe("g");
+      });
+
+      // Let one more animation frame flush after the final transition settles.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    } finally {
+      sampling = false;
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+    }
+
+    const rafSamples = samples.filter((sample) => sample.source === "raf");
+    expect(rafSamples.length).toBeGreaterThan(0);
+    const unselectedRafFrames = rafSamples.filter((sample) => sample.selectedRowIds.length === 0);
+    const unselectedMutations = samples.filter(
+      (sample) => sample.source === "mutation" && sample.selectedRowIds.length === 0,
+    );
+    expect(unselectedRafFrames).toEqual([]);
+    expect(unselectedMutations).toEqual([]);
+
+    // Match highlights must never jump onto stale rows before the list updates:
+    // while "Delta monitor" is still mounted after typing "l" (query="al"), it must keep its
+    // "a" mark (and "Alpha release" must not prematurely show "al" marks on the stale list).
+    const prematureStaleMarks = samples.filter(
+      (sample) =>
+        sample.inputValue === "al" &&
+        sample.rowIds.includes(deltaTestId) &&
+        (sample.deltaMarked?.toLowerCase() !== "a" || sample.alphaMarked?.toLowerCase() === "al"),
+    );
+    expect(prematureStaleMarks).toEqual([]);
   });
 });
