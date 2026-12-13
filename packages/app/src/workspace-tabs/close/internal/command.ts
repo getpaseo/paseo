@@ -1,12 +1,13 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { createStore } from "zustand/vanilla";
 import type { DismissToast } from "@/components/toast-host";
 import { getDesktopHost } from "@/desktop/host";
 import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webviews";
 import { useBrowserStore } from "@/desktop/browser/store";
-import { archiveAgent } from "@/hooks/use-archive-agent";
+import { applyArchivedAgentCloseResults, archiveAgent } from "@/hooks/use-archive-agent";
 import { runAgentUnarchive } from "@/hooks/use-unarchive-agent";
 import { beginAgentUnarchive, finishAgentUnarchive } from "@/stores/unarchive-agent-store";
 import { i18n } from "@/i18n/i18next";
@@ -109,18 +110,36 @@ function isNotFoundErrorMessage(message: string): boolean {
   return /agent not found|not found/i.test(message);
 }
 
-function captureTabPosition(
+function captureTabSnapshot(
   workspaceKey: string,
   tabId: string,
-): { paneId: string; index: number; afterTabId?: string } {
+): { paneId: string; index: number; afterTabId?: string; tabState?: JsonValue } {
   const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
   if (!layout) return { paneId: "", index: 0 };
+  const tab = collectAllTabs(layout.root).find((candidate) => candidate.tabId === tabId);
   const pane = findPaneContainingTab(layout.root, tabId);
-  if (!pane) return { paneId: "", index: 0 };
+  if (!pane) {
+    return {
+      paneId: "",
+      index: 0,
+      ...(tab?.state !== undefined ? { tabState: tab.state } : {}),
+    };
+  }
   const index = pane.tabIds.indexOf(tabId);
-  if (index < 0) return { paneId: pane.id, index: 0 };
+  if (index < 0) {
+    return {
+      paneId: pane.id,
+      index: 0,
+      ...(tab?.state !== undefined ? { tabState: tab.state } : {}),
+    };
+  }
   const afterTabId = index > 0 ? pane.tabIds[index - 1] : undefined;
-  return { paneId: pane.id, index, ...(afterTabId ? { afterTabId } : {}) };
+  return {
+    paneId: pane.id,
+    index,
+    ...(afterTabId ? { afterTabId } : {}),
+    ...(tab?.state !== undefined ? { tabState: tab.state } : {}),
+  };
 }
 
 function getLayoutTabs(workspaceKey: string): WorkspaceTabDescriptor[] {
@@ -128,12 +147,18 @@ function getLayoutTabs(workspaceKey: string): WorkspaceTabDescriptor[] {
   if (!layout) {
     return [];
   }
-  return collectAllTabs(layout.root).map((tab) => ({
-    key: tab.tabId,
-    tabId: tab.tabId,
-    kind: tab.target.kind,
-    target: tab.target,
-  }));
+  return collectAllTabs(layout.root).map((tab) => {
+    const descriptor: WorkspaceTabDescriptor = {
+      key: tab.tabId,
+      tabId: tab.tabId,
+      kind: tab.target.kind,
+      target: tab.target,
+    };
+    if (tab.state !== undefined) {
+      descriptor.state = tab.state;
+    }
+    return descriptor;
+  });
 }
 
 function pickTabs(workspaceKey: string, tabIds: readonly string[]): WorkspaceTabDescriptor[] {
@@ -189,7 +214,21 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
   const closedTabs = createClosedWorkspaceTabsStore();
   const settledArchivePromises = new WeakSet<Promise<void>>();
   const failedArchivePromises = new WeakSet<Promise<void>>();
+  // Tracks the latest close or reopen epoch per agent so an older Undo awaiting an
+  // in-flight archive cannot unarchive the agent after a newer close already superseded it.
+  const latestAgentRecoveryEpoch = new Map<string, number>();
   let nextEntryId = 0;
+
+  function bumpAgentRecoveryEpoch(serverId: string, agentId: string): number {
+    const key = `${serverId}:${agentId}`;
+    const next = (latestAgentRecoveryEpoch.get(key) ?? 0) + 1;
+    latestAgentRecoveryEpoch.set(key, next);
+    return next;
+  }
+
+  function isAgentRecoveryEpochCurrent(serverId: string, agentId: string, epoch: number): boolean {
+    return latestAgentRecoveryEpoch.get(`${serverId}:${agentId}`) === epoch;
+  }
 
   function trackArchivePromise(promise: Promise<void>, onError?: () => void): Promise<void> {
     const tracked = promise
@@ -234,6 +273,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       },
       onDismiss: () => {
         if (activeToast === entry) activeToast = null;
+        closedTabs.discardBatch(workspaceKey, batchId);
       },
     });
   }
@@ -361,15 +401,26 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     agentId: string;
     openedTabId: string | null;
     entry: ClosedWorkspaceTabEntry;
+    recoveryEpoch: number;
     retryNextOnNotFound: boolean;
   }): Promise<void> {
-    const { workspaceKey, serverId, agentId, openedTabId, entry, retryNextOnNotFound } = input;
+    const {
+      workspaceKey,
+      serverId,
+      agentId,
+      openedTabId,
+      entry,
+      recoveryEpoch,
+      retryNextOnNotFound,
+    } = input;
     const shouldUnarchive = await waitForPendingArchiveAndCheckNeedsUnarchive(
       serverId,
       agentId,
       entry,
     );
-    if (!shouldUnarchive) return;
+    if (!shouldUnarchive || !isAgentRecoveryEpochCurrent(serverId, agentId, recoveryEpoch)) {
+      return;
+    }
     const client = ports.getClient(serverId);
     const connected = ports.isConnected ? ports.isConnected(serverId) : Boolean(client);
     if (!client || !connected) {
@@ -423,6 +474,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
 
     if (entry.target.kind === "agent" && entry.closeKind === "archive") {
       const { agentId } = entry.target;
+      const recoveryEpoch = bumpAgentRecoveryEpoch(serverId, agentId);
       seedArchivedSnapshotIfMissing(serverId, agentId, entry.agentSnapshot);
       const openedTabId = store.openTab({
         workspaceKey,
@@ -431,7 +483,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         pin: true,
         placement,
         insertionPosition,
+        ...(entry.tabState !== undefined ? { state: entry.tabState } : {}),
       });
+      if (openedTabId && entry.tabState !== undefined) {
+        store.setTabState(workspaceKey, openedTabId, entry.tabState);
+      }
       if (isExplorerPane && store.layoutMode !== "compact") {
         store.showExplorerSidebar(workspaceKey);
       }
@@ -441,17 +497,22 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         agentId,
         openedTabId,
         entry,
+        recoveryEpoch,
         retryNextOnNotFound: options.retryNextOnNotFound,
       });
     }
 
-    store.openTab({
+    const openedTabId = store.openTab({
       workspaceKey,
       target: entry.target,
       intent: "reveal",
       placement,
       insertionPosition,
+      ...(entry.tabState !== undefined ? { state: entry.tabState } : {}),
     });
+    if (openedTabId && entry.tabState !== undefined) {
+      store.setTabState(workspaceKey, openedTabId, entry.tabState);
+    }
     if (isExplorerPane && store.layoutMode !== "compact") {
       store.showExplorerSidebar(workspaceKey);
     }
@@ -640,8 +701,9 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       }
     }
 
-    const position = captureTabPosition(workspaceKey, tabId);
+    const { tabState, ...position } = captureTabSnapshot(workspaceKey, tabId);
     const agentSnapshot = getAgent(serverId, agentId) ?? undefined;
+    bumpAgentRecoveryEpoch(serverId, agentId);
     removeTab(workspaceKey, serverId, tabId, { kind: "agent", agentId });
 
     const entryId = `closed-${++nextEntryId}`;
@@ -659,6 +721,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           id: entryId,
           target: { kind: "agent", agentId },
           ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
           closeKind: "archive",
           agentSnapshot,
           archivePromise,
@@ -672,6 +735,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           id: entryId,
           target: { kind: "agent", agentId },
           ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
           closeKind: "layout-only",
         },
       ]);
@@ -716,7 +780,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         closeAgentTab({ workspaceKey, serverId, tabId, agentId }),
       );
     }
-    const position = captureTabPosition(workspaceKey, tabId);
+    const { tabState, ...position } = captureTabSnapshot(workspaceKey, tabId);
     const removed = removeTab(workspaceKey, serverId, tabId, target);
     if (removed && isRecoverableClosedTabTarget(target)) {
       closedTabs.push(workspaceKey, [
@@ -724,6 +788,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           id: `closed-${++nextEntryId}`,
           target,
           ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
           closeKind: "tab",
         },
       ]);
@@ -774,16 +839,25 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       return false;
     }
 
-    const tabSnapshots = tabsToClose.map((tab) => ({
-      tab,
-      position: captureTabPosition(workspaceKey, tab.tabId),
-      agentSnapshot:
-        tab.target.kind === "agent"
-          ? (getAgent(serverId, tab.target.agentId) ?? undefined)
-          : undefined,
-    }));
+    const batchId = `batch-${++nextEntryId}`;
+    const tabSnapshots = tabsToClose.map((tab) => {
+      const { tabState, ...position } = captureTabSnapshot(workspaceKey, tab.tabId);
+      if (tab.target.kind === "agent") {
+        bumpAgentRecoveryEpoch(serverId, tab.target.agentId);
+      }
+      return {
+        tab,
+        position,
+        tabState,
+        agentSnapshot:
+          tab.target.kind === "agent"
+            ? (getAgent(serverId, tab.target.agentId) ?? undefined)
+            : undefined,
+      };
+    });
     const closedTabIds = new Set<string>();
     const archivedAgentPromises = new Map<string, Promise<void>>();
+    const bulkArchivedEntryIds: string[] = [];
     const archivedAgentIds = new Set(groups.archiveAgentTabs.map((item) => item.agentId));
     let bulkArchivePromise: Promise<void> | undefined;
 
@@ -814,7 +888,21 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         }
       },
       onBulkCloseItems: (promise) => {
-        bulkArchivePromise = trackArchivePromise(promise);
+        if (groups.archiveAgentTabs.length > 0) {
+          const archivedAt = new Date().toISOString();
+          applyArchivedAgentCloseResults({
+            queryClient: ports.queryClient,
+            serverId,
+            results: groups.archiveAgentTabs.map(({ agentId }) => ({ agentId, archivedAt })),
+            invalidateQueries: false,
+          });
+        }
+        bulkArchivePromise = trackArchivePromise(promise, () => {
+          for (const id of bulkArchivedEntryIds) {
+            closedTabs.removeEntry(workspaceKey, id);
+          }
+          dismissActiveBatchToast(workspaceKey, batchId);
+        });
       },
       closeWorkspaceTabWithCleanup: ({ tabId, target }) => {
         if (target && removeTab(workspaceKey, serverId, tabId, target)) {
@@ -827,19 +915,23 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
       },
     });
 
-    const batchId = `batch-${++nextEntryId}`;
     const closedEntries: ClosedWorkspaceTabEntry[] = [];
     let archivedCount = 0;
     for (const snapshot of tabSnapshots) {
-      const { tab, position, agentSnapshot } = snapshot;
+      const { tab, position, tabState, agentSnapshot } = snapshot;
       if (!closedTabIds.has(tab.tabId) || !isRecoverableClosedTabTarget(tab.target)) continue;
       if (tab.target.kind === "agent") {
         const isArchived = archivedAgentIds.has(tab.target.agentId);
         if (isArchived) archivedCount += 1;
+        const entryId = `closed-${++nextEntryId}`;
+        if (isArchived && !archivedAgentPromises.has(tab.target.agentId)) {
+          bulkArchivedEntryIds.push(entryId);
+        }
         closedEntries.push({
-          id: `closed-${++nextEntryId}`,
+          id: entryId,
           target: tab.target,
           ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
           closeKind: isArchived ? "archive" : "layout-only",
           ...(agentSnapshot ? { agentSnapshot } : {}),
           ...(isArchived
@@ -854,6 +946,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           id: `closed-${++nextEntryId}`,
           target: tab.target,
           ...position,
+          ...(tabState !== undefined ? { tabState } : {}),
           closeKind: "tab",
           batchId,
         });
@@ -904,6 +997,5 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     closePane,
     reopenClosedTab,
     restoreClosedBatch,
-    clearClosedTabs: closedTabs.clearWorkspace,
   };
 }

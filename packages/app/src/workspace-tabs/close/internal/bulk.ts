@@ -150,16 +150,16 @@ export async function closeBulkWorkspaceTabs(input: CloseBulkWorkspaceTabsInput)
   }
 
   if (hasDestructiveTabs && client) {
-    const closePromise = client
+    const rpcPromise = client
       .closeItems({
         agentIds: groups.archiveAgentTabs.map((tab) => tab.agentId),
         terminalIds: groups.terminalTabs.map((tab) => tab.terminalId),
       })
-      .then(() => undefined)
-      .catch((error) => {
-        warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
-      });
-    onBulkCloseItems?.(closePromise);
+      .then(() => undefined);
+    rpcPromise.catch((error) => {
+      warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, { error });
+    });
+    onBulkCloseItems?.(rpcPromise);
   } else if (hasDestructiveTabs) {
     warn?.(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
       error: new Error(i18n.t("common.errors.daemonClientUnavailable")),

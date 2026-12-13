@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { DismissToast, ToastApi } from "@/components/toast-host";
 import { ActionUndoToast } from "@/components/ui/action-undo-toast";
-import { WORKSPACE_ARCHIVE_UNDO_WINDOW_MS } from "@/workspace/archive-undo/internal/undo-window";
+import { WORKSPACE_ARCHIVE_UNDO_WINDOW_MS } from "@/workspace/archive-undo";
 
 export function AgentArchivedToast({ count = 1, onUndo }: { count?: number; onUndo: () => void }) {
   const { t } = useTranslation();

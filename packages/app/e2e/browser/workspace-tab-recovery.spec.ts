@@ -344,10 +344,9 @@ test.describe("compact phone tab recovery", () => {
 
       // Dismiss the tab switcher sheet by tapping the backdrop near the top edge, then open `...`.
       const backdrop = page.getByRole("button", { name: "Bottom sheet backdrop" });
-      if ((await backdrop.count()) > 0) {
-        await backdrop.first().click({ position: { x: 20, y: 80 } });
-        await expect(backdrop).toHaveCount(0);
-      }
+      await expect(backdrop.first()).toBeVisible();
+      await backdrop.first().click({ position: { x: 20, y: 80 } });
+      await expect(backdrop).toHaveCount(0);
       await openCompactWorkspaceMenu(page);
       const reopenRow = page.getByTestId("workspace-header-reopen-closed-tab");
       const archivedRow = page.getByRole("menuitem", { name: /^Archived agents/ });

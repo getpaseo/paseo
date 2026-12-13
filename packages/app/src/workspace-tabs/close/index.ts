@@ -38,7 +38,6 @@ export const closeWorkspaceTab = workspaceTabClose.closeTab;
 export const closeWorkspaceTabs = workspaceTabClose.closeTabs;
 export const closeWorkspacePane = workspaceTabClose.closePane;
 export const reopenClosedWorkspaceTab = workspaceTabClose.reopenClosedTab;
-export const clearClosedWorkspaceTabs = workspaceTabClose.clearClosedTabs;
 
 /** Tabs whose close is waiting on the user or the daemon. */
 export function useClosingWorkspaceTabIds(workspaceKey: string | null): ReadonlySet<string> {

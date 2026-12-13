@@ -705,4 +705,106 @@ describe("closed-tab recovery and archive undo toast", () => {
     });
     expect(mainTabIds()).toEqual([stayTab, agentTab1, agentTab2, fileTab]);
   });
+
+  it("restores all tabs from a >10 tab bulk Undo batch without dropping earlier agents or utility tabs", async () => {
+    const { closeTabs, daemon, dialog, toasts, closedTabs } = setup();
+    const stayTab = open({ kind: "file", path: "src/keep.ts" });
+    seedAgent("batch-agent-0");
+    const agentTab = open({ kind: "agent", agentId: "batch-agent-0" });
+    const utilityTabs = Array.from({ length: 10 }, (_, index) =>
+      open({ kind: "file", path: `src/u-${index}.ts` }),
+    );
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [agentTab, ...utilityTabs], "others")).resolves.toBe(
+      true,
+    );
+
+    // Shortcut stack stays capped at 10, while bulk Undo keeps all 11 tabs.
+    expect(closedTabs.getState()[WORKSPACE_KEY]).toHaveLength(10);
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0]?.count).toBe(1);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    toasts[0]!.onUndo();
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "batch-agent-0"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, agentTab, ...utilityTabs]);
+  });
+
+  it("reopening a bulk-closed agent immediately after closeItems works without waiting for stream events", async () => {
+    const { closeTabs, reopenClosedTab, daemon, dialog } = setup();
+    seedAgent("bulk-fast-1");
+    seedAgent("bulk-fast-2");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const t1 = open({ kind: "agent", agentId: "bulk-fast-1" });
+    const t2 = open({ kind: "agent", agentId: "bulk-fast-2" });
+    dialog.answer(true);
+
+    await expect(closeTabs(WORKSPACE_KEY, [t1, t2], "others")).resolves.toBe(true);
+    expect(mainTabIds()).toEqual([stayTab]);
+
+    daemon.requests.length = 0;
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    await vi.waitFor(() => {
+      expect(daemon.requests).toContainEqual(["refreshAgent", "bulk-fast-2"]);
+    });
+    expect(mainTabIds()).toEqual([stayTab, t2]);
+  });
+
+  it("does not let an older in-flight Undo unarchive an agent after a newer close supersedes it", async () => {
+    const { closeTab, daemon, toasts } = setup();
+    seedAgent("a-race");
+    const stayTab = open({ kind: "file", path: "src/stay.ts" });
+    const agentTab = open({ kind: "agent", agentId: "a-race" });
+
+    let resolveFirstArchive!: () => void;
+    let resolveSecondArchive!: () => void;
+    let archiveCall = 0;
+    daemon.archivePromiseFactory = () =>
+      new Promise<void>((resolve) => {
+        archiveCall += 1;
+        if (archiveCall === 1) resolveFirstArchive = resolve;
+        else resolveSecondArchive = resolve;
+      });
+
+    const firstClose = closeTab(WORKSPACE_KEY, agentTab);
+    await vi.waitFor(() => expect(toasts).toHaveLength(1));
+
+    // Press Undo while archive #1 is still in flight, then close the restored tab again before #1 settles.
+    toasts[0]!.onUndo();
+    expect(mainTabIds()).toEqual([stayTab, agentTab]);
+
+    const secondClose = closeTab(WORKSPACE_KEY, agentTab);
+    await firstClose;
+    resolveFirstArchive();
+    await vi.waitFor(() => expect(archiveCall).toBe(2));
+    resolveSecondArchive();
+    await expect(secondClose).resolves.toBe(true);
+
+    // Give any microtasks time to flush: the stale first Undo must NOT send refreshAgent.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(daemon.requests.filter((entry) => entry[0] === "refreshAgent")).toEqual([]);
+  });
+
+  it("preserves saved tab state when closing and reopening utility tabs", async () => {
+    const { closeTab, reopenClosedTab } = setup();
+    open({ kind: "file", path: "src/stay.ts" });
+    const diffTab = open({ kind: "working_diff" });
+    const savedState = { treeVisible: true, treeWidth: 280, collapsed: ["packages/app"] };
+    useWorkspaceLayoutStore.getState().setTabState(WORKSPACE_KEY, diffTab, savedState);
+
+    await expect(closeTab(WORKSPACE_KEY, diffTab)).resolves.toBe(true);
+    await expect(reopenClosedTab(WORKSPACE_KEY)).resolves.toBe(true);
+
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE_KEY];
+    const reopened = collectAllTabs(layout.root).find(
+      (candidate) => candidate.target.kind === "working_diff",
+    );
+    expect(reopened?.state).toEqual(savedState);
+  });
 });
