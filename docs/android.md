@@ -21,7 +21,7 @@ The `fork` variant is an installable Android app that sits next to the Play app 
 - **No push.** Push is bound to upstream's Expo and Firebase projects, which only know `sh.paseo`, and the variant carries no `google-services.json`. Starting a build that has `expo-notifications` but no Firebase app fails when the app asks for a push token, not at launch, and nothing proves the app handles it. So `app.config.js` refuses `APP_VARIANT=fork` unless `PASEO_FDROID_BUILD=1`, the profile that removes camera and notifications natively and stubs them in JavaScript. QR scanning goes with them; pasted-link pairing works.
 - **Own version codes.** Set `PASEO_FORK_BUILD=<1..99>`. See [Version codes](#version-codes).
 - **iOS.** The variant sets an iOS bundle ID but nothing builds or supports it.
-- **CI.** [Fork release CI](fork-release.md) builds one `arm64-v8a` APK on Linux, re-signs it with the permanent fork key, and ships it with a notarized Apple Silicon Mac ZIP. It never uses upstream's EAS credentials. Obtainium package, tag pattern and APK filter are unchanged.
+- **CI.** [Fork release CI](fork-release.md) builds one `arm64-v8a` APK on Linux, re-signs it with the permanent fork key, and ships it with an Apple Development-signed Apple Silicon Mac ZIP. It never uses upstream's EAS credentials. Obtainium package, tag pattern and APK filter are unchanged.
 - **Signing.** The release signing certificate SHA-256 is `44:82:0A:CB:5E:A2:6E:5D:63:6F:C8:C2:B7:82:AA:49:F6:10:1D:C0:B2:80:06:61:09:AE:C2:29:1A:D9:70:ED`. Verify it with `apksigner verify --print-certs` before first install. A manual `workflow_dispatch` run still builds an Android proof APK signed with a throwaway key. Never install it.
 
 ## Version codes

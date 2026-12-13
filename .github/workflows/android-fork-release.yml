@@ -386,30 +386,95 @@ jobs:
       - name: Sign with Apple Development in the protected fork environment
         shell: bash
         env:
-          CSC_LINK: ${{ secrets.MACOS_FORK_CERTIFICATE }}
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_FORK_CERTIFICATE_PASSWORD }}
-          CSC_NAME: "Apple Development:"
+          MACOS_FORK_APPLE_DEV_CERTIFICATE: ${{ secrets.MACOS_FORK_APPLE_DEV_CERTIFICATE }}
+          MACOS_FORK_APPLE_DEV_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_FORK_APPLE_DEV_CERTIFICATE_PASSWORD }}
+          EXPECTED_SIGNER_CN: "Apple Development: djbclark@gmail.com (R7NDWQV585)"
+          EXPECTED_TEAM_ID: "XWZC8G497C"
+          EXPECTED_CERT_SHA256: "7C:DC:6E:2F:47:D3:B6:C1:29:9A:44:E2:4F:33:29:BA:68:35:9E:28:95:84:02:BF:06:13:D4:9D:8E:DB:21:50"
+          WWDR_G3_SHA256: "DC:F2:18:78:C7:7F:41:98:E4:B4:61:4F:03:D6:96:D8:9C:66:C6:60:08:D4:24:4E:1B:99:16:1A:AC:91:60:1F"
           EP_GH_IGNORE_TIME: "true"
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
           set -euo pipefail
-          for variable in CSC_LINK CSC_KEY_PASSWORD; do
+          umask 077
+          for variable in MACOS_FORK_APPLE_DEV_CERTIFICATE MACOS_FORK_APPLE_DEV_CERTIFICATE_PASSWORD; do
             if [[ -z "${!variable}" ]]; then
               echo "::error::Missing $variable in the protected macos-fork-release environment"
               exit 1
             fi
           done
+          sign_dir="$(mktemp -d)"
+          chmod 700 "$sign_dir"
+          keychain_path="$sign_dir/fork-apple-dev.keychain-db"
+          p12_path="$sign_dir/apple-dev.p12"
+          certs_pem="$sign_dir/certs.pem"
+          wwdr_cer="$sign_dir/AppleWWDRCAG3.cer"
+          orig_keychains=()
+          while IFS= read -r kc; do
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            kc="${kc%"${kc##*[![:space:]]}"}"
+            kc="${kc#\"}"
+            kc="${kc%\"}"
+            [[ -n "$kc" ]] && orig_keychains+=("$kc")
+          done < <(/usr/bin/security list-keychains -d user)
+          cleanup() {
+            if [[ "${#orig_keychains[@]}" -gt 0 ]]; then
+              /usr/bin/security list-keychains -d user -s "${orig_keychains[@]}" || true
+            fi
+            /usr/bin/security delete-keychain "$keychain_path" 2>/dev/null || true
+            rm -rf "$sign_dir"
+          }
+          trap cleanup EXIT
+          printf '%s' "$MACOS_FORK_APPLE_DEV_CERTIFICATE" | tr -d '[:space:]' | /usr/bin/base64 --decode > "$p12_path"
+          keychain_pass="$(/usr/bin/openssl rand -base64 32 | tr -d '\r\n')"
+          /usr/bin/security create-keychain -p "$keychain_pass" "$keychain_path"
+          /usr/bin/security unlock-keychain -p "$keychain_pass" "$keychain_path"
+          /usr/bin/security set-keychain-settings "$keychain_path"
+          /usr/bin/security list-keychains -d user -s "$keychain_path" ${orig_keychains[@]+"${orig_keychains[@]}"}
+          /usr/bin/security import "$p12_path" -k "$keychain_path" \
+            -P "$MACOS_FORK_APPLE_DEV_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_pass" "$keychain_path" >/dev/null
+          /usr/bin/security find-certificate -a -p "$keychain_path" > "$certs_pem"
+          cert_count="$(grep -c '^-----BEGIN CERTIFICATE-----$' "$certs_pem")"
+          test "$cert_count" -eq 1
+          actual_sha256="$(/usr/bin/openssl x509 -in "$certs_pem" -noout -fingerprint -sha256 | sed 's/^[^=]*=//' | tr '[:lower:]' '[:upper:]')"
+          test "$actual_sha256" = "$EXPECTED_CERT_SHA256"
+          actual_subject="$(/usr/bin/openssl x509 -in "$certs_pem" -noout -subject -nameopt RFC2253)"
+          grep -Fq "CN=$EXPECTED_SIGNER_CN" <<< "$actual_subject"
+          grep -Fq "OU=$EXPECTED_TEAM_ID" <<< "$actual_subject"
+          cert_sha1="$(/usr/bin/openssl x509 -in "$certs_pem" -noout -fingerprint -sha1 | sed 's/^[^=]*=//' | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          [[ "$cert_sha1" =~ ^[0-9A-F]{40}$ ]]
+          if ! /usr/bin/security find-identity -v -p codesigning "$keychain_path" | grep -Fq "$cert_sha1"; then
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+              "https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer" --output "$wwdr_cer"
+            wwdr_sha256="$(/usr/bin/openssl x509 -inform DER -in "$wwdr_cer" -noout -fingerprint -sha256 | sed 's/^[^=]*=//' | tr '[:lower:]' '[:upper:]')"
+            test "$wwdr_sha256" = "$WWDR_G3_SHA256"
+            /usr/bin/security import "$wwdr_cer" -k "$keychain_path" -T /usr/bin/codesign -T /usr/bin/security
+          fi
+          /usr/bin/security find-identity -v -p codesigning "$keychain_path" | grep -Fq "$cert_sha1"
+          rm -f "$p12_path" "$certs_pem" "$wwdr_cer"
+          unset MACOS_FORK_APPLE_DEV_CERTIFICATE MACOS_FORK_APPLE_DEV_CERTIFICATE_PASSWORD keychain_pass
           (
             cd packages/desktop
+            CSC_KEYCHAIN="$keychain_path" \
+            CSC_NAME="$cert_sha1" \
             npm exec --offline -- electron-builder --config electron-builder.yml \
               --publish never --mac --arm64 --dir \
-              -c.mac.type=development -c.mac.notarize=false -c.forceCodeSigning=true
+              -c.mac.type=development \
+              -c.mac.notarize=false \
+              -c.mac.hardenedRuntime=true \
+              -c.mac.timestamp=none \
+              -c.forceCodeSigning=true
           )
 
       - name: Package, then validate the exact ZIP to be released
         shell: bash
         env:
-          EXPECTED_TEAM: ${{ vars.MACOS_FORK_TEAM_ID }}
+          EXPECTED_TEAM_ID: "XWZC8G497C"
+          EXPECTED_SIGNER_CN: "Apple Development: djbclark@gmail.com (R7NDWQV585)"
+          EXPECTED_CERT_SHA256: "7C:DC:6E:2F:47:D3:B6:C1:29:9A:44:E2:4F:33:29:BA:68:35:9E:28:95:84:02:BF:06:13:D4:9D:8E:DB:21:50"
           PASEO_DESKTOP_SMOKE_ARTIFACT_DIR: ${{ runner.temp }}/fork-macos-smoke
         run: |
           set -euo pipefail
@@ -435,10 +500,14 @@ jobs:
             exit 1
           fi
           codesign --verify --deep --strict "$app"
-          [[ "$EXPECTED_TEAM" =~ ^[A-Z0-9]{10}$ ]]
           signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
-          grep -Fx "TeamIdentifier=$EXPECTED_TEAM" <<< "$signature"
-          grep -q '^Authority=Apple Development: ' <<< "$signature"
+          grep -Fx "TeamIdentifier=$EXPECTED_TEAM_ID" <<< "$signature"
+          grep -Fx "Authority=$EXPECTED_SIGNER_CN" <<< "$signature"
+          grep -Eq 'flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)' <<< "$signature"
+          codesign -d --extract-certificates="$extracted/cert-" "$app"
+          test -f "$extracted/cert-0"
+          actual_sha256="$(/usr/bin/openssl x509 -inform DER -in "$extracted/cert-0" -noout -fingerprint -sha256 | sed 's/^[^=]*=//' | tr '[:lower:]' '[:upper:]')"
+          test "$actual_sha256" = "$EXPECTED_CERT_SHA256"
           node packages/desktop/e2e/packaged-app-smoke.js --app "$app"
           node scripts/fork-release-assets.mjs record macos "out/$MAC_ASSET"
 
@@ -494,7 +563,7 @@ jobs:
             true)
               mac_asset="paseo-fork-v$PACKAGE_VERSION-r${TAG##*-r}-macos-arm64.zip"
               node scripts/fork-release-assets.mjs assemble "android/$ASSET" "macos/$mac_asset" out
-              mac_line="macOS (Apple Silicon, 13+): $mac_asset. This self-use ZIP is Apple Development signed and unnotarized. Gatekeeper may block the first launch. After verifying SHA256SUMS and the signature, use Privacy & Security → Open Anyway if macOS offers it. Install fork updates manually."
+              mac_line="macOS (Apple Silicon, 13+): $mac_asset. This self-use ZIP is Apple Development signed (TeamIdentifier: XWZC8G497C, SHA-256: 7C:DC:6E:2F:47:D3:B6:C1:29:9A:44:E2:4F:33:29:BA:68:35:9E:28:95:84:02:BF:06:13:D4:9D:8E:DB:21:50) and unnotarized. Gatekeeper blocks quarantined launches. After verifying SHA256SUMS and the signature/certificate fingerprint, clear quarantine or use Privacy & Security → Open Anyway if macOS offers it. Install fork updates manually."
               assets=("$ASSET" "$mac_asset" SHA256SUMS fork-release-manifest.json)
               ;;
             false)
