@@ -48,7 +48,11 @@ import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
-import { useCenterChromeLayout } from "@/shell-layout/provider";
+import {
+  useCenterChromeLayout,
+  useLeadingRegionLayout,
+  useTrailingRegionLayout,
+} from "@/shell-layout/provider";
 import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {
@@ -201,12 +205,15 @@ import {
   closeWorkspacePane,
   closeWorkspaceTab,
   closeWorkspaceTabs,
+  reopenClosedWorkspaceTab,
+  useCanReopenClosedWorkspaceTab,
   useClosingWorkspaceTabIds,
   type BulkCloseScope,
 } from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { findAdjacentPane } from "@/utils/split-navigation";
-import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
+import { useRegisterAppShellToastChrome } from "@/components/toast-host";
+import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
@@ -893,6 +900,40 @@ function WorkspaceDocumentTitleEffectSlot({
     </WorkspaceTabPresentationResolver>
   );
 }
+
+const WorkspaceToastChromeSlot = memo(function WorkspaceToastChromeSlot({
+  active,
+  focusMode,
+}: {
+  active: boolean;
+  focusMode: boolean;
+}) {
+  const isMobile = useIsCompactFormFactor();
+  const centerChrome = useCenterChromeLayout();
+  const leading = useLeadingRegionLayout();
+  const trailing = useTrailingRegionLayout();
+  const desktopWithTabs = active && !isMobile && centerChrome.showsTabRail;
+  const chrome = useMemo(
+    () => ({
+      topExtra: desktopWithTabs && !focusMode ? BAR_HEIGHT.pointer + 2 : 0,
+      left: desktopWithTabs && leading.visible && leading.placement === "dock" ? leading.width : 0,
+      right:
+        desktopWithTabs && trailing.visible && trailing.placement === "dock" ? trailing.width : 0,
+    }),
+    [
+      desktopWithTabs,
+      focusMode,
+      leading.placement,
+      leading.visible,
+      leading.width,
+      trailing.placement,
+      trailing.visible,
+      trailing.width,
+    ],
+  );
+  useRegisterAppShellToastChrome(desktopWithTabs, chrome);
+  return null;
+});
 
 /**
  * The header floats over a conversation's timeline. A draft and the agent it creates share one
@@ -1947,6 +1988,13 @@ function WorkspaceScreenContent({
     );
   }, []);
 
+  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(persistenceKey);
+  const handleReopenClosedTab = useCallback(() => {
+    if (persistenceKey) {
+      void reopenClosedWorkspaceTab(persistenceKey);
+    }
+  }, [persistenceKey]);
+
   const handleCloseTabById = useCallback(
     async (tabId: string) => {
       if (persistenceKey && (await closeWorkspaceTab(persistenceKey, tabId))) {
@@ -2588,6 +2636,9 @@ function WorkspaceScreenContent({
   useActionHandler("paseo/workspace.setup.show", handleOpenSetupTab, {
     enabled: workspaceActionsEnabled && showWorkspaceSetup,
   });
+  useActionHandler("paseo/workspace.tab.reopen-closed", handleReopenClosedTab, {
+    enabled: workspaceActionsEnabled && canReopenClosedTab,
+  });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
   const activeFileFields = getWorkspaceFileLocationFields(activeTabDescriptor);
@@ -3126,6 +3177,8 @@ function WorkspaceScreenContent({
             showWorkspaceSetup={showWorkspaceSetup}
             showCreateBrowserTab={showCreateBrowserTab}
             createTerminalDisabled={createTerminalDisabled}
+            canReopenClosedTab={canReopenClosedTab}
+            onReopenClosedTab={handleReopenClosedTab}
             importAgentDisabled={!canOpenImportSheet}
             copyPathDisabled={!workspaceDirectory}
             onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
@@ -3145,6 +3198,7 @@ function WorkspaceScreenContent({
       isFocusModeEnabled,
       toggleFocusMode,
       canOpenImportSheet,
+      canReopenClosedTab,
       compactHeaderScripts,
       createTerminalDisabled,
       currentBranchName,
@@ -3153,6 +3207,7 @@ function WorkspaceScreenContent({
       handleCreateBrowserTab,
       handleCreateTerminalWithProfile,
       handleOpenSetupTab,
+      handleReopenClosedTab,
       isMobile,
       isRouteFocused,
       isWorkspaceHeaderLoading,
@@ -3502,6 +3557,7 @@ function WorkspaceScreenContent({
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
+        <WorkspaceToastChromeSlot active={isRouteFocused} focusMode={desktopFocusModeEnabled} />
         <WorkspaceDocumentTitleEffectSlot
           tab={activeTabDescriptor}
           serverId={normalizedServerId}

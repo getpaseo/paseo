@@ -1011,7 +1011,9 @@ describe("CommandCenter jank-free search", () => {
     );
 
     scrollResults(results, "start");
-    await frames(2);
+    // Wait past ScrollViewBase's 100ms scrollend debounce so VirtualizedList observes offset 0
+    // and clears throttling before scrolling back to the end.
+    await new Promise((resolve) => setTimeout(resolve, 120));
     scrollResults(results, "end");
     await waitFor(() => expect(askedCursors(pages)).toEqual([undefined, "page-2", "page-2"]));
     await act(async () => {

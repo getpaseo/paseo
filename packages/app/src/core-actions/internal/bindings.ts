@@ -174,6 +174,25 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     combo: "Alt+Shift+W",
     when: { desktop: false, commandCenter: false },
   },
+  // --- Reopen closed tab ---
+  {
+    id: "workspace-tab-reopen-closed-cmd-shift-t-mac",
+    actionId: "paseo/workspace.tab.reopen-closed",
+    combo: "Cmd+Shift+T",
+    when: { mac: true, desktop: true, commandCenter: false },
+  },
+  {
+    id: "workspace-tab-reopen-closed-ctrl-shift-t-non-mac",
+    actionId: "paseo/workspace.tab.reopen-closed",
+    combo: "Ctrl+Shift+T",
+    when: { mac: false, desktop: true, commandCenter: false, terminal: false },
+  },
+  {
+    id: "workspace-tab-reopen-closed-alt-shift-t-web",
+    actionId: "paseo/workspace.tab.reopen-closed",
+    combo: "Alt+Shift+T",
+    when: { desktop: false, commandCenter: false },
+  },
   // --- Workspace index jump ---
   {
     id: "workspace-navigate-index-cmd-digit-mac",
@@ -388,17 +407,18 @@ export const CORE_BINDINGS: readonly KeybindingInput[] = [
     when: { mac: true, commandCenter: false },
   },
   // --- New terminal ---
+  // Keep the binding ids stable so saved overrides from the former Cmd/Ctrl+Shift+T defaults survive.
   {
     id: "workspace-terminal-new-cmd-shift-t-mac",
     actionId: "paseo/workspace.terminal.new",
-    combo: "Cmd+Shift+T",
+    combo: "Ctrl+Shift+`",
     when: { mac: true, commandCenter: false },
   },
   {
     id: "workspace-terminal-new-ctrl-shift-t-non-mac",
     actionId: "paseo/workspace.terminal.new",
-    combo: "Ctrl+Shift+T",
-    when: { mac: false, commandCenter: false, terminal: false },
+    combo: "Ctrl+Shift+`",
+    when: { mac: false, commandCenter: false },
   },
   // --- Command center ---
   {
