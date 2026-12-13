@@ -58,6 +58,86 @@ function defaultCancelFrame(frame: number): void {
   clearTimeout(frame as unknown as ReturnType<typeof setTimeout>);
 }
 
+const QUEUE_COMPACT_THRESHOLD = 1024;
+
+interface WriteOperation {
+  type: "write";
+  chunks: string[];
+  chunkHead: number;
+  charOffset: number;
+}
+
+type DrainOperation =
+  | WriteOperation
+  | { type: "reset"; size?: { rows: number; cols: number } }
+  | { type: "restore-size" };
+
+function takeNextWriteChunk(operation: WriteOperation, chunkChars: number): string {
+  const first = operation.chunks[operation.chunkHead]!;
+  const firstRemaining = first.length - operation.charOffset;
+
+  if (firstRemaining >= chunkChars) {
+    let chunk: string;
+    if (firstRemaining === chunkChars) {
+      chunk = operation.charOffset === 0 ? first : first.slice(operation.charOffset);
+      operation.chunks[operation.chunkHead] = "";
+      operation.chunkHead += 1;
+      operation.charOffset = 0;
+    } else {
+      const end = operation.charOffset + chunkChars;
+      chunk = first.slice(operation.charOffset, end);
+      operation.charOffset = end;
+    }
+    if (
+      operation.chunkHead < operation.chunks.length &&
+      operation.chunkHead >= QUEUE_COMPACT_THRESHOLD &&
+      operation.chunkHead * 2 >= operation.chunks.length
+    ) {
+      operation.chunks = operation.chunks.slice(operation.chunkHead);
+      operation.chunkHead = 0;
+    }
+    return chunk;
+  }
+
+  if (operation.chunkHead + 1 === operation.chunks.length) {
+    const chunk = operation.charOffset === 0 ? first : first.slice(operation.charOffset);
+    operation.chunks[operation.chunkHead] = "";
+    operation.chunkHead += 1;
+    operation.charOffset = 0;
+    return chunk;
+  }
+
+  let chunk = "";
+  let remaining = chunkChars;
+  while (remaining > 0 && operation.chunkHead < operation.chunks.length) {
+    const current = operation.chunks[operation.chunkHead]!;
+    const available = current.length - operation.charOffset;
+    if (available <= remaining) {
+      chunk += operation.charOffset === 0 ? current : current.slice(operation.charOffset);
+      operation.chunks[operation.chunkHead] = "";
+      operation.chunkHead += 1;
+      operation.charOffset = 0;
+      remaining -= available;
+    } else {
+      const end = operation.charOffset + remaining;
+      chunk += current.slice(operation.charOffset, end);
+      operation.charOffset = end;
+      remaining = 0;
+    }
+  }
+
+  if (
+    operation.chunkHead < operation.chunks.length &&
+    operation.chunkHead >= QUEUE_COMPACT_THRESHOLD &&
+    operation.chunkHead * 2 >= operation.chunks.length
+  ) {
+    operation.chunks = operation.chunks.slice(operation.chunkHead);
+    operation.chunkHead = 0;
+  }
+
+  return chunk;
+}
+
 export function createNativeTerminalOutputDrain(
   options: NativeTerminalOutputDrainOptions,
 ): NativeTerminalOutputDrain {
@@ -66,12 +146,10 @@ export function createNativeTerminalOutputDrain(
   const cancelFrame = options.cancelFrame ?? defaultCancelFrame;
   const chunkChars = options.chunkChars ?? NATIVE_TERMINAL_PARSE_CHUNK_CHARS;
   const chunksPerTurn = options.chunksPerTurn ?? NATIVE_TERMINAL_PARSE_CHUNKS_PER_TURN;
-  const idleWaiters: Array<() => void> = [];
-  type Operation =
-    | { type: "write"; text: string }
-    | { type: "reset"; size?: { rows: number; cols: number } }
-    | { type: "restore-size" };
-  let operations: Operation[] = [];
+  const idleWaiters: Array<(() => void) | undefined> = [];
+  let idleWaiterHead = 0;
+  let operations: Array<DrainOperation | undefined> = [];
+  let operationHead = 0;
   let queuedChars = 0;
   let drainScheduled = false;
   let draining = false;
@@ -81,13 +159,38 @@ export function createNativeTerminalOutputDrain(
   let generation = 0;
   const replayDecoder = new TextDecoder();
 
+  function shiftOperation(): DrainOperation | undefined {
+    const operation = operations[operationHead];
+    operations[operationHead] = undefined;
+    operationHead += 1;
+    if (operationHead === operations.length) {
+      operations.length = 0;
+      operationHead = 0;
+    } else if (operationHead >= QUEUE_COMPACT_THRESHOLD && operationHead * 2 >= operations.length) {
+      operations = operations.slice(operationHead);
+      operationHead = 0;
+    }
+    return operation;
+  }
+
+  function resolveAllIdleWaiters(): void {
+    while (idleWaiterHead < idleWaiters.length) {
+      const resolve = idleWaiters[idleWaiterHead];
+      idleWaiters[idleWaiterHead] = undefined;
+      idleWaiterHead += 1;
+      resolve?.();
+    }
+    if (idleWaiters.length > 0) {
+      idleWaiters.length = 0;
+      idleWaiterHead = 0;
+    }
+  }
+
   function resolveIdleIfReady(): void {
-    if (drainScheduled || draining || operations.length > 0) {
+    if (drainScheduled || draining || operationHead < operations.length) {
       return;
     }
-    while (idleWaiters.length > 0) {
-      idleWaiters.shift()?.();
-    }
+    resolveAllIdleWaiters();
   }
 
   function requestPaint(): void {
@@ -134,11 +237,11 @@ export function createNativeTerminalOutputDrain(
     let parsedChunks = 0;
 
     try {
-      while (operations.length > 0 && parsedChunks < chunksPerTurn) {
+      while (operationHead < operations.length && parsedChunks < chunksPerTurn) {
         if (disposed || activeGeneration !== generation) return;
-        const operation = operations[0]!;
+        const operation = operations[operationHead]!;
         if (operation.type !== "write") {
-          operations.shift();
+          shiftOperation();
           if (operation.type === "reset") options.reset(operation.size);
           else {
             options.restoreSize();
@@ -147,10 +250,11 @@ export function createNativeTerminalOutputDrain(
           requestPaint();
           continue;
         }
-        const chunk = operation.text.slice(0, chunkChars);
-        operation.text = operation.text.slice(chunk.length);
+        const chunk = takeNextWriteChunk(operation, chunkChars);
         queuedChars -= chunk.length;
-        if (!operation.text) operations.shift();
+        if (operation.chunkHead >= operation.chunks.length) {
+          shiftOperation();
+        }
         const parseStart = nativeTerminalPerformanceNow();
         await options.write(chunk);
         if (disposed || activeGeneration !== generation) {
@@ -166,7 +270,7 @@ export function createNativeTerminalOutputDrain(
       }
     } finally {
       draining = false;
-      if (!disposed && operations.length > 0) {
+      if (!disposed && operationHead < operations.length) {
         scheduleDrain();
       }
       resolveIdleIfReady();
@@ -186,6 +290,7 @@ export function createNativeTerminalOutputDrain(
             size: event.rows && event.cols ? { rows: event.rows, cols: event.cols } : undefined,
           },
         ];
+        operationHead = 0;
         queuedChars = 0;
         cancelPendingPaint();
       } else if (event.type === "data") {
@@ -198,9 +303,13 @@ export function createNativeTerminalOutputDrain(
     },
     enqueueText(text: string): void {
       if (disposed || !text) return;
-      const last = operations.at(-1);
-      if (last?.type === "write") last.text += text;
-      else operations.push({ type: "write", text });
+      const last =
+        operationHead < operations.length ? operations[operations.length - 1] : undefined;
+      if (last?.type === "write") {
+        last.chunks.push(text);
+      } else {
+        operations.push({ type: "write", chunks: [text], chunkHead: 0, charOffset: 0 });
+      }
       queuedChars += text.length;
       scheduleDrain();
     },
@@ -215,6 +324,7 @@ export function createNativeTerminalOutputDrain(
       if (disposed) return;
       generation += 1;
       operations = [{ type: "restore-size" }, { type: "reset" }];
+      operationHead = 0;
       queuedChars = 0;
       replayDecoder.decode();
       cancelPendingPaint();
@@ -223,7 +333,7 @@ export function createNativeTerminalOutputDrain(
     },
 
     flush(): Promise<void> {
-      if (!drainScheduled && !draining && operations.length === 0) {
+      if (!drainScheduled && !draining && operationHead >= operations.length) {
         return Promise.resolve();
       }
       scheduleDrain();
@@ -236,11 +346,10 @@ export function createNativeTerminalOutputDrain(
       disposed = true;
       generation += 1;
       operations = [];
+      operationHead = 0;
       queuedChars = 0;
       cancelPendingPaint();
-      while (idleWaiters.length > 0) {
-        idleWaiters.shift()?.();
-      }
+      resolveAllIdleWaiters();
     },
 
     getQueuedChars(): number {
