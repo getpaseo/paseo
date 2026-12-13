@@ -24,6 +24,7 @@ import {
   type ComposerSendClient,
   type MessageSubmissionWriter,
 } from "@/composer/actions";
+import { useSessionStore } from "@/stores/session-store";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
 
@@ -44,6 +45,7 @@ const noopToast: ToastApi = {
 };
 
 const STREAM_FRAME_STYLE = { width: 760, height: 520 };
+const SCROLLABLE_FRAME_STYLE = { width: 760, height: 420 };
 
 function mountStream(node: ReactNode): HTMLDivElement {
   container = document.createElement("div");
@@ -326,6 +328,251 @@ describe("AgentStreamView live expanded turn rail", () => {
       expect(container.querySelector('[data-testid="timeline-plan-card"]')).not.toBeNull();
     });
     expect(container.querySelector('[data-testid="tool-call-badge"]')).toBeNull();
+  });
+});
+
+describe("AgentStreamView completed turn collapse with a scrolled reader", () => {
+  beforeEach(() => {
+    localStorage.setItem(
+      "@paseo:app-settings",
+      JSON.stringify({ chatDisplay: "collapseTurns", autoExpandReasoning: false }),
+    );
+  });
+
+  function historyTurns(count: number): StreamItem[] {
+    const items: StreamItem[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const turnId = `hist-turn-${i}`;
+      items.push({
+        kind: "user_message",
+        id: `hist-u-${i}`,
+        turnId,
+        text: `Earlier prompt ${i}: please inspect module ${i} and report status.`,
+        timestamp: new Date(Date.parse("2026-04-20T00:00:00.000Z") + i * 10000),
+      });
+      items.push({
+        kind: "assistant_message",
+        id: `hist-a-${i}`,
+        messageId: `hist-a-${i}`,
+        turnId,
+        text: `Earlier reply ${i}: completed review of module ${i} with all checks passing.`,
+        timestamp: new Date(Date.parse("2026-04-20T00:00:05.000Z") + i * 10000),
+      });
+    }
+    return items;
+  }
+
+  function liveTurnItems() {
+    const prompt = userPrompt("u-live", "Ship the release");
+    const calls = [
+      "gh pr merge 13145",
+      "read archive file",
+      "archive agent",
+      "archive workspace",
+    ].map((command, index) => shellTool(`c-live-${index}`, command));
+    const finalReply: StreamItem = {
+      kind: "assistant_message",
+      id: "a-live-final",
+      messageId: "a-live-final",
+      turnId: "turn-1",
+      text: "Merged the release and archived the workspace.",
+      timestamp: new Date("2026-04-20T00:00:10.000Z"),
+    };
+    return { prompt, calls, finalReply };
+  }
+
+  function renderStream(props: AgentStreamViewProps) {
+    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <PortalProvider>
+            <CoreRegistriesProvider>
+              <ToastApiProvider api={noopToast}>
+                <PaneFocusProvider value={focus}>
+                  <View style={SCROLLABLE_FRAME_STYLE}>
+                    <AgentStreamView {...props} />
+                  </View>
+                  <FloatingPanelPortalHost />
+                </PaneFocusProvider>
+              </ToastApiProvider>
+            </CoreRegistriesProvider>
+          </PortalProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  }
+
+  function mountScrollable(props: AgentStreamViewProps) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    queryClient = new QueryClient();
+    renderStream(props);
+  }
+
+  function nextFrames(count = 6) {
+    return (async () => {
+      for (let i = 0; i < count; i += 1) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+    })();
+  }
+
+  function chatScroll(): HTMLElement {
+    const el = container.querySelector('[data-testid="agent-chat-scroll"]');
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  }
+
+  function distanceFromBottom(scroll: HTMLElement) {
+    return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  }
+
+  function scrollUpBy(scroll: HTMLElement, pixels: number) {
+    act(() => {
+      scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -pixels, bubbles: true }));
+      scroll.scrollTop -= pixels;
+      scroll.dispatchEvent(new Event("scroll"));
+    });
+  }
+
+  function scrollToBottom(scroll: HTMLElement) {
+    act(() => {
+      scroll.scrollTop = scroll.scrollHeight;
+      scroll.dispatchEvent(new Event("scroll"));
+    });
+  }
+
+  function viewportTopOfFirstVisibleHistoryRow(scroll: HTMLElement) {
+    const viewport = scroll.getBoundingClientRect();
+    const rows = Array.from(container.querySelectorAll('[data-testid="user-message"]'));
+    const visible = rows.find((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+    });
+    expect(visible).toBeDefined();
+    return { text: visible!.textContent, top: visible!.getBoundingClientRect().top - viewport.top };
+  }
+
+  const SHELL_COMMAND = "gh pr merge 13145";
+
+  it("collapses the finished turn after the reader scrolled up 100px during the live turn", async () => {
+    const history = historyTurns(12);
+    const { prompt, calls, finalReply } = liveTurnItems();
+    const agentId = "agent-scrolled-100";
+
+    mountScrollable(baseProps(agentId, [...history, prompt, calls[0]], [], true));
+    await nextFrames();
+    expect(container.textContent).toContain(SHELL_COMMAND);
+    const scroll = chatScroll();
+    expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight + 200);
+
+    scrollUpBy(scroll, 100);
+    await nextFrames();
+    renderStream(baseProps(agentId, [...history, prompt, ...calls], [], true));
+    await nextFrames();
+    const anchorBefore = viewportTopOfFirstVisibleHistoryRow(scroll);
+
+    renderStream(baseProps(agentId, [...history, prompt, ...calls, finalReply], [], false));
+    await nextFrames();
+
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+    const anchorAfter = viewportTopOfFirstVisibleHistoryRow(scroll);
+    expect(anchorAfter.text).toBe(anchorBefore.text);
+    expect(Math.abs(anchorAfter.top - anchorBefore.top)).toBeLessThanOrEqual(1);
+
+    scrollToBottom(scroll);
+    await nextFrames();
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+    expect(container.textContent).toContain("Merged the release and archived the workspace.");
+  });
+
+  it("collapses the finished turn after a 5px upward brush followed by tool calls that push past the scroll-to-bottom threshold", async () => {
+    const history = historyTurns(12);
+    const { prompt, calls, finalReply } = liveTurnItems();
+    const agentId = "agent-scrolled-brush";
+
+    mountScrollable(baseProps(agentId, [...history, prompt, calls[0]], [], true));
+    await nextFrames();
+    const scroll = chatScroll();
+
+    scrollUpBy(scroll, 5);
+    await nextFrames();
+    expect(container.querySelector('[data-testid="scroll-to-bottom-button"]')).toBeNull();
+
+    renderStream(baseProps(agentId, [...history, prompt, ...calls], [], true));
+    await nextFrames();
+    expect(distanceFromBottom(scroll)).toBeGreaterThan(64);
+
+    renderStream(baseProps(agentId, [...history, prompt, ...calls, finalReply], [], false));
+    await nextFrames();
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+
+    scrollToBottom(scroll);
+    await nextFrames();
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+  });
+
+  it("keeps the finished turn expanded when the reader opened a tool call while scrolled up", async () => {
+    const history = historyTurns(12);
+    const { prompt, calls, finalReply } = liveTurnItems();
+    const agentId = "agent-scrolled-manual-call";
+
+    mountScrollable(baseProps(agentId, [...history, prompt, calls[0]], [], true));
+    await nextFrames();
+    const toolButton = container.querySelector(
+      '[data-testid="tool-call-badge"] [role="button"]',
+    ) as HTMLElement;
+    expect(toolButton).not.toBeNull();
+    act(() => toolButton.click());
+
+    scrollUpBy(chatScroll(), 100);
+    await nextFrames();
+    renderStream(baseProps(agentId, [...history, prompt, calls[0], finalReply], [], false));
+    await nextFrames();
+
+    expect(container.textContent).toContain(SHELL_COMMAND);
+  });
+
+  it("collapses the finished turn when the timeline is detached from the tail", async () => {
+    const history = historyTurns(12);
+    const { prompt, calls, finalReply } = liveTurnItems();
+    const agentId = "agent-detached";
+
+    mountScrollable(baseProps(agentId, [...history, prompt, calls[0]], [], true));
+    await nextFrames();
+    act(() => {
+      const store = useSessionStore.getState();
+      store.initializeSession("host-a", null, 0);
+      store.setAgentTimelineHasNewer("host-a", new Map([[agentId, true]]));
+    });
+    await nextFrames();
+
+    renderStream(baseProps(agentId, [...history, prompt, ...calls, finalReply], [], false));
+    await nextFrames();
+
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+  });
+
+  it("starts collapsed when the view is reused for a different agent", async () => {
+    const history = historyTurns(2);
+    const { prompt, calls, finalReply } = liveTurnItems();
+    const items = [...history, prompt, calls[0], finalReply];
+
+    mountScrollable(baseProps("agent-reuse-a", items, [], false));
+    await nextFrames();
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
+
+    const summaryButtons = Array.from(
+      container.querySelectorAll('[data-testid="turn-summary"] [role="button"]'),
+    ) as HTMLElement[];
+    act(() => summaryButtons[summaryButtons.length - 1]!.click());
+    expect(container.textContent).toContain(SHELL_COMMAND);
+
+    renderStream(baseProps("agent-reuse-b", items, [], false));
+    await nextFrames();
+    expect(container.textContent).not.toContain(SHELL_COMMAND);
   });
 });
 
