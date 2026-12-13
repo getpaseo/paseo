@@ -31,6 +31,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { clearUnarchiveAgentPending, isAgentUnarchiving } from "@/stores/unarchive-agent-store";
+import { keepArchiveHead } from "@/test/archive-head";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
@@ -104,6 +105,10 @@ function createFakeArchiveClient(
     reconnect: { enabled: false },
   });
   Object.assign(client, {
+    // A host that keeps no archive heads, so a head an earlier test held is not read here.
+    getLastServerInfoMessage: () => ({
+      features: { workspaceArchiveList: true, archivedAgentsFilter: true },
+    }),
     observeEvents: () => ({
       subscriptionId: "events-cc-search",
       ready: Promise.resolve({ subscriptionId: "events-cc-search" }),
@@ -296,11 +301,7 @@ function mountCommandCenter() {
   );
 }
 
-/**
- * Answers every open request for `query` once `count` of them are open. Without a query, a host
- * is asked for its latest archives by the archived list and, background ones included, by the
- * cache a search matches on the keystroke.
- */
+/** Answers every open request for `query` once `count` of them are open. */
 async function resolveArchiveRequest(
   requests: PendingRequest[],
   query: string | undefined,
@@ -368,7 +369,6 @@ describe("CommandCenter jank-free search", () => {
 
   it("never shows No matches while remote archived search is pending and keeps Enter safe", async () => {
     const view = mountCommandCenter();
-    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: true });
 
     const input = await view.findByTestId("command-center-input");
     await userEvent.fill(input, "nonexistent-archive-xyz");
@@ -399,17 +399,16 @@ describe("CommandCenter jank-free search", () => {
     });
   });
 
-  it("places cached archived matches with the keystroke, appends the host's later ones below without moving them, and keeps the active row", async () => {
+  it("places archived matches from the head with the keystroke, appends the host's later ones below without moving them, and keeps the active row", async () => {
+    keepArchiveHead(SERVER_ID, [
+      archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
+    ]);
     const view = mountCommandCenter();
-    await resolveArchiveRequest(requests, undefined, {
-      workspaces: [archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z")],
-      hasMore: true,
-    });
 
     const input = await view.findByTestId("command-center-input");
     await userEvent.fill(input, "billing");
 
-    // The active row and the cached archived match appear with the keystroke while the host searches.
+    // The active row and the head's archived match appear with the keystroke while the host searches.
     const activeRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:active-1`);
     const warmRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:warm-1`);
     await waitFor(() => {
@@ -421,7 +420,7 @@ describe("CommandCenter jank-free search", () => {
     const activeTopBefore = activeRow.getBoundingClientRect().top;
     const warmTopBefore = warmRow.getBoundingClientRect().top;
 
-    // The host answers with the cached match again and one only it holds.
+    // The host answers with the head's match again and one only it holds.
     await resolveArchiveRequest(requests, "billing", {
       workspaces: [
         archivedPayload("warm-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
@@ -492,7 +491,7 @@ describe("CommandCenter jank-free search", () => {
     expect(view.queryByTestId("command-center-empty")).toBeNull();
 
     // Empty archive settles to "No archived workspaces".
-    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false }, 2);
+    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false });
     await waitFor(() => {
       expect(view.queryByTestId("command-center-archived-skeleton")).toBeNull();
       expect(view.getByTestId("command-center-empty").textContent).toBe("No archived workspaces");
@@ -535,18 +534,13 @@ describe("CommandCenter jank-free search", () => {
       commandCenterSublist: null,
     });
     const populatedView = mountCommandCenter();
-    await resolveArchiveRequest(
-      requests,
-      undefined,
-      {
-        workspaces: [
-          archivedPayload("arch-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
-          archivedPayload("arch-2", "Receipt export", "2026-11-30T10:00:00.000Z"),
-        ],
-        hasMore: false,
-      },
-      2,
-    );
+    await resolveArchiveRequest(requests, undefined, {
+      workspaces: [
+        archivedPayload("arch-1", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
+        archivedPayload("arch-2", "Receipt export", "2026-11-30T10:00:00.000Z"),
+      ],
+      hasMore: false,
+    });
 
     const row1 = await populatedView.findByTestId(`command-center-workspace-${SERVER_ID}:arch-1`);
     const row2 = await populatedView.findByTestId(`command-center-workspace-${SERVER_ID}:arch-2`);
@@ -654,7 +648,7 @@ describe("CommandCenter jank-free search", () => {
     const view = mountCommandCenter();
 
     // Workspaces settle empty while archived agents are still loading: skeleton stays visible, never "Loading...".
-    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false }, 2);
+    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false });
     expect(await view.findByTestId("command-center-archived-skeleton")).toBeTruthy();
     expect(view.queryByText("Loading...")).toBeNull();
 
@@ -706,7 +700,15 @@ describe("CommandCenter jank-free search", () => {
     act(() => {
       useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" });
     });
-    // Nothing changed on the host, so Archived reopens on the cached list without asking again.
+    // A host that keeps no head is asked again; the row it lists is still restoring.
+    await waitFor(() => expect(agentRequests.length).toBeGreaterThan(agentRequestsBeforeReopen));
+    await answerLatestLists(requests);
+    await act(async () => {
+      agentRequests.at(-1)!.resolve({
+        entries: historyList,
+        pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      });
+    });
     await waitFor(() =>
       expect(
         view
@@ -714,7 +716,6 @@ describe("CommandCenter jank-free search", () => {
           .getAttribute("aria-disabled"),
       ).toBe("true"),
     );
-    expect(agentRequests).toHaveLength(agentRequestsBeforeReopen);
 
     // Once the host reports the agent active again, its row leaves without leaving Command Center.
     await act(async () => {
@@ -785,7 +786,6 @@ describe("CommandCenter jank-free search", () => {
     seedSessionWorkspaces(SERVER_ID, workspaces);
 
     const view = mountCommandCenter();
-    await resolveArchiveRequest(requests, undefined, { workspaces: [], hasMore: false });
 
     const panel = await view.findByTestId("command-center-panel");
     const input = await view.findByTestId("command-center-input");
@@ -1285,19 +1285,14 @@ describe.each([
     queryClient.clear();
   });
 
+  /** Opens Command Center and types `query`. A host given `heads` has sent its head. */
   async function openAndType(
     query: string,
-    cached: { first?: ArchivedWorkspacePayload[]; second?: ArchivedWorkspacePayload[] } = {},
+    heads: { first?: ArchivedWorkspacePayload[]; second?: ArchivedWorkspacePayload[] } = {},
   ) {
+    if (heads.first) keepArchiveHead(SERVER_ID, heads.first);
+    if (heads.second) keepArchiveHead(SECOND_SERVER_ID, heads.second);
     const view = mountCommandCenter();
-    await resolveArchiveRequest(first, undefined, {
-      workspaces: cached.first ?? [],
-      hasMore: false,
-    });
-    await resolveArchiveRequest(second, undefined, {
-      workspaces: cached.second ?? [],
-      hasMore: false,
-    });
     await userEvent.fill(await view.findByTestId("command-center-input"), query);
     await waitForAsk(first, query);
     await frames(2);
@@ -1306,16 +1301,16 @@ describe.each([
 
   it("no placed row moves while one host answers after 280 ms", async () => {
     const view = await openAndType("billing", {
-      first: [archivedPayload("cached", "Billing cleanup", "2026-12-01T10:00:00.000Z")],
+      first: [archivedPayload("in-head", "Billing cleanup", "2026-12-01T10:00:00.000Z")],
     });
-    await view.findByTestId(rowTestId(SERVER_ID, "cached"));
+    await view.findByTestId(rowTestId(SERVER_ID, "in-head"));
 
     const geometry = await recordRowGeometry(async () => {
       await new Promise((resolve) => setTimeout(resolve, 280));
       await resolveArchiveRequest(first, "billing", {
         workspaces: [
           archivedPayload("deep", "Billing legacy", "2026-12-03T10:00:00.000Z"),
-          archivedPayload("cached", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
+          archivedPayload("in-head", "Billing cleanup", "2026-12-01T10:00:00.000Z"),
         ],
         hasMore: false,
       });
@@ -1377,16 +1372,16 @@ describe.each([
   });
 
   it("a placed row keeps its height when the host names a closer agent", async () => {
-    const cached = archivedPayload("cached", "Rebilling cleanup", "2026-12-01T10:00:00.000Z", [
+    const inHead = archivedPayload("in-head", "Rebilling cleanup", "2026-12-01T10:00:00.000Z", [
       "Notes",
     ]);
-    const view = await openAndType("billing", { first: [cached] });
-    await view.findByTestId(rowTestId(SERVER_ID, "cached"));
+    const view = await openAndType("billing", { first: [inHead] });
+    await view.findByTestId(rowTestId(SERVER_ID, "in-head"));
 
     const geometry = await recordRowGeometry(async () => {
       await resolveArchiveRequest(first, "billing", {
         workspaces: [
-          archivedPayload("cached", "Rebilling cleanup", "2026-12-01T10:00:00.000Z", [
+          archivedPayload("in-head", "Rebilling cleanup", "2026-12-01T10:00:00.000Z", [
             "Notes",
             "Billing audit",
           ]),

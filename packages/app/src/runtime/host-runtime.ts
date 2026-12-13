@@ -3350,15 +3350,6 @@ export function getHostRuntimeStore(): HostRuntimeStore {
   return singletonHostRuntimeStore;
 }
 
-/**
- * Whether something received at `receivedAt` (epoch ms) came over the host's current connection.
- * What the host reported while it was away never reached the app, so older data may be stale.
- */
-export function receivedOverCurrentConnection(serverId: string, receivedAt: number): boolean {
-  const onlineAt = getHostRuntimeStore().getSnapshot(serverId)?.lastOnlineAt;
-  return onlineAt != null && receivedAt >= Date.parse(onlineAt);
-}
-
 export function getHostRuntimeConnectionStatusSince(serverId: string): number | null {
   return getHostRuntimeStore().getConnectionStatusSince(serverId);
 }

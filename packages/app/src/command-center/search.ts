@@ -9,7 +9,6 @@ import {
   createArchivedWorkspaceSource,
   type ArchiveScope,
   type ArchivedWorkspaceHit,
-  type ArchivedWorkspaceSource,
 } from "@/archived-workspaces";
 import { createSearchSession, type SearchSession, type SearchSnapshot } from "@/search";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -23,8 +22,6 @@ export interface CommandCenterArchiveSearch {
   /** The view lists archived results. Otherwise the rest is stale and not shown. */
   asked: boolean;
   snapshot: SearchSnapshot<ArchiveHit>;
-  /** A host held more archived workspaces than it sent. */
-  cut: boolean;
 }
 
 interface View {
@@ -50,7 +47,6 @@ const IDLE: CommandCenterArchiveSearch = {
     loadingMore: false,
     errors: [],
   },
-  cut: false,
 };
 
 /**
@@ -80,7 +76,6 @@ function createCommandCenterSearch() {
   const listeners = new Set<() => void>();
   let state = IDLE;
   let session: SearchSession<CommandCenterSearchScope, ArchiveHit> | null = null;
-  let workspaces: ArchivedWorkspaceSource | null = null;
   let context: OpenContext = { workspace: null, showBackground: false };
   let asked = false;
   let lastAsk: { query: string; scope: string } | null = null;
@@ -88,9 +83,8 @@ function createCommandCenterSearch() {
   function refresh() {
     if (!session) return;
     const snapshot = session.getSnapshot();
-    const cut = workspaces?.cut ?? false;
-    if (asked === state.asked && snapshot === state.snapshot && cut === state.cut) return;
-    state = { asked, snapshot, cut };
+    if (asked === state.asked && snapshot === state.snapshot) return;
+    state = { asked, snapshot };
     for (const listener of listeners) listener();
   }
 
@@ -122,9 +116,8 @@ function createCommandCenterSearch() {
     },
     open(openContext: OpenContext, view: View) {
       context = openContext;
-      workspaces = createArchivedWorkspaceSource();
       session = createSearchSession<CommandCenterSearchScope, ArchiveHit>({
-        sources: [createArchivedAgentSource(), workspaces],
+        sources: [createArchivedAgentSource(), createArchivedWorkspaceSource()],
       });
       session.subscribe(refresh);
       show(view);
@@ -136,7 +129,6 @@ function createCommandCenterSearch() {
     close() {
       session?.close();
       session = null;
-      workspaces = null;
       asked = false;
       lastAsk = null;
       state = IDLE;

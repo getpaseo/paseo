@@ -289,7 +289,7 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
     () => (showArchivedAgents && serverId && workspaceId ? { serverId, workspaceId } : null),
     [serverId, showArchivedAgents, workspaceId],
   );
-  const archived = useArchivedAgentsLauncher(archivedWorkspace, showArchivedAgents);
+  const archived = useArchivedAgentsLauncher(archivedWorkspace);
   const showArchivedGroup = showArchivedAgents && archived.agents.length > 0;
   const itemsById = useMemo(
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),

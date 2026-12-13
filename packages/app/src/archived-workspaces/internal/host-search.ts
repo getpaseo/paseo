@@ -4,16 +4,28 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { hostSupportsFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import { toArchiveErrorMessage } from "./errors";
-import { ARCHIVED_WORKSPACES_LIST_LIMIT, fetchRecentArchive } from "./head";
+import { workspaceHeadOf, type ArchiveCursor, type WorkspaceHeadStore } from "./head";
 import { groupArchivedWorkspaces } from "./history";
 import { fromPayload, type ArchivedWorkspace } from "./hosts";
-import type { ArchiveHostClient } from "./live-hosts";
+
+/** The most a host sends in one reply. */
+const HOST_REPLY_LIMIT = 200;
+/** One page of what is older than a host's head. */
+const OLDER_PAGE_SIZE = 50;
 
 /** One host's answer. */
 export interface HostReply {
   workspaces: ArchivedWorkspace[];
   /** The host holds more than it sent. */
   hasMore: boolean;
+}
+
+/** A host that lists its archive, and its synced head. */
+export interface ArchiveListingHost {
+  serverId: string;
+  client: Pick<DaemonClient, "listArchivedWorkspaces">;
+  /** Null when the host keeps no head. */
+  head: WorkspaceHeadStore | null;
 }
 
 interface HistoryHost {
@@ -23,7 +35,7 @@ interface HistoryHost {
 
 export interface ArchiveSearchHosts {
   /** Connected hosts that list their archive. */
-  listing: ArchiveHostClient[];
+  listing: ArchiveListingHost[];
   /** Connected hosts that can only search their agent history. */
   history: HistoryHost[];
 }
@@ -39,7 +51,9 @@ export function connectedArchiveHosts(): ArchiveSearchHosts {
     const serverInfo = sessions[serverId]?.serverInfo;
     // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
     if (hostSupportsFeature(serverInfo, "workspaceArchiveList")) {
-      hosts.listing.push({ serverId, client });
+      // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
+      const keepsHead = hostSupportsFeature(serverInfo, "archiveHeads");
+      hosts.listing.push({ serverId, client, head: keepsHead ? workspaceHeadOf(serverId) : null });
     } else if (hostSupportsFeature(serverInfo, "agentHistorySearch")) {
       hosts.history.push({ serverId, client });
     }
@@ -51,12 +65,17 @@ export function isWorkspaceActive(serverId: string, workspaceId: string): boolea
   return useSessionStore.getState().sessions[serverId]?.workspaces.has(workspaceId) === true;
 }
 
-/** The host's latest archives. */
+/** The host's latest archives, for a host whose head is not in memory. */
 export async function listRecent(
-  host: ArchiveHostClient,
+  host: ArchiveListingHost,
   includeBackground: boolean,
+  signal: AbortSignal,
 ): Promise<HostReply> {
-  const reply = await fetchRecentArchive(host, includeBackground);
+  const reply = await host.client.listArchivedWorkspaces({
+    limit: HOST_REPLY_LIMIT,
+    includeBackground,
+    signal,
+  });
   return {
     workspaces: reply.workspaces.map((payload) => fromPayload(host.serverId, payload)),
     hasMore: reply.hasMore,
@@ -65,12 +84,12 @@ export async function listRecent(
 
 /** Everything the host has archived that matches `query`. */
 export async function searchListingHost(
-  host: ArchiveHostClient,
+  host: ArchiveListingHost,
   query: string,
   signal: AbortSignal,
 ): Promise<HostReply> {
   const reply = await host.client.listArchivedWorkspaces({
-    limit: ARCHIVED_WORKSPACES_LIST_LIMIT,
+    limit: HOST_REPLY_LIMIT,
     query,
     includeBackground: true,
     signal,
@@ -78,6 +97,46 @@ export async function searchListingHost(
   return {
     workspaces: reply.workspaces.map((payload) => fromPayload(host.serverId, payload)),
     hasMore: reply.hasMore,
+  };
+}
+
+/**
+ * The archives older than `before`, one page per iteration, host after host. A page that fails
+ * is asked for again when iterated afresh.
+ */
+export function listOlder(
+  starts: readonly { host: ArchiveListingHost; before: ArchiveCursor }[],
+  includeBackground: boolean,
+  signal: AbortSignal,
+): AsyncIterable<ArchivedWorkspace[]> {
+  const cursors = starts.map(({ host, before }) => ({
+    host,
+    before: before as ArchiveCursor | null,
+  }));
+  return {
+    async *[Symbol.asyncIterator]() {
+      for (const cursor of cursors) {
+        while (cursor.before) {
+          let reply: Awaited<ReturnType<ArchiveListingHost["client"]["listArchivedWorkspaces"]>>;
+          try {
+            reply = await cursor.host.client.listArchivedWorkspaces({
+              limit: OLDER_PAGE_SIZE,
+              includeBackground,
+              before: cursor.before,
+              signal,
+            });
+          } catch (error) {
+            throw new Error(toArchiveErrorMessage(error), { cause: error });
+          }
+          const last = reply.workspaces.at(-1);
+          cursor.before =
+            reply.hasMore && last
+              ? { archivedAt: last.archivedAt, workspaceId: last.workspaceId }
+              : null;
+          yield reply.workspaces.map((payload) => fromPayload(cursor.host.serverId, payload));
+        }
+      }
+    },
   };
 }
 

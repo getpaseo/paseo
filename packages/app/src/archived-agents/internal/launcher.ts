@@ -1,7 +1,8 @@
 import { useMemo } from "react";
 import type { ArchivedAgent } from "./fetch";
+import { useLatestArchivedAgents } from "./head";
 import { ARCHIVED_AGENTS_MENU_LIMIT } from "./menu";
-import { useArchivedAgents, type WorkspaceRef } from "./use-archived-agents";
+import type { WorkspaceRef } from "./use-archived-agents";
 
 /** Maximum archived agents shown on the empty new-tab launcher. */
 export const ARCHIVED_AGENTS_LAUNCHER_LIMIT = 3;
@@ -14,23 +15,15 @@ export interface ArchivedAgentsLauncher {
 }
 
 /**
- * Latest archived agents for the empty new-tab screen: shares the menu's query cache so opening
- * either surface warms the other, then caps display at 3 rows.
+ * Latest archived agents for the empty new-tab screen: reads the same head as the menu, so opening
+ * either surface warms the other, then caps display at 3 rows. No workspace lists none.
  */
-export function useArchivedAgentsLauncher(
-  workspace: WorkspaceRef | null,
-  enabled: boolean,
-): ArchivedAgentsLauncher {
-  const list = useArchivedAgents({
-    workspace,
-    pageSize: ARCHIVED_AGENTS_MENU_LIMIT,
-    enabled,
-  });
+export function useArchivedAgentsLauncher(workspace: WorkspaceRef | null): ArchivedAgentsLauncher {
+  const list = useLatestArchivedAgents(workspace, ARCHIVED_AGENTS_MENU_LIMIT);
   const agents = useMemo(() => list.agents.slice(0, ARCHIVED_AGENTS_LAUNCHER_LIMIT), [list.agents]);
-  const hasMore = list.agents.length > ARCHIVED_AGENTS_LAUNCHER_LIMIT;
   return {
     agents,
-    hasMore,
+    hasMore: list.agents.length > ARCHIVED_AGENTS_LAUNCHER_LIMIT,
     pending: list.pending,
     error: list.error,
   };

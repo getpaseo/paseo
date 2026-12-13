@@ -148,8 +148,6 @@ export interface CommandCenterResultSection {
   /** Best score among this section's results. Absent when the query is empty. */
   score?: CommandCenterScore;
   results: readonly CommandCenterResult[];
-  /** A line under the last result, such as saying the list was cut. */
-  footnote?: string;
 }
 
 interface MutableCommandCenterResultSection {
@@ -475,15 +473,6 @@ export function projectCommandCenterRows(
     for (const result of section.results) {
       push({ kind: "result", key: result.id, result, height: resultHeight(result, metrics) });
       selectableResults.push(result);
-    }
-    if (section.footnote) {
-      push({
-        kind: "section",
-        key: `footnote:${section.id}`,
-        title: section.footnote,
-        divider: false,
-        height: metrics.sectionTitle,
-      });
     }
     if (label && direction === "bottom-up") push(label);
   }

@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
-import { createDaemonTestContext, type DaemonTestContext } from "./test-utils/index.js";
+import { getFullAccessConfig } from "../daemon-e2e/agent-configs.js";
+import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 
 // The archived workspaces a daemon lists, end to end through a real daemon and its client.
 
@@ -127,6 +127,22 @@ test("cuts the list at the limit and says there is more", async () => {
 
   const whole = await ctx.client.listArchivedWorkspaces({ limit: 3 });
   expect(whole.hasMore).toBe(false);
+});
+
+test("continues the list after a given archive, for what is older than a client's head", async () => {
+  for (const title of ["First", "Second", "Third", "Fourth"]) {
+    await archive((await createWorkspace(title)).id);
+  }
+  const head = await ctx.client.listArchivedWorkspaces({ limit: 2 });
+  const last = head.workspaces.at(-1)!;
+
+  const older = await ctx.client.listArchivedWorkspaces({
+    limit: 20,
+    before: { archivedAt: last.archivedAt, workspaceId: last.workspaceId },
+  });
+
+  expect(older.workspaces.map((workspace) => workspace.name)).toEqual(["Second", "First"]);
+  expect(older.hasMore).toBe(false);
 });
 
 test("finds a workspace by id however old its archive is", async () => {

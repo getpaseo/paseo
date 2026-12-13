@@ -112,8 +112,6 @@ export const ru: TranslationResources = {
       moreArchivedWorkspaces: "Другие архивные рабочие пространства",
       archivedPlaceholder: "Поиск в архиве...",
       noArchivedWorkspaces: "Нет архивных рабочих пространств",
-      archivedCut: "Показаны последние {{count}}. Введите запрос.",
-      archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
