@@ -679,25 +679,25 @@ export class DaemonConfigStore {
     return foldConfigProfiles({
       config: submittedPatch,
       // The provider graph this request will commit, so `extends` survives a partial edit.
-      providers: deepMerge(this.current.providers ?? {}, submittedPatch.providers ?? {}),
+      providers: applyMutableProviderConfigToOverrides(
+        this.current.providers,
+        submittedPatch.providers,
+      ),
       source: "client write",
       held: this.current.agentProfiles,
     });
   }
 
-  private async applySupportedPatch(
+  private buildPatchedDaemonConfig(
     parsedPatch: SupportedMutableConfigPatch,
-  ): Promise<MutableDaemonConfig> {
-    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
-      throw new Error(
-        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
-      );
-    }
-    const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
-    const { features: speechPatch, ...configPatch } = patch;
-    const removedProviders = Array.from(new Set(removeProviders));
+    patch: SupportedMutableConfigPatch,
+    removedProviders: readonly string[],
+  ): MutableDaemonConfig {
+    const { features: speechPatch, providers: providersPatch, ...configPatch } = patch;
     const merged = deepMerge(this.current, configPatch);
+    if (providersPatch !== undefined) {
+      merged.providers = mergePatchedProviderOverrides(this.current.providers, providersPatch);
+    }
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
@@ -714,6 +714,21 @@ export class DaemonConfigStore {
       ),
     );
     assertPluginsDisableAllowed(next);
+    return next;
+  }
+
+  private async applySupportedPatch(
+    parsedPatch: SupportedMutableConfigPatch,
+  ): Promise<MutableDaemonConfig> {
+    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
+      throw new Error(
+        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
+      );
+    }
+    const { removeProviders = [], ...submittedPatch } = parsedPatch;
+    const patch = this.foldPatchProfiles(submittedPatch);
+    const removedProviders = Array.from(new Set(removeProviders));
+    const next = this.buildPatchedDaemonConfig(parsedPatch, patch, removedProviders);
 
     const configChanged = !isEqualValue(this.current, next);
 
@@ -725,7 +740,7 @@ export class DaemonConfigStore {
     if (
       !configChanged &&
       removedProviders.length === 0 &&
-      speechPatch === undefined &&
+      patch.features === undefined &&
       !profilesStaleOnDisk
     ) {
       return this.current;
@@ -1278,4 +1293,19 @@ function restartRecoveryPatch(patch: SupportedMutableConfigPatch) {
     ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
   };
+}
+
+function mergePatchedProviderOverrides(
+  currentProviders: MutableDaemonConfig["providers"] | undefined,
+  providersPatch: NonNullable<SupportedMutableConfigPatch["providers"]>,
+): Record<string, ProviderOverride> {
+  const mergedProviders =
+    applyMutableProviderConfigToOverrides(currentProviders, providersPatch) ?? {};
+  for (const providerId of Object.keys(providersPatch)) {
+    const entry = mergedProviders[providerId];
+    if (entry?.extends !== undefined && !entry.label?.trim()) {
+      throw new Error(`Custom provider "${providerId}" must declare label.`);
+    }
+  }
+  return mergedProviders;
 }

@@ -666,11 +666,11 @@ function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
-    customProvider?: { id: string; label: string; extends: string };
+    providerInstance?: { id: string; label: string; extends: string | null };
   },
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
-    customProvider: options?.customProvider,
+    providerInstance: options?.providerInstance,
     appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
   });
   const internals = castInternals<{
@@ -10901,7 +10901,7 @@ describe("Codex importable sessions", () => {
       runtimeSettings: {
         env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
       },
-      customProvider: { id: "my-codex", label: "My Codex", extends: "codex" },
+      providerInstance: { id: "my-codex", label: "My Codex", extends: "codex" },
     });
 
     const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });
@@ -10930,7 +10930,7 @@ describe("Codex importable sessions", () => {
         runtimeSettings: {
           env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
         },
-        customProvider: { id: providerId, label: "Custom Codex", extends: "codex" },
+        providerInstance: { id: providerId, label: "Custom Codex", extends: "codex" },
       });
 
       const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });

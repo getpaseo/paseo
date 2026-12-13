@@ -851,3 +851,38 @@ test("publishes the thinking level returned by a live ACP mode switch", async ()
     },
   );
 }, 60_000);
+
+test("set_daemon_config_request rejects invalid provider patches without writing to config.json", async () => {
+  const ctx = await createDaemonTestContext();
+  try {
+    const beforeConfig = await ctx.client.getDaemonConfig();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { Bad_Id: { enabled: false } },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { "my-claude": { extends: "claude" } },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { claude: { unknownField: 123 } as Record<string, unknown> },
+      }),
+    ).rejects.toThrow();
+
+    const afterConfig = await ctx.client.getDaemonConfig();
+    expect(afterConfig.config.providers).toEqual(beforeConfig.config.providers);
+    const persistedPath = path.join(ctx.daemon.paseoHome, "config.json");
+    if (existsSync(persistedPath)) {
+      const persisted = JSON.parse(await readFile(persistedPath, "utf8"));
+      expect(persisted.agents?.providers).toBeUndefined();
+    }
+  } finally {
+    await ctx.cleanup();
+  }
+}, 30_000);

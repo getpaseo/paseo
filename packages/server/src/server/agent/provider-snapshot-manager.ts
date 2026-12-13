@@ -649,7 +649,7 @@ export class ProviderSnapshotManager {
       ) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -1020,7 +1020,7 @@ export class ProviderSnapshotManager {
       if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -1288,8 +1288,11 @@ export class ProviderSnapshotManager {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
           provider,
-          status: definition.enabled ? "loading" : "unavailable",
+          status: initialProviderStatus(definition),
           enabled: definition.enabled,
+          ...(definition.enabled && definition.configurationError
+            ? { error: definition.configurationError }
+            : {}),
           source: custom ? "custom" : "builtin",
           label: definition.label,
           description: definition.description,
@@ -1303,16 +1306,35 @@ export class ProviderSnapshotManager {
     return { definitions, order, providerStates, shownModels: collectShownModels(overrides) };
   }
 
-  /** The record a snapshot publishes: the provider's result with the current shown models. */
+  /** The record a snapshot publishes: the provider's result with current presentation and shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
     const shownModels = this.generation.shownModels.get(record.entry.provider);
-    if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
+    const definition = this.generation.definitions[record.entry.provider];
+    const label = definition?.label ?? record.entry.label;
+    const description = definition?.description ?? record.entry.description;
+    if (
+      isDeepStrictEqual(record.entry.shownModels, shownModels) &&
+      record.entry.label === label &&
+      record.entry.description === description
+    ) {
+      return record;
+    }
     const cached = this.shownModelRecords.get(record);
-    if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
+    if (
+      cached &&
+      isDeepStrictEqual(cached.entry.shownModels, shownModels) &&
+      cached.entry.label === label &&
+      cached.entry.description === description
+    ) {
+      return cached;
+    }
     const { shownModels: _previous, ...entry } = record.entry;
-    const published = identifyEntry(
-      shownModels ? { ...entry, shownModels: [...shownModels] } : entry,
-    );
+    const published = identifyEntry({
+      ...entry,
+      ...(label !== undefined ? { label } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(shownModels ? { shownModels: [...shownModels] } : {}),
+    });
     this.shownModelRecords.set(record, published);
     return published;
   }
@@ -1878,6 +1900,12 @@ function collectShownModels(
     if (unique.length > 0) shownModels.set(provider, unique);
   }
   return shownModels;
+}
+
+function initialProviderStatus(definition: ProviderDefinition): ProviderSnapshotEntry["status"] {
+  if (!definition.enabled) return "unavailable";
+  if (definition.configurationError) return "error";
+  return "loading";
 }
 
 function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {

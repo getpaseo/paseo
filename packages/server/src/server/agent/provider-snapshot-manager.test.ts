@@ -1930,7 +1930,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const before = cwds.map(getCodexEntry);
       const definition = manager.getAgentManagerProviderState().providerDefinitions.codex;
       manager.applyMutableProviderConfig(
-        { ...config, claude: { enabled: true, label: "Renamed" } },
+        { ...config, claude: { enabled: true, env: { CLAUDE_RELOAD: "1" } } },
         { replace: true },
       );
       expect(cwds.map(getCodexEntry)).toEqual(before);
@@ -1940,7 +1940,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const listener = vi.fn();
       manager.on("change", listener);
       manager.applyMutableProviderConfig(
-        { ...config, claude: { label: "Renamed", enabled: true } },
+        { ...config, claude: { env: { CLAUDE_RELOAD: "1" }, enabled: true } },
         { replace: true },
       );
       for (const cwd of cwds) await manager.warmUpSnapshotForCwd({ cwd });
@@ -2214,9 +2214,9 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
 
 describe("ProviderSnapshotManager lifecycle", () => {
   test("owns every materialized client generation until daemon shutdown", async () => {
-    const providerConfig = (label: string) => ({
+    const providerConfig = (generation: string) => ({
       claude: { enabled: false },
-      codex: { enabled: true, label },
+      codex: { enabled: true, env: { CODEX_GEN: generation } },
       copilot: { enabled: false },
       omp: { enabled: false },
       opencode: { enabled: false },
@@ -3325,7 +3325,7 @@ test.each(["configuration", "shutdown", "destroy"])(
       if (action === "configuration") {
         manager.applyMutableProviderConfig({
           ...PUBLICATION_PROVIDERS,
-          pi: { enabled: true, label: "Updated" },
+          pi: { enabled: true, env: { PI_RELOAD: "1" } },
         });
         await expect.poll(() => queuedSettled).toBe(true);
         // Replacing configuration must not reset the budget for still-active probes.
@@ -4556,6 +4556,144 @@ test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures
     );
   } finally {
     warn.mockRestore();
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("unknown extends target reports error on that instance while all other providers load normally", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      ...PUBLICATION_PROVIDERS,
+      "broken-derived": {
+        extends: "unregistered-plugin",
+        label: "Broken Derived",
+        enabled: true,
+      },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({
+          models: [{ provider: "codex", id: "gpt-5", label: "GPT-5" }],
+          modes: [],
+        }),
+      }),
+    },
+  });
+
+  try {
+    const broken = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(broken).toMatchObject({
+      provider: "broken-derived",
+      status: "error",
+      enabled: true,
+      label: "Broken Derived",
+      error: expect.stringContaining("unregistered-plugin"),
+    });
+
+    const codex = await manager.getProvider({ provider: "codex", wait: true });
+    expect(codex).toMatchObject({
+      provider: "codex",
+      status: "ready",
+      models: [{ id: "gpt-5", label: "GPT-5" }],
+    });
+
+    manager.replacePluginProviders([
+      {
+        id: "unregistered-plugin",
+        label: "Registered Later",
+        async connect() {
+          let emit: ((event: ProviderEvent) => void) | undefined;
+          return {
+            version: 1,
+            capabilities: ["prompt.message"],
+            async send(input) {
+              if (input.type === "catalog") {
+                emit?.({
+                  type: "catalog",
+                  requestId: input.requestId,
+                  catalog: { models: [], modes: [] },
+                });
+              }
+            },
+            onEvent: (listener) => {
+              emit = listener;
+              return () => {
+                emit = undefined;
+              };
+            },
+            async close() {},
+          };
+        },
+      },
+    ]);
+    const recovered = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(recovered).toMatchObject({
+      provider: "broken-derived",
+      status: "ready",
+      label: "Broken Derived",
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("renaming a provider label preserves its model catalog and does not re-run discovery", async () => {
+  let fetches = 0;
+  const models: AgentModelDefinition[] = [
+    { provider: "codex", id: "gpt-5", label: "GPT-5" },
+    { provider: "codex", id: "gpt-5-mini", label: "GPT-5 Mini" },
+  ];
+  const baseOverrides = {
+    claude: { enabled: false },
+    codex: { enabled: true, label: "Codex Initial" },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+    omp: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: baseOverrides,
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async isAvailable() {
+          return true;
+        },
+        async fetchCatalog() {
+          fetches++;
+          return { models, modes: [] };
+        },
+      }),
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/rename-preserves-catalog");
+    await manager.warmUpSnapshotForCwd({ cwd, providers: ["codex"] });
+    const beforeEntry = await manager.getProvider({ cwd, provider: "codex", wait: false });
+    const beforeClient = manager.getAgentManagerProviderState().clients.codex;
+    expect(fetches).toBe(1);
+    expect(beforeEntry).toMatchObject({ status: "ready", label: "Codex Initial", models });
+
+    manager.applyMutableProviderConfig(
+      { ...baseOverrides, codex: { enabled: true, label: "Codex Renamed" } },
+      { replace: true },
+    );
+
+    const afterEntry = await manager.getProvider({ cwd, provider: "codex", wait: true });
+    expect(afterEntry).toMatchObject({
+      status: "ready",
+      label: "Codex Renamed",
+      models,
+      fetchedAt: beforeEntry.fetchedAt,
+    });
+    expect(fetches).toBe(1);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(beforeClient);
+  } finally {
     await manager.shutdown();
     manager.destroy();
   }

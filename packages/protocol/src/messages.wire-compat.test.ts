@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -1032,5 +1033,19 @@ describe("daemon tools config wire compatibility", () => {
       mcp: { injectIntoAgents: false },
       browserTools: { enabled: true },
     });
+  });
+
+  test("set_daemon_config_request rejects invalid provider ID, missing label on extends, and unknown provider fields", () => {
+    const parsePatch = (providers: Record<string, unknown>) =>
+      SessionInboundMessageSchema.safeParse({
+        type: "set_daemon_config_request",
+        requestId: "req-1",
+        config: { providers },
+      });
+
+    expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(false);
+    expect(parsePatch({ "my-claude": { extends: "claude", label: "   " } }).success).toBe(false);
+    expect(parsePatch({ claude: { bogusField: true } }).success).toBe(false);
   });
 });

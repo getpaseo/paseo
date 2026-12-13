@@ -43,6 +43,12 @@ export type {
 
 export type AgentProvider = string;
 
+export interface ProviderInstanceIdentity {
+  id: string;
+  label: string;
+  extends: string | null;
+}
+
 export interface AgentMetadata {
   [key: string]: unknown;
 }
