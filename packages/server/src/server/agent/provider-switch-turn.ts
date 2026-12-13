@@ -25,6 +25,8 @@ export interface ProviderSwitchTurn {
   prompt: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
   messageId: string;
+  /** A person typed the prompt. */
+  origin?: "human";
   /** Cut a running turn for the switch. Otherwise the switch is rejected while one runs. */
   interruptRunning?: boolean;
   /** Runs once the target provider is committed, before its first turn starts. */
@@ -64,6 +66,7 @@ export async function startProviderSwitchTurn(
           publishPromptBeforeTurnStart: turn.publishPromptBeforeTurnStart,
           runOptions: {
             clientMessageId: messageId,
+            ...(turn.origin ? { origin: turn.origin } : {}),
             ...(turn.uploadedImages?.length ? { uploadedImages: turn.uploadedImages } : {}),
           },
         });
@@ -94,6 +97,7 @@ type QueuedSwitchDispatch = Pick<
 > & {
   providerSwitch: QueuedProviderSwitch;
   messageId: string;
+  origin?: "human";
   /** Wait for the running turn to end. Otherwise the switch replaces it. */
   idleOnly: boolean;
   admit: () => boolean;
@@ -107,7 +111,7 @@ type QueuedSwitchDispatch = Pick<
 export async function runQueuedProviderSwitch(
   queued: QueuedSwitchDispatch,
 ): Promise<PromptDispatchResult> {
-  const { providerSwitch, messageId, ...send } = queued;
+  const { providerSwitch, messageId, origin, ...send } = queued;
   try {
     return await startProviderSwitchTurn({
       agentManager: queued.agentManager,
@@ -117,6 +121,7 @@ export async function runQueuedProviderSwitch(
       prompt: queued.prompt,
       uploadedImages: queued.uploadedImages,
       messageId,
+      ...(origin ? { origin } : {}),
       interruptRunning: !queued.idleOnly,
       admit: queued.admit,
       publishPromptBeforeTurnStart: queued.publishPromptBeforeTurnStart,
@@ -125,7 +130,7 @@ export async function runQueuedProviderSwitch(
     if (error instanceof AgentAlreadyOnProviderError) {
       return sendPreparedPromptToAgent({
         ...send,
-        runOptions: { clientMessageId: messageId },
+        runOptions: { clientMessageId: messageId, ...(origin ? { origin } : {}) },
         beforeDispatch: () => applySettings(queued.agentManager, queued.agentId, providerSwitch),
       });
     }

@@ -98,6 +98,49 @@ test("session create forwards clientMessageId to the initial prompt run options"
   );
 });
 
+test("session create marks a person's initial prompt as human input", async () => {
+  const snapshot = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/tmp/paseo-create-test",
+    runtimeInfo: null,
+  } as ManagedAgent;
+  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const dependencies: Parameters<typeof createAgentCommand>[0] = {
+    agentManager: {
+      createAgent: vi.fn(async () => snapshot),
+      getAgent: vi.fn(() => snapshot),
+      tryRunOutOfBand: vi.fn(() => false),
+      hasInFlightRun: vi.fn(() => false),
+      reloadStalePluginSession: async () => {},
+      streamAgent,
+      waitForAgentRunStart: vi.fn(async () => undefined),
+    } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: createTestLogger(),
+    providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+  };
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
+    config: { provider: "codex", cwd: "/tmp/paseo-create-test" },
+    workspaceId: "ws-create-test",
+    initialPrompt: "hello from create",
+    origin: "human",
+    clientMessageId: "msg-create-1",
+    labels: {},
+    provisionalTitle: null,
+    firstAgentContext: { attachments: [] },
+  });
+
+  expect(streamAgent).toHaveBeenCalledWith(
+    "agent-1",
+    expect.anything(),
+    { clientMessageId: "msg-create-1", origin: "human" },
+    expect.any(ForegroundPromptStart),
+  );
+});
+
 test("session create validates the requested mode against the provider's modes", async () => {
   const snapshot = {
     id: "agent-1",

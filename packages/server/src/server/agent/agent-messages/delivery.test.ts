@@ -4329,3 +4329,46 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
   expect(errors.length).toBeGreaterThanOrEqual(1);
   await failDelivery.close();
 });
+
+test("a queued prompt keeps its human origin only when a person typed every message in the batch", async () => {
+  const clock = createClock();
+  const sent: Array<{ messageIds: readonly string[]; origin?: "human" }> = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    dispatch: async ({ messageIds, origin }) => {
+      sent.push({ messageIds, ...(origin ? { origin } : {}) });
+      return "steered";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const typed = await delivery.enqueue({
+    recipientId: "a",
+    messageId: "typed",
+    text: "from the composer",
+    origin: "human",
+  });
+  clock.advance(2000);
+  await typed.dispatched;
+  const report = await delivery.enqueue({
+    recipientId: "a",
+    messageId: "report",
+    text: "from a worker",
+    source: { kind: "agent-message", agentId: "worker" },
+  });
+  await delivery.enqueue({
+    recipientId: "a",
+    messageId: "typed-again",
+    text: "typed while the worker reported",
+    origin: "human",
+  });
+  clock.advance(2000);
+  await report.dispatched;
+  await delivery.close();
+  expect(sent).toEqual([
+    { messageIds: ["typed"], origin: "human" },
+    { messageIds: ["report", "typed-again"] },
+  ]);
+});

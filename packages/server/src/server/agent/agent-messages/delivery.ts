@@ -38,6 +38,8 @@ interface Message {
   recipientId: string;
   messageId?: string;
   source?: AgentPromptSource;
+  /** A person typed it. */
+  origin?: "human";
   text: string;
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
@@ -132,6 +134,8 @@ interface DispatchRequest {
    */
   admit(): boolean;
   sessionMode?: string;
+  /** Set only when a person typed every message in the batch. */
+  origin?: "human";
   /** Set when the batch is the one message that carries it. */
   providerSwitch?: QueuedProviderSwitch;
   clearPendingPermissions: boolean;
@@ -149,6 +153,7 @@ interface DirectPrompt {
   resolveAttachments?: () => Promise<AgentAttachment[]>;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
+  origin?: "human";
   messageId?: string;
   sessionMode?: string;
   providerSwitch?: QueuedProviderSwitch;
@@ -167,6 +172,7 @@ interface JoinedPrompt {
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
+  origin?: "human";
 }
 /** The messages an error concerns. */
 type ErrorContext = Pick<DispatchRequest, "recipientId" | "messageIds">;
@@ -577,6 +583,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
       // Every message in a batch belongs to one compatible mode group.
       sessionMode: messages.findLast((message) => message.sessionMode)?.sessionMode,
+      ...(messages.every((message) => message.origin === "human")
+        ? { origin: "human" as const }
+        : {}),
       providerSwitch: messages[0]?.providerSwitch,
       clearPendingPermissions: messages.some((message) => message.clearPendingPermissions),
       unarchive: messages.some((message) => message.unarchive),
@@ -1159,6 +1168,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         text: item.text,
         attachments: item.attachments,
         source: item.source,
+        ...(item.origin ? { origin: item.origin } : {}),
         sessionMode: item.sessionMode,
         providerSwitch: item.providerSwitch,
         unarchive: item.unarchive,
@@ -1190,6 +1200,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       messageId: own.messageId,
       sessionMode: direct.sessionMode,
       unarchive: direct.unarchive !== false,
+      ...(direct.origin ? { origin: direct.origin } : {}),
     };
   }
 
@@ -1348,6 +1359,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         text: message.text,
         attachments,
         source,
+        ...(message.origin ? { origin: message.origin } : {}),
         sessionMode: message.sessionMode,
         providerSwitch: message.providerSwitch,
         unarchive: message.unarchive !== false,
@@ -1379,6 +1391,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         recipientId: direct.recipientId,
         messageId: direct.messageId,
         source: direct.source,
+        ...(direct.origin ? { origin: direct.origin } : {}),
         text,
         attachments,
         sessionMode: direct.sessionMode,

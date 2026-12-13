@@ -27,7 +27,7 @@ export async function requestWorkspaceDraftAgent(
     config: request.config,
     workspaceId: request.workspaceId,
     clientMessageId: request.clientMessageId,
-    ...(request.text ? { initialPrompt: request.text } : {}),
+    ...(request.text ? { initialPrompt: request.text, origin: "human" as const } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   });

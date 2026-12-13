@@ -57,7 +57,15 @@ CREATE TABLE agent_message_queue_items (
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    {
+      up: (sql) =>
+        sql.exec(
+          "ALTER TABLE agent_message_queue_items ADD COLUMN origin TEXT CHECK (origin IS NULL OR origin IN ('human'))",
+        ),
+    },
+  ],
 };
 
 interface QueueItemRow {
@@ -77,12 +85,13 @@ interface QueueItemRow {
   state: QueuedMessageState;
   dispatch_attempted_at: string | null;
   fingerprint_json: string | null;
+  origin: "human" | null;
 }
 
 const ITEM_COLUMNS =
   "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
   "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
-  "state, dispatch_attempted_at, fingerprint_json";
+  "state, dispatch_attempted_at, fingerprint_json, origin";
 
 function encodeText(value: string): string {
   return JSON.stringify(value);
@@ -107,6 +116,9 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     held: row.held === 1,
     state: row.state,
   };
+  if (row.origin !== null) {
+    record.origin = row.origin;
+  }
   if (row.session_mode_json !== null) {
     record.sessionMode = decodeText(row.session_mode_json);
   }
@@ -195,6 +207,9 @@ function buildInsertedRecord(input: {
     held: message.held,
     state: "queued",
   };
+  if (message.origin !== undefined) {
+    record.origin = message.origin;
+  }
   if (message.sessionMode !== undefined) {
     record.sessionMode = message.sessionMode;
   }
@@ -211,7 +226,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -228,6 +243,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.state,
     null,
     record.fingerprint === undefined ? null : encodeText(record.fingerprint),
+    record.origin ?? null,
   );
 }
 

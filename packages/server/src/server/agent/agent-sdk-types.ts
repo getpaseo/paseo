@@ -240,6 +240,8 @@ export interface AgentRunOptions {
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;
   clientMessageId?: string;
+  /** Set only for text a person typed; providers that track provenance mark it as human. */
+  origin?: "human";
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {

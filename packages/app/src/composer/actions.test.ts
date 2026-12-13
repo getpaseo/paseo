@@ -185,6 +185,7 @@ interface FakeSendCall {
   text: string;
   options: {
     messageId: string;
+    origin?: "human";
     activeTurnBehavior?: "interrupt" | "steer" | "queue";
     images?: Array<{ data: string; mimeType: string }>;
     attachments: AgentAttachment[];
@@ -460,6 +461,7 @@ describe("dispatchComposerAgentMessage", () => {
     });
 
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
+    expect(client.calls[0]?.options.origin).toBe("human");
   });
 
   it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
@@ -966,6 +968,7 @@ describe("enqueueComposerAgentMessage", () => {
         text: "queue this",
         options: {
           messageId: expect.any(String),
+          origin: "human",
           activeTurnBehavior: "queue",
           attachments: [
             review.attachment,
@@ -1032,6 +1035,7 @@ describe("enqueueComposerAgentMessage", () => {
           providerOptions: { fast_mode: true },
           text: "do Z",
           messageId: expect.any(String),
+          origin: "human",
           activeTurnBehavior: "queue",
           attachments: [],
         },

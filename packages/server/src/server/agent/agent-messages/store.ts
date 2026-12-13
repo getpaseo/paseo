@@ -15,6 +15,8 @@ export interface PersistedQueuedMessage {
   text: string;
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
+  /** A person typed it. */
+  origin?: "human";
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;

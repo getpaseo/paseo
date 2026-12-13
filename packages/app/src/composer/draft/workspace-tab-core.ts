@@ -61,3 +61,11 @@ export function resolveDraftWorkingDirectory(input: {
   }
   return input.workspaceDirectory;
 }
+
+/** The draft's text is what a person typed, so the host marks it as human input. */
+export function draftInitialPromptFields(text: string): {
+  initialPrompt: string;
+  origin?: "human";
+} {
+  return text ? { initialPrompt: text, origin: "human" } : { initialPrompt: text };
+}

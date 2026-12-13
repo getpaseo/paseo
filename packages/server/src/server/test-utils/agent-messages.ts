@@ -26,6 +26,7 @@ export function createTestAgentMessages(params: {
         request.prompt,
         {
           clientMessageId: request.messageIds[0],
+          ...(request.origin ? { origin: request.origin } : {}),
           ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         },
         onAccepted,
@@ -59,7 +60,10 @@ export function createTestAgentMessages(params: {
         idleOnly: request.idleOnly,
         admit: request.admit,
         clearPendingPermissions: request.clearPendingPermissions,
-        runOptions: { clientMessageId: request.messageIds[0] },
+        runOptions: {
+          clientMessageId: request.messageIds[0],
+          ...(request.origin ? { origin: request.origin } : {}),
+        },
       });
       if (result.disposition === "turn_started")
         await waitForQueuedRunStart(params.agentManager, request.recipientId, result.started);

@@ -1754,6 +1754,31 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test("marks only a person's prompt as human input for Claude Code", async () => {
+    const { queryFactory } = createQueryMock();
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    try {
+      const { turnId } = await session.startTurn("typed by a person", { origin: "human" });
+      const input = queryFactory.mock.calls[0]?.[0].prompt as AsyncIterable<SDKUserMessage>;
+      const iterator = input[Symbol.asyncIterator]();
+      await expect(iterator.next()).resolves.toMatchObject({
+        value: { type: "user", origin: { kind: "human" } },
+      });
+
+      await session.steerActiveTurn?.("sent by another agent", { expectedTurnId: turnId });
+      const steer = await iterator.next();
+      expect(steer.value).toMatchObject({ type: "user", priority: "next" });
+      expect(steer.value).not.toHaveProperty("origin");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("accepts a steer while Claude compacts, so the compaction is not interrupted", async () => {
     const { queryFactory, push } = createStreamingQueryMock();
     const client = new ClaudeAgentClient({
