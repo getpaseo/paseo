@@ -45,8 +45,28 @@ function isMissingPath(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-function getImageExtension(mimeType: string): string {
+function getAttachmentExtension(mimeType: string): string {
   switch (mimeType) {
+    case "audio/wav":
+    case "audio/wave":
+    case "audio/x-wav":
+      return "wav";
+    case "audio/mpeg":
+    case "audio/mp3":
+      return "mp3";
+    case "audio/mp4":
+    case "audio/m4a":
+    case "audio/x-m4a":
+      return "m4a";
+    case "audio/aac":
+      return "aac";
+    case "audio/ogg":
+      return "ogg";
+    case "audio/webm":
+      return "webm";
+    case "audio/flac":
+    case "audio/x-flac":
+      return "flac";
     case "image/jpeg":
       return "jpg";
     case "image/png":
@@ -101,7 +121,7 @@ export async function materializeProviderImage(image: {
   }
   const hash = createHash("sha256");
   for await (const bytes of decodeImage(data)) hash.update(bytes);
-  const filename = `${hash.digest("hex")}.${getImageExtension(mimeType)}`;
+  const filename = `${hash.digest("hex")}.${getAttachmentExtension(mimeType)}`;
   const directory = getMaterializedImageAttachmentDir();
   const dir = await directory;
   try {
@@ -113,6 +133,17 @@ export async function materializeProviderImage(image: {
     const replacement = await getMaterializedImageAttachmentDir();
     return materializeInDirectory(replacement, filename, data);
   }
+}
+
+/**
+ * Writes an audio attachment where images go, content-addressed and kept like them, so a
+ * provider that reads audio from a path (Codex `localAudio`) can open it.
+ */
+export async function materializeProviderAudio(audio: {
+  data: string;
+  mimeType: string;
+}): Promise<MaterializedProviderImage> {
+  return await materializeProviderImage(audio);
 }
 
 function materializeInDirectory(

@@ -1,4 +1,4 @@
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import type { ProviderOptions, UploadedAudio } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
@@ -68,7 +68,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { refuseAudioBlock, renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeAgentSystemPrompt, composeSystemPromptParts } from "../system-prompt.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 import { CodexAsyncQuestions, codexAsyncQuestionToTimeline } from "./codex/async-questions.js";
@@ -130,6 +130,7 @@ import {
   readCodexThreadHistory,
 } from "./codex/thread-history.js";
 import {
+  materializeProviderAudio,
   materializeProviderImage,
   renderProviderImageOutputAsAssistantMarkdown,
   type ProviderImageOutput,
@@ -1201,6 +1202,43 @@ function extractUserText(content: unknown): string | null {
   return parts.length > 0 ? parts.join("\n") : null;
 }
 
+const CODEX_AUDIO_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  webm: "audio/webm",
+  flac: "audio/flac",
+};
+
+function codexUserAudioSource(record: Record<string, unknown> | undefined): string | null {
+  if (record?.type === "localAudio" && typeof record.path === "string") return record.path;
+  if (record?.type === "audio" && typeof record.url === "string") return record.url;
+  return null;
+}
+
+/** Audio a user turn carried, from Codex's `localAudio` and `audio` (URL) inputs. */
+function extractUserAudio(content: unknown): UploadedAudio[] {
+  if (!Array.isArray(content)) return [];
+  const audio: UploadedAudio[] = [];
+  for (const item of content) {
+    const record = toObjectRecord(item);
+    const source = codexUserAudioSource(record);
+    if (!source) continue;
+    const fileName = source.split(/[/\\]/).pop()?.split("?")[0] || "audio";
+    const extension = path.extname(fileName).slice(1).toLowerCase();
+    audio.push({
+      id: `codex-audio:${source}`,
+      fileName,
+      mimeType: CODEX_AUDIO_MIME_TYPE_BY_EXTENSION[extension] ?? "audio/*",
+      size: 0,
+      path: record?.type === "localAudio" ? source : "",
+    });
+  }
+  return audio;
+}
+
 function normalizePlanMarkdown(text: string): string {
   return text
     .split("\n")
@@ -1951,6 +1989,7 @@ function mapCodexThreadUserMessageItem(
     return null;
   }
   const text = extractUserText(normalizedItem.content) ?? "";
+  const audio = extractUserAudio(normalizedItem.content);
   const messageId = nonEmptyString(normalizedItem.id);
   const clientMessageId = nonEmptyString(
     normalizedItem.clientId ?? normalizedItem.client_id ?? normalizedItem.clientUserMessageId,
@@ -1960,6 +1999,7 @@ function mapCodexThreadUserMessageItem(
     text,
     ...(messageId ? { messageId } : {}),
     ...(clientMessageId ? { clientMessageId } : {}),
+    ...(audio.length > 0 ? { audio } : {}),
   };
 }
 
@@ -3680,6 +3720,11 @@ type CodexAppServerUserInput =
       type: "localImage";
       path: string;
     }
+  | {
+      // Codex's `audio` input takes a URL or an uploaded file id; a file on disk is `localAudio`.
+      type: "localAudio";
+      path: string;
+    }
   | CodexSkillPromptBlock;
 
 export async function codexAppServerTurnInputFromPrompt(
@@ -3722,7 +3767,16 @@ export async function codexAppServerTurnInputFromPrompt(
       previousTextBlock = false;
       continue;
     }
-    if (block.type === "audio") refuseAudioBlock();
+    if (block.type === "audio") {
+      // Unlike an image, a clip the model cannot hear has no useful text stand-in: fail the turn.
+      const { path: filePath } = await materializeProviderAudio({
+        data: block.data,
+        mimeType: block.mimeType,
+      });
+      output.push({ type: "localAudio", path: filePath });
+      previousTextBlock = false;
+      continue;
+    }
     const attachmentText = renderPromptAttachmentAsText(block);
     output.push(toCodexTextInput(previousTextBlock ? `\n\n${attachmentText}` : attachmentText));
     previousTextBlock = true;

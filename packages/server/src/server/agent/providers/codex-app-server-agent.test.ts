@@ -5085,6 +5085,54 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("maps audio prompt blocks to Codex localAudio files", async () => {
+    const bytes = Buffer.from("RIFF-audio-bytes");
+    const input = await codexAppServerTurnInputFromPrompt(
+      [
+        { type: "text", text: "What word did the audio say?" },
+        { type: "audio", mimeType: "audio/wav", data: bytes.toString("base64"), fileName: "a.wav" },
+      ],
+      logger,
+    );
+    const localAudio = input[1] as { type: string; path: string };
+    try {
+      expect(input[0]).toEqual({
+        type: "text",
+        text: "What word did the audio say?",
+        text_elements: [],
+      });
+      expect(localAudio).toEqual({ type: "localAudio", path: expect.stringMatching(/\.wav$/) });
+      expect(readFileSync(localAudio.path)).toEqual(bytes);
+    } finally {
+      rmSync(localAudio.path, { force: true });
+    }
+  });
+
+  test("maps localAudio in a replayed user message to its audio", async () => {
+    const item = await threadItemToTimeline({
+      type: "userMessage",
+      id: "user-1",
+      content: [
+        { type: "text", text: "Listen" },
+        { type: "localAudio", path: "/home/me/.paseo/paseo-attachments/abc.m4a" },
+      ],
+    });
+    expect(item).toEqual({
+      type: "user_message",
+      text: "Listen",
+      messageId: "user-1",
+      audio: [
+        {
+          id: "codex-audio:/home/me/.paseo/paseo-attachments/abc.m4a",
+          fileName: "abc.m4a",
+          mimeType: "audio/mp4",
+          size: 0,
+          path: "/home/me/.paseo/paseo-attachments/abc.m4a",
+        },
+      ],
+    });
+  });
+
   test("maps github_pr prompt attachments to Codex text input", async () => {
     const input = await codexAppServerTurnInputFromPrompt(
       [
