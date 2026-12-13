@@ -70,6 +70,10 @@ import {
   type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import { FloatingSurface } from "@/components/ui/floating";
+import {
+  FloatingPanelPortalHost,
+  FloatingPanelPortalHostNameProvider,
+} from "@/components/ui/floating-panel-portal";
 import { useDismissKeyboardOnOpen } from "@/components/ui/keyboard-dismiss";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { scrollActiveOptionIntoView } from "@/components/ui/scroll-active-option";
@@ -1488,6 +1492,9 @@ function resolveDesktopComboboxAria(
 function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
   const active = useRetainedPanelActive();
   const optionIdPrefix = useId();
+  // Hover cards opened from the content portal here: the overlay root paints above the content
+  // panels' portal host, so a card portaled there would sit under the combobox.
+  const portalHostName = `combobox-floating-panels-${optionIdPrefix}`;
   const {
     listboxId,
     hasBuiltInSearch,
@@ -1539,64 +1546,67 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement | null {
         ]}
       >
         <Pressable style={styles.desktopBackdrop} onPress={props.handleClose} />
-        <FloatingSurface
-          testID="combobox-desktop-container"
-          entering={props.shouldUseDesktopFade ? FadeIn.duration(100) : undefined}
-          exiting={props.shouldUseDesktopFade ? FadeOut.duration(100) : undefined}
-          style={styles.desktopContainer}
-          frameStyle={props.desktopFrameStyle}
-          ref={setFloatingRef}
-          collapsable={false}
-          role={containerIsListbox ? undefined : "dialog"}
-          aria-modal={containerIsListbox ? undefined : true}
-          aria-activedescendant={containerActiveDescendant}
-          tabIndex={-1}
-          onLayout={props.handleDesktopContentLayout}
-        >
-          {props.hasChildren ? (
-            <DesktopComboboxChildrenBody
-              header={props.header}
-              stickyHeader={props.stickyHeader}
-              scrollEnabled={props.childrenScrollEnabled}
-            >
-              {props.children}
-            </DesktopComboboxChildrenBody>
-          ) : (
-            <DesktopComboboxOptionsBody
-              header={props.header}
-              stickyHeader={props.stickyHeader}
-              toolbar={props.toolbar}
-              searchable={props.searchable}
-              searchPlaceholder={props.searchPlaceholder}
-              searchQuery={props.searchQuery}
-              setSearchQueryWithCallback={props.setSearchQueryWithCallback}
-              handleSubmitSearch={props.handleSubmitSearch}
-              effectiveOptionsPosition={props.effectiveOptionsPosition}
-              desktopOptionsScrollRef={props.desktopOptionsScrollRef}
-              desktopAboveSearchContentContainerStyle={
-                props.desktopAboveSearchContentContainerStyle
-              }
-              handleDesktopOptionsContentSizeChange={props.handleDesktopOptionsContentSizeChange}
-              orderedVisibleOptions={props.orderedVisibleOptions}
-              value={props.value}
-              activeIndex={props.activeIndex}
-              emptyText={props.emptyText}
-              handleSelect={props.handleSelect}
-              renderOption={props.renderOption}
-              optionIdPrefix={optionIdPrefix}
-              listboxId={listboxId}
-              hasBuiltInSearch={hasBuiltInSearch}
-              hasHeaderSearch={hasHeaderSearch}
-              isSearchOwned={isSearchOwned}
-              activeOptionId={activeOptionId}
-            />
-          )}
-          {props.footer ? (
-            <View style={styles.footer} dataSet={FOOTER_DATASET}>
-              {props.footer}
-            </View>
-          ) : null}
-        </FloatingSurface>
+        <FloatingPanelPortalHostNameProvider hostName={portalHostName}>
+          <FloatingSurface
+            testID="combobox-desktop-container"
+            entering={props.shouldUseDesktopFade ? FadeIn.duration(100) : undefined}
+            exiting={props.shouldUseDesktopFade ? FadeOut.duration(100) : undefined}
+            style={styles.desktopContainer}
+            frameStyle={props.desktopFrameStyle}
+            ref={setFloatingRef}
+            collapsable={false}
+            role={containerIsListbox ? undefined : "dialog"}
+            aria-modal={containerIsListbox ? undefined : true}
+            aria-activedescendant={containerActiveDescendant}
+            tabIndex={-1}
+            onLayout={props.handleDesktopContentLayout}
+          >
+            {props.hasChildren ? (
+              <DesktopComboboxChildrenBody
+                header={props.header}
+                stickyHeader={props.stickyHeader}
+                scrollEnabled={props.childrenScrollEnabled}
+              >
+                {props.children}
+              </DesktopComboboxChildrenBody>
+            ) : (
+              <DesktopComboboxOptionsBody
+                header={props.header}
+                stickyHeader={props.stickyHeader}
+                toolbar={props.toolbar}
+                searchable={props.searchable}
+                searchPlaceholder={props.searchPlaceholder}
+                searchQuery={props.searchQuery}
+                setSearchQueryWithCallback={props.setSearchQueryWithCallback}
+                handleSubmitSearch={props.handleSubmitSearch}
+                effectiveOptionsPosition={props.effectiveOptionsPosition}
+                desktopOptionsScrollRef={props.desktopOptionsScrollRef}
+                desktopAboveSearchContentContainerStyle={
+                  props.desktopAboveSearchContentContainerStyle
+                }
+                handleDesktopOptionsContentSizeChange={props.handleDesktopOptionsContentSizeChange}
+                orderedVisibleOptions={props.orderedVisibleOptions}
+                value={props.value}
+                activeIndex={props.activeIndex}
+                emptyText={props.emptyText}
+                handleSelect={props.handleSelect}
+                renderOption={props.renderOption}
+                optionIdPrefix={optionIdPrefix}
+                listboxId={listboxId}
+                hasBuiltInSearch={hasBuiltInSearch}
+                hasHeaderSearch={hasHeaderSearch}
+                isSearchOwned={isSearchOwned}
+                activeOptionId={activeOptionId}
+              />
+            )}
+            {props.footer ? (
+              <View style={styles.footer} dataSet={FOOTER_DATASET}>
+                {props.footer}
+              </View>
+            ) : null}
+          </FloatingSurface>
+        </FloatingPanelPortalHostNameProvider>
+        <FloatingPanelPortalHost name={portalHostName} />
       </View>
     </OverlayLayerProvider>
   );

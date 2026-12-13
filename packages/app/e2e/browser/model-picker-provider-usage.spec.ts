@@ -82,6 +82,11 @@ test.describe("Model picker provider usage", () => {
       // The pointer can cross onto the card and stay there.
       await card.hover();
       await expect(card).toBeVisible();
+      // The card sits beside the rail, outside the popover, so it never covers the model list.
+      const cardBox = (await card.boundingBox())!;
+      const pickerBox = (await picker.boundingBox())!;
+      expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(pickerBox.x + 1);
+      await expect(card).toHaveCSS("opacity", "1");
       await page.screenshot({ path: testInfo.outputPath("provider-usage-hover.png") });
       // Hovering does not move or resize the row under the pointer.
       expect(await teamRow.boundingBox()).toEqual(restingBox);
@@ -106,11 +111,14 @@ test.describe("Model picker provider usage", () => {
     await installUsageReportsFixture(page, { lists: [REPORTS] });
 
     try {
-      await page.setViewportSize({ width: 390, height: 800 });
       await gotoWorkspace(page, workspace.workspaceId);
       await clickNewChat(page);
       await expectComposerVisible(page);
+      await page.setViewportSize({ width: 390, height: 800 });
+      await expectComposerVisible(page);
       await page.getByTestId("combined-model-selector").filter({ visible: true }).first().click();
+      // Compact opens the agent settings sheet; its Model row opens the model page.
+      await page.getByTestId("agent-controls-model").click();
 
       const detail = page.getByTestId(`model-provider-${TEAM.id}-detail`);
       await expect(detail).toHaveText("5h 4% · wk 83%", { timeout: 30_000 });

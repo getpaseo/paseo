@@ -59,7 +59,7 @@ export function ProviderUsageHoverCard({
     <HoverCard>
       <HoverCardTrigger>{children}</HoverCardTrigger>
       <HoverCardContent
-        placement="right"
+        placement="left"
         alignment="start"
         offset={8}
         role="dialog"
