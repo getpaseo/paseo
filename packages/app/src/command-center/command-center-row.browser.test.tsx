@@ -1,12 +1,32 @@
 import React from "react";
 import { View } from "react-native";
+import { I18nextProvider } from "react-i18next";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { i18n } from "@/i18n/i18next";
 import { CommandCenterResultRow } from "./command-center";
-import type { CommandCenterResult } from "./results";
+import type { CommandCenterResult, CommandCenterWorkspaceResult } from "./results";
 
 const WIDE_CONTAINER_STYLE = { width: 640 };
 const NARROW_CONTAINER_STYLE = { width: 320 };
+const ARCHIVED_WORKSPACE_RESULT: CommandCenterWorkspaceResult = {
+  kind: "workspace",
+  id: "workspace:srv-1:ws-archived",
+  serverId: "srv-1",
+  workspaceId: "ws-archived",
+  title: "Billing cleanup",
+  subtitle: "paseo · main",
+  project: { viewKey: "srv-1:prj-1", name: "paseo", iconDataUri: null },
+  changeRequestNumber: null,
+  activityAt: new Date("2026-12-01T10:00:00.000Z"),
+  agents: [],
+  matchedAgent: null,
+  archived: true,
+  background: false,
+  run: () => {},
+  openAgent: () => {},
+  unarchive: async () => {},
+};
 
 afterEach(cleanup);
 
@@ -156,5 +176,35 @@ describe("CommandCenterResultRow", () => {
     expect(chevronRect.width).toBe(14);
     expect(titleRect.right).toBeLessThan(chevronRect.left);
     expect(chevronRect.right).toBeLessThanOrEqual(trailingRect.left);
+  });
+
+  it("lays out ArchivedRowFrame pressRowMain as a centered row matching PlainResultRow rowContent", () => {
+    const { getByTestId } = render(
+      <I18nextProvider i18n={i18n}>
+        <View style={NARROW_CONTAINER_STYLE}>
+          <CommandCenterResultRow
+            result={ARCHIVED_WORKSPACE_RESULT}
+            height={58}
+            showUnarchiveAction
+            onSelect={vi.fn()}
+          />
+        </View>
+      </I18nextProvider>,
+    );
+
+    const row = getByTestId("command-center-workspace-srv-1:ws-archived");
+    const titleEl = row.querySelector<HTMLElement>('[dir="auto"]');
+    expect(titleEl).not.toBeNull();
+    // Walk up from title text to the PressRow content wrapper (direct child of the PressRow root).
+    let contentWrapper: HTMLElement | null = titleEl;
+    while (contentWrapper && contentWrapper.parentElement !== row) {
+      contentWrapper = contentWrapper.parentElement;
+    }
+    expect(contentWrapper).not.toBeNull();
+    const contentStyle = getComputedStyle(contentWrapper!);
+    // Must be flexDirection: "row" + alignItems: "center" so Yoga (React Native native) does not
+    // stretch the flex: 1 child vertically and pin the title to the top edge of the 58pt row.
+    expect(contentStyle.flexDirection).toBe("row");
+    expect(contentStyle.alignItems).toBe("center");
   });
 });

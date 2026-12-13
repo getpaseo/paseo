@@ -2404,6 +2404,8 @@ const styles = StyleSheet.create((theme) => ({
   pressRowMain: {
     flex: 1,
     minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
   },
   unarchiveButton: {
     flexShrink: 0,
