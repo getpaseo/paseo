@@ -19,6 +19,8 @@ import {
   scrollWorkspaceList,
   sweepPointerAcrossWorkspaceRows,
 } from "../support/helpers/sidebar";
+import { openSidebarNavSettings } from "../support/helpers/sidebar-nav-settings";
+import { expectSettingsHostPickerLabel, selectSettingsHost } from "../support/helpers/settings";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { expectWorkspaceHeader } from "../support/helpers/workspace-ui";
 import { getServerId } from "../support/helpers/server-id";
@@ -337,7 +339,9 @@ async function cacheSecondaryHostWorkspace(page: Page, serverId: string, workspa
 }
 
 test.describe("Sidebar workspace list", () => {
-  test("keeps time sorting when a host's cached workspaces load offline", async ({ page }) => {
+  test("keeps time sorting when a host's cached workspaces load offline", async ({
+    page,
+  }, testInfo) => {
     test.setTimeout(120_000);
     const laptop = await startIsolatedHostDaemon("sidebar-sort-laptop");
     try {
@@ -357,12 +361,31 @@ test.describe("Sidebar workspace list", () => {
             await addConnectedHostsAndReload(page, hosts);
             await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
             await expectTimeSortingAvailable(page);
+            await page.getByLabel("Display preferences", { exact: true }).click();
+            await page.getByTestId("sidebar-display-host-filter").click();
+            await page.getByTestId(`sidebar-host-filter-${laptop.serverId}`).click();
+            await page.keyboard.press("Escape");
           });
           await test.step("reopen the sidebar with the laptop offline", async () => {
             await laptop.close();
             await addConnectedHostsAndReload(page, hosts);
             await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
             await expectTimeSortingAvailable(page);
+            await openSidebarNavSettings(page);
+            await selectSettingsHost(page, laptop.serverId);
+            await expectSettingsHostPickerLabel(page, "Laptop");
+            await page.getByRole("button", { name: "Workspace sort: Created" }).click();
+            const created = page.getByRole("menuitem", { name: "Created", exact: true });
+            const lastPrompt = page.getByRole("menuitem", { name: "Last prompt", exact: true });
+            await expect(created).toBeEnabled();
+            await expect(lastPrompt).toBeEnabled();
+            await expect(page.getByText("Update hosts to sort workspaces")).toHaveCount(0);
+            await lastPrompt.click();
+            await expect(
+              page.getByRole("button", { name: "Workspace sort: Last prompt" }),
+            ).toBeVisible();
+            await expect(lastPrompt).toBeHidden();
+            await page.screenshot({ path: testInfo.outputPath("offline-sidebar-sort.png") });
           });
         } finally {
           await workspace.cleanup();

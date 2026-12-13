@@ -1,4 +1,4 @@
-import { useHostFeatureAvailabilityMap, useHostFeatureMap } from "@/runtime/host-features";
+import { useHostFeatureAvailabilityMap } from "@/runtime/host-features";
 import { useCallback, useEffect, useMemo } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -122,8 +122,9 @@ function useSidebarWorkspaceScope(hostFilterOverride?: readonly string[]) {
 
 export function useSidebarSettingsWorkspaceSortSupported() {
   const { serverIds } = useSidebarWorkspaceScope();
-  const sortSupport = useHostFeatureMap(serverIds, "workspaceSortTimes");
-  return [...sortSupport.values()].every(Boolean);
+  // Offline hosts can restore cached workspaces before any handshake is available.
+  const sortSupport = useHostFeatureAvailabilityMap(serverIds, "workspaceSortTimes");
+  return ![...sortSupport.values()].includes(false);
 }
 
 export function useSidebarWorkspacesList(options?: {
