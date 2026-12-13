@@ -315,51 +315,36 @@ function resolveBottomOverlayControlOffset(clearance: number | undefined): numbe
 }
 
 /**
- * Owns expanded turn state across both active turns (live expanded rail) and closed turns.
- * `expandedTurnHostIds` holds explicit reader intent only: a turn the reader opened, or a live
- * turn that finishes while the reader had a tool call open inside it. Scroll position never
- * keeps a finished turn open; the reading anchor absorbs the fold.
+ * Owns the reader's turn disclosure. `expandedTurnHostIds` holds the turns the reader opened.
+ * `unfoldedTurnHostIds` holds turns that ended while the reader had a tool call or group open
+ * inside them: they stay as they ran, since folding would move the rows being read. Scroll
+ * position never keeps a finished turn open; the reading anchor absorbs the fold.
  */
 function useTurnCollapseControl(input: {
   agentId: string;
   toolCallExpansion: ReturnType<typeof useAgentToolCallExpansion>;
 }) {
   const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
-  const [collapsedLiveTurnHostIds, setCollapsedLiveTurnHostIds] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const [trackedLiveTurnAgentId, setTrackedLiveTurnAgentId] = useState(input.agentId);
+  const [unfoldedTurnHostIds, setUnfoldedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
+  const [trackedAgentId, setTrackedAgentId] = useState(input.agentId);
   const [trackedLiveTurn, setTrackedLiveTurn] = useState<LiveTurnInfo | null>(null);
 
   const syncLiveTurn = useCallback(
     (nextLiveTurn: LiveTurnInfo | null) => {
-      if (trackedLiveTurnAgentId !== input.agentId) {
-        setTrackedLiveTurnAgentId(input.agentId);
+      if (trackedAgentId !== input.agentId) {
+        setTrackedAgentId(input.agentId);
         setTrackedLiveTurn(nextLiveTurn);
-        if (expandedTurnHostIds.size > 0) {
-          setExpandedTurnHostIds(new Set());
-        }
-        if (collapsedLiveTurnHostIds.size > 0) {
-          setCollapsedLiveTurnHostIds(new Set());
-        }
+        if (expandedTurnHostIds.size > 0) setExpandedTurnHostIds(new Set());
+        if (unfoldedTurnHostIds.size > 0) setUnfoldedTurnHostIds(new Set());
         return;
       }
       if (trackedLiveTurn?.hostId !== nextLiveTurn?.hostId) {
-        if (trackedLiveTurn) {
-          const wasManuallyCollapsed = collapsedLiveTurnHostIds.has(trackedLiveTurn.hostId);
-          const shouldAutoKeepOpen =
-            !wasManuallyCollapsed &&
-            input.toolCallExpansion.hasManuallyExpandedCall(trackedLiveTurn.callIds);
-          if (shouldAutoKeepOpen && !expandedTurnHostIds.has(trackedLiveTurn.hostId)) {
-            const nextExpanded = new Set(expandedTurnHostIds);
-            nextExpanded.add(trackedLiveTurn.hostId);
-            setExpandedTurnHostIds(nextExpanded);
-          }
-          if (wasManuallyCollapsed) {
-            const nextCollapsed = new Set(collapsedLiveTurnHostIds);
-            nextCollapsed.delete(trackedLiveTurn.hostId);
-            setCollapsedLiveTurnHostIds(nextCollapsed);
-          }
+        if (
+          trackedLiveTurn &&
+          !unfoldedTurnHostIds.has(trackedLiveTurn.hostId) &&
+          input.toolCallExpansion.hasOpenDisclosure(trackedLiveTurn.callIds)
+        ) {
+          setUnfoldedTurnHostIds(new Set(unfoldedTurnHostIds).add(trackedLiveTurn.hostId));
         }
         setTrackedLiveTurn(nextLiveTurn);
         return;
@@ -373,44 +358,26 @@ function useTurnCollapseControl(input: {
       }
     },
     [
-      collapsedLiveTurnHostIds,
       expandedTurnHostIds,
       input.agentId,
       input.toolCallExpansion,
+      trackedAgentId,
       trackedLiveTurn,
-      trackedLiveTurnAgentId,
+      unfoldedTurnHostIds,
     ],
   );
 
-  const setTurnExpanded = useCallback(
-    (hostId: string, expanded: boolean, liveTurnHostId: string | undefined) => {
-      if (liveTurnHostId === hostId) {
-        setCollapsedLiveTurnHostIds((previous) => {
-          const shouldLiveCollapse = !expanded;
-          if (previous.has(hostId) === shouldLiveCollapse) return previous;
-          const next = new Set(previous);
-          if (shouldLiveCollapse) next.add(hostId);
-          else next.delete(hostId);
-          return next;
-        });
-      }
-      setExpandedTurnHostIds((previous) => {
-        if (previous.has(hostId) === expanded) return previous;
-        const next = new Set(previous);
-        if (expanded) next.add(hostId);
-        else next.delete(hostId);
-        return next;
-      });
-    },
-    [],
-  );
+  const setTurnExpanded = useCallback((hostId: string, expanded: boolean) => {
+    setExpandedTurnHostIds((previous) => {
+      if (previous.has(hostId) === expanded) return previous;
+      const next = new Set(previous);
+      if (expanded) next.add(hostId);
+      else next.delete(hostId);
+      return next;
+    });
+  }, []);
 
-  return {
-    expandedTurnHostIds,
-    collapsedLiveTurnHostIds,
-    syncLiveTurn,
-    setTurnExpanded,
-  };
+  return { expandedTurnHostIds, unfoldedTurnHostIds, syncLiveTurn, setTurnExpanded };
 }
 
 // Keep entry/exit animations off on Android due to RN dispatchDraw crashes
@@ -643,7 +610,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       toolCallExpansion,
     });
-    const { expandedTurnHostIds, collapsedLiveTurnHostIds } = turnCollapse;
+    const { expandedTurnHostIds, unfoldedTurnHostIds } = turnCollapse;
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -654,7 +621,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           display: chatDisplay,
           autoExpandReasoning,
           expandedTurnHostIds,
-          collapsedLiveTurnHostIds,
+          unfoldedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -666,7 +633,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         chatDisplay,
         autoExpandReasoning,
         expandedTurnHostIds,
-        collapsedLiveTurnHostIds,
+        unfoldedTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
@@ -801,9 +768,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     // The summary line holds its row around this; chat find opens a turn without a hold.
-    const setTurnExpanded = useStableEvent((hostId: string, expanded: boolean) => {
-      turnCollapse.setTurnExpanded(hostId, expanded, presentation.turns.liveTurn?.hostId);
-    });
+    const { setTurnExpanded } = turnCollapse;
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);

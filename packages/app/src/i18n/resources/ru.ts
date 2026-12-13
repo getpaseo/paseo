@@ -2586,7 +2586,6 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
-    working: "В работе",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",
