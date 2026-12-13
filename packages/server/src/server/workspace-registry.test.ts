@@ -2,7 +2,8 @@ import os from "node:os";
 import path from "node:path";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 
-import { beforeEach, afterEach, describe, expect, test } from "vitest";
+import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
+import { ZodError } from "zod";
 
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { writeJsonFileAtomic } from "./atomic-file.js";
@@ -11,6 +12,8 @@ import {
   createPersistedWorkspaceRecord,
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
+  parsePersistedProjectRecord,
+  parsePersistedWorkspaceRecord,
   resolveWorkspaceDisplayName,
   resolveWorkspaceName,
   type WorkspaceMutation,
@@ -811,5 +814,121 @@ describe("workspace registries", () => {
     expect(settlingWaiterWaited).toBe(true);
     expect(await workspaceRegistry.waitForDeferredPublication(record.workspaceId)).toBe(false);
     expect(events).toEqual(["mutation-start:upsert", "mutation-end:upsert", "waiter-resolved"]);
+  });
+});
+
+describe("workspace and project record structural validator parity", () => {
+  const minimalProject = {
+    projectId: "proj-1",
+    rootPath: "/tmp/repo",
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
+    archivedAt: null,
+  };
+
+  const minimalWorkspace = {
+    workspaceId: "ws-1",
+    projectId: "proj-1",
+    cwd: "/tmp/repo",
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T00:00:00.000Z",
+    updatedAt: "2026-03-01T00:00:00.000Z",
+    archivedAt: null,
+  };
+
+  test("normalizes legacy missing nullable fields and defaults, and strips unknown keys", () => {
+    const project = parsePersistedProjectRecord({
+      ...minimalProject,
+      unknownProjectField: "strip-me",
+    });
+    expect(project).toEqual({
+      ...minimalProject,
+      projectKey: null,
+      customName: null,
+      customIconRevision: null,
+    });
+    expect("unknownProjectField" in project).toBe(false);
+
+    const workspace = parsePersistedWorkspaceRecord({
+      ...minimalWorkspace,
+      unknownWorkspaceField: "strip-me",
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+        extraSourceField: "strip-me",
+      },
+    });
+    expect(workspace).toEqual({
+      ...minimalWorkspace,
+      title: null,
+      branch: null,
+      worktreeRoot: null,
+      baseBranch: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+      autoArchivedChangeRequestUrl: null,
+      pinnedAt: null,
+      metadata: {},
+      background: false,
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+      },
+    });
+    expect("unknownWorkspaceField" in workspace).toBe(false);
+    expect("extraSourceField" in (workspace.untrustedSource ?? {})).toBe(false);
+    expect("parentWorkspaceId" in workspace).toBe(false);
+    expect("labels" in workspace).toBe(false);
+  });
+
+  test("falls back to ZodError on malformed project and workspace records", () => {
+    const malformedProjects: unknown[] = [
+      null,
+      [],
+      { ...minimalProject, kind: "hg" },
+      { ...minimalProject, projectKey: 123 },
+      { ...minimalProject, archivedAt: undefined },
+    ];
+    for (const input of malformedProjects) {
+      expect(() => parsePersistedProjectRecord(input)).toThrow(ZodError);
+    }
+
+    const malformedWorkspaces: unknown[] = [
+      null,
+      [],
+      { ...minimalWorkspace, kind: "unknown" },
+      { ...minimalWorkspace, worktreeManagerPluginId: "" },
+      { ...minimalWorkspace, labels: ["ok", 123] },
+      { ...minimalWorkspace, background: "yes" },
+      { ...minimalWorkspace, metadata: [] },
+      {
+        ...minimalWorkspace,
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 0,
+          headRepository: "fork/repo",
+        },
+      },
+      {
+        ...minimalWorkspace,
+        untrustedSource: {
+          kind: "change_request",
+          forge: "github",
+          number: 1.5,
+          headRepository: "fork/repo",
+        },
+      },
+    ];
+    for (const input of malformedWorkspaces) {
+      expect(() => parsePersistedWorkspaceRecord(input)).toThrow(ZodError);
+    }
   });
 });
