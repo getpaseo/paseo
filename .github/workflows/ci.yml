@@ -624,6 +624,18 @@ jobs:
           path: ${{ runner.temp }}/e2e-build-outputs.tar.gz
           retention-days: 1
 
+      # The Nightly workflows stamp this version, then the desktop build and the server's
+      # prepack export the web app, which loads app.config.js. Runs after the upload so the
+      # stamp stays out of the E2E build.
+      - name: Load the app config with a Nightly version
+        run: |
+          npm pkg set version=0.21.4-nightly.20261214.1
+          npm run version:sync-internal
+          cd packages/app
+          npx expo config --type public --json > "$RUNNER_TEMP/nightly-app-config.json"
+          jq -e '.version == "0.21.4-nightly.20261214.1" and .ios.buildNumber == null and .android.versionCode == null' \
+            "$RUNNER_TEMP/nightly-app-config.json"
+
   playwright-1:
     name: playwright (shard 1/8)
     needs: [changes, web-bundle]

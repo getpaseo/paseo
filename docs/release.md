@@ -348,6 +348,8 @@ which build is newest, what to delete); the workflow only moves files.
   `N` increases when a second build runs on the same UTC day.
 - **One rolling release.** Every Nightly lives on the GitHub prerelease `0.0.0-nightly`. No `v*`
   tag is pushed, so the tag-triggered release workflows and the mobile EAS workflow never start.
+  The app config of a Nightly declares its own version and no iOS build number or Android version
+  code, which stay reserved for Stable and Beta.
   Desktop builds from before Nightly ignore it because electron-updater skips prerelease channels
   other than `alpha` and `beta`. Current desktop builds read the `nightly*.yml` manifests on that
   release through a generic feed.
