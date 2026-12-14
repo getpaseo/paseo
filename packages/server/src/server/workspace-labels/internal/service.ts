@@ -183,7 +183,10 @@ export class WorkspaceLabelService {
             label,
             affectedWorkspaceCount: workspaceUpdates.length,
             changed: true,
-            ...(nameChanged ? { previousName: existing.name } : {}),
+            // Every edit replaces a definition that existed before it, including a recolour or a
+            // case-only rename. Catch-up deltas use this to tell an edit from a creation, so a
+            // later delete of the edited label is not mistaken for a label the client never saw.
+            previousName: existing.name,
           },
         };
       });
