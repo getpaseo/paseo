@@ -115,7 +115,9 @@ async function connectAgentMcp(
   const localToken = readLocalCredential(daemon.paseoHome)!;
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(
+        `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
       { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
     ),
   );

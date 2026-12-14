@@ -144,7 +144,11 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
     if (!localToken) {
       throw new Error("Expected daemon local-credential to be written on startup");
     }
-    return { mcpUrl: `http://${target.host}:${target.port}/_internal/mcp/agents`, localToken, stop };
+    return {
+      mcpUrl: `http://${target.host}:${target.port}/_internal/mcp/agents`,
+      localToken,
+      stop,
+    };
   } catch (error) {
     await stop();
     throw error;

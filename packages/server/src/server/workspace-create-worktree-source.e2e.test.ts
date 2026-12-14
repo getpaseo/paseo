@@ -1057,9 +1057,12 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       throw new Error("Expected daemon local-credential to be written on startup");
     }
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`), {
-        requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
-      }),
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+        {
+          requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
+        },
+      ),
     );
     const firstTip = advance("first.txt");
     const created = await mcp.callTool({

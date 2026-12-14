@@ -96,7 +96,8 @@ describe("Agent MCP per-agent capability token authentication", () => {
       headers: { "content-type": "application/json", Authorization: `Bearer ${ownerToken}` },
       body: MCP_INIT_BODY,
     });
-    expect(legacy.status).toBe(404);
+    // The retired outside-client URL points callers to the MCP Server instead of serving tools.
+    expect(legacy.status).toBe(410);
 
     // Authenticated owner caller observes 404 when mcpEnabled=false.
     const disabledLocalToken = readLocalCredential(disabledMcp.paseoHome);

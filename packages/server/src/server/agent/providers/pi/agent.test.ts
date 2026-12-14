@@ -4423,7 +4423,10 @@ describe("PiRpcAgentClient", () => {
     pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
     const session = await client.resumeSession(persistence, {
       mcpServers: {
-        paseo: { type: "http", url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2" },
+        paseo: {
+          type: "http",
+          url: "http://127.0.0.1:7777/_internal/mcp/agents?callerAgentId=agent-2",
+        },
       },
     });
     onTestFinished(() => session.close());
