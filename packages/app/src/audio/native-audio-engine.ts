@@ -6,6 +6,7 @@ import type {
 } from "./audio-engine-types";
 
 import { AudioCaptureStartError } from "./audio-engine-types";
+import { microphoneOwners, type MicrophoneClaim, type MicrophoneOwners } from "./microphone-owners";
 import { createNativeEngineLease, type NativeEngineLease } from "./native-engine-lease";
 import { createPlaybackQueue } from "./playback";
 import { playPcm16 } from "./pcm";
@@ -51,6 +52,8 @@ export interface NativeAudioEngineDeps {
     signal: AbortSignal,
     context: { isCaptureActive(): boolean },
   ): Promise<number>;
+  /** Defaults to the app-wide owners; tests pass their own. */
+  microphoneOwners?: MicrophoneOwners;
 }
 
 // Voice mode and dictation each create an engine, but the native module holds a single engine
@@ -74,6 +77,14 @@ export function createNativeAudioEngine(
 ): AudioEngine {
   const { native } = deps;
   const lease = leaseFor(native);
+  const owners = deps.microphoneOwners ?? microphoneOwners;
+  // Plugin recordings claim the microphone in the plugin recorder, which may be refused.
+  const claimsForApp = options?.microphoneOwner !== "plugin";
+  let appClaim: MicrophoneClaim | null = null;
+  function releaseAppClaim(): void {
+    appClaim?.release();
+    appClaim = null;
+  }
 
   const refs: {
     initialized: boolean;
@@ -122,6 +133,7 @@ export function createNativeAudioEngine(
       const wasCaptureActive = refs.captureActive;
       refs.captureActive = false;
       refs.muted = false;
+      releaseAppClaim();
       callbacks.onVolumeLevel(0);
       if (wasCaptureActive) {
         callbacks.onInterruption?.();
@@ -225,6 +237,7 @@ export function createNativeAudioEngine(
           refs.captureActive = false;
           native.toggleRecording(false);
         }
+        releaseAppClaim();
         refs.muted = false;
         callbacks.onVolumeLevel(0);
       } finally {
@@ -251,11 +264,26 @@ export function createNativeAudioEngine(
       if (refs.captureActive) {
         return;
       }
+      if (claimsForApp && !appClaim) {
+        // A plugin recording stops before this capture starts; stopping it afterwards would
+        // stop the one native recorder this capture shares.
+        const claim = await owners.claimForApp();
+        if (refs.destroyed || refs.captureActive || appClaim) {
+          claim.release();
+          if (refs.destroyed) throw new Error("Audio engine destroyed");
+        } else {
+          appClaim = claim;
+        }
+        if (refs.captureActive) {
+          return;
+        }
+      }
       const isRecording =
         options?.captureMode === "dictation"
           ? native.startDictation()
           : native.toggleRecording(true);
       if (!isRecording) {
+        releaseAppClaim();
         throw new Error("Microphone capture could not start.");
       }
       refs.captureActive = true;
@@ -266,6 +294,7 @@ export function createNativeAudioEngine(
         native.toggleRecording(false);
       }
       refs.captureActive = false;
+      releaseAppClaim();
       refs.muted = false;
       callbacks.onVolumeLevel(0);
       callbacks.onCaptureAvailabilityChange?.(true);

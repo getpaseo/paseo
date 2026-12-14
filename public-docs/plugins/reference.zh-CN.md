@@ -266,6 +266,30 @@ promise 在播放结束时 resolve，在文件无效、播放失败或插件卸�
 
 为了可移植性，请使用 PCM WAV 或 MP3 文件。其他编解码格式取决于客户端的解码器。接受 MIME 参数。请传入完整的音频文件；不支持原始 PCM 采样。浏览器要求用户交互后才允许播放声音；请处理 reject 并提供一个播放按钮。该函数在运行插件客户端的设备上播放，而不是在 daemon 上，并且不保证应用被挂起或关闭时仍能播放。
 
+### 录制音频 {#record-audio}
+
+调用 `client.recordAudio(onPcm, signal): Promise<void>` 在当前客户端（浏览器、Electron、iOS 或 Android）上录制麦克风。`onPcm` 会持续收到单声道 16 kHz PCM16（小端序）的 `Uint8Array` 数据块，直到你 abort `signal`。你可以把它们发给插件 RPC 做语音转文字，也可以留在客户端处理。
+
+```ts
+const controller = new AbortController();
+const chunks: Uint8Array[] = [];
+const recording = client.recordAudio((pcm) => chunks.push(pcm), controller.signal);
+// 用户点击停止时：
+controller.abort();
+await recording; // 麦克风释放后 resolve。
+```
+
+第一次调用会请求麦克风权限。数据块很短（约十分之一秒），大小因平台而异。promise 在 `signal` abort 时 resolve；在无法开始录制或因其他原因结束时 reject，原因见 `error.reason`（`@getpaseo/plugin/client` 中的 `PluginRecordAudioFailure`）：
+
+| `reason`                                                                            | 何时                                       |
+| ----------------------------------------------------------------------------------- | ------------------------------------------ |
+| `permissionDenied`、`noMicrophone`、`insecureContext`、`unsupported`、`startFailed` | 无法开始录制。                             |
+| `busy`                                                                              | 输入框听写、语音模式或另一个插件正在录制。 |
+| `interrupted`                                                                       | 听写或语音模式开始了，或系统占用了麦克风。 |
+| `stopped`                                                                           | 插件已卸载。                               |
+
+一个客户端同一时间只录制一路，应用自己的听写和语音模式优先：它们开始时会停止插件的录制，它们运行时插件无法开始录制。如果 `onPcm` 抛出错误，录制会停止，promise 以该错误 reject。录制在运行插件客户端的设备上进行，而不是在 daemon 上，并且不保证应用被挂起时仍能继续录制。
+
 ### 外部链接和工作区浏览器 {#external-links-and-workspace-browsers}
 
 使用 `ExternalLink` 在 Paseo 之外打开文档：

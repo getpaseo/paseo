@@ -172,6 +172,7 @@ function harness() {
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        async recordAudio() {},
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },
@@ -726,6 +727,7 @@ function approvalHarness(initial?: Record<string, Record<string, "approved" | "d
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        async recordAudio() {},
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },

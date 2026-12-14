@@ -332,12 +332,36 @@ interface PluginClientContextAliases {
   addSidebarItem(contribution: PluginSidebarContribution<PluginText>): PluginCleanup;
 }
 
+/**
+ * Why `recordAudio` rejected:
+ * - `permissionDenied`, `insecureContext`, `unsupported`, `noMicrophone`, `startFailed`: it
+ *   could not start.
+ * - `busy`: dictation, voice mode, or another plugin is recording.
+ * - `interrupted`: dictation or voice mode started, or the system took the microphone.
+ * - `stopped`: the plugin was unloaded.
+ */
+export type PluginRecordAudioFailure =
+  | "permissionDenied"
+  | "insecureContext"
+  | "unsupported"
+  | "noMicrophone"
+  | "startFailed"
+  | "busy"
+  | "interrupted"
+  | "stopped";
+
 export interface PluginClientContext extends PluginCommandCapabilities, PluginClientContextAliases {
   readonly i18n: import("./translations.js").PluginI18n;
   /** Controller for this plugin's registered sidebar views and `"default"`. */
   readonly sidebarView: PluginSidebarViewController;
   /** Play a base64-encoded audio file on this client; resolves when playback ends. */
   playAudio(source: { base64: string; mimeType: string }): Promise<void>;
+  /**
+   * Record this client's microphone. `onPcm` receives mono 16 kHz PCM16 (little-endian) chunks
+   * until `signal` aborts, which resolves the promise. Rejects with an error whose `reason` is a
+   * {@link PluginRecordAudioFailure} when recording cannot start or ends any other way.
+   */
+  recordAudio(onPcm: (pcm: Uint8Array) => void, signal: AbortSignal): Promise<void>;
   addSettingsScreen(contribution: PluginSettingsScreenContribution<PluginText>): PluginCleanup;
   addScreen(contribution: PluginScreenContribution<PluginText>): PluginCleanup;
   addSidebarView(contribution: PluginSidebarViewContribution<PluginText>): PluginCleanup;

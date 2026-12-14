@@ -339,6 +339,40 @@ Browsers require user interaction before allowing sound; handle rejection and of
 play button. The function plays on the device running the plugin client, not on the daemon,
 and does not promise delivery while the app is suspended or closed.
 
+### Record audio
+
+Call `client.recordAudio(onPcm, signal): Promise<void>` to record the microphone on the current
+client (browser, Electron, iOS, or Android). `onPcm` receives `Uint8Array` chunks of mono 16 kHz
+PCM16 (little-endian) until you abort `signal`. Send them to your plugin RPC for speech-to-text,
+or keep them on the client.
+
+```ts
+const controller = new AbortController();
+const chunks: Uint8Array[] = [];
+const recording = client.recordAudio((pcm) => chunks.push(pcm), controller.signal);
+// When the user taps Stop:
+controller.abort();
+await recording; // Resolves once the microphone is released.
+```
+
+The first call asks for microphone permission. Chunks are short (about a tenth of a second) and
+their size varies by platform. The promise resolves when `signal` aborts. It rejects when
+recording cannot start or ends any other way; read `error.reason`
+(`PluginRecordAudioFailure` in `@getpaseo/plugin/client`):
+
+| `reason`                                                                            | When                                                                |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `permissionDenied`, `noMicrophone`, `insecureContext`, `unsupported`, `startFailed` | Recording could not start.                                          |
+| `busy`                                                                              | Composer dictation, voice mode, or another plugin is recording.     |
+| `interrupted`                                                                       | Dictation or voice mode started, or the system took the microphone. |
+| `stopped`                                                                           | The plugin unloaded.                                                |
+
+A client records one thing at a time, so the app's own dictation and voice mode come first: they
+stop a plugin recording when they start, and a plugin cannot start while they run. If `onPcm`
+throws, recording stops and the promise rejects with that error. Recording runs on the device
+running the plugin client, not on the daemon, and does not promise to keep recording while the
+app is suspended.
+
 ### External links and workspace browsers
 
 Use `ExternalLink` to open documentation outside Paseo:
