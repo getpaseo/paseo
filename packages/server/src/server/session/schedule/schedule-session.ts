@@ -46,6 +46,7 @@ export class ScheduleSession {
           | "schedule/resume"
           | "schedule/delete"
           | "schedule/run-once"
+          | "schedule/start"
           | "schedule/update";
       }
     >,
@@ -212,6 +213,25 @@ export class ScheduleSession {
         payload: {
           requestId: request.requestId,
           schedule,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.emitScheduleRpcError(request, error);
+    }
+  }
+
+  async handleScheduleStartRequest(
+    request: Extract<SessionInboundMessage, { type: "schedule/start" }>,
+  ): Promise<void> {
+    try {
+      const started = await this.scheduleService.startOnce(request.scheduleId);
+      this.host.emit({
+        type: "schedule/start/response",
+        payload: {
+          requestId: request.requestId,
+          scheduleId: started.scheduleId,
+          runId: started.runId,
           error: null,
         },
       });

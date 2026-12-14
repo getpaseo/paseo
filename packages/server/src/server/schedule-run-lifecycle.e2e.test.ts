@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "no
 import { sep } from "node:path";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -11,6 +12,7 @@ import {
   type DaemonClient,
   type DaemonTestContext,
 } from "./test-utils/index.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { getPaseoWorktreesRoot } from "../utils/worktree.js";
 
@@ -404,4 +406,105 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(agent.cwd).not.toBe(repoDir);
   expect(await activeAgentIds()).toContain(agentId);
   expect(existsSync(agent.cwd)).toBe(true);
+});
+
+const SLOW_RUN_MS = 3_000;
+
+async function createSlowDaemonContext(): Promise<DaemonTestContext> {
+  return createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeTurnComplete: async () => {
+        await delay(SLOW_RUN_MS);
+      },
+    }),
+  });
+}
+
+async function createLocalSchedule(client: DaemonClient, cwd: string): Promise<ScheduleSummary> {
+  const response = await client.scheduleCreate({
+    prompt: "Say done.",
+    cadence: { type: "every", everyMs: 60_000 },
+    target: {
+      type: "new-agent",
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd,
+        archiveOnFinish: false,
+        isolation: "local",
+      },
+    },
+    runOnCreate: false,
+  });
+  if (response.error || !response.schedule) {
+    throw new Error(response.error ?? "schedule/create returned no schedule");
+  }
+  return response.schedule;
+}
+
+test("schedule start replies with a run id while a slow run is still running", async () => {
+  const slow = await createSlowDaemonContext();
+  try {
+    const cwd = makeTempDir("schedule-run-start-");
+    const slowSchedule = await createLocalSchedule(slow.client, cwd);
+
+    // The reported symptom on the existing operation: the daemon replies only after the
+    // run finishes, so a bounded caller gives up while the run keeps going.
+    await expect(
+      slow.client.scheduleRunOnce({ id: slowSchedule.id, timeout: 400 }),
+    ).rejects.toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+    const stillRunning = await slow.client.scheduleLogs({ id: slowSchedule.id });
+    expect(stillRunning.runs.at(-1)?.status).toBe("running");
+
+    // The start operation answers with the run id while the run is still in flight.
+    expect(slow.client.scheduleStartSupported()).toBe(true);
+    const startedSchedule = await createLocalSchedule(slow.client, cwd);
+    const started = await slow.client
+      .scheduleStart({ id: startedSchedule.id, timeout: 1_000 })
+      .catch((error: unknown) => {
+        const code = (error as { code?: unknown }).code;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`${typeof code === "string" ? code : "schedule/start failed"}: ${message}`);
+      });
+    expect(started.error).toBeNull();
+    expect(started.scheduleId).toBe(startedSchedule.id);
+    expect(started.runId).toBeTruthy();
+    const duringRun = await slow.client.scheduleLogs({ id: startedSchedule.id });
+    expect(duringRun.runs.find((run) => run.id === started.runId)?.status).toBe("running");
+
+    // A retry cannot begin a second run for the same schedule.
+    await expect(slow.client.scheduleStart({ id: startedSchedule.id })).rejects.toThrow(
+      "already running",
+    );
+
+    await expect
+      .poll(
+        async () => {
+          const logs = await slow.client.scheduleLogs({ id: startedSchedule.id });
+          return logs.runs.find((run) => run.id === started.runId)?.status;
+        },
+        { timeout: 15_000, interval: 100 },
+      )
+      .toBe("succeeded");
+    const inspected = await slow.client.scheduleInspect({ id: startedSchedule.id });
+    expect(inspected.schedule?.runs.find((run) => run.id === started.runId)?.status).toBe(
+      "succeeded",
+    );
+  } finally {
+    await slow.cleanup();
+  }
+});
+
+test("run-once still replies only after the run finishes", async () => {
+  const slow = await createSlowDaemonContext();
+  try {
+    const cwd = makeTempDir("schedule-run-once-wait-");
+    const schedule = await createLocalSchedule(slow.client, cwd);
+    const response = await slow.client.scheduleRunOnce({ id: schedule.id });
+    const run = response.schedule?.runs[0];
+    expect(run?.status).toBe("succeeded");
+    expect(run?.endedAt).not.toBeNull();
+    expect(run?.agentId).toBeTruthy();
+  } finally {
+    await slow.cleanup();
+  }
 });

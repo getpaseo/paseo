@@ -4019,6 +4019,8 @@ export class Session {
         return this.scheduleSession.handleScheduleDeleteRequest(msg);
       case "schedule/run-once":
         return this.scheduleSession.handleScheduleRunOnceRequest(msg);
+      case "schedule/start":
+        return this.scheduleSession.handleScheduleStartRequest(msg);
       case "schedule/update":
         return this.scheduleSession.handleScheduleUpdateRequest(msg);
       default:

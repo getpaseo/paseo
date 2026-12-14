@@ -666,6 +666,31 @@ export class ScheduleService {
   }
 
   async runOnce(id: string): Promise<StoredSchedule> {
+    const schedule = await this.requireDispatchableSchedule(id);
+    await this.runSchedule(schedule, this.now(), { manual: true });
+    return this.inspect(id);
+  }
+
+  /**
+   * Record a manual run and return its id without waiting for the run to finish.
+   * Callers follow the run with `logs` (the run entry is persisted before this returns).
+   */
+  async startOnce(id: string): Promise<{ scheduleId: string; runId: string }> {
+    const schedule = await this.requireDispatchableSchedule(id);
+    const begun = await this.beginRun(schedule, this.now(), { manual: true });
+    if (!begun) {
+      throw new Error(`Schedule ${id} did not start`);
+    }
+    void this.performRun(begun.schedule, begun.runId, true).catch((error) => {
+      this.logger.error(
+        { err: error, scheduleId: id, runId: begun.runId },
+        "Scheduled run failed after it was started",
+      );
+    });
+    return { scheduleId: id, runId: begun.runId };
+  }
+
+  private async requireDispatchableSchedule(id: string): Promise<StoredSchedule> {
     const ready = this.dispatchReady;
     await ready?.promise;
     if (!this.tickTimer || this.dispatchReady !== ready) {
@@ -678,8 +703,7 @@ export class ScheduleService {
     if (this.runningScheduleIds.has(id)) {
       throw new ScheduleStateConflictError(`Schedule ${id} is already running`);
     }
-    await this.runSchedule(schedule, this.now(), { manual: true });
-    return this.inspect(id);
+    return schedule;
   }
 
   async tick(): Promise<void> {
@@ -834,14 +858,23 @@ export class ScheduleService {
     now: Date,
     options?: { manual?: boolean },
   ): Promise<void> {
-    const manual = options?.manual === true;
+    const begun = await this.beginRun(schedule, now, options);
+    if (!begun) {
+      return;
+    }
+    await this.performRun(begun.schedule, begun.runId, options?.manual === true);
+  }
+
+  private async beginRun(
+    schedule: StoredSchedule,
+    now: Date,
+    options?: { manual?: boolean },
+  ): Promise<{ schedule: StoredSchedule; runId: string } | null> {
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
     this.runningScheduleIds.add(schedule.id);
     try {
-      let runId: string;
-      let scheduleWithRun: StoredSchedule;
-      if (manual) {
-        runId = randomUUID();
+      if (options?.manual === true) {
+        const runId = randomUUID();
         const runningRun: ScheduleRun = {
           id: runId,
           scheduledFor: now.toISOString(),
@@ -852,39 +885,48 @@ export class ScheduleService {
           output: null,
           error: null,
         };
-        scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
-      } else {
-        const claimed = await this.claimDueRun(schedule.id, now);
-        if (!claimed) {
-          return;
-        }
-        ({ schedule: scheduleWithRun, runId } = claimed);
+        const scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
+        return { schedule: scheduleWithRun, runId };
       }
+      const claimed = await this.claimDueRun(schedule.id, now);
+      if (!claimed) {
+        this.runningScheduleIds.delete(schedule.id);
+      }
+      return claimed;
+    } catch (error) {
+      this.runningScheduleIds.delete(schedule.id);
+      throw error;
+    }
+  }
 
-      try {
-        const result = await this.runner(scheduleWithRun, runId);
-        await this.finishRun({
-          scheduleId: schedule.id,
-          runId,
-          status: "succeeded",
-          agentId: result.agentId,
-          output: result.output,
-          error: null,
-          targetGone: false,
-          manual,
-        });
-      } catch (error) {
-        await this.finishRun({
-          scheduleId: schedule.id,
-          runId,
-          status: "failed",
-          agentId: null,
-          output: null,
-          error: error instanceof Error ? error.message : String(error),
-          targetGone: error instanceof ScheduleTargetGoneError,
-          manual,
-        });
-      }
+  private async performRun(
+    schedule: StoredSchedule,
+    runId: string,
+    manual: boolean,
+  ): Promise<void> {
+    try {
+      const result = await this.runner(schedule, runId);
+      await this.finishRun({
+        scheduleId: schedule.id,
+        runId,
+        status: "succeeded",
+        agentId: result.agentId,
+        output: result.output,
+        error: null,
+        targetGone: false,
+        manual,
+      });
+    } catch (error) {
+      await this.finishRun({
+        scheduleId: schedule.id,
+        runId,
+        status: "failed",
+        agentId: null,
+        output: null,
+        error: error instanceof Error ? error.message : String(error),
+        targetGone: error instanceof ScheduleTargetGoneError,
+        manual,
+      });
     } finally {
       this.runningScheduleIds.delete(schedule.id);
     }
