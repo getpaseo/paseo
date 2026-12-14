@@ -669,3 +669,97 @@ test("visibility timeout includes time spent in registry requests", async () => 
   assert.ok(time <= 615_000);
   assert.ok(checks < 121);
 });
+
+test("default visibility wait succeeds past 10 minutes within the 20-minute window", async () => {
+  let time = 0;
+  const published = new Set();
+
+  await publishReleasePackages(
+    { version: "0.17.1-nightly.20261214.2", nightly: true },
+    {
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+      checkVersion: async (pkg, version) => {
+        if (!published.has(`${pkg}@${version}`)) return fail("E404");
+        if (pkg === "@getpaseo/server" && time < 615_000) return fail("E404");
+        return ok(JSON.stringify(version));
+      },
+      runNpm(args) {
+        if (args[0] === "view" && args[2] === "dist-tags") return ok("{}");
+        if (args[0] === "publish") {
+          const pkg = args
+            .find((arg) => arg.startsWith("--workspace="))
+            .slice("--workspace=".length);
+          published.add(`${pkg}@0.17.1-nightly.20261214.2`);
+          return ok();
+        }
+        throw new Error(`Unexpected npm args: ${args.join(" ")}`);
+      },
+    },
+  );
+
+  assert.equal(time, 615_000);
+});
+
+test("default visibility wait times out at 20 minutes with aligned poll count", async () => {
+  let time = 0;
+  let published = false;
+  let checks = 0;
+
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        {
+          version: "0.17.0-canary.123",
+          canarySuffix: "canary.123",
+          package: "@getpaseo/highlight",
+        },
+        {
+          now: () => time,
+          sleep: async (ms) => {
+            time += ms;
+          },
+          checkVersion: async () => {
+            if (published) checks++;
+            return fail("E404");
+          },
+          runNpm() {
+            published = true;
+            return ok();
+          },
+        },
+      ),
+    /visibility timeout/,
+  );
+  assert.equal(time, 1_200_000);
+  assert.equal(checks, 240);
+
+  let nonAdvancingChecks = 0;
+  let nonAdvancingPublished = false;
+  await assert.rejects(
+    () =>
+      publishReleasePackages(
+        {
+          version: "0.17.0-canary.123",
+          canarySuffix: "canary.123",
+          package: "@getpaseo/highlight",
+        },
+        {
+          now: () => 0,
+          sleep: noSleep,
+          checkVersion: async () => {
+            if (nonAdvancingPublished) nonAdvancingChecks++;
+            return fail("E404");
+          },
+          runNpm() {
+            nonAdvancingPublished = true;
+            return ok();
+          },
+        },
+      ),
+    /after 241 checks or the visibility timeout/,
+  );
+  assert.equal(nonAdvancingChecks, 241);
+});
