@@ -269,8 +269,9 @@ paseo plugin add git:owner/monorepo:plugins/workspace
 paseo plugin add git:owner/repository --ref main
 ```
 
-Append `:relative/path` when the plugin lives below the repository root. `--ref` selects the initial
-Git content once; omitting it installs the default HEAD. See the [source reference](/docs/plugins/reference#plugin-sources) for exact syntax.
+Append `:relative/path` when the plugin lives below the repository root. `--ref` accepts a Git
+branch, tag, or commit (branch/tag names pin later update checks; commit hashes and omitted `--ref`
+track default HEAD). See the [source reference](/docs/plugins/reference#plugin-sources) for exact syntax.
 
 ```bash
 paseo plugin ls
@@ -280,7 +281,8 @@ paseo plugin update --all
 
 `ls` reports source identity and the current installed revision without contacting the remote.
 `update` shows a proposed npm or Git revision and asks for approval. npm offers a newer latest
-release; Git offers the current default HEAD, regardless of the initial install selector.
+release; Git checks the pinned branch or tag when installed or updated with a named `--ref`, or the
+remote's current default HEAD otherwise.
 Use `--check` to preview only or `--yes` to approve without a prompt.
 See the [CLI reference](/docs/plugins/reference#cli-reference) for explicit targets and bulk updates.
 

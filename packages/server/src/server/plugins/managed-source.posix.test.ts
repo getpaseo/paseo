@@ -304,7 +304,7 @@ describe("managed Git plugin sources", () => {
     );
   }, 30_000);
 
-  it("offers current default HEAD after installing a tag", async () => {
+  it("pins a tag install to the tag instead of offering the default HEAD as its update", async () => {
     const repository = await createRepository();
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-home-"));
     roots.push(home);
@@ -369,8 +369,12 @@ describe("managed Git plugin sources", () => {
     sources.commit("tagged-example", tagged.record);
     expect(await sources.status("tagged-example", tagged.directory)).toMatchObject({
       currentCommit: initial,
-      latestCommit: latest,
-      updateAvailable: true,
+      latestCommit: initial,
+      updateAvailable: false,
+    });
+    expect((await sources.preview("tagged-example", tagged.directory)).target).toMatchObject({
+      commit: initial,
+      ref: "v1",
     });
   }, 30_000);
   it("resolves branch, tag and commit installs against changed default HEAD and preserves the reviewed commit", async () => {
@@ -397,11 +401,18 @@ describe("managed Git plugin sources", () => {
     const previews = await Promise.all(
       installations.map(({ id, candidate }) => sources.preview(id, candidate.directory)),
     );
-    for (const preview of previews)
+    // Unpinned and commit-hash installs track the default branch; named-ref pins follow their own ref.
+    const expectations = [
+      { outcome: "update", target: { commit: reviewed } },
+      { outcome: "current", target: { commit: initial, ref: "main" } },
+      { outcome: "current", target: { commit: initial, ref: "v1" } },
+      { outcome: "update", target: { commit: reviewed } },
+    ];
+    for (const [index, preview] of previews.entries())
       expect(preview).toMatchObject({
-        outcome: "update",
+        outcome: expectations[index]!.outcome,
         current: { currentRevision: initial },
-        target: { commit: reviewed },
+        target: expectations[index]!.target,
       });
     await writeFile(path.join(repository, "revision.txt"), "moved after review");
     const moved = await commitAll(repository, "move again");
@@ -432,6 +443,175 @@ describe("managed Git plugin sources", () => {
     expect(
       await restarted.preview(id, updated.directory, { kind: "git", ref: initial.slice(0, 8) }),
     ).toMatchObject({ target: { commit: initial } });
+  }, 30_000);
+  it("tracks named refs across updates, post-review branch moves, same-commit switches, explicit SHAs, and hex branch names", async () => {
+    const repository = await createRepository();
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-git-pin-"));
+    roots.push(home);
+    const remote = pathToFileURL(repository).href;
+    const sources = new ManagedPluginSources(home);
+
+    // Install pinned to a non-default branch ahead of default.
+    await runGitCommand(["checkout", "-b", "fix/two"], { cwd: repository });
+    await writeFile(path.join(repository, "fix.txt"), "pinned");
+    const pinned = await commitAll(repository, "fix ahead of default");
+    const candidate = await sources.place(
+      "pinned",
+      await sources.prepareInstall({ source: remote, ref: "fix/two" }),
+    );
+    sources.commit("pinned", candidate.record);
+    const metadataPath = path.join(home, "plugins", "sources.json");
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned"]).toEqual({
+      kind: "git",
+      remote,
+      ref: "fix/two",
+    });
+
+    // Moving the default branch does not propose a downgrade for the pinned branch.
+    await runGitCommand(["checkout", "main"], { cwd: repository });
+    await writeFile(path.join(repository, "default.txt"), "default");
+    const defaultHead = await commitAll(repository, "default branch moves");
+    expect(await sources.preview("pinned", candidate.directory)).toMatchObject({
+      outcome: "current",
+      target: { commit: pinned, ref: "fix/two" },
+    });
+
+    // Advance fix/two, review it, then advance fix/two AGAIN before prepareUpdate:
+    // prepareUpdate must acquire the exact reviewed commit rather than rejecting it.
+    await runGitCommand(["checkout", "fix/two"], { cwd: repository });
+    await writeFile(path.join(repository, "fix.txt"), "reviewed-commit");
+    const reviewed = await commitAll(repository, "fix branch reviewed");
+    const preview = await sources.preview("pinned", candidate.directory);
+    expect(preview).toMatchObject({
+      outcome: "update",
+      target: { commit: reviewed, ref: "fix/two" },
+    });
+    await writeFile(path.join(repository, "fix.txt"), "moved-after-review");
+    await commitAll(repository, "fix branch moves again after review");
+
+    const restarted = new ManagedPluginSources(home);
+    const updated = await restarted.place(
+      "pinned",
+      await restarted.prepareUpdate(preview.proposal!, candidate.directory),
+    );
+    restarted.commit("pinned", updated.record);
+    expect(await restarted.describe("pinned", updated.directory)).toMatchObject({
+      currentRevision: reviewed,
+    });
+    expect(await readFile(path.join(updated.directory, "fix.txt"), "utf8")).toBe("reviewed-commit");
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned"]).toEqual({
+      kind: "git",
+      remote,
+      ref: "fix/two",
+    });
+
+    // Same-commit branch switch must emit outcome="update" with a proposal and update the pin.
+    await runGitCommand(["branch", "release/same", reviewed], { cwd: repository });
+    const sameCommitSwitch = await restarted.preview("pinned", updated.directory, {
+      kind: "git",
+      ref: "release/same",
+    });
+    expect(sameCommitSwitch).toMatchObject({
+      outcome: "update",
+      target: { commit: reviewed, ref: "release/same" },
+    });
+    const switched = await restarted.place(
+      "pinned",
+      await restarted.prepareUpdate(sameCommitSwitch.proposal!, updated.directory),
+    );
+    restarted.commit("pinned", switched.record);
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned"]).toEqual({
+      kind: "git",
+      remote,
+      ref: "release/same",
+    });
+
+    // Explicit --ref <commit-sha> on a pinned install must acquire that commit (not the old pin) and clear the pin.
+    const shaSwitch = await restarted.preview("pinned", switched.directory, {
+      kind: "git",
+      ref: defaultHead,
+    });
+    expect(shaSwitch.outcome).toBe("update");
+    expect(shaSwitch.target).toEqual({ kind: "git", commit: defaultHead });
+    const unpinned = await restarted.place(
+      "pinned",
+      await restarted.prepareUpdate(shaSwitch.proposal!, switched.directory),
+    );
+    restarted.commit("pinned", unpinned.record);
+    expect(await restarted.describe("pinned", unpinned.directory)).toMatchObject({
+      currentRevision: defaultHead,
+    });
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["pinned"]).toEqual({
+      kind: "git",
+      remote,
+    });
+
+    // A branch whose name looks like hexadecimal ("deadbeef") still pins as a named ref.
+    await runGitCommand(["branch", "deadbeef", defaultHead], { cwd: repository });
+    const hexCandidate = await restarted.place(
+      "hex-branch",
+      await restarted.prepareInstall({ source: remote, ref: "deadbeef" }),
+    );
+    restarted.commit("hex-branch", hexCandidate.record);
+    expect(JSON.parse(await readFile(metadataPath, "utf8"))["hex-branch"]).toEqual({
+      kind: "git",
+      remote,
+      ref: "deadbeef",
+    });
+
+    // Full annotated tag ref (refs/tags/...) peels cleanly and reports current instead of false update.
+    await runGitCommand(
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.test",
+        "tag",
+        "-a",
+        "v-annotated",
+        "-m",
+        "annotated tag",
+        reviewed,
+      ],
+      { cwd: repository },
+    );
+    const fullTagCandidate = await restarted.place(
+      "full-tag",
+      await restarted.prepareInstall({ source: remote, ref: "refs/tags/v-annotated" }),
+    );
+    restarted.commit("full-tag", fullTagCandidate.record);
+    expect(await restarted.preview("full-tag", fullTagCandidate.directory)).toMatchObject({
+      outcome: "current",
+      target: { commit: reviewed, ref: "refs/tags/v-annotated" },
+    });
+
+    // Full non-default branch ref (refs/heads/...) installs and previews cleanly.
+    const fullBranchCandidate = await restarted.place(
+      "full-branch",
+      await restarted.prepareInstall({ source: remote, ref: "refs/heads/release/same" }),
+    );
+    restarted.commit("full-branch", fullBranchCandidate.record);
+    expect(await restarted.preview("full-branch", fullBranchCandidate.directory)).toMatchObject({
+      outcome: "current",
+      target: { commit: reviewed, ref: "refs/heads/release/same" },
+    });
+
+    // Leading-dash refs in update proposals are rejected before persisting.
+    await expect(
+      restarted.prepareUpdate(
+        {
+          ...sameCommitSwitch.proposal!,
+          id: "full-branch",
+          expected: {
+            identity: { kind: "git", remote, pluginPath: "." },
+            installationRoot: path.dirname(fullBranchCandidate.directory),
+            revision: reviewed,
+          },
+          target: { kind: "git", commit: reviewed, ref: "--upload-pack=bad" },
+        },
+        fullBranchCandidate.directory,
+      ),
+    ).rejects.toThrow("Plugin Git ref cannot start with '-'");
   }, 30_000);
   it(
     "uses retained acquisition remote when credential rewriting changes origin, preserving nested identity",

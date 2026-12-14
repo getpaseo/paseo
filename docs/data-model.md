@@ -70,7 +70,7 @@ $PASEO_HOME/
 │   └── managed-processes/
 │       └── {recordId}.json              # Helper processes owned by Paseo; reconciled on daemon bootstrap
 ├── plugins/
-│   ├── sources.json                      # Managed kind and Git acquisition remote
+│   ├── sources.json                      # Managed kind, Git acquisition remote, and optional pinned Git ref
 │   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
 └── push-tokens.json                     # Expo push notification tokens
 ```
@@ -309,12 +309,12 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
 All fields are optional with sensible defaults.
 
 Managed plugins appear as directory sources in `config.json`; it owns the active path and enabled
-state. `plugins/sources.json` is written atomically and stores only managed kind and the Git acquisition
-remote. Installed revision, package/subdirectory identity and ownership root come from retained
-artifacts and the fixed managed layout; [managed source ownership](plugins.md#managed-source-ownership)
-explains their authority. An update prepares a new directory before replacing the active path and
-removing the previous version. Old record fields are accepted at the store boundary and ignored;
-there is no startup migration or persistent update policy.
+state. `plugins/sources.json` is written atomically and stores managed kind, the Git acquisition
+remote, and an optional pinned Git branch/tag `ref`. Installed revision, package/subdirectory
+identity and ownership root come from retained artifacts and the fixed managed layout;
+[managed source ownership](plugins.md#managed-source-ownership) explains their authority. An update
+prepares a new directory before replacing the active path and removing the previous version. Old
+record fields are accepted at the store boundary and ignored; there is no startup migration.
 
 ### Profile lists
 
