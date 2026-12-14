@@ -57,6 +57,7 @@ import {
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
+import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import type { GitProcessPriority } from "../utils/git-process-scheduler.js";
 import { GitObservationPaths } from "./git-observation-paths.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
@@ -1161,7 +1162,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       logger: this.logger,
       readSession: options?.readSession,
       ...(options?.priority
-        ? { runGitCommand: createRunGitCommand("checkout-read", { priority: options.priority }) }
+        ? {
+            runGitCommand: withManagedGitDiscoveryCeiling(
+              createRunGitCommand("checkout-read", { priority: options.priority }),
+              this.paseoHome,
+            ),
+          }
         : {}),
     });
     const cached = this.getCachedSnapshot(normalizedCwd);
@@ -4065,9 +4071,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       try {
         // Demand refreshes keep the caller's lane, so a user action running at
         // "high" is not demoted.
-        const runRefreshGitCommand = createRunGitCommand(`workspace-refresh:${request.reason}`, {
-          priority: request.origin === "observation" ? "background" : undefined,
-        });
+        const runRefreshGitCommand = withManagedGitDiscoveryCeiling(
+          createRunGitCommand(`workspace-refresh:${request.reason}`, {
+            priority: request.origin === "observation" ? "background" : undefined,
+          }),
+          this.paseoHome,
+        );
         const admittedSnapshot = await this.workspaceRefreshLimit.run(
           target.cwd,
           refreshOriginPriority(request.origin),

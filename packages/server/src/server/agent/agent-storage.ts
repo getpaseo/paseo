@@ -89,12 +89,15 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
+  lastSettledTurnId: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
   internal: z.boolean().optional(),
   background: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
+  /** Queued message IDs cleared by an archive whose durable store removal is not yet confirmed. */
+  archivedQueueIds: z.array(z.string().min(1)).optional(),
   owner: AgentOwnerSchema.optional(),
 });
 
@@ -200,8 +203,14 @@ function mergeStoredAgentSnapshot(
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
+  if (existing?.archivedQueueIds?.length) {
+    record.archivedQueueIds = [...existing.archivedQueueIds];
+  }
   if (existing?.background) {
     record.background = true;
+  }
+  if (!record.lastSettledTurnId && existing?.lastSettledTurnId) {
+    record.lastSettledTurnId = existing.lastSettledTurnId;
   }
   const previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions
@@ -393,15 +402,18 @@ export class AgentStorage {
   }
 
   async listByProviderSession(
-    provider: string,
+    provider: string | readonly string[],
     providerHandleId: string,
     options?: { includePreviousSessions?: boolean },
   ): Promise<StoredAgentRecord[]> {
     await this.load();
     const includePrevious = options?.includePreviousSessions === true;
     const matchesHandle = (handle: StoredPersistenceHandle | null | undefined) =>
-      handle?.provider === provider &&
-      (handle.sessionId === providerHandleId || handle.nativeHandle === providerHandleId);
+      !!handle &&
+      (handle.sessionId === providerHandleId || handle.nativeHandle === providerHandleId) &&
+      (typeof provider === "string"
+        ? handle.provider === provider
+        : provider.includes(handle.provider));
     return Array.from(this.cache.values()).filter(
       (record) =>
         matchesHandle(record.persistence) ||
@@ -430,7 +442,7 @@ export class AgentStorage {
 
   private queueRecordMutation(
     agentId: string,
-    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord,
+    mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord | null,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
     const next = prev.then(async () => {
@@ -439,6 +451,9 @@ export class AgentStorage {
       }
 
       const record = mutate(this.cache.get(agentId) ?? null);
+      if (!record) {
+        return undefined;
+      }
       await this.writeRecord(record);
       return undefined;
     });
@@ -554,6 +569,36 @@ export class AgentStorage {
         options,
       }),
     );
+  }
+
+  async setArchivedQueueIds(
+    agentId: string,
+    ids: readonly string[] | undefined,
+    options?: { mode?: "replace" | "merge" | "remove" },
+  ): Promise<void> {
+    await this.load();
+    const mode = options?.mode ?? "replace";
+    await this.queueRecordMutation(agentId, (existing) => {
+      if (!existing) return null;
+      const prev = existing.archivedQueueIds ?? [];
+      let next: string[];
+      if (mode === "merge") {
+        next = Array.from(new Set([...prev, ...(ids ?? [])]));
+      } else if (mode === "remove") {
+        const toRemove = new Set(ids ?? []);
+        next = prev.filter((id) => !toRemove.has(id));
+      } else {
+        next = Array.from(new Set(ids ?? []));
+      }
+      if (prev.length === next.length && prev.every((id, index) => id === next[index])) {
+        return null;
+      }
+      if (!next.length) {
+        const { archivedQueueIds: _removed, ...rest } = existing;
+        return rest;
+      }
+      return { ...existing, archivedQueueIds: next };
+    });
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {

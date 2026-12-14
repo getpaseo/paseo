@@ -1,6 +1,7 @@
 import type { FetchAgentsEntry } from "@getpaseo/client/internal/daemon-client";
 import type { AgentDirectoryDelta } from "./agent-directory-sync";
 import { acceptAgentDirectoryUpdate } from "./agent-directory-update-policy";
+import { resolveProjectPlacement } from "./project-placement";
 
 export function reconcileAgentDirectory(input: {
   snapshot: FetchAgentsEntry[];
@@ -15,24 +16,15 @@ export function reconcileAgentDirectory(input: {
     }
     const previousEntry = entries.get(delta.agent.id);
     const acceptedAgent = acceptAgentDirectoryUpdate(previousEntry?.agent, delta.agent);
-    const previousProject = previousEntry?.project;
-    const acceptedProject =
-      acceptedAgent === delta.agent ? (delta.project ?? previousProject) : previousProject;
+    // An upsert without a project keeps the one already known; null means no project.
+    const deltaProject =
+      acceptedAgent === delta.agent && delta.project !== undefined ? delta.project : undefined;
     entries.set(delta.agent.id, {
       agent: acceptedAgent,
-      project: acceptedProject ?? {
-        projectKey: delta.agent.cwd,
-        projectName: /[^/]+$/.exec(delta.agent.cwd)?.[0] ?? delta.agent.cwd,
-        checkout: {
-          cwd: delta.agent.cwd,
-          isGit: false,
-          currentBranch: null,
-          remoteUrl: null,
-          worktreeRoot: null,
-          isPaseoOwnedWorktree: false,
-          mainRepoRoot: null,
-        },
-      },
+      project: resolveProjectPlacement({
+        projectPlacement: deltaProject === undefined ? previousEntry?.project : deltaProject,
+        cwd: delta.agent.cwd,
+      }),
     });
   }
 

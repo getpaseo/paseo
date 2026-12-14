@@ -111,6 +111,10 @@ export function createWorkspaceScriptsService(deps: {
     return snapshot?.git.currentBranch ?? workspace.branch ?? null;
   }
 
+  async function getWorkspaceProject(workspace: PersistedWorkspaceRecord) {
+    return workspace.projectId ? projectRegistry.get(workspace.projectId) : null;
+  }
+
   async function buildSnapshot(
     workspace: PersistedWorkspaceRecord,
     project?: PersistedProjectRecord | null,
@@ -118,7 +122,7 @@ export function createWorkspaceScriptsService(deps: {
     if (!scriptRuntimeStore) {
       return [];
     }
-    project ??= await projectRegistry.get(workspace.projectId);
+    project ??= await getWorkspaceProject(workspace);
     return projectScripts({
       workspace,
       suppressedScriptNames: await getProjectLaunchNames(workspace, project),
@@ -185,7 +189,7 @@ export function createWorkspaceScriptsService(deps: {
       const globalServicePorts = await getGlobalServicePorts();
       const workspace = await getWorkspace(input.workspaceId);
       await assertAutomationAllowed(workspace.workspaceId);
-      const project = await projectRegistry.get(workspace.projectId);
+      const project = await getWorkspaceProject(workspace);
       const projectConfig = await readPaseoConfig(project?.rootPath ?? workspace.cwd);
       if (!projectConfig.ok) throw paseoConfigParseError(projectConfig);
       const launchConfigs = getWorkspaceLaunchConfigs(projectConfig.config);
@@ -247,7 +251,7 @@ export function createWorkspaceScriptsService(deps: {
     await closeServiceTunnel(tunnelManager, input.workspaceId, input.scriptName);
     await available.terminalManager.killTerminalAndWait(runtime.terminalId);
 
-    const project = await projectRegistry.get(workspace.projectId);
+    const project = await getWorkspaceProject(workspace);
     const suppressedScriptNames = await getProjectLaunchNames(workspace, project);
     suppressedScriptNames.delete(input.scriptName);
     const scripts = await projectScripts({ workspace, suppressedScriptNames });

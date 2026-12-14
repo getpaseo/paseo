@@ -546,7 +546,7 @@ describe("WorkspaceLaunchManager", () => {
     },
   );
 
-  it("restores a surviving service as the running owner until its terminal stops", async () => {
+  it("restores a surviving service without a project as the running owner until its terminal stops", async () => {
     const directory = mkdtempSync(join(tmpdir(), "paseo-service-owner-recovery-"));
     tempDirs.push(directory);
     const workspaceId = "recovered-service-owner";
@@ -558,7 +558,7 @@ describe("WorkspaceLaunchManager", () => {
     );
     const workspace = createPersistedWorkspaceRecord({
       workspaceId,
-      projectId: "project",
+      projectId: null,
       cwd: directory,
       kind: "directory",
       displayName: "Project",
@@ -586,11 +586,12 @@ describe("WorkspaceLaunchManager", () => {
       assertAutomationAllowed: async () => {},
       logger,
     });
+    const getProject = vi.fn(async () => null);
     const scripts = createWorkspaceScriptsService({
       terminalManager: terminals.manager,
       scriptRuntimeStore: runtimeStore,
       workspaceRegistry: { get: async () => workspace },
-      projectRegistry: { get: async () => null },
+      projectRegistry: { get: getProject },
       workspaceRuntimeStore: { get: () => null },
       getDaemonTcpHost: null,
       resolveScriptHealth: null,
@@ -626,6 +627,7 @@ describe("WorkspaceLaunchManager", () => {
       expect(runtimeStore.listRunningServices()).toEqual([]);
       expect(closeScriptTunnel).toHaveBeenCalledExactlyOnceWith(workspaceId, scriptName);
       expect(emitScriptStatus).toHaveBeenCalledExactlyOnceWith(workspaceId);
+      expect(getProject).not.toHaveBeenCalled();
     } finally {
       await manager.disposeWorkspace(workspaceId);
       manager.detach();

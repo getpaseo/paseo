@@ -243,12 +243,13 @@ export function createWorkspaceGitObserverService(deps: {
 
   function syncObserver(
     cwd: string,
-    options: { isGit: boolean; workspaceId: string; projectRootPath: string },
+    options: { isGit: boolean; workspaceId: string; projectRootPath: string | null },
   ): void {
     const normalizedCwd = resolve(cwd);
     observeConfig(options.workspaceId, {
       cwd: normalizedCwd,
-      projectRootPath: resolve(options.projectRootPath),
+      projectRootPath:
+        options.projectRootPath === null ? normalizedCwd : resolve(options.projectRootPath),
     });
     const currentState = workspaceStates.get(options.workspaceId);
     if (currentState && currentState.cwd !== normalizedCwd) {

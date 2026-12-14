@@ -1147,7 +1147,7 @@ describe("WorkspaceDirectory empty projects", () => {
 test("Git observation targets exclude archived records without hydrating app descriptors", async () => {
   const workspace = (
     id: string,
-    projectId: string,
+    projectId: string | null,
     archivedAt: string | null = null,
   ): PersistedWorkspaceRecord => ({
     workspaceId: id,
@@ -1180,6 +1180,7 @@ test("Git observation targets exclude archived records without hydrating app des
       get: async () => null,
       listActive: async () => [
         workspace("observed", "active"),
+        workspace("standalone", null),
         workspace("hidden-project", "archived"),
       ],
     },
@@ -1197,6 +1198,12 @@ test("Git observation targets exclude archived records without hydrating app des
       workspaceDirectory: "/workspace/observed",
       workspaceKind: "local_checkout",
       projectRootPath: "/workspace/active",
+    },
+    {
+      id: "standalone",
+      workspaceDirectory: "/workspace/standalone",
+      workspaceKind: "local_checkout",
+      projectRootPath: null,
     },
   ]);
 });

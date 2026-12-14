@@ -429,12 +429,16 @@ describe("ReplicaCache", () => {
     expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace).toEqual(workspace);
   });
 
-  it("restores a running workspace launch with its current directory cursor", async () => {
+  it("restores a running launch and directory cursor for a workspace without a project", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
     const baseline = directory({ workspaces: { generation: "g", afterSeq: 8 } });
     const workspace = normalizeWorkspaceDescriptor({
       ...workspacePayload(),
+      projectId: null,
+      projectDisplayName: null,
+      projectRootPath: null,
+      projectKind: null,
       launches: [
         {
           launchName: "dev",
@@ -466,10 +470,8 @@ describe("ReplicaCache", () => {
     const reader = createCache(storage);
     const restored = await reader.readDirectory(SERVER_ID);
     expect(restored.checkpoint).toEqual(baseline.checkpoint);
-    expect(restored.workspaces.get(workspace.id)?.launches).toEqual(workspace.launches);
-    expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace.launches).toEqual(
-      workspace.launches,
-    );
+    expect(restored.workspaces.get(workspace.id)).toEqual(workspace);
+    expect((await reader.readWorkspace(SERVER_ID, workspace.id))?.workspace).toEqual(workspace);
   });
 
   it.each(["createdAt", "lastUserMessageAt"])(
@@ -533,8 +535,12 @@ describe("ReplicaCache", () => {
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 2, cursors: checkpoint }),
     ],
     [
-      "before launch persistence",
+      "before launch persistence and workspaces without a project",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
+    ],
+    [
+      "by either version 4 writer",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 4, cursors: checkpoint }),
     ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
@@ -679,6 +685,23 @@ describe("ReplicaCache", () => {
 
     expect(restored.agents.get("helper")?.background).toBe(true);
     expect(restored.agents.get("visible")?.background).toBe(false);
+  });
+
+  it("tells an agent with no project from one whose project is not known yet across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const projectless = { ...agent("projectless"), projectPlacement: null };
+    const unplaced = { ...agent("unplaced"), projectPlacement: undefined };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: projectless.id, value: projectless },
+      { kind: "agent", type: "upsert", id: unplaced.id, value: unplaced },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+
+    expect(restored.agents.get("projectless")?.projectPlacement).toBeNull();
+    expect(restored.agents.get("unplaced")?.projectPlacement).toBeUndefined();
   });
 
   it("round-trips identified and anonymous open turns without changing protocol status", async () => {

@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@types/node": "20.19.37",
+    "react-i18next": "17.0.8",
     "vitest": "4.1.12"
   }
 }

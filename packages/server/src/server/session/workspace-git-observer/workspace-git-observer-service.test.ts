@@ -486,10 +486,16 @@ describe("paseo.json observation", () => {
       workspaceKind: "directory",
     });
 
-  test("watches paseo.json for Git and directory workspaces and refreshes on start and change", async () => {
+  test("refreshes Git and projectless workspaces on startup and config edits", async () => {
     const h = buildHarness({ configExists: true });
     h.service.syncObservers([
-      directory("ws1", WS1),
+      {
+        ...directory("ws1", WS1),
+        projectId: null,
+        projectDisplayName: null,
+        projectRootPath: null,
+        projectKind: null,
+      },
       makeDescriptor({ id: "ws2", workspaceDirectory: WS2 }),
     ]);
     expect(h.configWatchCalls).toEqual([

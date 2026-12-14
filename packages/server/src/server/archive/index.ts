@@ -47,7 +47,10 @@ export type ArchivedAgentHeadBackend = MemoryCollectionBackend<
 >;
 
 export interface ArchiveHeads {
+  /** Every archived workspace. For a client that advertises `projectless_workspaces`. */
   workspaces: ArchivedWorkspaceHeadBackend;
+  /** The same head without projectless workspaces, cut at the limit among the rest. */
+  workspacesWithProject: ArchivedWorkspaceHeadBackend;
   agents: ArchivedAgentHeadBackend;
   close(): void;
 }
@@ -56,33 +59,37 @@ const WHOLE_HEAD: Record<string, never> = {};
 
 export function createArchiveHeads(dependencies: ArchiveHeadsDependencies): ArchiveHeads {
   const { workspaceRegistry, projectRegistry, agentStorage, onError } = dependencies;
-  const workspaceHead = createWorkspaceHeadReader({
-    source: { workspaceRegistry, projectRegistry, agentStorage },
-    limit: ARCHIVE_HEAD_LIMIT,
-    agentsPerWorkspace: ARCHIVE_HEAD_AGENTS_PER_WORKSPACE,
-  });
-
-  const workspaces: ArchivedWorkspaceHeadBackend = createMemoryCollectionBackend({
-    resource: ArchivedWorkspaceHead,
-    read: workspaceHead.read,
-    onChange(notify) {
-      const stops = [
-        workspaceRegistry.subscribeToMutations?.((mutation) => {
-          if (workspaceMutationChangesHead(workspaceHead, mutation)) notify(WHOLE_HEAD);
-        }),
-        projectRegistry.subscribeToMutations?.((mutation) => {
-          if (projectMutationChangesHead(mutation)) notify(WHOLE_HEAD);
-        }),
-        agentStorage.onRecordChange((change) => {
-          if (agentChangeChangesHead(workspaceHead, change)) notify(WHOLE_HEAD);
-        }),
-      ];
-      return () => {
-        for (const stop of stops) stop?.();
-      };
-    },
-    onError: (error) => onError?.(error, ArchivedWorkspaceHead.prefix),
-  });
+  function createWorkspacesBackend(includeProjectless: boolean): ArchivedWorkspaceHeadBackend {
+    const workspaceHead = createWorkspaceHeadReader({
+      source: { workspaceRegistry, projectRegistry, agentStorage },
+      limit: ARCHIVE_HEAD_LIMIT,
+      agentsPerWorkspace: ARCHIVE_HEAD_AGENTS_PER_WORKSPACE,
+      includeProjectless,
+    });
+    return createMemoryCollectionBackend({
+      resource: ArchivedWorkspaceHead,
+      read: workspaceHead.read,
+      onChange(notify) {
+        const stops = [
+          workspaceRegistry.subscribeToMutations?.((mutation) => {
+            if (workspaceMutationChangesHead(workspaceHead, mutation)) notify(WHOLE_HEAD);
+          }),
+          projectRegistry.subscribeToMutations?.((mutation) => {
+            if (projectMutationChangesHead(mutation)) notify(WHOLE_HEAD);
+          }),
+          agentStorage.onRecordChange((change) => {
+            if (agentChangeChangesHead(workspaceHead, change)) notify(WHOLE_HEAD);
+          }),
+        ];
+        return () => {
+          for (const stop of stops) stop?.();
+        };
+      },
+      onError: (error) => onError?.(error, ArchivedWorkspaceHead.prefix),
+    });
+  }
+  const workspaces = createWorkspacesBackend(true);
+  const workspacesWithProject = createWorkspacesBackend(false);
 
   const agents: ArchivedAgentHeadBackend = createMemoryCollectionBackend({
     resource: ArchivedAgentHead,
@@ -113,9 +120,11 @@ export function createArchiveHeads(dependencies: ArchiveHeadsDependencies): Arch
 
   return {
     workspaces,
+    workspacesWithProject,
     agents,
     close() {
       workspaces.close();
+      workspacesWithProject.close();
       agents.close();
     },
   };
