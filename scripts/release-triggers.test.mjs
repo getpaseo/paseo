@@ -191,16 +191,26 @@ test("only the Nightly workflow runs on a schedule, and it stays off until enabl
   );
 });
 
-test("a Nightly retry dispatches builds only for the platforms it is missing", () => {
+test("a Nightly retry dispatches builds only for the platforms it is missing and gates mobile lanes", () => {
   const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
-  const jobsFor = (platforms) =>
+  const jobsFor = (platforms, extra = {}) =>
     runningJobs(".github/workflows/nightly.yml", {
       github,
       needs: { plan: { outputs: { action: "build", publish: "true", platforms } } },
-    }).filter((job) => job === "desktop" || job === "npm");
+      ...extra,
+    }).filter((job) => ["desktop", "npm", "android", "ios"].includes(job));
   assert.deepEqual(jobsFor("macos windows linux npm"), ["desktop", "npm"]);
   assert.deepEqual(jobsFor("windows"), ["desktop"]);
   assert.deepEqual(jobsFor("npm"), ["npm"]);
+
+  // Mobile lanes stay off unless NIGHTLY_MOBILE_PUBLISH == 'true' or inputs.include_mobile == true.
+  assert.deepEqual(jobsFor("macos windows linux npm android ios"), ["desktop", "npm"]);
+  assert.deepEqual(
+    jobsFor("macos windows linux npm android ios", { vars: { NIGHTLY_MOBILE_PUBLISH: "true" } }),
+    ["desktop", "npm", "android", "ios"],
+  );
+  assert.deepEqual(jobsFor("android", { inputs: { include_mobile: true } }), ["android"]);
+  assert.deepEqual(jobsFor("ios", { inputs: { include_mobile: true } }), ["ios"]);
 });
 
 test("the Nightly workflow publishes only to the rolling release and dispatches only builds", () => {
@@ -216,9 +226,60 @@ test("the Nightly workflow publishes only to the rolling release and dispatches 
   const dispatched = [...source.matchAll(/run-workflow-and-wait\.sh ([\w.-]+)/g)].map(
     (match) => match[1],
   );
-  assert.deepEqual(dispatched.sort(), ["desktop-release.yml", "npm-release.yml"]);
+  assert.deepEqual(dispatched.sort(), [
+    "android-apk-release.yml",
+    "desktop-release.yml",
+    "npm-release.yml",
+  ]);
   assert.match(source, /^  NIGHTLY_TAG: 0\.0\.0-nightly$/m);
   assert.ok(source.includes(`NIGHTLY_TAG: ${NIGHTLY_RELEASE_TAG}`));
+});
+
+test("nightly-ios.yml is workflow_dispatch-only and never starts on any tag or branch push", () => {
+  const path = "packages/app/.eas/workflows/nightly-ios.yml";
+  assert.deepEqual(Object.keys(triggersOf(workflows.get(path))), ["workflow_dispatch"]);
+  for (const tag of ["v0.21.4", "v0.21.4-beta.1", `v${NIGHTLY_VERSION}`, NIGHTLY_RELEASE_TAG]) {
+    assert.ok(!startedWorkflows({ name: "push", tag }).includes(path), tag);
+  }
+  assert.deepEqual(startedWorkflows({ name: "workflow_dispatch", workflow: "nightly-ios.yml" }), [
+    path,
+  ]);
+});
+
+test("a Nightly Android APK dispatch skips ensure-release and builds only the APK artifact", () => {
+  const path = ".github/workflows/android-apk-release.yml";
+  const inputs = {
+    tag: NIGHTLY_RELEASE_TAG,
+    checkout_ref: "0123456789abcdef0123456789abcdef01234567",
+    nightly_version: NIGHTLY_VERSION,
+  };
+  const github = {
+    event_name: "workflow_dispatch",
+    ref: "refs/heads/main",
+    ref_name: "main",
+    event: { inputs },
+  };
+  const needs = { "ensure-release": { result: "skipped" } };
+  assert.deepEqual(
+    startedWorkflows({ name: "workflow_dispatch", workflow: "android-apk-release.yml" }),
+    [path],
+  );
+  assert.deepEqual(runningJobs(path, { github, inputs, needs }), ["publish-android-apk"]);
+
+  // Tag-triggered Stable Android APK still runs both ensure-release and publish-android-apk.
+  const stableGithub = {
+    event_name: "push",
+    ref: "refs/tags/v0.21.4",
+    ref_name: "v0.21.4",
+    event: {},
+  };
+  assert.deepEqual(
+    runningJobs(path, {
+      github: stableGithub,
+      needs: { "ensure-release": { result: "success" } },
+    }),
+    ["ensure-release", "publish-android-apk"],
+  );
 });
 
 test("a Nightly desktop dispatch builds every platform without creating or finalizing a release", () => {
@@ -305,6 +366,7 @@ test("a stray Nightly version tag never submits a production mobile build", () =
   const started = startedWorkflows({ name: "push", tag: `v${NIGHTLY_VERSION}` });
   assert.ok(!started.includes("packages/app/.eas/workflows/release-mobile.yml"));
   assert.ok(!started.includes("packages/app/.eas/workflows/release-ios-beta.yml"));
+  assert.ok(!started.includes("packages/app/.eas/workflows/nightly-ios.yml"));
   const github = {
     event_name: "push",
     ref: `refs/tags/v${NIGHTLY_VERSION}`,

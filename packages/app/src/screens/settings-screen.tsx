@@ -100,7 +100,7 @@ import {
 } from "@/desktop/updates/desktop-updates";
 import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import { buildBugReportUrl } from "@/utils/bug-report";
-import { resolveAppVersion } from "@/utils/app-version";
+import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
@@ -574,17 +574,26 @@ function DiagnosticsSection({
 
 interface AboutSectionProps {
   appVersionText: string;
+  nightlyBuildDetails: string | null;
   isDesktopApp: boolean;
   diagnostics: DiagnosticsSectionProps;
 }
 
-function AboutSection({ appVersionText, isDesktopApp, diagnostics }: AboutSectionProps) {
+function AboutSection({
+  appVersionText,
+  nightlyBuildDetails,
+  isDesktopApp,
+  diagnostics,
+}: AboutSectionProps) {
   const { t } = useTranslation();
+  const appVersionHint = nightlyBuildDetails
+    ? `${t("settings.about.thisDevice")} · ${nightlyBuildDetails}`
+    : t("settings.about.thisDevice");
   return (
     <>
       <SettingsSection title={t("settings.about.title")}>
         <SettingsCard>
-          <SettingsRow label={t("settings.about.appVersion")} hint={t("settings.about.thisDevice")}>
+          <SettingsRow label={t("settings.about.appVersion")} hint={appVersionHint}>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
           </SettingsRow>
           <WhatsNewRow />
@@ -1487,6 +1496,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   const appVersion = resolveAppVersion();
   const appVersionText = formatVersionWithPrefix(appVersion);
+  const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
   const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
@@ -1802,6 +1812,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
           return (
             <AboutSection
               appVersionText={appVersionText}
+              nightlyBuildDetails={nightlyBuildDetails}
               isDesktopApp={isDesktopApp}
               diagnostics={aboutDiagnostics}
             />

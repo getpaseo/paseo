@@ -17,13 +17,19 @@ import {
 
 export { NIGHTLY_RELEASE_TAG };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
-export const NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
+export const CORE_NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
+export const MOBILE_NIGHTLY_PLATFORMS = ["android", "ios"];
+export const NIGHTLY_PLATFORMS = [...CORE_NIGHTLY_PLATFORMS, ...MOBILE_NIGHTLY_PLATFORMS];
 export const DESKTOP_PLATFORM_ARTIFACTS = {
   macos: ["desktop-macos-arm64", "desktop-macos-x64"],
   windows: ["desktop-windows"],
   linux: ["desktop-linux"],
 };
+export const ANDROID_PLATFORM_ARTIFACTS = {
+  android: ["android-nightly-apk"],
+};
 export const NIGHTLY_KEPT_BUILDS = 7;
+export const TESTFLIGHT_CHANGELOG_MAX_LENGTH = 4000;
 
 const STATE_SCHEMA_VERSION = 1;
 const PULL_REQUEST_SUBJECT = /^(?<title>.+?) \(#(?<number>\d+)\)$/;
@@ -160,7 +166,7 @@ function firstAvailability(state, number) {
  * same commit after main moves on. Notes compare with the newest Nightly a
  * platform published, because a Nightly that failed everywhere reached nobody.
  */
-export function planNightly({ state, git, source, stable, now }) {
+export function planNightly({ state, git, source, stable, now, includeMobile = false }) {
   const previous = newestPublished(state);
   if (previous?.commit === source) {
     return {
@@ -198,11 +204,13 @@ export function planNightly({ state, git, source, stable, now }) {
     platforms: {},
   };
 
+  const platforms = includeMobile ? [...NIGHTLY_PLATFORMS] : [...CORE_NIGHTLY_PLATFORMS];
+
   return {
     action: "build",
     version,
     commit: source,
-    platforms: NIGHTLY_PLATFORMS,
+    platforms,
     state: { ...state, nightlies: [entry, ...state.nightlies] },
   };
 }
@@ -210,10 +218,13 @@ export function planNightly({ state, git, source, stable, now }) {
 /**
  * Rebuilds a recorded Nightly from its recorded commit, for the platforms that
  * never published it. Platforms that did keep their live files untouched.
+ * Pending platforms (e.g. TestFlight builds awaiting Apple review) count as zero
+ * exposure and remain eligible on retry.
  */
-export function retryNightly(state, version) {
+export function retryNightly(state, version, { includeMobile = false } = {}) {
   const entry = findNightly(state, version);
-  const platforms = NIGHTLY_PLATFORMS.filter((platform) => !entry.platforms[platform]);
+  const candidates = includeMobile ? NIGHTLY_PLATFORMS : CORE_NIGHTLY_PLATFORMS;
+  const platforms = candidates.filter((platform) => !entry.platforms[platform]);
   if (platforms.length === 0) {
     return { action: "skip", reason: `${version} is already available on every platform.` };
   }
@@ -221,19 +232,15 @@ export function retryNightly(state, version) {
 }
 
 /**
- * Finds the newest `desktop-release.yml` run for `version` that still has
- * non-expired artifacts for every missing desktop platform. Walks all matching
- * runs newest-to-oldest so an early failed retry with zero artifacts does not
- * mask an earlier run whose artifacts are still valid.
+ * Finds the newest workflow run matching `expectedTitle` that still has
+ * non-expired artifacts for every name in `requiredArtifacts`. Walks runs
+ * newest-to-oldest so an early failed retry with zero artifacts does not mask
+ * an earlier run whose artifacts are still valid.
  */
-export function findReusableDesktopRun({ version, platforms, listRuns, listRunArtifacts }) {
-  const requiredArtifacts = platforms
-    .filter((platform) => platform in DESKTOP_PLATFORM_ARTIFACTS)
-    .flatMap((platform) => DESKTOP_PLATFORM_ARTIFACTS[platform]);
+export function findReusableRun({ expectedTitle, requiredArtifacts, listRuns, listRunArtifacts }) {
   if (requiredArtifacts.length === 0) {
     return null;
   }
-  const expectedTitle = `Desktop Nightly ${version}`;
   const matchingRuns = listRuns()
     .filter((run) => run.displayTitle === expectedTitle)
     .sort((left, right) => right.databaseId - left.databaseId);
@@ -251,6 +258,43 @@ export function findReusableDesktopRun({ version, platforms, listRuns, listRunAr
   return null;
 }
 
+/**
+ * Finds the newest `desktop-release.yml` run for `version` that still has
+ * non-expired artifacts for every missing desktop platform.
+ */
+export function findReusableDesktopRun({ version, platforms, listRuns, listRunArtifacts }) {
+  const requiredArtifacts = platforms
+    .filter((platform) => platform in DESKTOP_PLATFORM_ARTIFACTS)
+    .flatMap((platform) => DESKTOP_PLATFORM_ARTIFACTS[platform]);
+  return findReusableRun({
+    expectedTitle: `Desktop Nightly ${version}`,
+    requiredArtifacts,
+    listRuns,
+    listRunArtifacts,
+  });
+}
+
+/**
+ * Finds the newest `android-apk-release.yml` run for `version` that still has
+ * a non-expired `android-nightly-apk` artifact.
+ */
+export function findReusableAndroidRun({
+  version,
+  platforms = ["android"],
+  listRuns,
+  listRunArtifacts,
+}) {
+  const requiredArtifacts = platforms
+    .filter((platform) => platform in ANDROID_PLATFORM_ARTIFACTS)
+    .flatMap((platform) => ANDROID_PLATFORM_ARTIFACTS[platform]);
+  return findReusableRun({
+    expectedTitle: `Android Nightly ${version}`,
+    requiredArtifacts,
+    listRuns,
+    listRunArtifacts,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Platform availability
 // ---------------------------------------------------------------------------
@@ -261,36 +305,229 @@ export function platformHead(state, platform) {
   return state.nightlies.find((nightly) => nightly.platforms[platform]) ?? null;
 }
 
+function omitPendingPlatform(nightly, platform) {
+  if (!nightly.pendingPlatforms || !(platform in nightly.pendingPlatforms)) {
+    return nightly;
+  }
+  const { [platform]: _removed, ...remaining } = nightly.pendingPlatforms;
+  if (Object.keys(remaining).length === 0) {
+    const { pendingPlatforms: _dropped, ...withoutPending } = nightly;
+    return withoutPending;
+  }
+  return { ...nightly, pendingPlatforms: remaining };
+}
+
 /**
  * Records that `version` became available on `platform` and says whether its
  * update manifest may replace the published one. A retry of an older Nightly
  * that finishes after a newer one keeps its downloads, but never takes the
- * platform back to an older build.
+ * platform back to an older build. Clears any matching `pendingPlatforms` entry.
  */
-export function recordAvailability(state, { version, platform, at }) {
+export function recordAvailability(state, { version, platform, at, metadata = null }) {
   assertPlatform(platform);
   const entry = findNightly(state, version);
   const head = platformHead(state, platform);
   const becomesHead = head === null || compareReleaseVersions(version, head.version) >= 0;
+  const record = { availableAt: at.toISOString(), ...metadata };
+  const nightlies = state.nightlies.map((nightly) => {
+    if (nightly !== entry) {
+      return nightly;
+    }
+    const cleaned = omitPendingPlatform(nightly, platform);
+    return {
+      ...cleaned,
+      platforms: {
+        ...cleaned.platforms,
+        [platform]: cleaned.platforms[platform] ?? record,
+      },
+    };
+  });
+  return { state: { ...state, nightlies }, becomesHead };
+}
+
+/**
+ * Records a submitted-but-not-yet-available platform (e.g. TestFlight build
+ * awaiting Beta App Review). Pending entries count as zero exposure everywhere
+ * (`isPublished`, `firstAvailability`, `platformHead`, `retryNightly`, website).
+ */
+export function recordPendingPlatform(state, { version, platform, details }) {
+  assertPlatform(platform);
+  const entry = findNightly(state, version);
+  if (entry.platforms[platform]) {
+    return { state };
+  }
   const nightlies = state.nightlies.map((nightly) =>
     nightly === entry
       ? {
           ...nightly,
-          platforms: {
-            ...nightly.platforms,
-            [platform]: nightly.platforms[platform] ?? { availableAt: at.toISOString() },
+          pendingPlatforms: {
+            ...nightly.pendingPlatforms,
+            [platform]: details,
           },
         }
       : nightly,
   );
-  return { state: { ...state, nightlies }, becomesHead };
+  return { state: { ...state, nightlies } };
+}
+
+/**
+ * Promotes any recorded `pendingPlatforms.ios` entries whose build numbers now
+ * appear in `approvedBuilds` into `platforms.ios` and clears their pending entry.
+ */
+export function backfillApprovedIosBuilds(state, { approvedBuilds, at }) {
+  const approvedSet = new Set(
+    (approvedBuilds ?? []).map((value) => String(value).trim()).filter(Boolean),
+  );
+  if (approvedSet.size === 0) {
+    return { state, backfilledVersions: [] };
+  }
+
+  let current = state;
+  const backfilledVersions = [];
+  for (const nightly of state.nightlies) {
+    const pending = nightly.pendingPlatforms?.ios;
+    if (!pending || nightly.platforms.ios) {
+      continue;
+    }
+    if (!approvedSet.has(String(pending.buildNumber))) {
+      continue;
+    }
+    current = recordAvailability(current, {
+      version: nightly.version,
+      platform: "ios",
+      at,
+      metadata: {
+        appVersion: pending.appVersion,
+        buildNumber: String(pending.buildNumber),
+      },
+    }).state;
+    backfilledVersions.push(nightly.version);
+  }
+  return { state: current, backfilledVersions };
+}
+
+/**
+ * Extracts structured iOS Nightly workflow status and approved build backfill
+ * list from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
+ */
+export function parseEasIosWorkflowResult(rawOutput) {
+  const trimmed = String(rawOutput ?? "").trim();
+  if (!trimmed) {
+    return { status: "failed", approvedBuilds: [] };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { status: "failed", approvedBuilds: [] };
+  }
+
+  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  const parseJobJson = (key) => {
+    const job = jobs.find((candidate) => candidate?.key === key);
+    const raw = job?.outputs?.result_json;
+    if (typeof raw !== "string" || !raw.trim()) {
+      return null;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  };
+
+  const checkResult = parseJobJson("check_review");
+  const verifyResult = parseJobJson("verify_beta_state");
+  const approvedSet = new Set();
+  for (const source of [checkResult, verifyResult]) {
+    if (Array.isArray(source?.approved_builds)) {
+      for (const build of source.approved_builds) {
+        const text = String(build).trim();
+        if (text) {
+          approvedSet.add(text);
+        }
+      }
+    }
+  }
+  const approvedBuilds = [...approvedSet];
+
+  if (
+    verifyResult &&
+    (verifyResult.status === "available" || verifyResult.status === "pending_review") &&
+    verifyResult.build_number
+  ) {
+    return {
+      status: verifyResult.status,
+      appVersion: verifyResult.app_version || "0.999.0",
+      buildNumber: String(verifyResult.build_number),
+      approvedBuilds,
+    };
+  }
+
+  if (
+    checkResult &&
+    (checkResult.status === "skipped_pending_review" || checkResult.should_build === false)
+  ) {
+    return {
+      status: "skipped_pending_review",
+      appVersion: checkResult.app_version || "0.999.0",
+      approvedBuilds,
+    };
+  }
+
+  return { status: "failed", approvedBuilds };
 }
 
 // ---------------------------------------------------------------------------
-// Release body
+// Release body & TestFlight changelog
 // ---------------------------------------------------------------------------
 
-const PLATFORM_LABELS = { macos: "macOS", windows: "Windows", linux: "Linux", npm: "npm" };
+const PLATFORM_LABELS = {
+  macos: "macOS",
+  windows: "Windows",
+  linux: "Linux",
+  npm: "npm",
+  android: "Android",
+  ios: "iOS",
+};
+
+/**
+ * Deterministic plain-text TestFlight "What to Test" changelog for a planned
+ * Nightly, capped to `maxLength` (Apple's 4,000-character limit) and starting
+ * with `Nightly <version> (<short-sha>)`.
+ */
+export function renderTestFlightChangelog(
+  state,
+  { version, maxLength = TESTFLIGHT_CHANGELOG_MAX_LENGTH },
+) {
+  const entry = findNightly(state, version);
+  const shortSha = entry.commit.slice(0, 7);
+  const formatPlainPullRequests = (pullRequests) =>
+    pullRequests.length === 0
+      ? "No pull requests."
+      : pullRequests.map((pr) => `- ${pr.title} (#${pr.number})`).join("\n");
+
+  const lines = [`Nightly ${entry.version} (${shortSha})`];
+  if (entry.notes.sinceNightly !== null && entry.previous) {
+    lines.push(
+      "",
+      `Since last Nightly (${entry.previous.version}):`,
+      formatPlainPullRequests(entry.notes.sinceNightly),
+    );
+  }
+  lines.push(
+    "",
+    `Since Stable (${entry.stable.version}):`,
+    formatPlainPullRequests(entry.notes.sinceStable),
+  );
+
+  const text = lines.join("\n");
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+}
 
 function formatDay(isoDate) {
   return new Date(isoDate).toLocaleDateString("en-US", {
@@ -339,7 +576,11 @@ export function renderNightlyNotes(state, { repository, version }) {
     "| Platform | Nightly | Available since |",
     "| --- | --- | --- |",
   ];
-  for (const platform of NIGHTLY_PLATFORMS) {
+  const visiblePlatforms = [
+    ...CORE_NIGHTLY_PLATFORMS,
+    ...MOBILE_NIGHTLY_PLATFORMS.filter((platform) => platformHead(state, platform) !== null),
+  ];
+  for (const platform of visiblePlatforms) {
     const head = platformHead(state, platform);
     lines.push(
       head
@@ -428,11 +669,52 @@ function writeOutputs(outputs) {
   }
 }
 
+function parseBooleanOption(value) {
+  return (
+    String(value ?? "")
+      .trim()
+      .toLowerCase() === "true"
+  );
+}
+
+function createGhRunLookup(repository, workflow) {
+  return {
+    listRuns: () =>
+      JSON.parse(
+        execFileSync(
+          "gh",
+          [
+            "run",
+            "list",
+            "--repo",
+            repository,
+            "--workflow",
+            workflow,
+            "--event",
+            "workflow_dispatch",
+            "--limit",
+            "100",
+            "--json",
+            "databaseId,displayTitle",
+          ],
+          { encoding: "utf8" },
+        ),
+      ),
+    listRunArtifacts: (id) =>
+      JSON.parse(
+        execFileSync("gh", ["api", `repos/${repository}/actions/runs/${id}/artifacts`], {
+          encoding: "utf8",
+        }),
+      ).artifacts ?? [],
+  };
+}
+
 function runCommand(command, options) {
   switch (command) {
     case "plan": {
       const statePath = requireOption(options, "state");
       const stableTag = requireOption(options, "stable-tag");
+      const includeMobile = parseBooleanOption(options["include-mobile"]);
       const git = createGit(options.cwd ?? process.cwd());
       const source = options.source || resolveMainHead(git);
       const plan = planNightly({
@@ -444,6 +726,7 @@ function runCommand(command, options) {
           version: parseReleaseVersion(stableTag.replace(/^v/, "")).version,
         },
         now: options.now ? new Date(options.now) : new Date(),
+        includeMobile,
       });
       writeFileSync(statePath, serializeNightlyState(plan.state));
       if (plan.action === "skip") {
@@ -460,7 +743,10 @@ function runCommand(command, options) {
     }
     case "retry": {
       const statePath = requireOption(options, "state");
-      const retry = retryNightly(readState(statePath), requireOption(options, "version"));
+      const includeMobile = parseBooleanOption(options["include-mobile"]);
+      const retry = retryNightly(readState(statePath), requireOption(options, "version"), {
+        includeMobile,
+      });
       if (retry.action === "skip") {
         writeOutputs({ action: "skip", reason: retry.reason });
         return;
@@ -480,37 +766,35 @@ function runCommand(command, options) {
       const runId = findReusableDesktopRun({
         version,
         platforms,
-        listRuns: () =>
-          JSON.parse(
-            execFileSync(
-              "gh",
-              [
-                "run",
-                "list",
-                "--repo",
-                repository,
-                "--workflow",
-                "desktop-release.yml",
-                "--event",
-                "workflow_dispatch",
-                "--limit",
-                "100",
-                "--json",
-                "databaseId,displayTitle",
-              ],
-              { encoding: "utf8" },
-            ),
-          ),
-        listRunArtifacts: (id) =>
-          JSON.parse(
-            execFileSync("gh", ["api", `repos/${repository}/actions/runs/${id}/artifacts`], {
-              encoding: "utf8",
-            }),
-          ).artifacts ?? [],
+        ...createGhRunLookup(repository, "desktop-release.yml"),
       });
       if (runId !== null) {
         process.stdout.write(`${runId}\n`);
       }
+      return;
+    }
+    case "find-android-run": {
+      const repository = requireOption(options, "repository");
+      const version = requireOption(options, "version");
+      const runId = findReusableAndroidRun({
+        version,
+        ...createGhRunLookup(repository, "android-apk-release.yml"),
+      });
+      if (runId !== null) {
+        process.stdout.write(`${runId}\n`);
+      }
+      return;
+    }
+    case "testflight-changelog": {
+      const statePath = requireOption(options, "state");
+      const version = requireOption(options, "version");
+      process.stdout.write(`${renderTestFlightChangelog(readState(statePath), { version })}\n`);
+      return;
+    }
+    case "parse-ios-result": {
+      const filePath = requireOption(options, "file");
+      const raw = readFileSync(filePath, "utf8");
+      process.stdout.write(`${JSON.stringify(parseEasIosWorkflowResult(raw))}\n`);
       return;
     }
     case "notes": {
