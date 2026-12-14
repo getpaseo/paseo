@@ -1567,6 +1567,8 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
 
+  const branchName = await getCurrentBranch(resolvedWorktree);
+
   if (await pathExists(resolvedWorktree)) {
     const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
       cwd,
@@ -1581,11 +1583,16 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     });
     if (removedByPlugin) {
       await pruneWorktreesBestEffort(cwd);
+      await removeTrackingFetchRefspecBestEffort(cwd, branchName);
       return;
     }
   }
 
-  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
+  if (!force) {
+    await removeCleanWorktree(cwd, resolvedWorktree);
+    await removeTrackingFetchRefspecBestEffort(cwd, branchName);
+    return;
+  }
 
   if (cwd) {
     try {
@@ -1603,6 +1610,7 @@ async function deletePaseoWorktreeAtRepositoryRoot({
 
   await removeDirectoryWithRetries(resolvedWorktree);
   await pruneWorktreesBestEffort(cwd);
+  await removeTrackingFetchRefspecBestEffort(cwd, branchName);
 }
 
 async function assertCleanWorktree(worktreePath: string): Promise<void> {
@@ -1696,6 +1704,44 @@ async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
     await runGitCommand(["worktree", "prune"], { cwd, timeout: 30_000 });
   } catch {
     // not critical; git will prune lazily
+  }
+}
+
+// Paseo adds an exact `remote.origin.fetch` rule when it checks out a PR branch in a clone
+// that does not fetch every branch; once the worktree is gone the rule only breaks fetches.
+async function removeTrackingFetchRefspecBestEffort(
+  cwd: string | null,
+  branchName: string | null,
+): Promise<void> {
+  if (!cwd || !branchName) return;
+  try {
+    const { stdout } = await runGitCommand(
+      ["for-each-ref", "--format=%(upstream)", `refs/heads/${branchName}`],
+      { cwd },
+    );
+    const upstream = stdout.trim();
+    const remoteRefPrefix = "refs/remotes/origin/";
+    const headRef = upstream.slice(remoteRefPrefix.length);
+    if (!upstream.startsWith(remoteRefPrefix) || headRef.length === 0) return;
+    const key = "remote.origin.fetch";
+    const exact = `+refs/heads/${headRef}:refs/remotes/origin/${headRef}`;
+    const { stdout: configured } = await runGitCommand(["config", "--get-all", key], {
+      cwd,
+      acceptExitCodes: [0, 1],
+    });
+    const refspecs = configured.split("\n").map((entry) => entry.trim());
+    const wildcard = "refs/heads/*:refs/remotes/origin/*";
+    if (refspecs.some((entry) => entry.replace(/^\+/, "") === wildcard)) return;
+    if (!refspecs.some((entry) => entry === exact)) return;
+    const { stdout: branches } = await runGitCommand(
+      ["for-each-ref", "--format=%(refname:short) %(upstream)", "refs/heads"],
+      { cwd },
+    );
+    const users = branches.split("\n").map((line) => line.split(" "));
+    if (users.some(([name, tracked]) => name !== branchName && tracked === upstream)) return;
+    await runGitCommand(["config", "--unset-all", "--fixed-value", key, exact], { cwd });
+  } catch {
+    // Best effort: a stale fetch rule must never fail the worktree deletion itself.
   }
 }
 

@@ -134,6 +134,33 @@ describe("paseo worktree manager", () => {
     return bareRepo;
   }
 
+  const gitAt = (args: string[], cwd = repoDir): string =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+
+  // The clone shape where Paseo adds an exact `remote.origin.fetch` rule for the PR branch.
+  async function createPrWorktreeOnNarrowClone(): Promise<string> {
+    gitAt(["remote", "add", "origin", cloneBareRepository()]);
+    gitAt(["push", "-q", "origin", "main", "main:refs/heads/pr-branch"]);
+    gitAt(["config", "--unset-all", "remote.origin.fetch"]);
+    gitAt(["config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"]);
+    gitAt(["fetch", "-q", "origin"]);
+    const created = await createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "pr-branch",
+      source: {
+        kind: "checkout-change-request",
+        forge: "github",
+        changeRequestNumber: 4242,
+        headRef: "pr-branch",
+        baseRefName: "main",
+        checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/heads/pr-branch" }],
+        trackOriginHead: true,
+      },
+    });
+    return created.worktreePath;
+  }
+
   it.each([
     { existing: [], preferred: "main/patch-1", expected: "main-1/patch-1" },
     { existing: ["main-1"], preferred: "main/patch-1", expected: "main-2/patch-1" },
@@ -646,6 +673,31 @@ process.exitCode = 1;`,
     });
 
     expect(existsSync(created.worktreePath)).toBe(false);
+  });
+
+  it("removes the exact fetch refspec it added when a PR worktree is deleted", async () => {
+    const worktreePath = await createPrWorktreeOnNarrowClone();
+    const exactRefspec = "+refs/heads/pr-branch:refs/remotes/origin/pr-branch";
+    expect(gitAt(["config", "--get-all", "remote.origin.fetch"])).toContain(exactRefspec);
+
+    gitAt(["push", "-q", "origin", "--delete", "refs/heads/pr-branch"]);
+    await deletePaseoWorktree({ cwd: repoDir, worktreePath, paseoHome });
+
+    expect(gitAt(["config", "--get-all", "remote.origin.fetch"])).toBe(
+      "+refs/heads/main:refs/remotes/origin/main",
+    );
+    expect(() => gitAt(["fetch", "origin", "--prune"])).not.toThrow();
+  });
+
+  it("keeps the fetch refspec while another branch still tracks that remote branch", async () => {
+    const worktreePath = await createPrWorktreeOnNarrowClone();
+    gitAt(["branch", "--track", "review-copy", "origin/pr-branch"]);
+
+    await deletePaseoWorktree({ cwd: repoDir, worktreePath, paseoHome });
+
+    expect(gitAt(["config", "--get-all", "remote.origin.fetch"])).toContain(
+      "+refs/heads/pr-branch:refs/remotes/origin/pr-branch",
+    );
   });
 
   describe("branch-off from a remote-tracking base", () => {
