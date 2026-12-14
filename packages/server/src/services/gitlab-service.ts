@@ -634,6 +634,15 @@ const PULL_REQUEST_CHECK_STATUS_BY_PIPELINE_JOB_STATUS = {
   unknown: "pending",
 } as const satisfies Record<PipelineJobStatus, PullRequestCheck["status"]>;
 
+function isCrossRepositoryMergeRequest(mr: GitLabMergeRequest): boolean {
+  if (mr.source_project_id == null || mr.target_project_id == null) {
+    throw new Error(
+      `Cannot tell whether merge request !${mr.iid} comes from a fork: glab returned no source or target project id`,
+    );
+  }
+  return mr.source_project_id !== mr.target_project_id;
+}
+
 function resolvePipelineProjectRef(mr: GitLabMergeRequest): string {
   if (mr.head_pipeline?.project_id != null) {
     return String(mr.head_pipeline.project_id);
@@ -1343,12 +1352,7 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
         headOwnerLogin: null,
         headRepositorySshUrl: null,
         headRepositoryUrl: null,
-        isCrossRepository:
-          mr.source_project_id !== undefined &&
-          mr.source_project_id !== null &&
-          mr.target_project_id !== undefined &&
-          mr.target_project_id !== null &&
-          mr.source_project_id !== mr.target_project_id,
+        isCrossRepository: isCrossRepositoryMergeRequest(mr),
         headRefKind: "branch",
       };
     },

@@ -42,11 +42,11 @@ const SERVER_ID = "srv-mobile-cleanup";
 const PROJECT_ID = "prj-paseo";
 const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 
-function makeHost(): HostProfile {
+function makeHost(serverId: string, label: string): HostProfile {
   const now = "2026-12-10T00:00:00.000Z";
   return {
-    serverId: SERVER_ID,
-    label: "Local",
+    serverId,
+    label,
     appearance: defaultHostAppearance(),
     lifecycle: {},
     connections: [],
@@ -95,7 +95,40 @@ function makeWorkspaces(): WorkspaceDescriptor[] {
   ];
 }
 
-function seedSidebarSession(): void {
+function makeUnownedWorkspace(id: string, name: string): WorkspaceDescriptor {
+  return {
+    createdAt: null,
+    lastUserMessageAt: null,
+    id,
+    projectId: null,
+    projectDisplayName: null,
+    projectRootPath: null,
+    workspaceDirectory: `/managed/${id}`,
+    projectKind: null,
+    workspaceKind: "local_checkout",
+    name,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+  };
+}
+
+interface SidebarHostFixture {
+  serverId: string;
+  label: string;
+  workspaces: WorkspaceDescriptor[];
+  supportsNoProject?: boolean;
+}
+
+const DEFAULT_HOSTS: SidebarHostFixture[] = [
+  { serverId: SERVER_ID, label: "Local", workspaces: makeWorkspaces() },
+];
+
+let seededServerIds: string[] = [];
+
+function seedSidebarSession(hosts: SidebarHostFixture[] = DEFAULT_HOSTS): void {
   const fakeClient = {
     getLastServerInfoMessage: () => null,
     isConnected: true,
@@ -110,38 +143,45 @@ function seedSidebarSession(): void {
     setHostsAndSync: (hosts: HostProfile[]) => void;
     controllers: Map<string, HostRuntimeController>;
   };
+  seededServerIds = hosts.map((host) => host.serverId);
   act(() => {
-    runtime.setHostsAndSync([makeHost()]);
-    const controller = runtime.controllers.get(SERVER_ID) as unknown as {
-      updateSnapshot: (patch: Record<string, unknown>) => void;
-    };
-    controller?.updateSnapshot({
-      connectionStatus: "online",
-      client: fakeClient,
-    });
-    useSessionStore.getState().initializeSession(SERVER_ID, fakeClient, 1);
-    useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
-      serverId: SERVER_ID,
-      hostname: "localhost",
-      version: "0.20.3",
-      features: {
-        workspaceMultiplicity: true,
-        projectRemove: true,
-      },
-    });
-    const workspaces = makeWorkspaces();
-    seedRuntimeWorkspaces(SERVER_ID, new Map(workspaces.map((entry) => [entry.id, entry])));
-    useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+    runtime.setHostsAndSync(hosts.map((host) => makeHost(host.serverId, host.label)));
+    for (const host of hosts) {
+      const controller = runtime.controllers.get(host.serverId) as unknown as {
+        updateSnapshot: (patch: Record<string, unknown>) => void;
+      };
+      controller?.updateSnapshot({
+        connectionStatus: "online",
+        client: fakeClient,
+      });
+      useSessionStore.getState().initializeSession(host.serverId, fakeClient, 1);
+      useSessionStore.getState().updateSessionServerInfo(host.serverId, {
+        serverId: host.serverId,
+        hostname: "localhost",
+        version: "0.20.3",
+        features: {
+          workspaceMultiplicity: true,
+          projectRemove: true,
+          ...(host.supportsNoProject ? { projectlessWorkspaces: true } : {}),
+        },
+      });
+      seedRuntimeWorkspaces(
+        host.serverId,
+        new Map(host.workspaces.map((entry) => [entry.id, entry])),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(host.serverId, true);
+    }
     useSidebarOrderStore.setState({ projectOrder: [PROJECT_ID] });
     useSidebarViewStore.setState({
       groupMode: "project",
-      hostFilters: [SERVER_ID],
+      hostFilters: seededServerIds,
       projectFilters: [],
     });
     useSidebarCollapsedSectionsStore.setState({
       collapsedPinned: false,
       collapsedWorkspaces: false,
       collapsedProjectKeys: new Set(),
+      collapsedWorkspaceGroupKeys: new Set(),
     });
   });
 }
@@ -154,6 +194,7 @@ function SidebarListHarness() {
       projectIconTargets={model.projectIconTargets}
       pinnedGroups={model.pinnedGroups}
       projects={model.projects}
+      unownedWorkspaces={model.unownedWorkspaces}
       hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
       hasActiveProjectFilter={model.resolvedProjectFilters.length > 0}
       entriesStore={model.entriesStore}
@@ -229,15 +270,19 @@ afterEach(() => {
       setHostsAndSync: (hosts: HostProfile[]) => void;
     };
     runtime.setHostsAndSync([]);
-    useSessionStore.getState().clearSession(SERVER_ID);
+    for (const serverId of seededServerIds) useSessionStore.getState().clearSession(serverId);
     useSidebarOrderStore.setState({ projectOrder: [] });
     useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
   });
 });
 
-async function mountSidebarList(compact: boolean): Promise<HTMLDivElement> {
+async function mountSidebarList(
+  compact: boolean,
+  hosts: SidebarHostFixture[] = DEFAULT_HOSTS,
+  readyTestId = `sidebar-project-row-${PROJECT_ID}`,
+): Promise<HTMLDivElement> {
   await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
-  seedSidebarSession();
+  seedSidebarSession(hosts);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div");
   container.style.width = compact ? "390px" : "320px";
@@ -254,9 +299,7 @@ async function mountSidebarList(compact: boolean): Promise<HTMLDivElement> {
     );
   });
   mounted.push({ root, container });
-  await expect
-    .poll(() => container.querySelector(`[data-testid="sidebar-project-row-${PROJECT_ID}"]`))
-    .not.toBeNull();
+  await expect.poll(() => container.querySelector(`[data-testid="${readyTestId}"]`)).not.toBeNull();
   return container;
 }
 
@@ -353,5 +396,153 @@ describe("mobile sidebar project row cleanup", () => {
     expect(
       projectRow.querySelector(`[data-testid="sidebar-project-chevron-${PROJECT_ID}"]`),
     ).toBeNull();
+  });
+});
+
+const DEVBOX_ID = "srv-devbox";
+
+function hostsWithScratchWorkspaces(): SidebarHostFixture[] {
+  return [
+    {
+      serverId: SERVER_ID,
+      label: "Laptop",
+      workspaces: [...makeWorkspaces(), makeUnownedWorkspace("scratch-a", "Scratch A")],
+    },
+    {
+      serverId: DEVBOX_ID,
+      label: "Devbox",
+      workspaces: [makeUnownedWorkspace("scratch-b", "Scratch B")],
+    },
+  ];
+}
+
+function byTestId(container: HTMLElement, testId: string): HTMLElement | null {
+  return container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+}
+
+function noProjectRows(container: HTMLElement): string[] {
+  const group = byTestId(container, "sidebar-no-project-group");
+  if (!group) return [];
+  return [...group.querySelectorAll<HTMLElement>('[data-testid^="sidebar-workspace-row-"]')].map(
+    (row) => row.dataset.testid ?? "",
+  );
+}
+
+describe("No project group", () => {
+  it("holds the workspaces with no project from every host, with their host, above the projects", async () => {
+    const container = await mountSidebarList(
+      false,
+      hostsWithScratchWorkspaces(),
+      "sidebar-no-project-group",
+    );
+
+    const group = byTestId(container, "sidebar-no-project-group")!;
+    const header = byTestId(container, "sidebar-no-project-group-header")!;
+    expect(header.textContent).toBe("No project");
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(noProjectRows(container).sort()).toEqual([
+      `sidebar-workspace-row-${DEVBOX_ID}:scratch-b`,
+      `sidebar-workspace-row-${SERVER_ID}:scratch-a`,
+    ]);
+    expect(group.textContent).toContain("Laptop");
+    expect(group.textContent).toContain("Devbox");
+    // Not a project: no menu. No host here can start a workspace with no project, so no '+'.
+    expect(group.querySelector('[data-testid^="sidebar-project-new-worktree-"]')).toBeNull();
+    expect(byTestId(container, "sidebar-no-project-new-workspace")).toBeNull();
+    expect(group.querySelector('[data-testid^="sidebar-project-kebab-"]')).toBeNull();
+
+    const projectRow = byTestId(container, `sidebar-project-row-${PROJECT_ID}`)!;
+    expect(group.contains(projectRow)).toBe(false);
+    expect(group.compareDocumentPosition(projectRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
+      0,
+    );
+  });
+
+  it("offers a new workspace with no project when a host in the group can start one", async () => {
+    const [laptop, devbox] = hostsWithScratchWorkspaces();
+    const container = await mountSidebarList(
+      true,
+      [laptop!, { ...devbox!, supportsNoProject: true }],
+      "sidebar-no-project-new-workspace",
+    );
+
+    const button = byTestId(container, "sidebar-no-project-new-workspace")!;
+    expect(button.getAttribute("aria-label")).toBe("Create a new workspace with no project");
+    expect(byTestId(container, "sidebar-no-project-group")!.contains(button)).toBe(true);
+  });
+
+  it("folds under its own collapse key", async () => {
+    const container = await mountSidebarList(
+      false,
+      hostsWithScratchWorkspaces(),
+      "sidebar-no-project-group",
+    );
+
+    act(() => byTestId(container, "sidebar-no-project-group-header")!.click());
+
+    await expect
+      .poll(() =>
+        byTestId(container, "sidebar-no-project-group-header")?.getAttribute("aria-expanded"),
+      )
+      .toBe("false");
+    expect(noProjectRows(container)).toEqual([]);
+    expect(
+      useSidebarCollapsedSectionsStore.getState().collapsedWorkspaceGroupKeys.has("no-project"),
+    ).toBe(true);
+    // The project keeps its rows.
+    expect(byTestId(container, `sidebar-workspace-row-${SERVER_ID}:ws-main`)).not.toBeNull();
+  });
+
+  it("replaces the empty state when the hosts have no project", async () => {
+    const container = await mountSidebarList(
+      false,
+      [
+        {
+          serverId: SERVER_ID,
+          label: "Laptop",
+          workspaces: [makeUnownedWorkspace("scratch-a", "Scratch A")],
+        },
+      ],
+      "sidebar-no-project-group",
+    );
+
+    expect(noProjectRows(container)).toEqual([`sidebar-workspace-row-${SERVER_ID}:scratch-a`]);
+    expect(byTestId(container, "sidebar-project-empty-state")).toBeNull();
+  });
+
+  it("shows the empty state when there is no project and no workspace", async () => {
+    const container = await mountSidebarList(
+      false,
+      [{ serverId: SERVER_ID, label: "Laptop", workspaces: [] }],
+      "sidebar-project-empty-state",
+    );
+
+    expect(byTestId(container, "sidebar-no-project-group")).toBeNull();
+  });
+
+  // One mount: a fresh mount after the view store changed under a mounted sidebar renders nothing
+  // in this harness, whatever the workspaces.
+  it("hides under a project filter and lists them as plain rows when grouped by status or by nothing", async () => {
+    const container = await mountSidebarList(
+      false,
+      hostsWithScratchWorkspaces(),
+      "sidebar-no-project-group",
+    );
+
+    act(() => useSidebarViewStore.setState({ projectFilters: [PROJECT_ID] }));
+    await expect.poll(() => byTestId(container, "sidebar-no-project-group")).toBeNull();
+    expect(byTestId(container, `sidebar-workspace-row-${SERVER_ID}:scratch-a`)).toBeNull();
+    expect(byTestId(container, `sidebar-workspace-row-${SERVER_ID}:ws-main`)).not.toBeNull();
+    act(() => useSidebarViewStore.setState({ projectFilters: [] }));
+    await expect.poll(() => byTestId(container, "sidebar-no-project-group")).not.toBeNull();
+
+    for (const groupMode of ["status", "none"] as const) {
+      act(() => useSidebarViewStore.setState({ groupMode }));
+
+      await expect.poll(() => byTestId(container, "sidebar-no-project-group")).toBeNull();
+      expect(byTestId(container, `sidebar-workspace-row-${SERVER_ID}:scratch-a`)).not.toBeNull();
+      expect(byTestId(container, `sidebar-workspace-row-${DEVBOX_ID}:scratch-b`)).not.toBeNull();
+      expect(container.textContent).not.toContain("No project");
+    }
   });
 });

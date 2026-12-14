@@ -77,6 +77,7 @@ function OpenReviewCommentSheet({
       header={header}
       onClose={onCancelEditor}
       snapPoints={COMMENT_SNAP_POINTS}
+      desktopHeight="50%"
       scrollable={false}
       testID="review-comment-sheet"
       footer={footer}

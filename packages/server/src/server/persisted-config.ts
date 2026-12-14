@@ -19,6 +19,7 @@ import {
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
 import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
+import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
@@ -266,6 +267,51 @@ function normalizeAgentProviders(value: unknown): unknown {
   };
 }
 
+export const DaemonMcpServerAuthConfigSchema = z
+  .object({
+    bearerTokens: z
+      .boolean()
+      .optional()
+      .describe(
+        "Require a Bearer token created in Paseo. Defaults to true. When false, /mcp accepts requests without a token and grants them defaultPermissions.",
+      ),
+    defaultPermissions: z
+      .array(DaemonPermissionSchema)
+      .optional()
+      .describe("Permissions granted to requests without a token while bearerTokens is false."),
+  })
+  .strict();
+
+export const DaemonMcpServerConfigSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .optional()
+      .describe("Serve Paseo tools to outside MCP clients at /mcp. Defaults to false."),
+    tunnelProviderId: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens to stay true. null means none.",
+      ),
+    publicUrl: z
+      .url()
+      .nullable()
+      .optional()
+      .describe(
+        "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
+      ),
+    auth: DaemonMcpServerAuthConfigSchema.optional().describe(
+      "Authentication settings for the MCP Server.",
+    ),
+  })
+  .strict();
+
+export type DaemonMcpServerAuthConfig = z.infer<typeof DaemonMcpServerAuthConfigSchema>;
+export type DaemonMcpServerConfig = z.infer<typeof DaemonMcpServerConfigSchema>;
+
 export const PersistedConfigSchema = z
   .object({
     $schema: z.string().optional(),
@@ -373,6 +419,9 @@ export const PersistedConfigSchema = z
             "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           ),
         auth: DaemonAuthSchema.optional(),
+        mcpServer: DaemonMcpServerConfigSchema.optional().describe(
+          "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
+        ),
       })
       .strict()
       .transform(({ allowedHosts, ...daemon }) => {

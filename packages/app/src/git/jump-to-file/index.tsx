@@ -90,6 +90,7 @@ export function JumpToFile({ files, mode, onSelectFile }: JumpToFileProps) {
         header={header}
         visible={isOpen}
         onClose={close}
+        desktopHeight="80%"
         scrollable={false}
         contentStyle={styles.sheetBody}
         testID="changes-jump-to-file-sheet"

@@ -595,7 +595,7 @@ export function SheetFooter({
   return <View style={[styles.footer, style]}>{children}</View>;
 }
 
-export interface AdaptiveModalSheetProps {
+interface AdaptiveModalSheetBaseProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
    * a full-height side rail: the desktop card then floats the close button over its top-right
@@ -618,10 +618,6 @@ export interface AdaptiveModalSheetProps {
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
-  /** Bound an author-owned list without changing content-sized first-party dialogs. */
-  desktopHeight?: DimensionValue;
-  /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
-  scrollable?: boolean;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -635,6 +631,31 @@ export interface AdaptiveModalSheetProps {
    */
   keyboard?: SheetKeyboard;
 }
+
+type AdaptiveModalSheetScrollProps =
+  | {
+      /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
+      scrollable?: true;
+      /** Bound an author-owned list without changing content-sized first-party dialogs. */
+      desktopHeight?: DimensionValue;
+    }
+  | {
+      scrollable: false;
+      /**
+       * Required when `scrollable={false}`: pass a definite height (e.g. `"80%"`, `"50%"`, `560`)
+       * whenever the body uses `flex: 1` (lists, scrollers, filling inputs) so native Yoga does
+       * not collapse it to `0pt` on wide tablets. Pass `"auto"` only for intrinsically-sized
+       * content.
+       */
+      desktopHeight: DimensionValue;
+    }
+  | {
+      /** Dynamic toggle (e.g. virtualized list vs content-sized fallback). Caller owns desktopHeight. */
+      scrollable: boolean;
+      desktopHeight: DimensionValue | undefined;
+    };
+
+export type AdaptiveModalSheetProps = AdaptiveModalSheetBaseProps & AdaptiveModalSheetScrollProps;
 
 export interface SheetKeyboard {
   keys: readonly string[];
@@ -753,6 +774,10 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   ) : null;
 }
 
+function isFixedDesktopHeight(desktopHeight: DimensionValue | undefined): boolean {
+  return desktopHeight != null && desktopHeight !== "auto";
+}
+
 function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
@@ -812,14 +837,15 @@ function AdaptiveModalSheetPresentation({
     onDismiss?.();
   }, [handleSheetDismiss, onDismiss]);
 
+  const hasFixedDesktopHeight = isFixedDesktopHeight(desktopHeight);
   const desktopCardStyle = useMemo(
     () => [
       styles.desktopCard,
-      desktopHeight != null && { height: desktopHeight },
+      hasFixedDesktopHeight && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
       isWeb && WEB_ENTER_STYLE,
     ],
-    [desktopMaxWidth, desktopHeight],
+    [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight],
   );
   const desktopOverlayStyle = useMemo(
     () => [
@@ -930,8 +956,9 @@ function AdaptiveModalSheetPresentation({
     );
   }
 
-  const desktopStaticStyle =
-    desktopHeight == null ? styles.desktopStaticContent : styles.compactStaticContent;
+  const desktopStaticStyle = hasFixedDesktopHeight
+    ? styles.compactStaticContent
+    : styles.desktopStaticContent;
   const cardInner = (
     <OverlayLayerProvider layer={modalLayer}>
       {header ? (

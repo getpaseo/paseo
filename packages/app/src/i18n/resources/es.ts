@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
@@ -108,12 +109,17 @@ export const es: TranslationResources = {
       workspaces: "Espacios de trabajo",
       recentWorkspaces: "Espacios de trabajo recientes",
       archivedWorkspaces: "Espacios de trabajo archivados",
-      archivedPlaceholder: "Buscar espacios archivados...",
-      archivedCut: "Se muestran los {{count}} más recientes. Escribe para buscar.",
-      archivedMatchesCut: "{{count}} resultados más recientes. Escribe más.",
+      moreArchivedAgents: "Más agentes archivados",
+      moreArchivedWorkspaces: "Más espacios de trabajo archivados",
+      recentlyArchived: "Archivados recientemente",
+      showAllArchived: "Mostrar todo lo archivado",
+      showAllArchivedAgents: "Mostrar todos los agentes archivados",
+      archivedPlaceholder: "Buscar archivados...",
+      noArchivedWorkspaces: "No hay espacios de trabajo archivados",
       tabs: {
         all: "Todo",
         workspaces: "Espacios de trabajo",
+        archived: "Archivados",
         actions: "Acciones",
       },
       newAgent: "Nuevo agente",
@@ -347,7 +353,6 @@ export const es: TranslationResources = {
   },
   archivedAgents: {
     title: "Agentes archivados",
-    placeholder: "Buscar agentes archivados...",
     empty: "No hay agentes archivados",
     showAll: "Mostrar todos",
     loading: "Cargando...",
@@ -802,6 +807,7 @@ export const es: TranslationResources = {
         preparingTerminal: "Preparando la pestaña del terminal",
         preparingTerminalTooltip: "Preparando terminal...",
         newBrowser: "Nuevo navegador",
+        reopenClosedTab: "Reabrir pestaña cerrada",
         maximizePane: "Maximizar panel",
         restorePane: "Restaurar panel",
         closePane: "Cerrar panel",
@@ -834,6 +840,9 @@ export const es: TranslationResources = {
           "Agente recargado, pero el historial del proveedor no coincide con este chat, así que no se sincronizó",
         failedToReloadAgent: "No se pudo recargar el agente",
         failedToCloseAgent: "No se pudo cerrar el agente",
+        agentArchived: "Agente archivado",
+        agentsArchivedCount: "{{count}} agentes archivados",
+        undoArchive: "Deshacer",
       },
       confirmations: {
         unsavedTitle: "Cambios sin guardar",
@@ -1105,6 +1114,10 @@ export const es: TranslationResources = {
           deletedLines: "{{count}}líneas eliminadas",
           unpushedCommit: "Confirmación no enviada de{{count}}",
           unpushedCommits: "Confirmaciones no enviadas de{{count}}",
+          runningAgent:
+            "Se detendrá {{count}} agente en ejecución (Deshacer no puede reanudar un turno detenido)",
+          runningAgents:
+            "Se detendrán {{count}} agentes en ejecución (Deshacer no puede reanudar un turno detenido)",
         },
       },
       diff: {
@@ -1429,6 +1442,10 @@ export const es: TranslationResources = {
     pinned: {
       title: "Anclados",
     },
+    noProject: {
+      title: "Sin proyecto",
+      createWorkspace: "Crear un espacio de trabajo nuevo sin proyecto",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1484,7 +1501,19 @@ export const es: TranslationResources = {
       confirmations: {
         removeTitle: "¿Quitar proyecto?",
         removeMessage:
-          '¿Quitar "{{projectName}}" de la barra lateral?\n\nLos archivos en el disco no se cambiarán.',
+          '¿Quitar "{{projectName}}"?\n\nEsto quitará el proyecto de Paseo. Los archivos en el disco no se cambiarán.',
+        removeMessageWithWorkspaces:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y cerrará las terminales. Los archivos en el disco no se cambiarán.',
+        removeMessageWithAgents:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y {{agents}}, y cerrará las terminales. Los archivos en el disco no se cambiarán.',
+        removeMessageWithRunningAgents:
+          '¿Quitar "{{projectName}}"?\n\nEsto archivará {{workspaces}} y detendrá {{runningAgents}} (archivando {{agents}} y cerrando las terminales). Los archivos en el disco no se cambiarán.',
+        workspaceCount_one: "{{count}} espacio de trabajo",
+        workspaceCount_other: "{{count}} espacios de trabajo",
+        agentCount_one: "{{count}} agente",
+        agentCount_other: "{{count}} agentes",
+        runningAgentCount_one: "{{count}} agente en ejecución",
+        runningAgentCount_other: "{{count}} agentes en ejecución",
         removeConfirm: "Eliminar",
         cancel: "Cancelar",
       },
@@ -1579,6 +1608,7 @@ export const es: TranslationResources = {
       branch: "Rama",
       baseNotApplicable: "No aplicable",
       host: "Host",
+      noProject: "Sin proyecto",
     },
     titlePlaceholder: "Título (opcional)",
     errors: {
@@ -1590,6 +1620,7 @@ export const es: TranslationResources = {
         "{{branch}} está activa en el directorio del proyecto. Elige Directorio del proyecto para trabajar en ella, o crea una rama a partir de ella.",
       branchInWorktree:
         "{{branch}} está activa en {{path}}. Elige ese worktree en Worktree existente, o crea una rama a partir de ella.",
+      noProjectUnsupported: "Actualiza el host para empezar un espacio de trabajo sin proyecto.",
     },
     tooltips: {
       project: "Choose the project",
@@ -2575,7 +2606,6 @@ export const es: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalles del turno",
-    working: "Trabajando",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar más",
     showLess: "Mostrar menos",
@@ -3116,9 +3146,17 @@ export const es: TranslationResources = {
       versionDiffers: "La versión difiere de este dispositivo.",
       releaseChannel: {
         label: "Canal de lanzamiento",
-        description: "Cambie aBetapara recibir actualizaciones antes y ayudar a darles forma",
+        description: "Hay builds Nightly los días en que main cambia",
+        nightlyDescription: "Se compila desde main los días en que cambia. Algo puede fallar.",
+        leavingNightly: "Esta Nightly sigue instalada hasta que Stable la alcance",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Informar de un problema",
+        viewChanges: "Ver cambios",
+        confirmTitle: "¿Cambiar a Nightly?",
+        confirmMessage:
+          "Se compila una nueva Nightly desde main los días en que cambia. Algo puede fallar. Elige Stable si dependes de Paseo para tu trabajo diario.",
+        confirmLabel: "Usar Nightly",
       },
       autoUpdate: {
         label: "Actualizaciones automáticas",
@@ -3277,6 +3315,7 @@ export const es: TranslationResources = {
         archiveWorkspace: "Archivar espacio de trabajo",
         newTab: "Nueva pestaña",
         closeCurrentTab: "Cerrar pestaña actual",
+        reopenClosedTab: "Reabrir pestaña cerrada",
         jumpToWorkspace: "Saltar al espacio de trabajo",
         switchRecentWorkspace: "Cambiar de espacio de trabajo reciente",
         switchRecentWorkspaceReverse: "Cambiar de espacio de trabajo reciente (inverso)",
@@ -3299,6 +3338,7 @@ export const es: TranslationResources = {
         newTerminal: "Nueva terminal",
         searchFiles: "Buscar archivos",
         toggleCommandCenter: "Alternar centro de comando",
+        showArchived: "Mostrar archivados",
         showKeyboardShortcuts: "Mostrar atajos de teclado",
         toggleLeftSidebar: "Alternar barra lateral izquierda",
         toggleRightSidebar: "Alternar panel lateral",
@@ -3922,4 +3962,5 @@ export const es: TranslationResources = {
       cancel: "cancelar",
     },
   },
+  mcpServer: mcpServer.es,
 };

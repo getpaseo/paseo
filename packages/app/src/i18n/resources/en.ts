@@ -1,3 +1,4 @@
+import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
@@ -105,12 +106,17 @@ export const en = {
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
       archivedWorkspaces: "Archived workspaces",
-      archivedPlaceholder: "Search archived workspaces...",
-      archivedCut: "Latest {{count}} shown. Type to search all.",
-      archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
+      moreArchivedAgents: "More archived agents",
+      moreArchivedWorkspaces: "More archived workspaces",
+      recentlyArchived: "Recently archived",
+      showAllArchived: "Show all archived",
+      showAllArchivedAgents: "Show all archived agents",
+      archivedPlaceholder: "Search archived...",
+      noArchivedWorkspaces: "No archived workspaces",
       tabs: {
         all: "All",
         workspaces: "Workspaces",
+        archived: "Archived",
         actions: "Actions",
       },
       newAgent: "New agent",
@@ -341,7 +347,6 @@ export const en = {
   },
   archivedAgents: {
     title: "Archived agents",
-    placeholder: "Search archived agents...",
     empty: "No archived agents",
     showAll: "Show all",
     loading: "Loading...",
@@ -795,6 +800,7 @@ export const en = {
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
         newBrowser: "New browser",
+        reopenClosedTab: "Reopen closed tab",
         maximizePane: "Maximize pane",
         restorePane: "Restore pane",
         closePane: "Close pane",
@@ -827,6 +833,9 @@ export const en = {
           "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
+        agentArchived: "Agent archived",
+        agentsArchivedCount: "{{count}} agents archived",
+        undoArchive: "Undo",
       },
       confirmations: {
         close: "Close",
@@ -1094,6 +1103,10 @@ export const en = {
           deletedLines: "{{count}} deleted lines",
           unpushedCommit: "{{count}} unpushed commit",
           unpushedCommits: "{{count}} unpushed commits",
+          runningAgent:
+            "{{count}} running agent will be stopped (Undo cannot resume a stopped turn)",
+          runningAgents:
+            "{{count}} running agents will be stopped (Undo cannot resume a stopped turn)",
         },
       },
       diff: {
@@ -1415,6 +1428,10 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    noProject: {
+      title: "No project",
+      createWorkspace: "Create a new workspace with no project",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1470,7 +1487,19 @@ export const en = {
       confirmations: {
         removeTitle: "Remove project?",
         removeMessage:
-          'Remove "{{projectName}}" from the sidebar?\n\nFiles on disk will not be changed.',
+          'Remove "{{projectName}}"?\n\nThis will remove the project from Paseo. Files on disk will not be changed.',
+        removeMessageWithWorkspaces:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and close terminals. Files on disk will not be changed.',
+        removeMessageWithAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, and close terminals. Files on disk will not be changed.',
+        removeMessageWithRunningAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and stop {{runningAgents}} (archiving {{agents}} and closing terminals). Files on disk will not be changed.',
+        workspaceCount_one: "{{count}} workspace",
+        workspaceCount_other: "{{count}} workspaces",
+        agentCount_one: "{{count}} agent",
+        agentCount_other: "{{count}} agents",
+        runningAgentCount_one: "{{count}} running agent",
+        runningAgentCount_other: "{{count}} running agents",
         removeConfirm: "Remove",
         cancel: "Cancel",
       },
@@ -1565,6 +1594,7 @@ export const en = {
       branch: "Branch",
       baseNotApplicable: "Not applicable",
       host: "Host",
+      noProject: "No project",
     },
     titlePlaceholder: "Title (optional)",
     errors: {
@@ -1576,6 +1606,7 @@ export const en = {
         "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
       branchInWorktree:
         "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
+      noProjectUnsupported: "Update the host to start a workspace with no project.",
     },
     tooltips: {
       project: "Choose the project",
@@ -2559,7 +2590,6 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
-    working: "Working",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",
@@ -3222,9 +3252,17 @@ export const en = {
       versionDiffers: "Version differs from this device",
       releaseChannel: {
         label: "Release channel",
-        description: "Switch to Beta to get updates sooner and help shape them",
+        description: "Nightly builds are available on days when main changes",
+        nightlyDescription: "Built from main on days it changes. Things may break.",
+        leavingNightly: "This Nightly stays installed until Stable catches up",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Report an issue",
+        viewChanges: "View changes",
+        confirmTitle: "Switch to Nightly?",
+        confirmMessage:
+          "A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.",
+        confirmLabel: "Use Nightly",
       },
       autoUpdate: {
         label: "Automatic updates",
@@ -3379,6 +3417,7 @@ export const en = {
         archiveWorkspace: "Archive workspace",
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
+        reopenClosedTab: "Reopen closed tab",
         jumpToWorkspace: "Jump to workspace",
         switchRecentWorkspace: "Switch recent workspace",
         switchRecentWorkspaceReverse: "Switch recent workspace (reverse)",
@@ -3401,6 +3440,7 @@ export const en = {
         newTerminal: "New terminal",
         searchFiles: "Search files",
         toggleCommandCenter: "Toggle command center",
+        showArchived: "Show archived",
         showKeyboardShortcuts: "Show keyboard shortcuts",
         toggleLeftSidebar: "Toggle left sidebar",
         toggleRightSidebar: "Toggle Explorer sidebar",
@@ -4021,6 +4061,7 @@ export const en = {
       cancel: "cancel",
     },
   },
+  mcpServer: mcpServer.en,
 } as const;
 
 type WidenStringLeaves<T> = {
@@ -4032,6 +4073,8 @@ type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
 type HeartbeatCountPluralKey = `heartbeatCount_${PluralCategory}`;
+type ProjectConfirmationPluralKey =
+  `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4042,5 +4085,11 @@ export type TranslationResources = TranslationResourcesBase & {
     timing: TranslationResourcesBase["providerUsage"]["timing"] &
       Partial<Record<AgoPluralKey, string>>;
   };
-  sidebar: TranslationResourcesBase["sidebar"] & Partial<Record<HeartbeatCountPluralKey, string>>;
+  sidebar: TranslationResourcesBase["sidebar"] &
+    Partial<Record<HeartbeatCountPluralKey, string>> & {
+      project: TranslationResourcesBase["sidebar"]["project"] & {
+        confirmations: TranslationResourcesBase["sidebar"]["project"]["confirmations"] &
+          Partial<Record<ProjectConfirmationPluralKey, string>>;
+      };
+    };
 };

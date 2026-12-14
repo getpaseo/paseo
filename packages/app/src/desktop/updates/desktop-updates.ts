@@ -1,3 +1,4 @@
+import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import { isElectronRuntime } from "@/desktop/host";
 import { listenToDesktopEvent, type DesktopEventUnlisten } from "@/desktop/electron/events";
 import { invokeDesktopCommand } from "@/desktop/electron/invoke";
@@ -35,7 +36,26 @@ export interface DesktopRuntimeInfo {
   runningUnderARM64Translation: boolean;
 }
 
-export type DesktopReleaseChannel = "stable" | "beta";
+export type DesktopReleaseChannel = "stable" | "nightly";
+
+/**
+ * What the release channel setting means for this install. Updates never downgrade, so a user who
+ * leaves Nightly keeps the installed Nightly until a newer Stable ships.
+ */
+export type ReleaseChannelStatus = "stable" | "nightly" | "leavingNightly";
+
+export function resolveReleaseChannelStatus(
+  releaseChannel: DesktopReleaseChannel,
+  appVersion: string | null,
+): ReleaseChannelStatus {
+  if (releaseChannel === "nightly") {
+    return "nightly";
+  }
+  if (appVersion && isNightlyVersion(appVersion)) {
+    return "leavingNightly";
+  }
+  return "stable";
+}
 export type DesktopAppUpdateCheckIntent = "automatic" | "manual";
 
 export interface LocalDaemonUpdateResult {
@@ -237,7 +257,8 @@ export function formatVersionWithPrefix(version: string | null | undefined): str
 
 export function buildMacAppleSiliconDownloadUrl(version: string | null | undefined): string | null {
   const normalizedVersion = normalizeVersionForComparison(version);
-  if (!normalizedVersion) {
+  // Nightlies have no version tag; the download page links the newest one.
+  if (!normalizedVersion || isNightlyVersion(normalizedVersion)) {
     return null;
   }
 

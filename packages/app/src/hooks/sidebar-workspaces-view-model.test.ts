@@ -304,6 +304,8 @@ describe("buildSidebarProjectsFromStructure", () => {
 describe("shared sidebar workspace model", () => {
   it("feeds project placement and status grouping from the same cross-host workspace identities", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [
         project({
           projectKey: "getpaseo/paseo",
@@ -414,6 +416,8 @@ describe("shared sidebar workspace model", () => {
 
   it("preserves the collection when a retained sidebar reconnects to unchanged entries", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
     });
     const one = workspace({
@@ -465,6 +469,8 @@ describe("shared sidebar workspace model", () => {
 
   it("preserves unchanged row identities when another workspace updates", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
     });
     const one = workspace({
@@ -513,6 +519,8 @@ describe("shared sidebar workspace model", () => {
 
   it("reads the waiting count from the workspace descriptor, and shows none for an older daemon", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:lead", "srv:old"] })],
     });
     const entries = buildSidebarWorkspaceEntries({
@@ -553,6 +561,8 @@ describe("shared sidebar workspace model", () => {
 
   it("gives a row a new identity when its own count changes and keeps its neighbours'", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
     });
     const two = workspace({
@@ -602,6 +612,8 @@ describe("shared sidebar workspace model", () => {
 
   it("reads the heartbeat count from the descriptor without moving a done row", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:beating", "srv:old"] })],
     });
     const entries = buildSidebarWorkspaceEntries({
@@ -645,6 +657,8 @@ describe("shared sidebar workspace model", () => {
 
   it("gives a row a new identity when its heartbeat count changes and keeps its neighbours'", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
     });
     const two = workspace({
@@ -692,6 +706,8 @@ describe("shared sidebar workspace model", () => {
 
   it("keeps the collection when a running agent's update leaves its workspace running", () => {
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey: "project", workspaceKeys: ["srv:ws"] })],
     });
     const workspaces = new Map([
@@ -738,6 +754,8 @@ describe("shared sidebar workspace model", () => {
   it("keeps a structurally disambiguated project key in status entries", () => {
     const projectKey = "host:srv:project:prj_a";
     const model = buildSidebarWorkspacePlacementModel({
+      unownedWorkspaceKeys: [],
+      serverIds: [],
       projects: [project({ projectKey, projectName: "Clone A", workspaceKeys: ["srv:clone-a"] })],
     });
     const entries = buildSidebarWorkspaceEntries({
@@ -767,7 +785,7 @@ describe("shared sidebar workspace model", () => {
 
 describe("shouldShowSidebarHostLabels", () => {
   it("is false with no visible projects", () => {
-    expect(shouldShowSidebarHostLabels([])).toBe(false);
+    expect(shouldShowSidebarHostLabels({ projects: [], unownedWorkspaces: [] })).toBe(false);
   });
 
   it("is false when every project lives on a single host", () => {
@@ -778,7 +796,7 @@ describe("shouldShowSidebarHostLabels", () => {
       ],
     });
 
-    expect(shouldShowSidebarHostLabels(projects)).toBe(false);
+    expect(shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] })).toBe(false);
   });
 
   it("is true when projects span separate hosts", () => {
@@ -809,7 +827,26 @@ describe("shouldShowSidebarHostLabels", () => {
       ],
     });
 
-    expect(shouldShowSidebarHostLabels(projects)).toBe(true);
+    expect(shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] })).toBe(true);
+  });
+
+  it("counts the hosts of workspaces that belong to no project", () => {
+    const projects = buildSidebarProjectsFromStructure({
+      projects: [project({ projectKey: "project-a", workspaceKeys: ["srv:ws-1"] })],
+    });
+
+    expect(
+      shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [{ serverId: "srv" }] }),
+    ).toBe(false);
+    expect(
+      shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [{ serverId: "other-host" }] }),
+    ).toBe(true);
+    expect(
+      shouldShowSidebarHostLabels({
+        projects: [],
+        unownedWorkspaces: [{ serverId: "host-a" }, { serverId: "host-b" }],
+      }),
+    ).toBe(true);
   });
 
   it("is true for a single project shared across hosts", () => {
@@ -834,7 +871,7 @@ describe("shouldShowSidebarHostLabels", () => {
       ],
     });
 
-    expect(shouldShowSidebarHostLabels(projects)).toBe(true);
+    expect(shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] })).toBe(true);
   });
 });
 
@@ -1201,11 +1238,47 @@ it("retains unrelated projects and keyed row placements when one project reorder
   const select = createSidebarWorkspacePlacementSelector();
   const a = project({ projectKey: "a", workspaceKeys: ["srv:a1", "srv:a2"] });
   const b = project({ projectKey: "b", workspaceKeys: ["srv:b1"] });
-  const before = select([a, b]);
-  const after = select([{ ...a, workspaceKeys: ["srv:a2", "srv:a1"] }, b]);
+  const structure = (projects: WorkspaceStructureProject[]) => ({
+    projects,
+    unownedWorkspaceKeys: [],
+    serverIds: ["srv"],
+  });
+  const before = select(structure([a, b]));
+  const after = select(structure([{ ...a, workspaceKeys: ["srv:a2", "srv:a1"] }, b]));
   expect(after.projects[1]).toBe(before.projects[1]);
   expect(after.projects[0].workspaces[0]).toBe(before.projects[0].workspaces[1]);
   expect(after.projects[0].workspaces[1]).toBe(before.projects[0].workspaces[0]);
+});
+
+it("places workspaces with no project apart, on their host, and keeps them across a reorder", () => {
+  const select = createSidebarWorkspacePlacementSelector();
+  const a = project({ projectKey: "a", workspaceKeys: ["srv:a1"] });
+  const structure = (projects: WorkspaceStructureProject[]) => ({
+    projects,
+    unownedWorkspaceKeys: ["relay:host:scratch", "srv:notes"],
+    serverIds: ["srv", "relay:host"],
+  });
+  const before = select(structure([a]));
+
+  expect(before.unownedWorkspaces).toEqual([
+    expect.objectContaining({
+      workspaceKey: "relay:host:scratch",
+      serverId: "relay:host",
+      workspaceId: "scratch",
+      projectViewKey: null,
+      projectName: null,
+    }),
+    expect.objectContaining({ workspaceKey: "srv:notes", serverId: "srv", workspaceId: "notes" }),
+  ]);
+  expect(before.workspaces.map((entry) => entry.workspaceKey)).toEqual([
+    "srv:a1",
+    "relay:host:scratch",
+    "srv:notes",
+  ]);
+  expect(before.projectNamesByViewKey.has("")).toBe(false);
+
+  const after = select(structure([{ ...a, workspaceKeys: ["srv:a1", "srv:a2"] }]));
+  expect(after.unownedWorkspaces).toBe(before.unownedWorkspaces);
 });
 
 it("prepends newly discovered manual workspaces without dropping filtered saved keys", () => {
