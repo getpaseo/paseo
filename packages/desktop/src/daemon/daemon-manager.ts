@@ -54,11 +54,20 @@ import {
   readLegacySkillSelection,
 } from "../integrations/legacy-skill-selection.js";
 import { tailFile } from "../diagnostics/tail-file.js";
+import {
+  normalizeDaemonVersion,
+  probeLocalDaemonHttpStatus,
+  probeLocalDaemonPasswordWsStatus,
+  resolveLocalDaemonStatus,
+  shouldRestartDaemonForVersion,
+  type DesktopDaemonStatus,
+} from "./daemon-status.js";
+
+export type { DesktopDaemonStatus } from "./daemon-status.js";
 
 const DAEMON_LOG_FILENAME = "daemon.log";
 let ownedLaunch: { home: string; instance: DaemonInstance } | null = null;
 
-type DesktopDaemonState = "starting" | "running" | "stopped" | "errored";
 const DESKTOP_DAEMON_STOP_REASON_VALUES = [
   "manual_ipc",
   "settings",
@@ -72,20 +81,6 @@ export type DesktopDaemonStopReason = (typeof DESKTOP_DAEMON_STOP_REASON_VALUES)
 
 const DESKTOP_DAEMON_STOP_REASONS = new Set<string>(DESKTOP_DAEMON_STOP_REASON_VALUES);
 const DEFAULT_DESKTOP_DAEMON_STOP_REASON: DesktopDaemonStopReason = "manual_ipc";
-
-export interface DesktopDaemonStatus {
-  serverId: string;
-  status: DesktopDaemonState;
-  listen: string | null;
-  hostname: string | null;
-  pid: number | null;
-  home: string;
-  version: string | null;
-  desktopManaged: boolean;
-  ownedByDesktop: boolean;
-  startedAt: string | null;
-  error: string | null;
-}
 
 interface DesktopDaemonLogs {
   logPath: string;
@@ -174,36 +169,6 @@ function logDesktopDaemonLifecycle(message: string, details?: Record<string, unk
   });
 }
 
-function statusFromDaemonProbe(
-  payload: Record<string, unknown>,
-  home: string,
-): DesktopDaemonStatus {
-  const local = typeof payload.localDaemon === "string" ? payload.localDaemon : "stopped";
-  const processAlive = local === "running" || local === "not_ready";
-  let status: DesktopDaemonState = "stopped";
-  if (local === "not_ready") status = "starting";
-  if (local === "running") status = "running";
-  return {
-    serverId: typeof payload.serverId === "string" ? payload.serverId : "",
-    status,
-    listen: typeof payload.listen === "string" ? payload.listen : null,
-    hostname:
-      status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
-    pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
-    home,
-    version: typeof payload.daemonVersion === "string" ? payload.daemonVersion : null,
-    desktopManaged: payload.desktopManaged === true,
-    startedAt: typeof payload.startedAt === "string" ? payload.startedAt : null,
-    ownedByDesktop: Boolean(
-      ownedLaunch &&
-      ownedLaunch.home === home &&
-      payload.pid === ownedLaunch.instance.pid &&
-      payload.startedAt === ownedLaunch.instance.startedAt,
-    ),
-    error: null,
-  };
-}
-
 function resolveDesktopAppVersion(): string {
   if (app.isPackaged) {
     return app.getVersion();
@@ -230,52 +195,24 @@ function resolveDesktopAppVersion(): string {
 
 export async function resolveDesktopDaemonStatus(): Promise<DesktopDaemonStatus> {
   const home = getPaseoHome();
-
-  try {
-    // The app polls this while no local daemon runs. Answer that case in-process,
-    // since launching the CLI once per poll keeps spawning processes while idle.
-    if (!(await readDaemonInstance(home))) {
-      return statusFromDaemonProbe({ localDaemon: "stopped" }, home);
-    }
-
-    const payload = (await runExternalCliJsonCommand([
-      "daemon",
-      "status",
-      "--home",
-      home,
-      "--json",
-    ])) as Record<string, unknown>;
-    return statusFromDaemonProbe(payload, home);
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logDesktopDaemonLifecycle("resolveStatus failed", { error: errorMessage });
-    return {
-      serverId: "",
-      status: "errored",
-      listen: null,
-      hostname: null,
-      pid: null,
-      home,
-      version: null,
-      desktopManaged: false,
-      ownedByDesktop: false,
-      startedAt: null,
-      error: errorMessage,
-    };
-  }
-}
-
-function normalizeVersion(version: string | null): string | null {
-  const trimmed = version?.trim();
-  if (!trimmed) return null;
-  return trimmed.replace(/^v/i, "");
+  return resolveLocalDaemonStatus({
+    home,
+    getOwnedInstance: () =>
+      ownedLaunch && ownedLaunch.home === home ? ownedLaunch.instance : null,
+    readInstance: readDaemonInstance,
+    readLocalCredential: readLocalCredentialForTarget,
+    readDaemonPassword: () => {
+      const password = process.env.PASEO_PASSWORD;
+      return password && password.length > 0 ? password : null;
+    },
+    probeHttp: probeLocalDaemonHttpStatus,
+    probePassword: probeLocalDaemonPasswordWsStatus,
+    log: logDesktopDaemonLifecycle,
+  });
 }
 
 function shouldRestartForVersion(current: DesktopDaemonStatus): boolean {
-  if (!current.desktopManaged) return false;
-  const appVersion = normalizeVersion(resolveDesktopAppVersion());
-  const daemonVersion = normalizeVersion(current.version);
-  return Boolean(appVersion && daemonVersion && appVersion !== daemonVersion);
+  return shouldRestartDaemonForVersion(current, resolveDesktopAppVersion());
 }
 
 function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
@@ -299,8 +236,8 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
   if (current.status === "running" || current.status === "starting") {
     if (shouldRestartForVersion(current)) {
       logDesktopDaemonLifecycle("daemon version mismatch, restarting", {
-        appVersion: normalizeVersion(resolveDesktopAppVersion()),
-        daemonVersion: normalizeVersion(current.version),
+        appVersion: normalizeDaemonVersion(resolveDesktopAppVersion()),
+        daemonVersion: normalizeDaemonVersion(current.version),
       });
       await stopDesktopDaemon("version_mismatch");
     } else {
