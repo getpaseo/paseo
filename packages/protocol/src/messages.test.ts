@@ -338,6 +338,62 @@ describe("agent detach RPC", () => {
     expect(parsed.features?.agentDetach).toBe(true);
   });
 
+  test("parses the namespaced set-parent request and response", () => {
+    const localReq = SessionInboundMessageSchema.parse({
+      type: "agent.parent.set.request",
+      agentId: "child-agent",
+      parentAgentId: "parent-agent",
+      requestId: "req-set-parent",
+    });
+    expect(localReq).toEqual({
+      type: "agent.parent.set.request",
+      agentId: "child-agent",
+      parentAgentId: "parent-agent",
+      requestId: "req-set-parent",
+    });
+
+    const remoteReq = SessionInboundMessageSchema.parse({
+      type: "agent.parent.set.request",
+      agentId: "child-agent",
+      parentAgentId: "parent-agent",
+      parentServerId: "srv_parent",
+      requestId: "req-set-parent-remote",
+    });
+    expect(remoteReq).toEqual({
+      type: "agent.parent.set.request",
+      agentId: "child-agent",
+      parentAgentId: "parent-agent",
+      parentServerId: "srv_parent",
+      requestId: "req-set-parent-remote",
+    });
+
+    const res = SessionOutboundMessageSchema.parse({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: "req-set-parent",
+        agentId: "child-agent",
+        accepted: true,
+        error: null,
+      },
+    });
+    expect(res.type).toBe("agent.parent.set.response");
+  });
+
+  test("parses the agentSetParent server feature gate", () => {
+    const parsed = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: {
+        agentSetParent: true,
+      },
+    });
+
+    if (!parsed) {
+      throw new Error("Expected server info payload to parse");
+    }
+    expect(parsed.features?.agentSetParent).toBe(true);
+  });
+
   test("parses the workspace-targeted session import feature gate", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",

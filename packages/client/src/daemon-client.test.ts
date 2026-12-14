@@ -7322,6 +7322,95 @@ test("detaches an agent through the namespaced detach RPC", async () => {
   await expect(promise).resolves.toBeUndefined();
 });
 
+test("sends agent.parent.set.request and handles accepted and rejected responses", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { agentSetParent: true } });
+  await connectPromise;
+
+  const okPromise = client.setAgentParent("child-agent", "parent-agent", {
+    parentServerId: "srv_parent",
+  });
+  expect(mock.sent).toHaveLength(1);
+  const okRequest = parseSentFrame(mock.sent[0]);
+  expect(okRequest).toMatchObject({
+    type: "agent.parent.set.request",
+    agentId: "child-agent",
+    parentAgentId: "parent-agent",
+    parentServerId: "srv_parent",
+  });
+  expect(typeof okRequest.requestId).toBe("string");
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: okRequest.requestId,
+        agentId: "child-agent",
+        accepted: true,
+        error: null,
+      },
+    }),
+  );
+  await expect(okPromise).resolves.toBeUndefined();
+
+  const errPromise = client.setAgentParent("parent-agent", "child-agent");
+  const errRequest = parseSentFrame(mock.sent[1]);
+  expect(errRequest).toMatchObject({
+    type: "agent.parent.set.request",
+    agentId: "parent-agent",
+    parentAgentId: "child-agent",
+  });
+  expect("parentServerId" in errRequest).toBe(false);
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.parent.set.response",
+      payload: {
+        requestId: errRequest.requestId,
+        agentId: "parent-agent",
+        accepted: false,
+        error: "Cannot set agent parent: relationship would create a cycle",
+      },
+    }),
+  );
+  await expect(errPromise).rejects.toThrow("would create a cycle");
+});
+
+test("setAgentParent needs a host that advertises agentSetParent and sends nothing to one that does not", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  await expect(client.setAgentParent("child-agent", "parent-agent")).rejects.toThrow(
+    "Update the host to reparent agents.",
+  );
+  expect(mock.sent).toHaveLength(0);
+});
+
 test("sends active-scoped fetch_agents_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
