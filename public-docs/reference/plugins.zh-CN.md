@@ -2646,6 +2646,29 @@ export default function contribute(client: PluginClientContext) {
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
+### 从被转换的助手回复发起分支 {#fork-a-transformed-assistant-reply}
+
+在回复的复制按钮旁边渲染宿主的 `ForkMenu`：
+
+```tsx
+import { Text, View } from "react-native";
+import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { ForkMenu } from "@getpaseo/plugin/client/ui";
+
+function Reply({ item }: PluginTimelineItemProps<{ text: string }>) {
+  return (
+    <View>
+      <Text>{item.data.text}</Text>
+      <ForkMenu />
+    </View>
+  );
+}
+```
+
+`ForkMenu` 接受可选的 `testID`。Paseo 负责它的“新标签页 / 新工作区”菜单、加载态、错误处理、历史附件、草稿设置和导航。即使转换器把一条已完成的助手消息拆成多行，分支边界依然锚定到原始消息；建议只在最后一行渲染一个菜单，避免重复控件。
+
+在时间线渲染器之外、只读视图中、流式或非助手行、由 daemon 推送的插件行，或不存在受支持的消息边界时，`ForkMenu` 不渲染任何内容，且不会在缺少边界时退回为复制整段对话。使用导出 `ForkMenu` 的客户端版本，并在 `requirements.paseo` 中声明该版本。
+
 ### 从 daemon 追加时间线行 {#append-a-timeline-row-from-the-daemon}
 
 服务端处理函数可以向标准历史记录中添加一行由插件拥有的内容：

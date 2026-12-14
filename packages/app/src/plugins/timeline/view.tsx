@@ -15,6 +15,9 @@ import { PluginInstallationProvider } from "../installation-provider";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
 import { resolvePluginPlatform } from "../platform";
+import type { AssistantTurnForkHandler } from "@/agent-stream/turn-footer";
+import { TimelineForkContext } from "../react-native/fork-menu";
+import { resolvePluginTimelineFork } from "./fork";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
@@ -47,11 +50,15 @@ function PluginTimelineItemBody({
   item,
   serverId,
   theme,
+  supportsTimelineCursor = false,
+  onForkAssistantTurn,
 }: {
   agentId: string;
   item: PluginTimelineStreamItem;
   serverId: string;
   theme: PluginTheme;
+  supportsTimelineCursor?: boolean;
+  onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   const plugin = useInstalledPlugin(serverId, item.pluginId);
   const renderer = plugin?.timelineRenderers.find(
@@ -70,6 +77,11 @@ function PluginTimelineItemBody({
       itemTimestampMs,
     }),
     [agentId, item.id, itemTimestampMs],
+  );
+
+  const onFork = useMemo(
+    () => resolvePluginTimelineFork({ item, supportsTimelineCursor, onForkAssistantTurn }),
+    [item, supportsTimelineCursor, onForkAssistantTurn],
   );
 
   if (!plugin || !renderer || !parsed) {
@@ -95,7 +107,9 @@ function PluginTimelineItemBody({
     <SurfaceErrorBoundary installation={plugin} resetKey={item.data} Surface={Component}>
       <PluginInstallationProvider plugin={plugin}>
         <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-          {isWeb ? <div style={webTimelineTextStyle}>{content}</div> : content}
+          <TimelineForkContext.Provider value={onFork}>
+            {isWeb ? <div style={webTimelineTextStyle}>{content}</div> : content}
+          </TimelineForkContext.Provider>
         </MarkdownOccurrenceContext.Provider>
       </PluginInstallationProvider>
     </SurfaceErrorBoundary>
@@ -108,6 +122,8 @@ export function PluginTimelineItemView(props: {
   agentId: string;
   item: PluginTimelineStreamItem;
   serverId: string;
+  supportsTimelineCursor?: boolean;
+  onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   return <ThemedPluginTimelineItemBody {...props} uniProps={pluginThemeMapping} />;
 }
