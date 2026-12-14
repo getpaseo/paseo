@@ -84,7 +84,7 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         workspace: { kind: "current" },
         provider: "claude/haiku",
         title: "Background child",
-        notifyOnFinish: true,
+        subscribe: true,
         settings: { modeId: "bypassPermissions" },
         initialPrompt: [
           "Use the Bash tool with run_in_background: true to run exactly: sleep 20",

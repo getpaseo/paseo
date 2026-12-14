@@ -1566,7 +1566,7 @@ export class HubRelationshipHarness {
     title: string;
     initialPrompt: string;
     modeId?: string;
-    notifyOnFinish?: boolean;
+    subscribe?: boolean;
   }): Promise<{ agentId: string }> {
     const paseoMcp = this.latestProviderCreateConfig()?.mcpServers?.paseo;
     if (!paseoMcp || paseoMcp.type !== "http") {
@@ -1584,7 +1584,7 @@ export class HubRelationshipHarness {
           provider: input.provider,
           title: input.title,
           initialPrompt: input.initialPrompt,
-          ...(input.notifyOnFinish !== undefined ? { notifyOnFinish: input.notifyOnFinish } : {}),
+          ...(input.subscribe !== undefined ? { subscribe: input.subscribe } : {}),
           ...(input.modeId ? { settings: { modeId: input.modeId } } : {}),
         },
       });

@@ -31,6 +31,7 @@ import {
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
@@ -142,9 +143,10 @@ import {
   type RewindMode,
 } from "./rewind/rewind.js";
 import {
-  isNotificationOnlyPrompt,
+  getNotificationOnlySourceAgentIds,
   parseAgentMessage,
   projectAgentMessages,
+  type AgentPromptSource,
 } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 import { DefaultProviderExecutableNotFoundError } from "./provider-launch-config.js";
@@ -447,7 +449,15 @@ export type UsageObservedListener = (
 
 export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
-  | { type: "agent_removed"; agentId: string; workspaceId?: string; internal: boolean }
+  | {
+      type: "agent_removed";
+      agentId: string;
+      workspaceId?: string;
+      internal: boolean;
+      title?: string | null;
+      wasActive?: boolean;
+      wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+    }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | {
       /** Active rows anchored in `[retireFromSeq, seq)` left the conversation; they stay stored. */
@@ -530,20 +540,36 @@ export interface AgentAttentionEvent {
 
 export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 
-/** Which agents each agent awaits a finish notification from. Finish subscriptions own the answer. */
+/** Which agents each agent awaits updates from. Agent subscriptions own the answer. */
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
   onAwaitedChange(listener: (agentId: string) => void): () => void;
+  beginAgentArchive?(agentId: string): () => void;
 }
 
-export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
+export interface AgentArchivedContext {
+  actorAgentId?: string;
+  title?: string | null;
+  wasActive: boolean;
+  wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+}
+
+export type AgentArchivedCallback = (
+  agentId: string,
+  context?: AgentArchivedContext,
+) => Promise<void> | void;
+
+export type AgentDetachedCallback = (agentId: string) => Promise<void> | void;
 
 export interface ArchivedQueueBoundary {
   /** Message IDs currently queued or awaiting startup purge for `agentId`. */
   pendingIds(agentId: string): readonly string[];
+  /** Sources of messages currently queued in memory for `agentId`, captured before clearing. */
+  pendingSources?(agentId: string): ReadonlyArray<AgentPromptSource | null>;
   /** Clears the recipient's durable queue on archive and reports whether storage succeeded. */
   clearArchived(
     agentId: string,
+    options?: { actorAgentId?: string },
   ): Promise<{ cleared: true } | { cleared: false; unclearedIds: readonly string[] }>;
 }
 
@@ -796,6 +822,7 @@ interface ManagedAgentBase {
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
   lastError?: string;
+  lastSettledTurnId?: string | null;
   /**
    * Set when a timeline write the run did not wait for failed, so the history is missing items.
    * Kept as `lastError` and an error lifecycle through the turn's end; the next run clears it.
@@ -1155,7 +1182,10 @@ function shouldDetachFromArchivedParent(
 }
 
 function detachedAgentLabelPatch(labels: Record<string, string>): AgentLabelPatch {
-  const patch: AgentLabelPatch = { [PARENT_AGENT_ID_LABEL]: null };
+  const patch: AgentLabelPatch = {
+    [PARENT_AGENT_ID_LABEL]: null,
+    [PARENT_SERVER_ID_LABEL]: null,
+  };
   for (const label of Object.keys(labels)) {
     if (isOpenAgentTabLabel(label)) {
       patch[label] = null;
@@ -1215,6 +1245,7 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
     owner: storedRecord.owner,
     background: storedRecord.background,
     attention: extractAttention(storedRecord),
+    lastSettledTurnId: storedRecord.lastSettledTurnId ?? null,
     approveProjectResources: !storedRecord.archivedAt,
   };
 }
@@ -1392,6 +1423,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
+  private onAgentDetached?: AgentDetachedCallback;
   private archivedQueueBoundary?: ArchivedQueueBoundary;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private logger: Logger;
@@ -1542,6 +1574,10 @@ export class AgentManager {
 
   setAgentArchivedCallback(callback: AgentArchivedCallback): void {
     this.onAgentArchived = callback;
+  }
+
+  setAgentDetachedCallback(callback: AgentDetachedCallback): void {
+    this.onAgentDetached = callback;
   }
 
   setArchivedQueueBoundary(boundary: ArchivedQueueBoundary): void {
@@ -1862,6 +1898,21 @@ export class AgentManager {
 
   wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
     return this.runs.wasTurnNotificationOnly(agentId, turnId);
+  }
+
+  isRunTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    excludedSourceIds: ReadonlySet<string>,
+  ): boolean {
+    return this.runs.isRunTriggeredOnlyByNotificationFrom(agentId, excludedSourceIds);
+  }
+
+  wasTurnTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    turnId: string,
+    subscriberAgentId: string,
+  ): boolean {
+    return this.runs.wasTurnTriggeredOnlyByNotificationFrom(agentId, turnId, subscriberAgentId);
   }
 
   hasInFlightRun(agentId: string, options?: { ignoreSwitchReservationToken?: string }): boolean {
@@ -3523,6 +3574,7 @@ export class AgentManager {
         lastUsage: preservedLastUsage,
         sessionMetrics: preservedSessionMetrics,
         lastError: preservedLastError,
+        lastSettledTurnId: existing.lastSettledTurnId ?? null,
         attention: preservedAttention,
         restoring: true,
       }).then((snapshot) => {
@@ -3538,6 +3590,7 @@ export class AgentManager {
       } else if (this.agents.get(agentId) === existing) {
         existing.lifecycle = "error";
         existing.lastError = error instanceof Error ? error.message : String(error);
+        existing.lastSettledTurnId = randomUUID();
         this.raiseErrorAttention(existing);
         this.emitState(existing);
       }
@@ -3878,19 +3931,66 @@ export class AgentManager {
     }
   }
 
-  async archiveAgent(agentId: string, archivedAt?: string): Promise<{ archivedAt: string }> {
+  beginAgentArchive(agentId: string): () => void {
+    return this.awaitedAgents?.beginAgentArchive?.(agentId) ?? (() => undefined);
+  }
+
+  /** Captures whether an agent currently has active work before archive/delete tears it down. */
+  capturePreClosureActiveState(agentId: string): {
+    wasActive: boolean;
+    wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+  } {
+    const hasOwnNonQueueWork =
+      this.hasInFlightRun(agentId) ||
+      this.getAgentWaitingOn(agentId) > 0 ||
+      this.hasPendingWakeup(agentId) ||
+      this.hasPendingPermissions(agentId);
+    const pendingSources = this.archivedQueueBoundary?.pendingSources?.(agentId) ?? [];
+    const pendingIdCount = this.archivedQueueBoundary?.pendingIds(agentId).length ?? 0;
+    const hasAnyQueue = pendingSources.length > 0 || pendingIdCount > 0;
+    const wasActive = hasOwnNonQueueWork || hasAnyQueue;
+    return {
+      wasActive,
+      wasActiveWithoutQueueFrom: (subscriberAgentId: string) => {
+        if (hasOwnNonQueueWork) return true;
+        if (!hasAnyQueue) return false;
+        if (pendingSources.length === 0) return true;
+        return pendingSources.some(
+          (source) => source?.kind !== "agent-message" || source.agentId !== subscriberAgentId,
+        );
+      },
+    };
+  }
+
+  async archiveAgent(
+    agentId: string,
+    archivedAt?: string,
+    options?: { actorAgentId?: string },
+  ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, archivedAt, () =>
-      this.archiveAgentUnlocked(agentId, archivedAt),
+      this.archiveAgentUnlocked(agentId, archivedAt, options),
     );
   }
 
-  async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgentForClient(
+    agentId: string,
+    options?: { actorAgentId?: string },
+  ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
-      if (this.getAgent(agentId)) {
-        if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-        await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+      const preClosure = this.capturePreClosureActiveState(agentId);
+      const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+      try {
+        if (this.getAgent(agentId)) {
+          if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+          await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+        }
+        return await this.archiveAgentUnlocked(agentId, undefined, {
+          ...options,
+          preClosure,
+        });
+      } finally {
+        releaseArchiveGuard?.();
       }
-      return this.archiveAgentUnlocked(agentId);
     });
   }
 
@@ -3912,7 +4012,15 @@ export class AgentManager {
   private async archiveAgentUnlocked(
     agentId: string,
     requestedArchivedAt?: string,
+    options?: {
+      actorAgentId?: string;
+      preClosure?: {
+        wasActive: boolean;
+        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+      };
+    },
   ): Promise<{ archivedAt: string }> {
+    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
       // A concurrent archive or runtime close may have retired or unloaded the live entry
@@ -3930,6 +4038,7 @@ export class AgentManager {
           const archived = await this.archiveSnapshotUnlocked(
             agentId,
             requestedArchivedAt ?? new Date().toISOString(),
+            { actorAgentId: options?.actorAgentId, preClosure },
           );
           if (!archived.archivedAt) {
             throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
@@ -3969,7 +4078,10 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} not found in storage after snapshot`);
     }
 
-    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt);
+    const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, {
+      actorAgentId: options?.actorAgentId,
+      preClosure,
+    });
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
@@ -4048,7 +4160,15 @@ export class AgentManager {
   private async markRecordArchived(
     record: StoredAgentRecord,
     archivedAt = new Date().toISOString(),
+    options?: {
+      actorAgentId?: string;
+      preClosure?: {
+        wasActive: boolean;
+        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+      };
+    },
   ): Promise<ArchivedStoredAgentRecord> {
+    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(record.id);
     const archivedRecord = await this.persistArchivedRecord(record, {
       archivedAt: record.archivedAt ?? archivedAt,
       updatedAt: archivedAt,
@@ -4060,7 +4180,12 @@ export class AgentManager {
       this.dispatchStoredAgentState(archivedRecord);
     }
 
-    await this.fireAgentArchived(record.id);
+    await this.fireAgentArchived(record.id, {
+      actorAgentId: options?.actorAgentId,
+      title: archivedRecord.title,
+      wasActive: preClosure.wasActive,
+      wasActiveWithoutQueueFrom: preClosure.wasActiveWithoutQueueFrom,
+    });
 
     return archivedRecord;
   }
@@ -4084,13 +4209,16 @@ export class AgentManager {
     return archivedRecord;
   }
 
-  private async fireAgentArchived(agentId: string): Promise<void> {
+  private async fireAgentArchived(agentId: string, context?: AgentArchivedContext): Promise<void> {
     const boundary = this.archivedQueueBoundary;
     if (boundary) {
       let cleared = false;
       let unclearedIds: readonly string[] = [];
       try {
-        const result = await boundary.clearArchived(agentId);
+        const result = await boundary.clearArchived(
+          agentId,
+          context?.actorAgentId ? { actorAgentId: context.actorAgentId } : undefined,
+        );
         cleared = result.cleared;
         if (!result.cleared) unclearedIds = result.unclearedIds;
       } catch (error) {
@@ -4113,7 +4241,7 @@ export class AgentManager {
       return;
     }
     try {
-      await callback(agentId);
+      await callback(agentId, context);
     } catch (error) {
       this.logger.warn({ err: error, agentId }, "onAgentArchived callback failed");
     }
@@ -4535,7 +4663,8 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       const previousParentAgentId = getParentAgentIdFromLabels(liveAgent.labels);
-      if (!previousParentAgentId) {
+      const hasParentServer = Boolean(liveAgent.labels[PARENT_SERVER_ID_LABEL]);
+      if (!previousParentAgentId && !hasParentServer) {
         await this.persistSnapshot(liveAgent);
         const record = await registry.get(agentId);
         if (!record) {
@@ -4548,6 +4677,7 @@ export class AgentManager {
       if (!record) {
         throw new Error(`Agent not found in storage after detach: ${agentId}`);
       }
+      await this.fireAgentDetached(agentId);
       return { record, live: true, previousParentAgentId };
     }
 
@@ -4556,7 +4686,8 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
     const previousParentAgentId = getParentAgentIdFromLabels(record.labels);
-    if (!previousParentAgentId) {
+    const hasParentServer = Boolean(record.labels?.[PARENT_SERVER_ID_LABEL]);
+    if (!previousParentAgentId && !hasParentServer) {
       return { record, live: false, previousParentAgentId: null };
     }
 
@@ -4564,7 +4695,17 @@ export class AgentManager {
     if (!result.record) {
       throw new Error(`Agent not found in storage after detach: ${agentId}`);
     }
+    await this.fireAgentDetached(agentId);
     return { record: result.record, live: false, previousParentAgentId };
+  }
+
+  private async fireAgentDetached(agentId: string): Promise<void> {
+    if (!this.onAgentDetached) return;
+    try {
+      await this.onAgentDetached(agentId);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "onAgentDetached callback failed");
+    }
   }
 
   notifyAgentState(agentId: string): void {
@@ -4650,21 +4791,32 @@ export class AgentManager {
     this.dispatchStoredAgentState(nextRecord);
   }
 
-  async archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+  async archiveSnapshot(
+    agentId: string,
+    archivedAt: string,
+    options?: { actorAgentId?: string },
+  ): Promise<StoredAgentRecord> {
     return this.runLifecycleMutation(agentId, () =>
-      this.archiveSnapshotUnlocked(agentId, archivedAt),
+      this.archiveSnapshotUnlocked(agentId, archivedAt, options),
     );
   }
 
   private async archiveSnapshotUnlocked(
     agentId: string,
     archivedAt: string,
+    options?: {
+      actorAgentId?: string;
+      preClosure?: {
+        wasActive: boolean;
+        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+      };
+    },
   ): Promise<StoredAgentRecord> {
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
     if (this.agents.has(agentId)) {
-      await this.archiveAgentUnlocked(agentId, archivedAt);
+      await this.archiveAgentUnlocked(agentId, archivedAt, options);
       const archivedRecord = await registry.get(agentId);
       if (!archivedRecord) throw new Error(`Agent not found: ${agentId}`);
       return archivedRecord;
@@ -4674,6 +4826,7 @@ export class AgentManager {
     if (!record) {
       throw new Error(`Agent not found: ${agentId}`);
     }
+    const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
 
     // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
     const nextRecord = await this.persistArchivedRecord(record, {
@@ -4688,7 +4841,12 @@ export class AgentManager {
     this.mcpTokenRegistry.revoke(agentId);
     if (!nextRecord.internal) this.dispatchStoredAgentState(nextRecord);
 
-    await this.fireAgentArchived(agentId);
+    await this.fireAgentArchived(agentId, {
+      actorAgentId: options?.actorAgentId,
+      title: nextRecord.title,
+      wasActive: preClosure.wasActive,
+      wasActiveWithoutQueueFrom: preClosure.wasActiveWithoutQueueFrom,
+    });
     await this.cascadeArchiveChildren(nextRecord);
 
     return nextRecord;
@@ -5357,8 +5515,10 @@ export class AgentManager {
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
+    const notificationSources = getNotificationOnlySourceAgentIds(prompt);
     const pendingRun = this.runs.createPendingRun(agentId, {
-      notificationOnly: isNotificationOnlyPrompt(prompt),
+      notificationOnly: notificationSources !== null,
+      notificationOnlySources: notificationSources,
     });
     promptStart?.bind(pendingRun);
     if (switchReservationToken) {
@@ -5711,9 +5871,10 @@ export class AgentManager {
         expectedTurnId,
       });
       if (admission.status === "accepted") {
-        if (!isNotificationOnlyPrompt(prompt)) {
-          this.runs.markHasRealWork(agent.id);
-        }
+        this.runs.noteSteeredNotificationSources(
+          agent.id,
+          getNotificationOnlySourceAgentIds(prompt),
+        );
         await this.recordAcceptedSteer(
           agent,
           prompt,
@@ -5757,9 +5918,10 @@ export class AgentManager {
             expectedTurnId,
           });
           if (admission.status === "accepted") {
-            if (!isNotificationOnlyPrompt(prompt)) {
-              this.runs.markHasRealWork(agent.id);
-            }
+            this.runs.noteSteeredNotificationSources(
+              agent.id,
+              getNotificationOnlySourceAgentIds(prompt),
+            );
             await this.recordAcceptedSteer(
               agent,
               prompt,
@@ -6669,13 +6831,24 @@ export class AgentManager {
     await this.discardRetainedAgentState(agentId);
   }
 
-  notifyAgentRemoved(agent: Pick<StoredAgentRecord, "id" | "workspaceId" | "internal">): void {
+  notifyAgentRemoved(
+    agent: Pick<StoredAgentRecord, "id" | "workspaceId" | "internal" | "title">,
+    context?: {
+      wasActive?: boolean;
+      wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+    },
+  ): void {
     this.runs.discardAgentHistory(agent.id);
     this.dispatch({
       type: "agent_removed",
       agentId: agent.id,
       workspaceId: agent.workspaceId,
       internal: agent.internal === true,
+      ...(agent.title !== undefined ? { title: agent.title } : {}),
+      ...(context?.wasActive !== undefined ? { wasActive: context.wasActive } : {}),
+      ...(context?.wasActiveWithoutQueueFrom
+        ? { wasActiveWithoutQueueFrom: context.wasActiveWithoutQueueFrom }
+        : {}),
     });
   }
 
@@ -6967,6 +7140,7 @@ export class AgentManager {
       storedRuntimeInfo?: AgentRuntimeInfo;
       sessionMetrics?: AgentMetric[];
       lastError?: string;
+      lastSettledTurnId?: string | null;
       attention?: AttentionState;
       /**
        * Bringing a known agent back, rather than starting a new one. Its timestamps and
@@ -7293,6 +7467,7 @@ export class AgentManager {
           storedRuntimeInfo?: AgentRuntimeInfo;
           sessionMetrics?: AgentMetric[];
           lastError?: string;
+          lastSettledTurnId?: string | null;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
@@ -7301,14 +7476,14 @@ export class AgentManager {
         }
       | undefined;
   }): ActiveManagedAgent {
-    const { resolvedAgentId, session, config, effectiveOptions, now, options } = params;
+    const { resolvedAgentId, session, config, effectiveOptions, now, options = {} } = params;
     return {
       id: resolvedAgentId,
       provider: config.provider,
       cwd: config.cwd,
-      workspaceId: options?.workspaceId,
-      owner: options?.owner,
-      launchEnv: options?.launchEnv,
+      workspaceId: options.workspaceId,
+      owner: options.owner,
+      launchEnv: options.launchEnv,
       session,
       capabilities: {
         ...session.capabilities,
@@ -7317,10 +7492,10 @@ export class AgentManager {
       config,
       // What the session opened with. Provider defaults edited later reach it when it next opens.
       effectiveOptions,
-      runtimeInfo: this.historySessions.has(session) ? options?.storedRuntimeInfo : undefined,
+      runtimeInfo: this.historySessions.has(session) ? options.storedRuntimeInfo : undefined,
       lifecycle: "initializing",
-      createdAt: options?.createdAt ?? now,
-      updatedAt: options?.updatedAt ?? now,
+      createdAt: options.createdAt ?? now,
+      updatedAt: options.updatedAt ?? now,
       availableModes: [],
       currentModeId: null,
       pendingPermissions: new Map<string, AgentPermissionRequest>(),
@@ -7335,14 +7510,15 @@ export class AgentManager {
       finalizedForegroundTurnIds: new Set<string>(),
       unsubscribeSession: null,
       persistence: normalizePersistenceForConfig(
-        options?.persistence ?? session.describePersistence(),
+        options.persistence ?? session.describePersistence(),
         config,
       ),
-      lastUserMessageAt: options?.lastUserMessageAt ?? null,
-      lastUsage: options?.lastUsage,
-      sessionMetrics: options?.sessionMetrics,
-      lastError: options?.lastError,
-      attention: resolveInitialAttention(options?.attention),
+      lastUserMessageAt: options.lastUserMessageAt ?? null,
+      lastUsage: options.lastUsage,
+      sessionMetrics: options.sessionMetrics,
+      lastError: options.lastError,
+      lastSettledTurnId: options.lastSettledTurnId ?? null,
+      attention: resolveInitialAttention(options.attention),
       internal: config.internal ?? false,
       background: params.background,
       ...agentEntityData(options),
@@ -7890,7 +8066,12 @@ export class AgentManager {
     }
 
     if (options?.fromHistory) return false;
-    this.runs.settleTerminalRun(agent.id, eventTurnId);
+    const settledTurnId =
+      terminalDisposition !== "stale" ? (eventTurnId ?? randomUUID()) : undefined;
+    if (settledTurnId) {
+      agent.lastSettledTurnId = settledTurnId;
+    }
+    this.runs.settleTerminalRun(agent.id, eventTurnId, settledTurnId);
     if (isForegroundEvent) {
       return this.finalizeForegroundTurn(agent, eventTurnId);
     }
@@ -8575,6 +8756,7 @@ export class AgentManager {
     agent.lastError = agent.historySaveError;
     if (agent.lifecycle === "idle") {
       (agent as ActiveManagedAgent).lifecycle = "error";
+      agent.lastSettledTurnId = randomUUID();
     }
     this.emitState(agent);
   }
@@ -8883,7 +9065,7 @@ export class AgentManager {
 
     // A handoff and the final reply can share one unread timestamp. Save the
     // notification for the reply, without changing unread state or worker delivery.
-    if (reason === "finished" && (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0) {
+    if (reason === "finished" && this.getAgentWaitingOn(agent.id) > 0) {
       return;
     }
 

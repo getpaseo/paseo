@@ -1645,18 +1645,6 @@ describe("queued send_agent_prompt closure notifications", () => {
     return prompts.some((prompt) => prompt.includes(needle));
   }
 
-  async function readStoredMessageIds(paseoHome: string): Promise<Array<string | undefined>> {
-    try {
-      const records = JSON.parse(
-        await readFile(path.join(paseoHome, "finish-subscriptions.json"), "utf8"),
-      ) as Array<{ messageId?: string }>;
-      return records.map((record) => record.messageId);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
-  }
-
   async function openQueuedDaemon(options: {
     paseoHomeRoot?: string;
     cleanup?: boolean;
@@ -1697,15 +1685,10 @@ describe("queued send_agent_prompt closure notifications", () => {
       return client;
     }
 
-    async function queuePrompt(
-      mcp: McpClient,
-      agentId: string,
-      prompt: string,
-      notifyOnFinish = true,
-    ): Promise<string> {
+    async function queuePrompt(mcp: McpClient, agentId: string, prompt: string): Promise<string> {
       const res = await mcp.callTool({
         name: "send_agent_prompt",
-        args: { agentId, prompt, activeTurnBehavior: "queue", notifyOnFinish },
+        args: { agentId, prompt, activeTurnBehavior: "queue" },
       });
       expect(res.isError).not.toBe(true);
       return String(getStructuredContent(res)?.messageId);
@@ -1791,16 +1774,17 @@ describe("queued send_agent_prompt closure notifications", () => {
           provider: "codex/gpt-5.4-mini",
           workspaceId: String(getStructuredContent(wsRes)?.workspaceId),
           initialPrompt: "HOLD_TURN child initial",
-          notifyOnFinish: true,
+          subscribe: true,
         },
       });
       expect(childRes.isError).not.toBe(true);
       const childId = String(getStructuredContent(childRes)?.agentId);
       await expect.poll(() => env.daemon.agentManager.getAgent(childId)?.lifecycle).toBe("running");
 
-      // Silence controls run before the real archive/delete triggers that flush S's notification window.
-      await env.queuePrompt(senderMcp, optOutTarget.id, "OPTOUT_MSG", false);
-      await env.wsClient.archiveAgent(optOutTarget.id);
+      // Self-initiated archive of target with queued prompt stays silent;
+      // withdrawn, held-not-archived, and archived-caller controls also stay silent.
+      await env.queuePrompt(senderMcp, optOutTarget.id, "SELF_ARCHIVE_MSG");
+      await senderMcp.callTool({ name: "archive_agent", args: { agentId: optOutTarget.id } });
 
       const withdrawMsgId = await env.queuePrompt(senderMcp, withdrawTarget.id, "WITHDRAW_MSG");
       expect(
@@ -1819,11 +1803,11 @@ describe("queued send_agent_prompt closure notifications", () => {
       await env.wsClient.archiveAgent(archivedCaller.id);
       await env.wsClient.archiveAgent(cascadeTarget.id);
 
-      // Idle quiet-window archive (immediately inside the 2 s quiet window).
+      // Idle quiet-window archive (immediately inside the 2 s quiet window; unsubscribed peer still gets #13284 receipt).
       const idleMsgId = await env.queuePrompt(senderMcp, idleTarget.id, "IDLE_QUIET_MSG");
       await env.wsClient.archiveAgent(idleTarget.id);
 
-      // Active child + 2 queued follow-ups archived; busy target deleted.
+      // Active child + 2 queued follow-ups archived; busy unsubscribed target deleted.
       const m1 = await env.queuePrompt(senderMcp, childId, "QUEUED_FOLLOW_UP_1");
       const m2 = await env.queuePrompt(senderMcp, childId, "QUEUED_FOLLOW_UP_2");
       const deleteMsgId = await env.queuePrompt(senderMcp, deleteTarget.id, "BUSY_DELETE_MSG");
@@ -1834,7 +1818,6 @@ describe("queued send_agent_prompt closure notifications", () => {
       await expect
         .poll(() => extractNotifications(env.prompts).length, { timeout: 10_000 })
         .toBe(5);
-      await expect.poll(() => readStoredMessageIds(env.paseoHome)).toEqual([heldMsgId]);
 
       const notifications = extractNotifications(env.prompts);
       expect(notifications.some((n) => n.text.includes(`Agent ${childId} (Child C)`))).toBe(true);
@@ -1918,7 +1901,6 @@ describe("queued send_agent_prompt closure notifications", () => {
         source: { kind: "agent-notification", agentId: targetId, event: "closed" },
         text: `Agent ${targetId} was archived before your queued message (${messageId}) was delivered.\n\nServer: ${second.serverId}`,
       });
-      await expect.poll(() => readStoredMessageIds(second.paseoHome)).toEqual([]);
     } finally {
       await second.stop();
     }
@@ -1996,14 +1978,13 @@ describe("queued send_agent_prompt closure notifications", () => {
       await first.wsClient.cancelAgent(heldTargetId);
       await first.wsClient.archiveAgent(heldTargetId);
 
-      // Both live closed notifications settle and clear finish-subscriptions.json despite SQLite fault.
+      // Both live closed notifications settle despite SQLite fault.
       await expect
         .poll(() => extractNotifications(first.prompts).length, { timeout: 10_000 })
         .toBe(2);
       expect(extractNotifications(first.prompts).every((n) => n.source?.event === "closed")).toBe(
         true,
       );
-      await expect.poll(() => readStoredMessageIds(paseoHome)).toEqual([]);
 
       // AgentManager persisted archivedQueueIds on both records despite the SQLite clear failure.
       expect((await first.daemon.agentStorage.get(idleTargetId))?.archivedQueueIds).toEqual([
@@ -2017,12 +1998,7 @@ describe("queued send_agent_prompt closure notifications", () => {
       // post-archive send to idleTarget right before shutdown so it stays queued across restart.
       unrelatedId = await first.queuePrompt(senderMcp, otherTargetId, "UNRELATED_ACTIVE_MSG");
       await first.wsClient.cancelAgent(otherTargetId);
-      postArchiveId = await first.queuePrompt(
-        senderMcp,
-        idleTargetId,
-        "INTENTIONAL_POST_ARCHIVE",
-        false,
-      );
+      postArchiveId = await first.queuePrompt(senderMcp, idleTargetId, "INTENTIONAL_POST_ARCHIVE");
     } finally {
       await first.stop();
     }
@@ -2107,7 +2083,7 @@ describe("queued send_agent_prompt closure notifications", () => {
         .poll(() => third.daemon.agentManager.getAgent(heldTargetId)?.lifecycle)
         .toBe("running");
       const senderMcp3 = await third.connectAgentMcp(senderId);
-      await third.queuePrompt(senderMcp3, heldTargetId, "FRESH_AFTER_DB_RECREATE", false);
+      await third.queuePrompt(senderMcp3, heldTargetId, "FRESH_AFTER_DB_RECREATE");
     } finally {
       await third.stop();
     }
@@ -2118,6 +2094,253 @@ describe("queued send_agent_prompt closure notifications", () => {
       expect(hasPrompt(fourth.prompts, "STALE_PRE_HELD")).toBe(false);
     } finally {
       await fourth.stop();
+    }
+  }, 45_000);
+
+  test("durable agent subscriptions MCP lifecycle: create defaults, detached, detach cleanup, PR watch waitingOn, send_agent_prompt, subscribe/unsubscribe/list, and archive rules", async () => {
+    const env = await openQueuedDaemon({
+      holdPromptPredicate: (text) => text.includes("HOLD_TURN"),
+    });
+    try {
+      const cwd = env.workDir;
+      const wsResParent = await env.wsClient.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      const workspaceId = wsResParent.workspace!.id;
+
+      const parent = await env.daemon.agentManager.createAgent(
+        { provider: "codex", cwd, title: "Lead Parent" },
+        undefined,
+        { workspaceId },
+      );
+      const peer = await env.daemon.agentManager.createAgent(
+        { provider: "codex", cwd, title: "Peer Lead" },
+        undefined,
+        { workspaceId },
+      );
+
+      const parentMcp = await env.connectAgentMcp(parent.id);
+      const peerMcp = await env.connectAgentMcp(peer.id);
+
+      // 1. Default attached create_agent -> parent labels + durable boundToParent subscription.
+      const attachedRes = await parentMcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "Attached Child",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "HOLD_TURN attached child",
+        },
+      });
+      expect(attachedRes.isError).not.toBe(true);
+      expect(getStructuredContent(attachedRes)).toMatchObject({
+        detached: false,
+        subscribed: true,
+      });
+      const attachedChildId = String(getStructuredContent(attachedRes)?.agentId);
+      const attachedAgent = env.daemon.agentManager.getAgent(attachedChildId);
+      expect(attachedAgent?.labels["paseo.parent-agent-id"]).toBe(parent.id);
+      expect(attachedAgent?.labels["paseo.parent-server-id"]).toBe(env.serverId);
+
+      // 2. Detached create_agent -> NO parent labels, defaults subscribe: false.
+      const detachedRes = await parentMcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "Detached Spinoff",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "Finish quickly",
+          detached: true,
+        },
+      });
+      expect(detachedRes.isError).not.toBe(true);
+      expect(getStructuredContent(detachedRes)).toMatchObject({
+        detached: true,
+        subscribed: false,
+      });
+      const detachedChildId = String(getStructuredContent(detachedRes)?.agentId);
+      const detachedAgent = env.daemon.agentManager.getAgent(detachedChildId);
+      expect(detachedAgent?.labels["paseo.parent-agent-id"]).toBeUndefined();
+      expect(detachedAgent?.labels["paseo.parent-server-id"]).toBeUndefined();
+
+      // 3. Detached + explicit subscribe: true -> NO parent labels, subscribed: true (boundToParent: false).
+      const detachedSubRes = await parentMcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "Detached Watched",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "HOLD_TURN detached watched",
+          detached: true,
+          subscribe: true,
+        },
+      });
+      expect(detachedSubRes.isError).not.toBe(true);
+      expect(getStructuredContent(detachedSubRes)).toMatchObject({
+        detached: true,
+        subscribed: true,
+      });
+      const detachedWatchedId = String(getStructuredContent(detachedSubRes)?.agentId);
+      expect(
+        env.daemon.agentManager.getAgent(detachedWatchedId)?.labels["paseo.parent-agent-id"],
+      ).toBeUndefined();
+
+      // 4. send_agent_prompt never auto-subscribes peers and reports accurate subscribed + guidance.
+      const peerSendUnsub = await peerMcp.callTool({
+        name: "send_agent_prompt",
+        args: { agentId: attachedChildId, prompt: "Peer FYI" },
+      });
+      expect(peerSendUnsub.isError).not.toBe(true);
+      expect(getStructuredContent(peerSendUnsub)).toMatchObject({
+        subscribed: false,
+        guidance: expect.stringContaining("subscribe_agent"),
+      });
+
+      // 5. Explicit subscribe_agent (idempotent) + list_agent_subscriptions.
+      const peerSub1 = await peerMcp.callTool({
+        name: "subscribe_agent",
+        args: { agentId: attachedChildId.slice(0, 8) },
+      });
+      expect(peerSub1.isError).not.toBe(true);
+      expect(getStructuredContent(peerSub1)).toMatchObject({
+        subscription: { agentId: attachedChildId, boundToParent: false },
+      });
+      const peerSub2 = await peerMcp.callTool({
+        name: "subscribe_agent",
+        args: { agentId: attachedChildId },
+      });
+      expect(peerSub2.isError).not.toBe(true);
+
+      const peerSendSub = await peerMcp.callTool({
+        name: "send_agent_prompt",
+        args: { agentId: attachedChildId, prompt: "Peer follow-up" },
+      });
+      expect(getStructuredContent(peerSendSub)).toMatchObject({
+        subscribed: true,
+        guidance: expect.stringContaining("You are subscribed"),
+      });
+
+      const parentList = await parentMcp.callTool({
+        name: "list_agent_subscriptions",
+        args: {},
+      });
+      expect(getStructuredContent(parentList)).toMatchObject({
+        subscriptions: expect.arrayContaining([
+          expect.objectContaining({ agentId: attachedChildId, boundToParent: true }),
+          expect.objectContaining({ agentId: detachedWatchedId, boundToParent: false }),
+        ]),
+      });
+
+      // 6. Human detach clears parent-agent-id + parent-server-id + open-agent-tab.*, eagerly
+      // deletes parent's boundToParent subscription, and preserves peer's explicit subscription!
+      await env.daemon.agentManager.setLabels(attachedChildId, {
+        "paseo.open-agent-tab.client-1": "true",
+      });
+      await env.daemon.agentManager.detachAgent(attachedChildId);
+      const afterDetach = env.daemon.agentManager.getAgent(attachedChildId);
+      expect(afterDetach?.labels["paseo.parent-agent-id"]).toBeUndefined();
+      expect(afterDetach?.labels["paseo.parent-server-id"]).toBeUndefined();
+      expect(afterDetach?.labels["paseo.open-agent-tab.client-1"]).toBeUndefined();
+
+      const parentListAfterDetach = (
+        getStructuredContent(
+          await parentMcp.callTool({ name: "list_agent_subscriptions", args: {} }),
+        ) as { subscriptions: Array<{ agentId: string }> }
+      ).subscriptions;
+      expect(parentListAfterDetach.some((s) => s.agentId === attachedChildId)).toBe(false);
+      expect(parentListAfterDetach.some((s) => s.agentId === detachedWatchedId)).toBe(true);
+
+      const peerListAfterDetach = (
+        getStructuredContent(
+          await peerMcp.callTool({ name: "list_agent_subscriptions", args: {} }),
+        ) as { subscriptions: Array<{ agentId: string }> }
+      ).subscriptions;
+      expect(peerListAfterDetach.some((s) => s.agentId === attachedChildId)).toBe(true);
+
+      // 7. unsubscribe_agent is idempotent.
+      const unsub1 = await peerMcp.callTool({
+        name: "unsubscribe_agent",
+        args: { agentId: attachedChildId },
+      });
+      expect(getStructuredContent(unsub1)).toMatchObject({
+        unsubscribed: true,
+        agentId: attachedChildId,
+      });
+      const unsub2 = await peerMcp.callTool({
+        name: "unsubscribe_agent",
+        args: { agentId: attachedChildId },
+      });
+      expect(getStructuredContent(unsub2)).toMatchObject({
+        unsubscribed: false,
+        agentId: attachedChildId,
+      });
+
+      // 8. Child with active PR watch stays waiting after Turn 1 (parent NOT notified, waitingOn=1),
+      // then notifies parent once PR watch clears (waitingOn=0) and stays durable.
+      const prChildRes = await parentMcp.callTool({
+        name: "create_agent",
+        args: {
+          title: "PR Watcher Child",
+          provider: "codex/gpt-5.4-mini",
+          workspaceId,
+          initialPrompt: "Open PR",
+        },
+      });
+      const prChildId = String(getStructuredContent(prChildRes)?.agentId);
+      // Register a change-request-watch background item on prChild while it runs.
+      env.daemon.agentManager.setDaemonBackgroundWork({
+        agentId: prChildId,
+        namespace: "change-request-watch",
+        id: "https://github.com/getpaseo/paseo/pull/99999",
+        kind: "change-request-watch",
+        description: "PR #99999",
+        startedAt: new Date().toISOString(),
+        countsAsRunning: true,
+        stop: async () => undefined,
+      });
+      await expect.poll(() => env.daemon.agentManager.getAgent(prChildId)?.lifecycle).toBe("idle");
+      expect(env.daemon.agentManager.getAgentWaitingOn(prChildId)).toBe(1);
+      expect(env.daemon.agentManager.getAgentWaitingOn(parent.id)).toBeGreaterThanOrEqual(1);
+
+      // Parent must NOT receive a premature finished notification while PR watch is active.
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(
+        extractNotifications(env.prompts).filter((n) => n.source?.agentId === prChildId),
+      ).toHaveLength(0);
+
+      // Clear PR watch -> waitingOn drops to 0 -> parent receives settled notification & sub stays durable!
+      env.daemon.agentManager.removeDaemonBackgroundWork({
+        agentId: prChildId,
+        namespace: "change-request-watch",
+        id: "https://github.com/getpaseo/paseo/pull/99999",
+      });
+      expect(env.daemon.agentManager.getAgentWaitingOn(prChildId)).toBe(0);
+
+      const countPrChildNotices = () =>
+        extractNotifications(env.prompts).filter((n) => n.source?.agentId === prChildId).length;
+      await expect.poll(countPrChildNotices, { timeout: 10_000 }).toBe(1);
+      expect(
+        extractNotifications(env.prompts).find((n) => n.source?.agentId === prChildId)?.source,
+      ).toMatchObject({ kind: "agent-notification", event: "finished" });
+
+      // 9. Already-idle target archived by human -> silent (no closed wakeup for durable subscriber).
+      const beforeIdleArchiveCount = extractNotifications(env.prompts).filter(
+        (n) => n.source?.agentId === prChildId,
+      ).length;
+      await env.wsClient.archiveAgent(prChildId);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(
+        extractNotifications(env.prompts).filter((n) => n.source?.agentId === prChildId).length,
+      ).toBe(beforeIdleArchiveCount);
+
+      // 10. Self-archive of active target (detachedWatchedId is still running) -> silent for actor!
+      await parentMcp.callTool({ name: "archive_agent", args: { agentId: detachedWatchedId } });
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(
+        extractNotifications(env.prompts).filter((n) => n.source?.agentId === detachedWatchedId),
+      ).toHaveLength(0);
+    } finally {
+      await env.stop();
     }
   }, 45_000);
 });

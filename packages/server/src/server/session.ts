@@ -4264,34 +4264,54 @@ export class Session {
 
     const knownAgent =
       this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
+    const preClosure = this.agentManager.capturePreClosureActiveState(agentId);
+    const releaseTeardownGuard = this.agentManager.beginAgentArchive(agentId);
 
     // File-backed storage still needs an early delete fence before closeAgent().
     beginAgentDeleteIfSupported(this.agentStorage, agentId);
 
     try {
-      await closeAgentCommand({ agentManager: this.agentManager }, agentId);
-    } catch (error) {
-      this.sessionLogger.warn(
-        { err: error, agentId },
-        `Failed to close agent ${agentId} during delete`,
-      );
-    }
+      try {
+        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+      } catch (error) {
+        this.sessionLogger.warn(
+          { err: error, agentId },
+          `Failed to close agent ${agentId} during delete`,
+        );
+      }
 
-    // Drain queued persistence from the just-closed agent before removing its
-    // durable snapshot, otherwise an in-flight background write can recreate it.
-    await this.agentManager.flush();
+      // Drain queued persistence from the just-closed agent before removing its
+      // durable snapshot, otherwise an in-flight background write can recreate it.
+      await this.agentManager.flush();
 
-    // History goes before the record: if it cannot be removed, the request fails and the record
-    // stays, so the user still sees the agent, can keep using it, and can delete it again.
-    try {
-      await this.agentManager.deleteAgentState(agentId);
-    } catch (error) {
-      abandonAgentDeleteIfSupported(this.agentStorage, agentId);
-      throw error;
+      // History goes before the record: if it cannot be removed, the request fails and the record
+      // stays, so the user still sees the agent, can keep using it, and can delete it again.
+      try {
+        await this.agentManager.deleteAgentState(agentId);
+      } catch (error) {
+        abandonAgentDeleteIfSupported(this.agentStorage, agentId);
+        throw error;
+      }
+      await this.agentStorage.remove(agentId);
+      // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
+      if (knownAgent) {
+        const title =
+          "lifecycle" in knownAgent
+            ? (knownAgent.config.title ?? null)
+            : (knownAgent.title ?? null);
+        this.agentManager.notifyAgentRemoved(
+          {
+            id: knownAgent.id,
+            workspaceId: knownAgent.workspaceId,
+            internal: knownAgent.internal,
+            title,
+          },
+          preClosure,
+        );
+      }
+    } finally {
+      releaseTeardownGuard();
     }
-    await this.agentStorage.remove(agentId);
-    // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
-    if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
 
     this.emit({
       type: "agent_deleted",

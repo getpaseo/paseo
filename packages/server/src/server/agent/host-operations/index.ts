@@ -54,7 +54,7 @@ function isAmbiguousPromptFailure(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Timeout waiting for message");
 }
 export interface HostOperationContext extends PaseoToolExecutionContext {
-  beforeRemotePromptSend?: (resolvedAgentId: string) => Promise<void>;
+  isSubscribedToRemoteAgent?: (resolvedAgentId: string) => boolean;
 }
 export type HostOperation = (
   input: Record<string, unknown>,
@@ -204,7 +204,8 @@ const remoteCreate = z
     initialPrompt: z.string().min(1),
     workspaceId: z.string().min(1),
     labels: z.record(z.string(), z.string()).optional(),
-    notifyOnFinish: z.boolean().optional(),
+    detached: z.boolean().optional(),
+    subscribe: z.boolean().optional(),
     background: z.boolean().optional(),
     idempotencyKey: z.string().optional(),
     settings: z
@@ -406,9 +407,10 @@ export function createHostResolver(input: {
               (caller?.provider === provider ? (caller.currentModeId ?? undefined) : undefined);
             const workspace = await client.findWorkspace(parsed.workspaceId);
             if (!workspace) throw new Error(`Workspace ${parsed.workspaceId} not found`);
+            const detached = parsed.detached === true;
             const labels = {
               ...parsed.labels,
-              ...(input.callerAgentId
+              ...(input.callerAgentId && !detached
                 ? parentAddressLabels({ agentId: input.callerAgentId, serverId: input.serverId })
                 : {}),
             };
@@ -437,6 +439,7 @@ export function createHostResolver(input: {
               workspaceId: snapshot.workspaceId,
               currentModeId: snapshot.currentModeId,
               availableModes: snapshot.availableModes,
+              detached,
             });
           },
           async sendPrompt(args, context) {
@@ -455,9 +458,6 @@ export function createHostResolver(input: {
             if (!input.callerAgentId && args.sessionMode !== undefined) {
               await client.setAgentMode(agentId, args.sessionMode as string);
             }
-            await context.beforeRemotePromptSend?.(agentId).catch((error) => {
-              throw new HostOperationRejectedError(error);
-            });
             const receipt = await client
               .sendMessage(agentId, args.prompt as string, {
                 sessionMode: input.callerAgentId
@@ -471,19 +471,26 @@ export function createHostResolver(input: {
                 if (isAmbiguousPromptFailure(error)) throw error;
                 throw new HostOperationRejectedError(error);
               });
+            const subscribed = input.callerAgentId
+              ? (context.isSubscribedToRemoteAgent?.(agentId) ?? false)
+              : false;
+            const subscriptionGuidance = subscribed
+              ? "You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. Do not poll for status."
+              : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
             // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
             // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.
             const queuedGuidance = input.callerAgentId
-              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} You will get notified when the prompted agent finishes, errors, or needs permission unless notifyOnFinish is false.`
+              ? `${receipt.guidance ?? "Queued for delivery after the current turn ends."} ${subscriptionGuidance}`
               : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+            const dispatchedGuidance = input.callerAgentId
+              ? `Dispatch acknowledged. ${subscriptionGuidance}`
+              : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
             return result({
               success: true,
               ...receipt,
               status: agent.status,
-              guidance:
-                receipt.deliveryStatus === "queued"
-                  ? queuedGuidance
-                  : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
+              subscribed,
+              guidance: receipt.deliveryStatus === "queued" ? queuedGuidance : dispatchedGuidance,
             });
           },
           async getStatus(args) {
@@ -663,11 +670,17 @@ function remoteObservation(client: DaemonClient): HostObservation {
   return {
     async observe(agentId, handler, signal, onError) {
       const observation = client.observeTimeline([agentId], { signal });
+      const agentsObservation = client.observeAgents({
+        ...(client.supportsBackgroundWorkspaces() ? { includeBackground: true } : {}),
+        signal,
+      });
+      let lastAgentSnapshot: AgentSnapshotPayload | null = null;
       const refresh = async (event?: AgentStreamEvent) => {
         let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
         let lastMessage: string | null = null;
         if (
           snapshot &&
+          !snapshot.archivedAt &&
           (snapshot.status === "idle" ||
             snapshot.status === "closed" ||
             snapshot.status === "error" ||
@@ -687,9 +700,45 @@ function remoteObservation(client: DaemonClient): HostObservation {
           snapshot = current.final;
           lastMessage = current.lastMessage;
         }
+        lastAgentSnapshot = snapshot;
         handler(snapshot, event, lastMessage);
       };
       let updates = Promise.resolve();
+      const unsubscribeAgentUpdates = client.on("agent_update", (message) => {
+        if (message.payload.kind === "remove") {
+          if (message.payload.agentId === agentId) {
+            lastAgentSnapshot = null;
+            updates = updates.then(() => handler(null, undefined, null)).catch(onError);
+          }
+          return;
+        }
+        if (message.payload.kind === "upsert" && message.payload.agent.id === agentId) {
+          const snapshot = message.payload.agent;
+          const prev = lastAgentSnapshot;
+          lastAgentSnapshot = snapshot;
+          if (
+            snapshot.archivedAt ||
+            snapshot.status === "running" ||
+            snapshot.status === "initializing" ||
+            snapshot.status === "error" ||
+            (snapshot.waitingOn ?? 0) > 0 ||
+            snapshot.pendingPermissions.length > 0
+          ) {
+            updates = updates.then(() => handler(snapshot, undefined, null)).catch(onError);
+            return;
+          }
+          // When an already-idle remote agent's external waits clear (waitingOn > 0 -> 0) without
+          // a new turn, refresh so the subscriber hears the settled state with lastMessage.
+          if (
+            prev &&
+            prev.status === "idle" &&
+            (prev.waitingOn ?? 0) > 0 &&
+            (snapshot.waitingOn ?? 0) === 0
+          ) {
+            updates = updates.then(() => refresh()).catch(onError);
+          }
+        }
+      });
       const unsubscribe = observation.subscribe({
         snapshot: () => {},
         update: (message) => {
@@ -719,16 +768,18 @@ function remoteObservation(client: DaemonClient): HostObservation {
         error: onError,
       });
       try {
-        await observation.ready;
+        await Promise.all([observation.ready, agentsObservation.ready.catch(() => undefined)]);
         await refresh();
       } catch (error) {
         unsubscribe();
-        await observation.release();
+        unsubscribeAgentUpdates();
+        await Promise.allSettled([observation.release(), agentsObservation.release()]);
         throw error;
       }
       return async () => {
         unsubscribe();
-        await observation.release();
+        unsubscribeAgentUpdates();
+        await Promise.allSettled([observation.release(), agentsObservation.release()]);
       };
     },
     wait: (agentId, signal) => {
