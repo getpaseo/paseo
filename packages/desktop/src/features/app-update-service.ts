@@ -122,7 +122,7 @@ export interface AppUpdateServiceDeps {
   reportAdmissionError?(error: unknown): void;
   reportRuntimeError?(error: unknown): void;
   reportInstallError?(message: string): void;
-  /** A silent install was skipped because the installer already failed for this version. */
+  /** A silent install was skipped because the installer failed for this version too many times. */
   reportInstallSuppressed?(targetVersion: string): void;
 }
 
@@ -289,7 +289,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     const staged = downloadedUpdateVersion;
     if (staged === null || stagedChainHead === null) return false;
     if (cachedUpdateInfo?.version !== staged || info.version === staged) return false;
-    if (await deps.installAttempts.hasFailedInstall(staged)) return false;
+    if (await deps.installAttempts.hasExhaustedSilentInstalls(staged)) return false;
 
     const { rolloutHours } = rolloutManifestSchema.parse(info);
     if (!isPacedRelease({ channel: releaseChannel, rolloutHours })) return false;
@@ -811,7 +811,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     // can still install by hand, and a newer release is a different target.
     if (
       cachedUpdateInfo &&
-      (await deps.installAttempts.hasFailedInstall(cachedUpdateInfo.version))
+      (await deps.installAttempts.hasExhaustedSilentInstalls(cachedUpdateInfo.version))
     ) {
       deps.reportInstallSuppressed?.(cachedUpdateInfo.version);
       return false;

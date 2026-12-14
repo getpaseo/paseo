@@ -4,8 +4,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  MAX_SILENT_INSTALL_ATTEMPTS,
   createAppUpdateInstallAttempts,
   type AppUpdateInstallAttempt,
+  type RecordedInstallAttempt,
 } from "./app-update-install-attempt";
 
 const tempDirs: string[] = [];
@@ -27,7 +29,7 @@ async function createInstall() {
   tempDirs.push(dir);
   const filePath = path.join(dir, "app-update-install-attempt.json");
   const errors: unknown[] = [];
-  const failedInstalls: AppUpdateInstallAttempt[] = [];
+  const failedInstalls: RecordedInstallAttempt[] = [];
   return {
     filePath,
     errors,
@@ -50,7 +52,10 @@ describe("app update install attempts", () => {
 
     await install.launch("1.2.3").record(attempt);
 
-    expect(JSON.parse(await readFile(install.filePath, "utf8"))).toEqual(attempt);
+    expect(JSON.parse(await readFile(install.filePath, "utf8"))).toEqual({
+      ...attempt,
+      attempts: 1,
+    });
   });
 
   it("clears the attempt when the app launches on a different version", async () => {
@@ -61,54 +66,86 @@ describe("app update install attempts", () => {
     await updated.start();
 
     expect(install.failedInstalls).toEqual([]);
-    expect(await updated.hasFailedInstall("1.2.4")).toBe(false);
+    expect(await updated.hasExhaustedSilentInstalls("1.2.4")).toBe(false);
     await expect(readFile(install.filePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("reports the attempt when the app launches on the version it left", async () => {
+  it("reports the attempt on every launch that finds the version unchanged", async () => {
     const install = await createInstall();
     await install.launch("1.2.3").record(attempt);
+    const first = install.launch("1.2.3");
+    await first.start();
+    await first.record(attempt);
 
-    const relaunched = install.launch("1.2.3");
-    await relaunched.start();
-
-    expect(install.failedInstalls).toEqual([attempt]);
-    expect(await relaunched.hasFailedInstall("1.2.4")).toBe(true);
-  });
-
-  it("keeps reporting the failed install on later launches until the version changes", async () => {
-    const install = await createInstall();
-    await install.launch("1.2.3").record(attempt);
     await install.launch("1.2.3").start();
 
-    const third = install.launch("1.2.3");
-    await third.start();
-
-    expect(install.failedInstalls).toEqual([attempt, attempt]);
-    expect(await third.hasFailedInstall("1.2.4")).toBe(true);
+    expect(install.failedInstalls).toEqual([
+      { ...attempt, attempts: 1 },
+      { ...attempt, attempts: 2 },
+    ]);
   });
 
-  it("holds back only the target that failed", async () => {
+  it("keeps allowing silent installs until the third failed attempt", async () => {
+    const install = await createInstall();
+    let relaunched = install.launch("1.2.3");
+    const results: boolean[] = [];
+
+    for (let failed = 1; failed <= MAX_SILENT_INSTALL_ATTEMPTS; failed += 1) {
+      await relaunched.record(attempt);
+      relaunched = install.launch("1.2.3");
+      await relaunched.start();
+      results.push(await relaunched.hasExhaustedSilentInstalls("1.2.4"));
+    }
+
+    expect(results).toEqual([false, false, true]);
+  });
+
+  it("holds back only the target that kept failing", async () => {
+    const install = await createInstall();
+    let relaunched = install.launch("1.2.3");
+    for (let failed = 1; failed <= MAX_SILENT_INSTALL_ATTEMPTS; failed += 1) {
+      await relaunched.record(attempt);
+      relaunched = install.launch("1.2.3");
+      await relaunched.start();
+    }
+
+    expect(await relaunched.hasExhaustedSilentInstalls("1.2.5")).toBe(false);
+  });
+
+  it("counts attempts at a different target from one", async () => {
+    const install = await createInstall();
+    let relaunched = install.launch("1.2.3");
+    for (let failed = 1; failed <= MAX_SILENT_INSTALL_ATTEMPTS; failed += 1) {
+      await relaunched.record(attempt);
+      relaunched = install.launch("1.2.3");
+      await relaunched.start();
+    }
+
+    await relaunched.record({ ...attempt, targetVersion: "1.2.5" });
+    const next = install.launch("1.2.3");
+    await next.start();
+
+    expect(await next.hasExhaustedSilentInstalls("1.2.5")).toBe(false);
+  });
+
+  it("does not count a discarded attempt and keeps the earlier failures", async () => {
     const install = await createInstall();
     await install.launch("1.2.3").record(attempt);
+    const first = install.launch("1.2.3");
+    await first.start();
+
+    await first.record(attempt);
+    await first.discard();
+
     const relaunched = install.launch("1.2.3");
     await relaunched.start();
-
-    expect(await relaunched.hasFailedInstall("1.2.5")).toBe(false);
+    expect(install.failedInstalls).toEqual([
+      { ...attempt, attempts: 1 },
+      { ...attempt, attempts: 1 },
+    ]);
   });
 
-  it("stops holding the target back once a new attempt is recorded", async () => {
-    const install = await createInstall();
-    await install.launch("1.2.3").record(attempt);
-    const relaunched = install.launch("1.2.3");
-    await relaunched.start();
-
-    await relaunched.record({ ...attempt, isSilent: false, isForceRunAfter: true });
-
-    expect(await relaunched.hasFailedInstall("1.2.4")).toBe(false);
-  });
-
-  it("forgets a discarded attempt", async () => {
+  it("forgets a discarded first attempt", async () => {
     const install = await createInstall();
     const first = install.launch("1.2.3");
     await first.record(attempt);
@@ -118,7 +155,7 @@ describe("app update install attempts", () => {
     const relaunched = install.launch("1.2.3");
     await relaunched.start();
     expect(install.failedInstalls).toEqual([]);
-    expect(await relaunched.hasFailedInstall("1.2.4")).toBe(false);
+    expect(await relaunched.hasExhaustedSilentInstalls("1.2.4")).toBe(false);
   });
 
   it("answers that nothing failed on a fresh install", async () => {
@@ -129,13 +166,17 @@ describe("app update install attempts", () => {
 
     expect(install.failedInstalls).toEqual([]);
     expect(install.errors).toEqual([]);
-    expect(await attempts.hasFailedInstall("1.2.4")).toBe(false);
+    expect(await attempts.hasExhaustedSilentInstalls("1.2.4")).toBe(false);
   });
 
   it.each([
     { name: "not JSON", contents: "{not json" },
     { name: "missing fields", contents: JSON.stringify({ fromVersion: "1.2.3" }) },
     { name: "the wrong shape", contents: JSON.stringify(["1.2.3"]) },
+    {
+      name: "a time no date can hold",
+      contents: JSON.stringify({ ...attempt, attempts: 1, attemptedAt: 1e20 }),
+    },
   ])("treats a record that is $name as no attempt", async ({ contents }) => {
     const install = await createInstall();
     await writeFile(install.filePath, contents, "utf8");
@@ -145,7 +186,7 @@ describe("app update install attempts", () => {
 
     expect(install.failedInstalls).toEqual([]);
     expect(install.errors).toHaveLength(1);
-    expect(await attempts.hasFailedInstall("1.2.4")).toBe(false);
+    expect(await attempts.hasExhaustedSilentInstalls("1.2.4")).toBe(false);
     await expect(readFile(install.filePath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
   });
 

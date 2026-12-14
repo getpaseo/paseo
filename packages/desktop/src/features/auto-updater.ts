@@ -19,7 +19,10 @@ import {
   type RuntimeUpdateCheckResult,
   type RuntimeUpdateInfo,
 } from "./app-update-service.js";
-import { createAppUpdateInstallAttempts } from "./app-update-install-attempt.js";
+import {
+  MAX_SILENT_INSTALL_ATTEMPTS,
+  createAppUpdateInstallAttempts,
+} from "./app-update-install-attempt.js";
 import { createAppUpdatePacing } from "./app-update-pacing.js";
 import {
   rolloutBucket,
@@ -399,10 +402,11 @@ const appUpdateInstallAttempts = createAppUpdateInstallAttempts({
       ...attempt,
       attemptedAt: new Date(attempt.attemptedAt).toISOString(),
       currentVersion: attempt.fromVersion,
+      silentInstallsRemaining: Math.max(0, MAX_SILENT_INSTALL_ATTEMPTS - attempt.attempts),
     });
   },
   reportError: (error) => {
-    console.warn("[auto-updater] Update install record is unavailable:", error);
+    log.warn("[auto-updater] Update install record is unavailable:", error);
   },
 });
 
@@ -434,12 +438,9 @@ const appUpdateService = createAppUpdateService({
     console.error("[auto-updater] Failed to download/install update:", message);
   },
   reportInstallSuppressed: (targetVersion) => {
-    log.warn(
-      "[auto-updater] not installing on quit: the installer already failed for this version",
-      {
-        targetVersion,
-      },
-    );
+    log.warn("[auto-updater] not installing on quit: the installer kept failing for this version", {
+      targetVersion,
+    });
   },
 });
 
