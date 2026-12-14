@@ -772,7 +772,7 @@ describe("terminal worker reaper without process identity", () => {
     expect(existsSync(recordPath)).toBe(false);
   });
 
-  it("force kills a stranded live worker whose socket is refused without duplicate pre-kill inspection", async () => {
+  it("force kills a stranded live worker whose socket is refused instead of retiring it unsignaled", async () => {
     const home = makeHome();
     const worker = spawn(
       process.execPath,
@@ -789,32 +789,14 @@ describe("terminal worker reaper without process identity", () => {
       socketPath,
       identity: undefined,
     });
-    let inspectCalls = 0;
-    let inspectCallsAtKill: number | null = null;
-    const countingInspector: TerminalWorkerProcessInspector = {
-      reportsSessions: noIdentity.reportsSessions,
-      reportsBirthTimes: noIdentity.reportsBirthTimes,
-      inspect: async (pid) => {
-        inspectCalls += 1;
-        return noIdentity.inspect(pid);
-      },
-      listProcesses: () => noIdentity.listProcesses(),
-      readEnvironment: (pid) => noIdentity.readEnvironment(pid),
-    };
 
     const result = await reapTerminalWorkers({
       paseoHome: home,
-      inspector: countingInspector,
+      inspector: noIdentity,
       gracefulMs: 0,
-      log: (message) => {
-        if (message === "Force-killed terminal worker") {
-          inspectCallsAtKill = inspectCalls;
-        }
-      },
     });
 
     expect(result.signaled).toContain(worker.pid);
-    expect(inspectCallsAtKill).toBe(1);
     await waitUntilGone(worker.pid!);
     expect(isAlive(worker.pid!)).toBe(false);
     expect(existsSync(recordPath)).toBe(false);

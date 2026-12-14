@@ -3106,15 +3106,11 @@ it("reaps a stranded worker on startup and launches a fresh worker without leaki
   }
 }, 30000);
 
-it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
-  const paseoHome = createTemporaryHome();
-  const strandedRecordId = `stranded-reconnect-${Date.now()}`;
-  const socketPath =
-    process.platform === "win32"
-      ? `\\\\.\\pipe\\paseo-stranded-reconnect-${strandedRecordId}`
-      : join(paseoHome, `sr-${strandedRecordId.slice(-12)}.sock`);
-  const secret = "stranded-reconnect-secret";
-  const fakeWorker = spawn(
+async function spawnStrandableWorker(input: {
+  socketPath: string;
+  recordId: string;
+}): Promise<{ pid: number; strand: () => void; kill: () => void }> {
+  const worker = spawn(
     process.execPath,
     [
       "-e",
@@ -3151,7 +3147,7 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
             }
           });
         });
-        server.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("ready\\n"));
+        server.listen(${JSON.stringify(input.socketPath)}, () => process.stdout.write("ready\\n"));
         process.stdin.setEncoding("utf8");
         process.stdin.on("data", () => {
           if (activeSocket) activeSocket.destroy();
@@ -3161,31 +3157,50 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
       `,
       "--",
       "--paseo-terminal-worker",
-      strandedRecordId,
+      input.recordId,
     ],
     { detached: true, stdio: ["pipe", "pipe", "ignore"] },
   );
+  await new Promise((resolve) => worker.stdout!.once("data", resolve));
+  return {
+    pid: worker.pid!,
+    strand: () => {
+      worker.stdin!.write("strand\n");
+    },
+    kill: () => {
+      if (worker.pid && isProcessAlive(worker.pid)) {
+        worker.kill("SIGKILL");
+      }
+    },
+  };
+}
+
+it("reaps a worker that becomes stranded during reconnect and replaces it on the next terminal", async () => {
+  const paseoHome = createTemporaryHome();
+  const strandedRecordId = `stranded-reconnect-${Date.now()}`;
+  const socketPath =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-stranded-reconnect-${strandedRecordId}`
+      : join(paseoHome, `sr-${strandedRecordId.slice(-12)}.sock`);
+  const fakeWorker = await spawnStrandableWorker({ socketPath, recordId: strandedRecordId });
   try {
-    await new Promise((resolve) => fakeWorker.stdout!.once("data", resolve));
     writeTerminalWorkerRecord(paseoHome, {
       recordId: strandedRecordId,
-      pid: fakeWorker.pid!,
+      pid: fakeWorker.pid,
       bootId: currentBootId(),
       createdAt: new Date().toISOString(),
       protocolVersion: TERMINAL_WORKER_PROTOCOL_VERSION,
       paseoVersion: "0.0.0-test",
       socketPath,
-      secret,
+      secret: "stranded-reconnect-secret",
       terminals: [],
     });
 
     manager = await startRealWorkerManager({ paseoHome });
-    // Close the worker's socket and listener while keeping the worker process alive.
-    fakeWorker.stdin!.write("strand\n");
-    await waitForCondition(() => !isProcessAlive(fakeWorker.pid!), 5000);
-    expect(isProcessAlive(fakeWorker.pid!)).toBe(false);
+    fakeWorker.strand();
+    await waitForCondition(() => !isProcessAlive(fakeWorker.pid), 5000);
+    expect(isProcessAlive(fakeWorker.pid)).toBe(false);
 
-    // ready() must unblock and the pool must launch a replacement worker.
     const session = trackTerminal(
       await manager.createTerminal({
         workspaceId: "ws-after-stranded-reconnect",
@@ -3199,9 +3214,7 @@ it("reaps a worker that becomes stranded during reconnect and replaces it on the
     expect(records.map((record) => record.pid)).not.toContain(fakeWorker.pid);
     expect(records).toHaveLength(1);
   } finally {
-    if (fakeWorker.pid && isProcessAlive(fakeWorker.pid)) {
-      fakeWorker.kill("SIGKILL");
-    }
+    fakeWorker.kill();
   }
 }, 30000);
 
