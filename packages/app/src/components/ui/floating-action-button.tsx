@@ -103,14 +103,24 @@ export const FloatingActionButton = forwardRef<View, FloatingActionButtonProps>(
 );
 
 /**
- * Icon buttons sharing one floating chrome, sized by its buttons. Style each with the `floating`
+ * Icon buttons sharing one capsule chrome, sized by its buttons. Style each with the `floating`
  * icon-button chrome: a `40×40` circle centred inside the `46px` interior with a uniform `3px`
  * concentric inset, so the buttons meet edge to edge and the end glyphs centre half a control in
- * from the chrome's ends.
+ * from the chrome's ends. Pass `floating={false}` when the capsule sits inline in a header.
  */
-export function FloatingCapsule({ children, testID }: { children: ReactNode; testID?: string }) {
+export function FloatingCapsule({
+  children,
+  floating = true,
+  style,
+  testID,
+}: {
+  children: ReactNode;
+  floating?: boolean;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}) {
   return (
-    <View style={styles.capsule} testID={testID}>
+    <View style={[styles.capsule, !floating && styles.inlineCapsule, style]} testID={testID}>
       {children}
     </View>
   );
@@ -135,6 +145,13 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
+  inlineCapsule: {
+    boxShadow: "none",
+    shadowOpacity: 0,
+    shadowRadius: 0,
+    shadowOffset: { width: 0, height: 0 },
+    elevation: 0,
+  },
   labeled: {
     width: "auto",
     minWidth: FLOATING_CONTROL_SIZE,
@@ -154,7 +171,7 @@ const styles = StyleSheet.create((theme) => ({
   primaryLabel: { color: theme.colors.accentForeground, fontSize: theme.fontSize.base },
   disabled: { opacity: theme.opacity[50] },
   pressed: {
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surface3,
   },
   glyph: {
     color: theme.colors.foreground,

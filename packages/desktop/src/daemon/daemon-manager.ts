@@ -95,8 +95,8 @@ interface DesktopDaemonLogs {
 function parseReleaseChannel(
   args: Record<string, unknown> | undefined,
 ): AppReleaseChannel | undefined {
-  if (args?.releaseChannel === "beta") {
-    return "beta";
+  if (args?.releaseChannel === "nightly") {
+    return "nightly";
   }
   if (args?.releaseChannel === "stable") {
     return "stable";
@@ -543,6 +543,8 @@ export function createDaemonCommandHandlers(options?: {
       attachments.copyAttachmentFileToManagedStorage(args ?? {}, context?.senderWebContentsId),
     read_file_base64: (args, context) =>
       attachments.readManagedFileBase64(args ?? {}, context?.senderWebContentsId),
+    find_attachment_file: (args, context) =>
+      attachments.findManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     delete_attachment_file: (args, context) =>
       attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     garbage_collect_attachment_files: (args, context) =>

@@ -1,10 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { getCheckoutIdentity, getCheckoutStatus } from "./checkout-git.js";
+import {
+  getCheckoutIdentity,
+  getCheckoutStatus,
+  resolveWorktreeRelativeCwd,
+} from "./checkout-git.js";
 import { CheckoutReadSession } from "./checkout-read-session.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 import { createWorktree } from "./worktree.js";
@@ -63,6 +67,7 @@ describe("getCheckoutIdentity", () => {
         remoteUrl: status.remoteUrl,
         isPaseoOwnedWorktree: status.isPaseoOwnedWorktree,
       });
+      expect(status.worktreeRelativeCwd).toBe("");
     }
     const mainRepoRoot = await realpath(repoDir);
     expect(await getCheckoutIdentity(linkedDir, { paseoHome })).toMatchObject({
@@ -151,5 +156,86 @@ describe("getCheckoutIdentity", () => {
     expect(
       verbs.filter((verb) => ["status", "ls-files", "rev-list", "diff"].includes(verb)),
     ).toEqual([]);
+  });
+
+  it("ignores enclosing repos and Paseo worktrees for managed workspace directories, while detecting git init inside them", async () => {
+    const outerWorktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "outer",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "outer" },
+      paseoHome,
+    });
+    const nestedHome = join(outerWorktree.worktreePath, ".dev", "paseo-home");
+    const firstWorkspace = join(nestedHome, "workspaces", "wks_1111111111111111");
+    const secondWorkspace = join(nestedHome, "workspaces", "wks_2222222222222222");
+    mkdirSync(firstWorkspace, { recursive: true });
+    mkdirSync(secondWorkspace, { recursive: true });
+
+    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+    expect(await getCheckoutStatus(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+
+    git(firstWorkspace, "init", "-b", "standalone");
+    git(firstWorkspace, "config", "user.email", "test@test.com");
+    git(firstWorkspace, "config", "user.name", "Test");
+    writeFileSync(join(firstWorkspace, "note.txt"), "standalone\n");
+    git(firstWorkspace, "add", ".");
+    git(firstWorkspace, "commit", "-m", "init");
+    const firstIdentity = await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome });
+    expect(firstIdentity).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+      currentBranch: "standalone",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+    });
+    if (!firstIdentity.isGit) {
+      throw new Error("Expected firstWorkspace to be detected as a git repo");
+    }
+    expect(realpathSync.native(firstIdentity.repoRoot)).toBe(realpathSync.native(firstWorkspace));
+    expect(await getCheckoutIdentity(secondWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+  });
+
+  it("reports worktreeRelativeCwd for root, subdirectory, symlinked root, and symlinked subdirectory", async () => {
+    const subDir = join(repoDir, "packages", "foo");
+    mkdirSync(subDir, { recursive: true });
+    const symlinkRepo = join(tempDir, "symlink-repo");
+    const symlinkSubDir = join(tempDir, "symlink-sub");
+    const inRepoSymlinkSubDir = join(repoDir, "alias-sub");
+    symlinkSync(repoDir, symlinkRepo);
+    symlinkSync(subDir, symlinkSubDir);
+    symlinkSync(subDir, inRepoSymlinkSubDir);
+
+    for (const [cwd, expected] of [
+      [repoDir, ""],
+      [symlinkRepo, ""],
+      [subDir, "packages/foo"],
+      [join(symlinkRepo, "packages", "foo"), "packages/foo"],
+      [symlinkSubDir, "packages/foo"],
+      [inRepoSymlinkSubDir, "packages/foo"],
+    ] as const) {
+      const identity = await getCheckoutIdentity(cwd, { paseoHome });
+      const status = await getCheckoutStatus(cwd, { paseoHome });
+      expect("worktreeRelativeCwd" in identity).toBe(false);
+      expect(status).toMatchObject({ isGit: true, worktreeRelativeCwd: expected });
+    }
+  });
+
+  it("normalizes Windows case variations to POSIX paths and returns null outside the worktree", async () => {
+    expect(await resolveWorktreeRelativeCwd({ worktreeRoot: "C:\\Repo", cwd: "c:\\repo" })).toBe(
+      "",
+    );
+    expect(
+      await resolveWorktreeRelativeCwd({
+        worktreeRoot: "C:\\Repo",
+        cwd: "c:\\repo\\packages\\foo",
+      }),
+    ).toBe("packages/foo");
+    expect(await resolveWorktreeRelativeCwd({ worktreeRoot: "/repo", cwd: "/outside" })).toBeNull();
   });
 });

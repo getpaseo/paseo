@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -14,9 +15,12 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { chromium } from "playwright";
 import { expect } from "@playwright/test";
 import { hideDeveloperToasts } from "../../app/e2e/support/developer-ui.mjs";
+import { startStaticWebServer } from "../../app/e2e/support/static-web-server.mjs";
+import { resolveDevElectronArgs } from "../scripts/dev-runner-args.mjs";
 import { runProfileJourney, accountFixture } from "./browser-profiles.electron.mjs";
 import { runAppearanceFontSizeRegression } from "./appearance-font-size.electron.mjs";
 import { runAdaptiveThemeRegression } from "./appearance-theme.electron.mjs";
+import { runCompactComposerRegression } from "./compact-composer.electron.mjs";
 import { runSettingsScrollRegression } from "./settings-scroll.electron.mjs";
 import { buildFillFixture, verifyReactFormFill } from "./browser-fill.electron.mjs";
 import {
@@ -50,22 +54,31 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-async function reservePort() {
-  return await new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close((error) => {
-        if (error) return reject(error);
-        if (!address || typeof address === "string") {
-          return reject(new Error("Failed to reserve a local port"));
-        }
-        resolve(address.port);
+// Holds every listener until all are bound, so the ports differ from each other. The kernel can
+// hand a released port to the next bind on port 0, so nothing in this process may bind port 0
+// between this call and the children binding these ports.
+async function reservePorts(count) {
+  const servers = [];
+  try {
+    for (let index = 0; index < count; index += 1) {
+      const server = net.createServer();
+      server.unref();
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
       });
+      servers.push(server);
+    }
+    return servers.map((server) => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Failed to reserve a local port");
+      }
+      return address.port;
     });
-  });
+  } finally {
+    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
+  }
 }
 
 async function waitForPort(port, label, processInfo) {
@@ -420,7 +433,7 @@ function readLocalCredentialHeaders(paseoHome) {
 async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
@@ -671,7 +684,7 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
 
 async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
@@ -1522,6 +1535,32 @@ async function runRegression({
   };
 }
 
+async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
+  const staticWebDir = process.env.E2E_WEB_DIST_DIR?.trim();
+  const staticServer = staticWebDir
+    ? await startStaticWebServer(path.resolve(rootDir, staticWebDir))
+    : null;
+  const rendererPort = staticServer ? staticServer.port : expoPort;
+  const electronExtraArgs = [
+    `--inspect=127.0.0.1:${inspectorPort}`,
+    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+  ];
+  const require = createRequire(import.meta.url);
+  const desktopArgs = staticServer
+    ? [
+        require("electron"),
+        ...resolveDevElectronArgs(process.platform, electronExtraArgs),
+        desktopDir,
+      ]
+    : [process.execPath, devRunner, ...electronExtraArgs];
+  const command = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
+  const args =
+    process.platform === "linux"
+      ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
+      : desktopArgs;
+  return { staticServer, rendererPort, command, args };
+}
+
 async function main() {
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
@@ -1533,23 +1572,19 @@ async function main() {
   const workspaceRoot = path.join(runtimeDir, "workspaces");
   fs.mkdirSync(paseoHome, { recursive: true });
 
-  const [daemonPort, expoPort, cdpPort, inspectorPort, remotePort] = await Promise.all([
-    reservePort(),
-    reservePort(),
-    reservePort(),
-    reservePort(),
-    reservePort(),
-  ]);
+  // The target page binds port 0, so it starts before the ports are reserved.
+  const target = await startTargetPage();
+  const [daemonPort, expoPort, cdpPort, inspectorPort, remotePort] = await reservePorts(5);
   const listen = `127.0.0.1:${daemonPort}`;
   // The profile journey needs two workspaces in one project; the other regressions do not mind.
   seedPaseoHome(paseoHome, listen, workspaceRoot, true);
-  const target = await startTargetPage();
   seedPluginLinks(paseoHome, workspaceIds[0], target.url, workspaceIds[1]);
   const remoteHome = path.join(runtimeDir, "remote-home");
   seedPaseoHome(remoteHome, `127.0.0.1:${remotePort}`, path.join(runtimeDir, "remote-workspaces"));
   const children = [];
   let browser = null;
   let client = null;
+  let staticServer = null;
 
   try {
     const commonEnv = {
@@ -1617,17 +1652,9 @@ async function main() {
       desktopEnv.PASEO_TEST_EXTERNAL_OPEN_LOG = externalOpenLog;
     }
 
-    const desktopArgs = [
-      process.execPath,
-      devRunner,
-      `--inspect=127.0.0.1:${inspectorPort}`,
-      ...(process.platform === "linux" ? ["--no-sandbox"] : []),
-    ];
-    const desktopCommand = process.platform === "linux" ? "xvfb-run" : desktopArgs.shift();
-    const desktopCommandArgs =
-      process.platform === "linux"
-        ? ["-a", "--server-args=-screen 0 1280x800x24", ...desktopArgs]
-        : desktopArgs;
+    const prepared = await prepareDesktopLaunch({ expoPort, inspectorPort });
+    staticServer = prepared.staticServer;
+    const { rendererPort, command: desktopCommand, args: desktopCommandArgs } = prepared;
     let desktop;
     async function launchDesktop({ approveSeededPlugin = false } = {}) {
       desktop = spawnLogged(
@@ -1639,8 +1666,8 @@ async function main() {
           env: {
             ...desktopEnv,
             EXPO_UNSTABLE_HEADLESS: "1",
-            EXPO_PORT: String(expoPort),
-            EXPO_DEV_URL: `http://localhost:${expoPort}`,
+            EXPO_PORT: String(rendererPort),
+            EXPO_DEV_URL: `http://localhost:${rendererPort}`,
             PASEO_ELECTRON_REMOTE_DEBUGGING_PORT: String(cdpPort),
             PASEO_ELECTRON_USER_DATA_DIR: userData,
             PASEO_ELECTRON_FLAGS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
@@ -1652,7 +1679,7 @@ async function main() {
       await waitForPort(cdpPort, "Electron CDP", desktop);
 
       browser = await chromium.connectOverCDP(`http://127.0.0.1:${cdpPort}`);
-      const opened = await waitForAppPage(browser, expoPort);
+      const opened = await waitForAppPage(browser, rendererPort);
       await hideDeveloperToasts(opened);
       const openedStatus = await waitForDesktopStatus(opened);
       await settleDesktopStartup(opened, { approveSeededPlugin });
@@ -1682,7 +1709,9 @@ async function main() {
                 timeout: 30000,
               })
               .toBe(true);
-            await waitForPortClosed(expoPort, "Expo dev server");
+            if (!staticServer) {
+              await waitForPortClosed(expoPort, "Expo dev server");
+            }
             const { page: reopened } = await launchDesktop();
             // With the plugin fixture's second host, the launcher's open-project request
             // can show a host chooser over the restored workspace.
@@ -1872,6 +1901,16 @@ async function main() {
     } finally {
       await routingClient.close();
     }
+    await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
+    const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
+      width: 520,
+      height: 800,
+    });
+    try {
+      await runCompactComposerRegression(page);
+    } finally {
+      await resizeDesktopWindow(inspectorPort, originalWindowSize);
+    }
     // Last: the profile journey relaunches Electron.
     const profiles = await checkProfiles();
     writeJson(path.join(artifactDir, "result.json"), {
@@ -1898,6 +1937,7 @@ async function main() {
     await client?.close().catch(() => undefined);
     await browser?.close().catch(() => undefined);
     for (const child of children.toReversed()) stopProcess(child);
+    await staticServer?.close().catch(() => undefined);
     await closeServer(target.server);
     await delay(1_000);
     try {

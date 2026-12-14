@@ -11,7 +11,6 @@ import { WebSocket } from "ws";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { getAvailablePort } from "./helpers/network.ts";
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-sigint-supervisor-"));
 const cwd = join(paseoHome, "workspace");
@@ -55,7 +54,6 @@ async function waitFor<T>(read: () => Promise<T | undefined>, message: string, t
 }
 
 async function startSupervisor() {
-  const host = `127.0.0.1:${await getAvailablePort()}`;
   const child = spawn(
     watchDependencies ? "npm" : process.execPath,
     watchDependencies
@@ -70,7 +68,9 @@ async function startSupervisor() {
         HOME: paseoHome,
         USERPROFILE: paseoHome,
         ...env,
-        PASEO_LISTEN: host,
+        // The daemon binds a free port itself and publishes it in its PID record. A port the
+        // test reserved and released could be taken by another test before the daemon binds it.
+        PASEO_LISTEN: "127.0.0.1:0",
         CI: "true",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -79,15 +79,7 @@ async function startSupervisor() {
   );
   assert(child.pid, "supervisor should have a PID");
   const exited = once(child, "close");
-  const client = new DaemonClient({
-    url: `ws://${host}/ws`,
-    clientId: "sigint-supervisor-test",
-    appVersion: "0.17.0-beta.1",
-    localCredential: async () =>
-      (await readFile(join(paseoHome, "local-credential"), "utf8")).trim(),
-    webSocketFactory: (url, options) => new WebSocket(url, options) as unknown as WebSocketLike,
-    reconnect: { enabled: false },
-  });
+  let client: DaemonClient | undefined;
   let output = "";
   const startedWatchers = new Set<string>();
   const builtWatchers = new Set<string>();
@@ -117,19 +109,26 @@ async function startSupervisor() {
   captureOutput(child.stdout);
   captureOutput(child.stderr);
   try {
-    await Promise.race([
+    // The previous supervisor released its PID record, so a listen address is this one's.
+    const host = await Promise.race([
       waitFor(
-        async () => {
-          const instance = await readDaemonInstance(paseoHome);
-          if (instance?.listen === host) return instance;
-        },
+        async () => (await readDaemonInstance(paseoHome))?.listen ?? undefined,
         "supervisor did not publish its owned endpoint",
         120_000,
       ),
-      exited.then((result) => {
+      exited.then((result): never => {
         throw new Error(`supervisor exited early: ${result}\n${output}`);
       }),
     ]);
+    client = new DaemonClient({
+      url: `ws://${host}/ws`,
+      clientId: "sigint-supervisor-test",
+      appVersion: "0.17.0-beta.1",
+      localCredential: async () =>
+        (await readFile(join(paseoHome, "local-credential"), "utf8")).trim(),
+      webSocketFactory: (url, options) => new WebSocket(url, options) as unknown as WebSocketLike,
+      reconnect: { enabled: false },
+    });
     await client.connect();
     if (watchDependencies) {
       await waitFor(async () => {
@@ -143,7 +142,7 @@ async function startSupervisor() {
       );
     }
   } catch (error) {
-    await client.close();
+    await client?.close();
     child.kill("SIGTERM");
     throw error;
   }

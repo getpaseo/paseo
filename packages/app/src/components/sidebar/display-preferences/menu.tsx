@@ -19,6 +19,7 @@ import Diff from "lucide-react-native/icons/diff";
 import EyeOff from "lucide-react-native/icons/eye-off";
 import Folder from "lucide-react-native/icons/folder";
 import List from "lucide-react-native/icons/list";
+import ListFilter from "lucide-react-native/icons/list-filter";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import Globe from "lucide-react-native/icons/globe";
@@ -28,6 +29,12 @@ import Server from "lucide-react-native/icons/server";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Tag from "lucide-react-native/icons/tag";
 import Type from "lucide-react-native/icons/type";
+import {
+  iconButtonChromeHitSlop,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeStyle,
+} from "@/components/ui/icon-button-chrome";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import {
   MenuItem,
   MenuRoot,
@@ -71,6 +78,7 @@ import type { PluginWorkspaceRowBadgeItemGroup } from "@/plugins/workspace-row-b
 
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
+const ThemedListFilter = withUnistyles(ListFilter);
 const ThemedSettings2 = withUnistyles(Settings2);
 /** CI's mark: the subject of the checks row, and the shape the icon-only option leaves behind. */
 const ThemedCircleCheck = withUnistyles(CircleCheck);
@@ -200,9 +208,15 @@ function renderTriggerIcon({ hovered }: { hovered: boolean }) {
   );
 }
 
-export function SidebarDisplayPreferencesMenu(): ReactElement {
+export function SidebarDisplayPreferencesMenu({
+  variant = "section",
+}: {
+  variant?: "section" | "capsule";
+} = {}): ReactElement {
   const { t } = useTranslation();
   const preferences = useSidebarDisplayPreferences();
+  const capsuleButtonStyle = useIconButtonChromeStyle({ size: "floating", compact: true });
+  const capsuleGlyphSize = useIconButtonChromeGlyphSize("floating", true);
   const hosts = useHosts();
   // `allProjects`, never `projects`: the model's `projects` is already filtered, so a picker fed
   // from it would lose the row that undoes the filter as soon as the filter narrowed to one.
@@ -335,14 +349,26 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
   return (
     <>
       <MenuRoot compactMode="sheet">
-        <MenuTrigger
-          style={styles.trigger}
-          accessibilityRole={isWeb ? undefined : "button"}
-          accessibilityLabel={t("sidebar.display.trigger")}
-          testID="sidebar-display-preferences-menu"
-        >
-          {renderTriggerIcon}
-        </MenuTrigger>
+        {variant === "capsule" ? (
+          <MenuTrigger
+            style={capsuleButtonStyle}
+            hitSlop={iconButtonChromeHitSlop("floating")}
+            accessibilityRole={isWeb ? undefined : "button"}
+            accessibilityLabel={t("sidebar.display.trigger")}
+            testID="sidebar-display-preferences-menu"
+          >
+            <ThemedListFilter size={capsuleGlyphSize} uniProps={foregroundIconColorMapping} />
+          </MenuTrigger>
+        ) : (
+          <MenuTrigger
+            style={styles.trigger}
+            accessibilityRole={isWeb ? undefined : "button"}
+            accessibilityLabel={t("sidebar.display.trigger")}
+            testID="sidebar-display-preferences-menu"
+          >
+            {renderTriggerIcon}
+          </MenuTrigger>
+        )}
         {/* Host, project, and label pages grow with the host's data, so the popover has to
             scroll once they outgrow the window. A sheet already scrolls; without this the wide
             presentation clipped every row past the bottom edge. */}

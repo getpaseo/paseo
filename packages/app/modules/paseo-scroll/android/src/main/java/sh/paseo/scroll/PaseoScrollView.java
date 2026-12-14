@@ -8,7 +8,9 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.widget.TextView;
 import androidx.annotation.Nullable;
+import com.facebook.common.logging.FLog;
 import com.facebook.react.R;
+import com.facebook.react.common.ReactConstants;
 import com.facebook.react.views.scroll.MaintainVisibleScrollPositionHelper;
 import com.facebook.react.views.scroll.ReactScrollView;
 import com.facebook.react.views.scroll.ReactScrollViewHelper;
@@ -113,7 +115,17 @@ final class PaseoScrollView extends ReactScrollView {
 
   @Override
   public boolean onTouchEvent(MotionEvent ev) {
-    boolean handled = super.onTouchEvent(ev);
+    boolean handled;
+    try {
+      handled = super.onTouchEvent(ev);
+    } catch (IllegalArgumentException e) {
+      // This seems to be a bug in the android SDK: ScrollView reads a pointer index that is not in
+      // the event when the stream names a pointer it never saw go down. React Native catches the
+      // same exception in onInterceptTouchEvent. A stream that broke ends the drag.
+      FLog.w(ReactConstants.TAG, "Error handling touch event.", e);
+      isUserDragging = false;
+      return false;
+    }
     int action = ev.getActionMasked();
     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
       isUserDragging = false;
