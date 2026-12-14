@@ -187,7 +187,8 @@ export class VoiceSession {
   private processingPhase: ProcessingPhase = "idle";
 
   private isVoiceMode = false;
-  private speechInProgress = false;
+  /** Set from the moment the detector hears the user until their turn ends. */
+  private userTurn: { ended: Promise<void>; end: () => void } | null = null;
 
   private readonly dictationStreamManager: DictationStreamManager;
   private readonly resolveVoiceTurnDetection: () => TurnDetectionProvider | null;
@@ -698,6 +699,7 @@ export class VoiceSession {
     const controller = this.voiceTurnController;
     this.voiceTurnController = null;
     await controller.stop();
+    this.clearSpeechInProgress("voice turn controller stopped");
   }
 
   private handleVoiceSpeechStopped(): void {
@@ -1087,6 +1089,10 @@ export class VoiceSession {
         },
         "Voice speak tool call received by session handler",
       );
+      // The user is talking: play once their turn ends, not over them and not never.
+      while (this.userTurn) {
+        await this.userTurn.ended;
+      }
       const abortSignal = signal
         ? AbortSignal.any([signal, this.abortController.signal])
         : this.abortController.signal;
@@ -1127,7 +1133,8 @@ export class VoiceSession {
       `Abort request, phase: ${this.processingPhase}`,
     );
 
-    this.abortController.abort();
+    // Later speak calls get a fresh controller, so only playback in flight now is cancelled.
+    this.createAbortController();
     this.ttsManager.cancelPendingPlaybacks("abort request");
 
     // Voice abort should always interrupt active agent output immediately.
@@ -1174,7 +1181,7 @@ export class VoiceSession {
    * Mark speech detection start and abort any active playback/agent run.
    */
   private async handleVoiceSpeechStart(): Promise<void> {
-    if (this.speechInProgress) {
+    if (this.userTurn) {
       return;
     }
 
@@ -1182,7 +1189,11 @@ export class VoiceSession {
     const phaseBeforeAbort = this.processingPhase;
     const hadActiveStream = this.host.hasActiveAgentRun(this.voiceModeAgentId);
 
-    this.speechInProgress = true;
+    let end!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    this.userTurn = { ended, end };
     this.sessionLogger.debug("Voice speech detected – aborting playback and active agent run");
 
     if (this.pendingAudioSegments.length > 0) {
@@ -1205,7 +1216,6 @@ export class VoiceSession {
 
     this.clearBufferTimeout();
 
-    this.abortController.abort();
     await this.handleAbort();
 
     const latencyMs = Date.now() - chunkReceivedAt;
@@ -1219,11 +1229,12 @@ export class VoiceSession {
    * Clear speech-in-progress flag once the user turn has completed
    */
   private clearSpeechInProgress(reason: string): void {
-    if (!this.speechInProgress) {
+    if (!this.userTurn) {
       return;
     }
 
-    this.speechInProgress = false;
+    this.userTurn.end();
+    this.userTurn = null;
     this.sessionLogger.debug({ reason }, `Speech turn complete (${reason}) – resuming TTS`);
   }
 
@@ -1347,6 +1358,7 @@ export class VoiceSession {
     if (this.closed) return;
     this.closed = true;
     this.abortController.abort();
+    this.clearSpeechInProgress("session closed");
     this.clearBufferTimeout();
     this.pendingAudioSegments = [];
     this.audioBuffer = null;
