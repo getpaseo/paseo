@@ -82,7 +82,6 @@ function installed(serverId: string, themes: PluginThemeContribution[]): Install
     timelineRenderers: [],
     notificationOpenHandlers: [],
     chatFooterItems: [],
-    forgeClientProviders: [],
   };
 }
 

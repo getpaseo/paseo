@@ -4,7 +4,6 @@ import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
 import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
-import type { ForgeDefinition } from "@getpaseo/protocol/forge-manifest";
 import { normalizeHost } from "@getpaseo/protocol/git-remote";
 import {
   PluginIdSchema,
@@ -122,22 +121,6 @@ function resolvePluginStatus(input: {
 }
 
 const USAGE_DISCOVERY_TTL_MS = 60_000;
-
-function toForgeDefinition(
-  definition: PluginForgeServerProviderDescriptor["definition"],
-): ForgeDefinition {
-  return {
-    id: definition.id,
-    displayName: definition.displayName,
-    changeRequestAbbrev: definition.changeRequestAbbrev,
-    changeRequestNoun: definition.changeRequestNoun,
-    changeRequestNumberPrefix: definition.changeRequestNumberPrefix,
-    issueNumberPrefix: definition.issueNumberPrefix,
-    iconKind: "git",
-    signIn: definition.signIn ? { ...definition.signIn } : null,
-    ...(definition.cloudHosts ? { cloudHosts: [...definition.cloudHosts] } : {}),
-  };
-}
 
 export class PluginService {
   private readonly runtime: PluginRuntimePort;
@@ -946,7 +929,9 @@ export class PluginService {
         this.removeTunnelProviders(pluginId),
       ),
     );
-    this.unregisterAllForgeProviders();
+    for (const pluginId of this.forgeProviderUnregisters.keys()) {
+      this.unregisterPluginForgeProviders(pluginId);
+    }
     await this.runtime.stopAll();
   }
 
@@ -1335,36 +1320,33 @@ export class PluginService {
     return this.managedSources;
   }
 
-  /** Register a plugin's server-side Forge adapters only after its process is ready. */
   private registerPluginForgeProviders(pluginId: string): void {
     const descriptors = this.runtime.forgeProviders?.(pluginId) ?? [];
     if (descriptors.length === 0) return;
     const invoker = this.runtime.invokeForge;
-    if (!invoker) {
-      throw new Error(`Plugin runtime does not support Forge providers: ${pluginId}`);
-    }
+    if (!invoker) throw new Error(`Plugin runtime does not support Forge providers: ${pluginId}`);
     const unregisters: Array<() => void> = [];
     try {
       for (const descriptor of descriptors) {
-        const providerId = descriptor.definition.id;
+        const { definition } = descriptor;
         const proxy = createPluginForgeServiceProxy({
           pluginId,
           descriptor,
-          invoker: {
-            invokeForge: (currentPluginId, currentProviderId, method, input) =>
-              invoker.call(this.runtime, currentPluginId, currentProviderId, method, input),
-          },
+          invoker: { invokeForge: invoker.bind(this.runtime) },
           logger: this.logger,
         });
         const cloudHosts = new Set(
-          (descriptor.definition.cloudHosts ?? [])
-            .map((host) => normalizeHost(host))
-            .filter(Boolean),
+          (definition.cloudHosts ?? []).map(normalizeHost).filter(Boolean),
         );
         unregisters.push(
-          this.forgeRegistry.register(providerId, {
+          this.forgeRegistry.register(definition.id, {
             createService: () => proxy.service,
-            definition: toForgeDefinition(descriptor.definition),
+            definition: {
+              ...definition,
+              iconKind: "git",
+              signIn: definition.signIn ? { ...definition.signIn } : null,
+              cloudHosts: definition.cloudHosts ? [...definition.cloudHosts] : undefined,
+            },
             ...(cloudHosts.size > 0
               ? { matchesHost: (host: string) => cloudHosts.has(normalizeHost(host)) }
               : {}),
@@ -1384,12 +1366,6 @@ export class PluginService {
     if (!unregisters) return;
     this.forgeProviderUnregisters.delete(pluginId);
     for (const unregister of unregisters.toReversed()) unregister();
-  }
-
-  private unregisterAllForgeProviders(): void {
-    for (const pluginId of this.forgeProviderUnregisters.keys()) {
-      this.unregisterPluginForgeProviders(pluginId);
-    }
   }
 
   private requireSource(pluginId: string): PluginSource {

@@ -47,10 +47,6 @@ export interface PluginHostProps {
   layout: {
     compact: boolean;
     platform: "ios" | "android" | "web";
-    /**
-     * Safe-area insets of the window, in points: the status bar, notch, and home indicator.
-     * Undefined on older hosts; fall back to your own constant when absent.
-     */
     insets?: PluginSafeAreaInsets;
   };
 }
@@ -61,7 +57,6 @@ export interface PluginHostNavigationActions {
     readonly serverId?: string;
     /** Select only the destination host in the sidebar and clear project/label filters. */
     readonly focusHost?: boolean;
-    /** Display the first message before the daemon records the same clientMessageId. */
     readonly pendingMessage?: PluginPendingAgentMessage;
   }) => void;
   readonly openWorkspace: (input: {
@@ -90,10 +85,6 @@ export interface PluginNavigableHostProps extends PluginHostProps {
       readonly workspaceId: string;
       readonly serverId?: string;
     }) => void;
-    /**
-     * Withdraws a `pendingMessage` the daemon will not send, such as a launch that failed after
-     * `openAgent`. A message the daemon already recorded stays. Undefined on older hosts.
-     */
     readonly withdrawPendingAgentMessage?: (input: {
       readonly agentId: string;
       readonly clientMessageId: string;
@@ -102,12 +93,7 @@ export interface PluginNavigableHostProps extends PluginHostProps {
     readonly openAgentLaunch?: (
       request: PluginAgentLaunchRequest,
     ) => Promise<PluginAgentLaunchOpenResult>;
-    /** Opens one of this plugin's registered surfaces. Undefined on older hosts. */
     readonly openSurface?: (id: string) => void;
-    /**
-     * Mounts `Component` outside the caller, over the current page, so it outlives a closing
-     * popover or panel. Undefined on older hosts.
-     */
     readonly openOverlay?: (Component: ComponentType<PluginOverlayProps>) => PluginOverlayHandle;
   };
 }
@@ -125,13 +111,10 @@ export interface PluginScreenLocation {
   params: PluginScreenParams;
 }
 
-/** What `openAgent` shows of a created agent's first message before the daemon records it. */
 export interface PluginPendingAgentMessage {
   readonly clientMessageId: string;
   readonly text: string;
-  /** Images sent inline with the prompt: base64 without a data-URL prefix. */
   readonly images?: readonly { readonly data: string; readonly mimeType: string }[];
-  /** Files on the daemon host sent with the prompt, shown as file pills. */
   readonly attachments?: readonly {
     readonly type: "uploaded_file";
     readonly id: string;
@@ -142,17 +125,10 @@ export interface PluginPendingAgentMessage {
   }[];
 }
 
-/**
- * Props of a component opened with `openOverlay`. It renders an `Overlay` from
- * `@getpaseo/plugin/client/ui`; the host mounts nothing else.
- */
 export interface PluginOverlayProps extends PluginNavigableHostProps {
-  /** Unmounts the component. Idempotent. */
   close(): void;
 }
-
 export interface PluginOverlayHandle {
-  /** Unmounts the component. Idempotent. */
   close(): void;
 }
 export interface PluginAgentLaunchRequest {
@@ -166,10 +142,7 @@ export interface PluginAgentLaunchRequest {
   clientMessageId: string;
   labels: Readonly<Record<string, string>>;
   expectedClientInstanceId?: string;
-  workspace: {
-    allowExisting: boolean;
-    allowCreate: boolean;
-  };
+  workspace: { allowExisting: boolean; allowCreate: boolean };
   onEvent?: (event: PluginAgentLaunchEvent) => void;
 }
 

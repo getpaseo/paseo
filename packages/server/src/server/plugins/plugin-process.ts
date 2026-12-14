@@ -22,6 +22,11 @@ import type {
   PluginNotificationSendResult,
   PluginNotifications,
   PluginServerContext,
+  PluginForgeSerializedError,
+  PluginForgeServerProviderContribution,
+  PluginForgeServerProviderDescriptor,
+  PluginForgeServerService,
+  PluginPresence,
   PluginServerContribution,
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
@@ -29,21 +34,16 @@ import type {
   TunnelProviderRegistration,
   WorktreeManagerRegistration,
 } from "@getpaseo/plugin/server";
+import {
+  OPTIONAL_FORGE_SERVICE_METHODS,
+  PLUGIN_FORGE_SERVICE_METHODS,
+} from "@getpaseo/plugin/internal/forge";
+import { randomUUID } from "node:crypto";
 import { assertPluginWireValue } from "@getpaseo/protocol/binary-frames/index";
 import {
   PluginSubscriptionHandlers,
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
-import {
-  PLUGIN_FORGE_SERVICE_METHODS,
-  type PluginForgeSerializedError,
-  type PluginForgeServerProviderContribution,
-  type PluginForgeServerProviderDescriptor,
-  type PluginForgeServerService,
-  type PluginForgeServiceMethod,
-  type PluginPresence,
-} from "@getpaseo/plugin/server";
-import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
@@ -99,22 +99,15 @@ function validateProviderInstallation(
     throw new Error(`Invalid installation update callback for plugin provider ${id}`);
 }
 
-const OPTIONAL_FORGE_SERVICE_METHODS = new Set<PluginForgeServiceMethod>([
-  "defaultCheckoutRefs",
-  "buildPrLocalBranchName",
-  "dispose",
-]);
-
 function describeForgeProvider(
   providerId: string,
   contribution: PluginForgeServerProviderContribution,
 ): PluginForgeServerProviderDescriptor {
-  const methods = PLUGIN_FORGE_SERVICE_METHODS.filter(
-    (method) => typeof contribution.service[method] === "function",
-  );
   return {
     definition: { ...contribution.definition, id: providerId },
-    methods,
+    methods: PLUGIN_FORGE_SERVICE_METHODS.filter(
+      (method) => typeof contribution.service[method] === "function",
+    ),
     authProbeCanThrow: contribution.service.authProbeCanThrow === true,
     supportsCrossRepoCheckoutWithoutRefs:
       contribution.service.supportsCrossRepoCheckoutWithoutRefs === true,
@@ -123,32 +116,26 @@ function describeForgeProvider(
 }
 
 function serializeForgeError(error: unknown): PluginForgeSerializedError {
-  if (!error || typeof error !== "object") {
-    return { message: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-  const serialized: PluginForgeSerializedError = {
-    message: typeof record.message === "string" ? record.message : String(error),
+  if (!error || typeof error !== "object") return { message: String(error) };
+  const r = error as Record<string, unknown>;
+  const str = (key: string) => (typeof r[key] === "string" ? (r[key] as string) : undefined);
+  const kind =
+    r.kind === "missing-cli" || r.kind === "auth-failure" || r.kind === "command-error"
+      ? r.kind
+      : undefined;
+  return {
+    message: str("message") ?? String(error),
+    ...(str("name") ? { name: str("name") } : {}),
+    ...(kind ? { kind } : {}),
+    ...(str("stderr") !== undefined ? { stderr: str("stderr") } : {}),
+    ...(Array.isArray(r.args) && r.args.every((v) => typeof v === "string")
+      ? { args: r.args }
+      : {}),
+    ...(str("cwd") !== undefined ? { cwd: str("cwd") } : {}),
+    ...(typeof r.exitCode === "number" || r.exitCode === null ? { exitCode: r.exitCode } : {}),
+    ...(str("brand") !== undefined ? { brand: str("brand") } : {}),
+    ...(str("binary") !== undefined ? { binary: str("binary") } : {}),
   };
-  if (typeof record.name === "string") serialized.name = record.name;
-  if (
-    record.kind === "missing-cli" ||
-    record.kind === "auth-failure" ||
-    record.kind === "command-error"
-  ) {
-    serialized.kind = record.kind;
-  }
-  if (typeof record.stderr === "string") serialized.stderr = record.stderr;
-  if (Array.isArray(record.args) && record.args.every((value) => typeof value === "string")) {
-    serialized.args = record.args;
-  }
-  if (typeof record.cwd === "string") serialized.cwd = record.cwd;
-  if (typeof record.exitCode === "number" || record.exitCode === null) {
-    serialized.exitCode = record.exitCode;
-  }
-  if (typeof record.brand === "string") serialized.brand = record.brand;
-  if (typeof record.binary === "string") serialized.binary = record.binary;
-  return serialized;
 }
 
 export interface PluginWorkerChannel {
@@ -892,7 +879,7 @@ export function createPluginWorker(options: {
       return invokeMethod.call(contribution.service, message.input);
     });
     void invocation.then(
-      (output) => send({ type: "forge_result", requestId: message.requestId, output }),
+      (output) => send({ type: "result", requestId: message.requestId, output }),
       (error) =>
         send({
           type: "forge_error",
@@ -1091,26 +1078,26 @@ export function createPluginWorker(options: {
     return false;
   }
 
-  function rejectInvalidMessage(rawMessage: unknown, error: string): void {
+  function handleInvalidMessage(rawMessage: unknown, errorMessage: string): void {
     const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
     if (value && typeof value.connectionId === "string" && typeof value.acceptanceId === "string") {
       send({
         type: "provider.rejected",
         connectionId: value.connectionId,
         acceptanceId: value.acceptanceId,
-        error: `Invalid provider input: ${error}`,
+        error: `Invalid provider input: ${errorMessage}`,
       });
       void closeProviderConnection(value.connectionId);
       return;
     }
-    send({ type: "fatal", error: `Invalid plugin process request: ${error}` });
+    send({ type: "fatal", error: `Invalid plugin process request: ${errorMessage}` });
     void shutdown();
   }
 
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
-      rejectInvalidMessage(rawMessage, parsed.error.message);
+      handleInvalidMessage(rawMessage, parsed.error.message);
       return;
     }
     const message = parsed.data;
@@ -1163,7 +1150,6 @@ export function createPluginWorker(options: {
     else if (message.type === "invoke_forge") handleForgeInvocation(message);
     else handleSubscriptionMessage(message);
   }
-  channel.onMessage(handleMessage);
 
   function invoke(message: Extract<PluginProcessRequest, { type: "invoke" }>): void {
     const registered = handlers.get(message.method);
@@ -1191,6 +1177,7 @@ export function createPluginWorker(options: {
           send({ type: "error", requestId: message.requestId, error: describeError(error) }),
       );
   }
+  channel.onMessage(handleMessage);
 
   function handleHookMessage(
     message: Extract<PluginProcessRequest, { type: "hook" | "hook.cancel" }>,

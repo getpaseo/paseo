@@ -1,25 +1,24 @@
 import { Buffer } from "buffer";
-import type { PickedFile } from "@getpaseo/plugin/client/react-native";
+import type { PickedFile, PickedImage } from "@getpaseo/plugin/client/react-native";
 import { getFileExtension, getRasterImageMimeTypeFromPath } from "@/attachments/file-types";
 
-/** What each platform's chooser hands back, before it is a plugin `PickedFile`. */
 export interface PickedFileSource {
   fileName: string;
   mimeType?: string | null;
   byteLength: number;
-  /** Bytes in `[offset, offset + length)`, already clamped to the file. */
   readBytes(offset: number, length: number): Promise<Uint8Array>;
 }
 
-export interface ByteRange {
-  offset: number;
-  length: number;
+export interface PickerAsset {
+  uri: string;
+  base64?: string | null;
+  mimeType?: string | null;
+  fileName?: string | null;
+  width: number;
+  height: number;
 }
 
-const GENERIC_MIME_TYPE = "application/octet-stream";
-
-/** Common document types; the image table lives with the attachment file types. */
-const DOCUMENT_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+const DOC_MIME: Readonly<Record<string, string>> = {
   ".pdf": "application/pdf",
   ".txt": "text/plain",
   ".md": "text/markdown",
@@ -43,45 +42,57 @@ const DOCUMENT_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
   ".svg": "image/svg+xml",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
 };
 
-export function inferFileMimeType(fileName: string): string {
-  return (
-    getRasterImageMimeTypeFromPath(fileName) ??
-    DOCUMENT_MIME_BY_EXTENSION[getFileExtension(fileName)] ??
-    GENERIC_MIME_TYPE
-  );
-}
+export const inferFileMimeType = (fileName: string): string =>
+  getRasterImageMimeTypeFromPath(fileName) ??
+  DOC_MIME[getFileExtension(fileName)] ??
+  "application/octet-stream";
 
-/**
- * The range a plugin asked for, cut to the file. A request that starts past the end is empty
- * rather than an error, so a chunked upload loop can stop on an empty result.
- */
-export function clampByteRange(offset: number, length: number, byteLength: number): ByteRange {
+export function clampByteRange(offset: number, length: number, byteLength: number) {
   if (!Number.isInteger(offset) || offset < 0)
     throw new RangeError(`offset must be a non-negative integer, got ${offset}`);
   if (!Number.isInteger(length) || length < 0)
     throw new RangeError(`length must be a non-negative integer, got ${length}`);
-  const end = Math.min(byteLength, offset + length);
-  return { offset, length: Math.max(0, end - offset) };
+  return { offset, length: Math.max(0, Math.min(byteLength, offset + length) - offset) };
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+export const bytesToBase64 = (bytes: Uint8Array): string =>
+  Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+
+export function base64ByteLength(base64: string): number {
+  let padding = 0;
+  if (base64.endsWith("==")) padding = 2;
+  else if (base64.endsWith("=")) padding = 1;
+  return (base64.length * 3) / 4 - padding;
 }
 
-/** Bytes stay behind a reader: a plugin reads a 50 MB file a chunk at a time, never all at once. */
 export function toPickedFile(source: PickedFileSource): PickedFile {
   const { fileName, byteLength } = source;
-  const mimeType = source.mimeType || inferFileMimeType(fileName);
   return {
     fileName,
-    mimeType,
+    mimeType: source.mimeType || inferFileMimeType(fileName),
     byteLength,
     async readBase64(offset, length) {
       const range = clampByteRange(offset, length, byteLength);
-      if (range.length === 0) return "";
-      return bytesToBase64(await source.readBytes(range.offset, range.length));
+      return range.length === 0
+        ? ""
+        : bytesToBase64(await source.readBytes(range.offset, range.length));
     },
+  };
+}
+
+export function toPickedImage(asset: PickerAsset): PickedImage | null {
+  if (!asset.base64) return null;
+  return {
+    uri: asset.uri,
+    base64: asset.base64,
+    mimeType: asset.mimeType || inferFileMimeType(asset.fileName || asset.uri),
+    ...(asset.fileName ? { fileName: asset.fileName } : {}),
+    width: asset.width,
+    height: asset.height,
+    byteLength: base64ByteLength(asset.base64),
   };
 }

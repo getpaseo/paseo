@@ -17,7 +17,6 @@ import { pluginOverlayStore, type PluginOverlayEntry } from "./store";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-/** A failed overlay has no surface to explain itself in, so it closes and says why. */
 function OverlayFailed({ error, close }: { error: string; close: () => void }) {
   const toast = useToast();
   useEffect(() => {
@@ -30,13 +29,10 @@ function OverlayFailed({ error, close }: { error: string; close: () => void }) {
 function DetachedOverlay({ entry, theme }: { entry: PluginOverlayEntry; theme: PluginTheme }) {
   const { serverId, pluginId, Component, close } = entry;
   const plugin = useInstalledPlugin(serverId, pluginId);
-  // The component belongs to the bundle that opened it. A reload, disable, or removal replaces or
-  // drops that installation, and the overlay goes with it.
   const [openedBy] = useState(plugin?.lifetime);
   const isStale = !plugin || plugin.lifetime !== openedBy;
   const client = useHostRuntimeClient(serverId);
-  const hosts = useHosts();
-  const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
+  const hostLabel = useHosts().find((h) => h.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = usePluginLayout(useIsCompactFormFactor());
   const navigation = usePluginHostNavigation(serverId, pluginId);
@@ -70,10 +66,6 @@ function DetachedOverlay({ entry, theme }: { entry: PluginOverlayEntry; theme: P
 
 const ThemedDetachedOverlay = withUnistyles(DetachedOverlay);
 
-/**
- * Mounts overlays opened with `openOverlay`. Each renders its own `Overlay`, which escapes this
- * position in the tree, so the host can sit anywhere under the app's providers.
- */
 export function PluginOverlayHost() {
   const entries = useSyncExternalStore(
     pluginOverlayStore.subscribe,

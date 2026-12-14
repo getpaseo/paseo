@@ -15,6 +15,7 @@ import { normalizeHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-re
 import type { ForgeWeb } from "@getpaseo/protocol/messages";
 import type { ForgeReferenceSigil } from "@/git/client-forge-module";
 import {
+  BUILTIN_CLIENT_FORGE_HOST,
   getClientForgeDefinition,
   getClientForgeLogic,
   type ClientForgeHostSnapshot,
@@ -50,7 +51,7 @@ export interface ForgeReferenceUrlInput {
 export function buildForgeChecksUrl(
   forge: string,
   changeRequestUrl: string,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   const suffix = getClientForgeLogic(host, forge)?.urlGrammar?.changeRequestChecksSuffix;
   if (!suffix) {
@@ -155,7 +156,7 @@ function normalizeBlobPath(path: string | null | undefined): string | null {
 export function buildForgeBranchTreeUrl(
   forge: string,
   input: ForgeBranchTreeUrlInput,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   const grammar = getClientForgeLogic(host, forge)?.urlGrammar;
   const location = resolveForgeWebLocation(forge, input.remoteUrl, input.forgeWeb, host);
@@ -169,7 +170,7 @@ export function buildForgeBranchTreeUrl(
 export function buildForgeBlobUrl(
   forge: string,
   input: ForgeBlobUrlInput,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   const grammar = getClientForgeLogic(host, forge)?.urlGrammar;
   const location = resolveForgeWebLocation(forge, input.remoteUrl, input.forgeWeb, host);
@@ -194,7 +195,7 @@ export function buildForgeBlobUrl(
 export function buildForgeReferenceUrl(
   forge: string,
   input: ForgeReferenceUrlInput,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   const referencePath = getClientForgeLogic(host, forge)?.urlGrammar?.referencePaths?.find(
     (path) => path.sigil === input.sigil,
@@ -215,6 +216,9 @@ export function buildForgeReferenceUrl(
 }
 
 /** Whether the forge has web URL builders (i.e. a known URL grammar). */
-export function hasForgeWebUrls(forge: string, host: ClientForgeHostSnapshot): boolean {
+export function hasForgeWebUrls(
+  forge: string,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): boolean {
   return getClientForgeLogic(host, forge)?.urlGrammar !== undefined;
 }

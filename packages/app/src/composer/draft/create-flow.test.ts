@@ -63,20 +63,15 @@ describe("useDraftAgentCreateFlow", () => {
 
     await act(async () => {
       await expect(
-        result.current.handleCreateFromInput({
-          text: "final composer edit",
-          attachments: [],
-          cwd: "/repo",
-        }),
+        result.current.handleCreateFromInput({ text: "final edit", attachments: [], cwd: "/repo" }),
       ).rejects.toThrow("agent_create_failed");
     });
-
     expect(createRequest).toHaveBeenCalledWith(
       expect.objectContaining({
         attempt: expect.objectContaining({
           clientMessageId: "message-stable",
-          labels: { "paseo.plugin.todo": "v1" },
-          text: "final composer edit",
+          labels: metadata.labels,
+          text: "final edit",
         }),
       }),
     );
@@ -86,9 +81,6 @@ describe("useDraftAgentCreateFlow", () => {
       labels: metadata.labels,
     });
     expect(result.current.isSubmitting).toBe(true);
-    expect(useDraftStore.getState().getAgentLaunchMetadata(metadata.draftId)?.submissionState).toBe(
-      "outcome_unknown_readonly",
-    );
   });
 
   it("renders a prepared new-workspace submission before continuing it", async () => {

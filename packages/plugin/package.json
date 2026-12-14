@@ -73,6 +73,11 @@
       "types": "./dist/server/process-internal/windows-command.d.ts",
       "source": "./src/server/process-internal/windows-command.ts",
       "default": "./dist/server/process-internal/windows-command.js"
+    },
+    "./internal/forge": {
+      "types": "./dist/forge.d.ts",
+      "source": "./src/forge.ts",
+      "default": "./dist/forge.js"
     }
   },
   "publishConfig": {

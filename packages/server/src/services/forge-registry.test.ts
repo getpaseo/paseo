@@ -57,34 +57,28 @@ describe("forge registry", () => {
     expect(defaultForgeRegistry.has("bitbucket")).toBe(false);
   });
 
-  it("creates isolated built-in registries for independent daemon instances", () => {
+  it("isolates daemon registries and publishes monotonic lifecycle revisions", () => {
     const first = createDefaultForgeRegistry();
     const second = createDefaultForgeRegistry();
     const unregister = first.register("bitbucket", {
       createService: createGitHubService,
       matchesHost: (host) => host === "bitbucket.org",
     });
-
     try {
-      expect(first.has("bitbucket")).toBe(true);
-      expect(second.has("bitbucket")).toBe(false);
-      expect(second.has("github")).toBe(true);
+      expect([first.has("bitbucket"), second.has("bitbucket"), second.has("github")]).toEqual([
+        true,
+        false,
+        true,
+      ]);
     } finally {
       unregister();
     }
-  });
 
-  it("publishes registration lifecycle changes with a monotonically increasing revision", () => {
     const registry = new ForgeRegistry();
     const changes: Array<{ forge: string; registered: boolean; revision: number }> = [];
     const unsubscribe = registry.subscribe((change) => changes.push(change));
-    const unregister = registry.register("bitbucket", {
-      createService: createGitHubService,
-    });
-
-    unregister();
+    registry.register("bitbucket", { createService: createGitHubService })();
     unsubscribe();
-
     expect(changes).toEqual([
       { forge: "bitbucket", registered: true, revision: 1 },
       { forge: "bitbucket", registered: false, revision: 2 },

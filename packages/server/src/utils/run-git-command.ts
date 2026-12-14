@@ -287,33 +287,14 @@ function getEnvOverlayKeys(envOverlay: ProcessEnvRecord | undefined): string[] {
 }
 
 const HTTP_URL_PATTERN = /https?:\/\/[^\s"'<>]+/giu;
-const REDACTED_URL_PART = "[REDACTED]";
 
 function redactSensitiveHttpUrl(value: string): string {
-  const schemeEnd = value.indexOf("://") + 3;
-  const authorityEndCandidates = [
-    value.indexOf("/", schemeEnd),
-    value.indexOf("?", schemeEnd),
-  ].filter((index) => index >= 0);
-  const authorityEnd =
-    authorityEndCandidates.length > 0 ? Math.min(...authorityEndCandidates) : value.length;
-  const userInfoEnd = value.lastIndexOf("@", authorityEnd);
-  const withoutUserInfo =
-    userInfoEnd >= schemeEnd
-      ? `${value.slice(0, schemeEnd)}${REDACTED_URL_PART}${value.slice(userInfoEnd)}`
-      : value;
-  const queryStart = withoutUserInfo.indexOf("?", schemeEnd);
-  if (queryStart < 0) {
-    return withoutUserInfo;
-  }
-  const fragmentStart = withoutUserInfo.indexOf("#", queryStart);
-  const fragment = fragmentStart >= 0 ? withoutUserInfo.slice(fragmentStart) : "";
-  return `${withoutUserInfo.slice(0, queryStart)}?${REDACTED_URL_PART}${fragment}`;
+  const withoutUserInfo = value.replace(/^(https?:\/\/)[^/?#]*@/iu, "$1[REDACTED]@");
+  return withoutUserInfo.replace(/\?[^#]*/u, "?[REDACTED]");
 }
 
-function redactGitCommandText(value: string): string {
-  return value.replace(HTTP_URL_PATTERN, redactSensitiveHttpUrl);
-}
+const redactGitCommandText = (value: string) =>
+  value.replace(HTTP_URL_PATTERN, redactSensitiveHttpUrl);
 
 function sanitizeGitProcessError(error: unknown): Error {
   const source = error instanceof Error ? error : new Error(String(error));

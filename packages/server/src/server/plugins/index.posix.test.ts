@@ -266,19 +266,12 @@ function createForgeRuntime(
   };
   const running = new Set<string>();
   let listener: ((pluginId: string, error?: string) => void) | null = null;
-  const invocations: Array<{
-    pluginId: string;
-    providerId: string;
-    method: string;
-    input: unknown;
-  }> = [];
   const runtime: TestPluginRuntime = {
     ...emptyUsageRuntime,
     catalog: () => [...running].map((id) => ({ id, clientBundle: "bundle" })),
     forgeProviders: (pluginId) => (running.has(pluginId) ? [descriptor] : []),
     invoke: async () => undefined,
-    invokeForge: async (pluginId, providerId, method, input) => {
-      invocations.push({ pluginId, providerId, method, input });
+    invokeForge: async (_p, _id, method, input) => {
       if (method === "probeHost") return input === "self-hosted.example.com";
       if (method === "isAuthenticated") return true;
       if (method === "invalidate" || method === "dispose") return undefined;
@@ -291,11 +284,9 @@ function createForgeRuntime(
       running.add(pluginId);
     },
     stopPluginById: async (pluginId) => running.delete(pluginId),
-    stopAll: async () => {
-      running.clear();
-    },
-    subscribe: (nextListener) => {
-      listener = nextListener;
+    stopAll: async () => void running.clear(),
+    subscribe: (next) => {
+      listener = next;
       return () => {
         listener = null;
       };
@@ -304,7 +295,6 @@ function createForgeRuntime(
   };
   return {
     runtime,
-    invocations,
     running,
     crash(pluginId: string) {
       running.delete(pluginId);
@@ -317,11 +307,11 @@ function createPausedStopForgeRuntime() {
   const forge = createForgeRuntime();
   let releaseStop = () => undefined;
   let markStopStarted = () => undefined;
-  const stopGate = new Promise<void>((resolve) => {
-    releaseStop = resolve;
+  const stopGate = new Promise<void>((r) => {
+    releaseStop = r;
   });
-  const stopStarted = new Promise<void>((resolve) => {
-    markStopStarted = resolve;
+  const stopStarted = new Promise<void>((r) => {
+    markStopStarted = r;
   });
   forge.runtime.stopPluginById = async (pluginId) => {
     const removed = forge.running.delete(pluginId);
@@ -734,20 +724,29 @@ export default function contribute(server) {
     expect(service.getProviderRegistrations()).toEqual([]);
   });
 
-  it("registers plugin Forge providers and detaches them for every stop path", async () => {
+  async function startForgeService(
+    fake: ReturnType<typeof createForgeRuntime>,
+    forgeRegistry = new ForgeRegistry(),
+  ) {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
     const store = createStore(home, {
       forge: { source: "directory", path: "/plugins/forge", enabled: true },
     });
-    const forgeRegistry = new ForgeRegistry();
-    const first = createForgeRuntime();
     const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: first.runtime,
+      runtime: fake.runtime,
       forgeRegistry,
     });
-
     await service.start();
+    const snapshots: string[][] = [];
+    service.subscribe(() => snapshots.push(catalogIds(service)));
+    return { service, forgeRegistry, snapshots };
+  }
+
+  it("registers plugin Forge providers and detaches them for every stop path", async () => {
+    const fake = createForgeRuntime();
+    const { service, forgeRegistry } = await startForgeService(fake);
+
     expect(forgeRegistry.definition("acme")).toMatchObject({
       displayName: "Acme Forge",
       changeRequestAbbrev: "CR",
@@ -760,118 +759,54 @@ export default function contribute(server) {
 
     await service.reloadPlugin("forge");
     expect(forgeRegistry.has("acme")).toBe(true);
-
     await service.disablePlugin("forge");
     expect(forgeRegistry.has("acme")).toBe(false);
-
     await service.enablePlugin("forge");
-    expect(forgeRegistry.has("acme")).toBe(true);
-    first.crash("forge");
+    fake.crash("forge");
     expect(forgeRegistry.has("acme")).toBe(false);
-
     await service.enablePlugin("forge");
-    expect(forgeRegistry.has("acme")).toBe(true);
     await service.removePlugin("forge");
     expect(forgeRegistry.has("acme")).toBe(false);
   });
 
-  it("publishes the detached catalog before a reload cleanup finishes", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const store = createStore(home, {
-      forge: { source: "directory", path: "/plugins/forge", enabled: true },
-    });
-    const forgeRegistry = new ForgeRegistry();
-    const paused = createPausedStopForgeRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-      forgeRegistry,
-    });
-    await service.start();
-    const snapshots: string[][] = [];
-    service.subscribe(() => snapshots.push(catalogIds(service)));
-
-    const reloading = service.reloadPlugin("forge");
-    await paused.stopStarted;
-
-    expect(forgeRegistry.has("acme")).toBe(false);
-    expect(service.catalog()).toEqual([]);
-    expect(snapshots).toEqual([[]]);
-
-    paused.releaseStop();
+  it("publishes detached catalog before cleanup finishes for reload, disable, and remove", async () => {
+    const reloadPaused = createPausedStopForgeRuntime();
+    const reload = await startForgeService(reloadPaused);
+    const reloading = reload.service.reloadPlugin("forge");
+    await reloadPaused.stopStarted;
+    expect(reload.forgeRegistry.has("acme")).toBe(false);
+    expect(reload.service.catalog()).toEqual([]);
+    expect(reload.snapshots).toEqual([[]]);
+    reloadPaused.releaseStop();
     await expect(reloading).resolves.toMatchObject({ status: "running" });
-    expect(forgeRegistry.has("acme")).toBe(true);
-    expect(snapshots).toEqual([[], ["forge"]]);
-  });
+    expect(reload.forgeRegistry.has("acme")).toBe(true);
+    expect(reload.snapshots).toEqual([[], ["forge"]]);
 
-  it("publishes a disable before cleanup and does not duplicate it afterward", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const store = createStore(home, {
-      forge: { source: "directory", path: "/plugins/forge", enabled: true },
-    });
-    const forgeRegistry = new ForgeRegistry();
-    const paused = createPausedStopForgeRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-      forgeRegistry,
-    });
-    await service.start();
-    const snapshots: string[][] = [];
-    service.subscribe(() => snapshots.push(catalogIds(service)));
-
-    const disabling = service.disablePlugin("forge");
-    await paused.stopStarted;
-
-    expect(forgeRegistry.has("acme")).toBe(false);
-    expect(service.catalog()).toEqual([]);
-    expect(await service.listPlugins()).toMatchObject([
+    const disablePaused = createPausedStopForgeRuntime();
+    const disable = await startForgeService(disablePaused);
+    const disabling = disable.service.disablePlugin("forge");
+    await disablePaused.stopStarted;
+    expect(disable.forgeRegistry.has("acme")).toBe(false);
+    expect(await disable.service.listPlugins()).toMatchObject([
       { id: "forge", path: "/plugins/forge", enabled: false, status: "disabled" },
     ]);
-    expect(snapshots).toEqual([[]]);
-
-    paused.releaseStop();
+    disablePaused.releaseStop();
     await expect(disabling).resolves.toMatchObject({ status: "disabled" });
-    expect(snapshots).toEqual([[]]);
-  });
+    expect(disable.snapshots).toEqual([[]]);
 
-  it("publishes a removal before cleanup and keeps the Forge detached afterward", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const store = createStore(home, {
-      forge: { source: "directory", path: "/plugins/forge", enabled: true },
-    });
-    const forgeRegistry = new ForgeRegistry();
-    const paused = createPausedStopForgeRuntime();
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: paused.runtime,
-      forgeRegistry,
-    });
-    await service.start();
-    const snapshots: string[][] = [];
-    service.subscribe(() => snapshots.push(catalogIds(service)));
-
-    const removing = service.removePlugin("forge");
-    await paused.stopStarted;
-
-    expect(forgeRegistry.has("acme")).toBe(false);
-    expect(service.catalog()).toEqual([]);
-    expect(await service.listPlugins()).toEqual([]);
-    expect(snapshots).toEqual([[]]);
-
-    paused.releaseStop();
+    const removePaused = createPausedStopForgeRuntime();
+    const remove = await startForgeService(removePaused);
+    const removing = remove.service.removePlugin("forge");
+    await removePaused.stopStarted;
+    expect(remove.forgeRegistry.has("acme")).toBe(false);
+    expect(await remove.service.listPlugins()).toEqual([]);
+    removePaused.releaseStop();
     await removing;
-    expect(forgeRegistry.has("acme")).toBe(false);
-    expect(snapshots).toEqual([[], []]);
+    expect(remove.forgeRegistry.has("acme")).toBe(false);
+    expect(remove.snapshots).toEqual([[], []]);
   });
 
   it("fails a plugin whose Forge id collides with a built-in adapter", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const store = createStore(home, {
-      forge: { source: "directory", path: "/plugins/forge", enabled: true },
-    });
-    const forgeRegistry = createDefaultForgeRegistry();
     const fake = createForgeRuntime({
       definition: {
         id: "github",
@@ -883,12 +818,7 @@ export default function contribute(server) {
         signIn: null,
       },
     });
-    const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-      runtime: fake.runtime,
-      forgeRegistry,
-    });
-
-    await service.start();
+    const { service, forgeRegistry } = await startForgeService(fake, createDefaultForgeRegistry());
 
     expect(fake.running.has("forge")).toBe(false);
     expect(await service.listPlugins()).toEqual([

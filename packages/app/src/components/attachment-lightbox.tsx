@@ -67,17 +67,23 @@ export function AttachmentLightbox({ source, onClose, title, paging }: Attachmen
   useEffect(() => {
     if (source !== null && !panelActive) onClose();
   }, [onClose, panelActive, source]);
-  const pager = useLightboxPaging(paging);
-
+  const canPage = paging !== undefined && paging.count > 1;
   const handleOverlayKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
-      if (event.key !== "Escape") return pager.handleKeyDown(event);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        return true;
+      }
+      if (!canPage || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return false;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      const next = paging.index + (event.key === "ArrowLeft" ? -1 : 1);
+      if (next >= 0 && next < paging.count) paging.onSelect(next);
       return true;
     },
-    [onClose, pager],
+    [canPage, onClose, paging],
   );
   const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
@@ -138,8 +144,7 @@ export function AttachmentLightbox({ source, onClose, title, paging }: Attachmen
                   />
                 ) : null}
               </LightboxImageArea>
-              <LightboxPagingControls pager={pager} />
-              <LightboxCaption title={title} paging={paging} />
+              <LightboxPagingOverlay paging={paging} title={title} />
             </View>
           </WindowChromeRootRegion>
         </WindowSafeArea>
@@ -171,126 +176,68 @@ function LightboxImageArea({ children }: { children: ReactNode }) {
   );
 }
 
-interface LightboxPager {
-  active: boolean;
-  hasPrevious: boolean;
-  hasNext: boolean;
-  goPrevious: () => void;
-  goNext: () => void;
-  /** `←` and `→` on the web; true when the key was consumed. */
-  handleKeyDown: (event: KeyboardInputEvent) => boolean;
-}
-
-/** Inactive without paging or with one image, so the single-image viewer stays as it was. */
-function useLightboxPaging(paging: ImageLightboxPaging | undefined): LightboxPager {
-  const active = paging !== undefined && paging.count > 1;
-  const hasPrevious = active && paging.index > 0;
-  const hasNext = active && paging.index < paging.count - 1;
-  const goPrevious = useCallback(() => {
-    if (paging && hasPrevious) paging.onSelect(paging.index - 1);
-  }, [hasPrevious, paging]);
-  const goNext = useCallback(() => {
-    if (paging && hasNext) paging.onSelect(paging.index + 1);
-  }, [hasNext, paging]);
-  const handleKeyDown = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (!active || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.key === "ArrowLeft") goPrevious();
-      else goNext();
-      return true;
-    },
-    [active, goNext, goPrevious],
-  );
-  return useMemo(
-    () => ({ active, hasPrevious, hasNext, goPrevious, goNext, handleKeyDown }),
-    [active, goNext, goPrevious, handleKeyDown, hasNext, hasPrevious],
-  );
-}
-
-function LightboxPagingControls({ pager }: { pager: LightboxPager }) {
+function LightboxPagingButton({ dir, paging }: { dir: -1 | 1; paging: ImageLightboxPaging }) {
   const { t } = useTranslation();
-  if (!pager.active) return null;
-  return (
-    <>
-      <PagingButton
-        disabled={!pager.hasPrevious}
-        icon={ChevronLeft}
-        label={t("message.attachments.previousImage")}
-        onPress={pager.goPrevious}
-        side="left"
-        testID="attachment-lightbox-previous"
-      />
-      <PagingButton
-        disabled={!pager.hasNext}
-        icon={ChevronRight}
-        label={t("message.attachments.nextImage")}
-        onPress={pager.goNext}
-        side="right"
-        testID="attachment-lightbox-next"
-      />
-    </>
-  );
-}
-
-function LightboxCaption({ title, paging }: { title?: string; paging?: ImageLightboxPaging }) {
-  const { t } = useTranslation();
-  const position =
-    paging && paging.count > 1
-      ? t("message.attachments.imagePosition", { current: paging.index + 1, total: paging.count })
-      : null;
-  if (!title && !position) return null;
-  return (
-    <View pointerEvents="none" style={styles.caption} testID="attachment-lightbox-caption">
-      {title ? (
-        <Text numberOfLines={1} style={styles.captionTitle}>
-          {title}
-        </Text>
-      ) : null}
-      {position ? <Text style={styles.captionPosition}>{position}</Text> : null}
-    </View>
-  );
-}
-
-function PagingButton({
-  disabled,
-  icon: Icon,
-  label,
-  onPress,
-  side,
-  testID,
-}: {
-  disabled: boolean;
-  icon: typeof ChevronLeft;
-  label: string;
-  onPress: () => void;
-  side: "left" | "right";
-  testID: string;
-}) {
-  const buttonStyle = useCallback(
+  const disabled = dir < 0 ? paging.index <= 0 : paging.index >= paging.count - 1;
+  const Icon = dir < 0 ? ChevronLeft : ChevronRight;
+  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
+  const onPress = useCallback(() => {
+    if (!disabled) paging.onSelect(paging.index + dir);
+  }, [dir, disabled, paging]);
+  const style = useCallback(
     ({ hovered, pressed }: { hovered?: boolean; pressed: boolean }) => [
       styles.pagingButton,
-      side === "left" ? styles.pagingButtonLeft : styles.pagingButtonRight,
+      dir < 0 ? styles.pagingButtonLeft : styles.pagingButtonRight,
       hovered || pressed ? styles.pagingButtonHighlighted : null,
       disabled ? styles.pagingButtonDisabled : null,
     ],
-    [disabled, side],
+    [dir, disabled],
   );
-  const accessibilityState = useMemo(() => ({ disabled }), [disabled]);
   return (
     <Pressable
-      accessibilityLabel={label}
+      accessibilityLabel={t(
+        dir < 0 ? "message.attachments.previousImage" : "message.attachments.nextImage",
+      )}
       accessibilityRole="button"
       accessibilityState={accessibilityState}
       disabled={disabled}
       hitSlop={8}
       onPress={onPress}
-      style={buttonStyle}
-      testID={testID}
+      style={style}
+      testID={dir < 0 ? "attachment-lightbox-previous" : "attachment-lightbox-next"}
     >
       <Icon size={styles.pagingIcon.width} color={styles.pagingIcon.color} />
     </Pressable>
+  );
+}
+
+function LightboxPagingOverlay({
+  paging,
+  title,
+}: {
+  paging?: ImageLightboxPaging;
+  title?: string;
+}) {
+  const { t } = useTranslation();
+  const canPage = paging !== undefined && paging.count > 1;
+  const position = canPage
+    ? t("message.attachments.imagePosition", { current: paging.index + 1, total: paging.count })
+    : null;
+  return (
+    <>
+      {canPage ? <LightboxPagingButton dir={-1} paging={paging} /> : null}
+      {canPage ? <LightboxPagingButton dir={1} paging={paging} /> : null}
+      {title || position ? (
+        <View pointerEvents="none" style={styles.caption} testID="attachment-lightbox-caption">
+          {title ? (
+            <Text numberOfLines={1} style={styles.captionTitle}>
+              {title}
+            </Text>
+          ) : null}
+          {position ? <Text style={styles.captionPosition}>{position}</Text> : null}
+        </View>
+      ) : null}
+    </>
   );
 }
 

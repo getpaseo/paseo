@@ -32,24 +32,18 @@ function provider(
 }
 
 describe("ClientForgeRegistry", () => {
-  it("isolates plugin providers by host", () => {
+  it("isolates, atomically replaces, and removes providers per host while protecting built-ins", () => {
     const registry = new ClientForgeRegistry();
-    registry.replaceHost("host-a", [{ pluginId: "acme-plugin", contribution: provider("A") }]);
-
+    registry.replaceHost("host-a", [{ pluginId: "acme-plugin", contribution: provider("A1") }]);
     expect(getClientForgeDefinition(registry.getHostSnapshot("host-a"), "acme")?.displayName).toBe(
-      "A",
+      "A1",
     );
     expect(getClientForgeDefinition(registry.getHostSnapshot("host-b"), "acme")).toBeNull();
     expect(
       getClientForgeDefinition(registry.getHostSnapshot("host-b"), "github")?.displayName,
     ).toBe("GitHub");
-  });
 
-  it("atomically replaces and removes one host without changing another", () => {
-    const registry = new ClientForgeRegistry();
-    registry.replaceHost("host-a", [{ pluginId: "acme-plugin", contribution: provider("A1") }]);
     registry.replaceHost("host-b", [{ pluginId: "acme-plugin", contribution: provider("B") }]);
-
     registry.replaceHost("host-a", [{ pluginId: "acme-plugin", contribution: provider("A2") }]);
     expect(getClientForgeDefinition(registry.getHostSnapshot("host-a"), "acme")?.displayName).toBe(
       "A2",
@@ -63,10 +57,7 @@ describe("ClientForgeRegistry", () => {
     expect(getClientForgeDefinition(registry.getHostSnapshot("host-b"), "acme")?.displayName).toBe(
       "B",
     );
-  });
 
-  it("rejects built-in ids instead of overriding them", () => {
-    const registry = new ClientForgeRegistry();
     const conflict = registry.replaceHost("host-a", [
       {
         pluginId: "fake-github",
@@ -75,7 +66,6 @@ describe("ClientForgeRegistry", () => {
         }),
       },
     ]);
-
     expect(conflict).toEqual([
       expect.objectContaining({ pluginId: "fake-github", providerId: "github" }),
     ]);
@@ -89,9 +79,9 @@ describe("ClientForgeRegistry", () => {
     let transformCalls = 0;
     const facts = defineForgeFacts({
       family: "acme" as const,
-      schema: z.object({ forge: z.literal("acme"), ready: z.boolean() }).transform((value) => {
+      schema: z.object({ forge: z.literal("acme"), ready: z.boolean() }).transform((v) => {
         transformCalls += 1;
-        return value;
+        return v;
       }),
       deriveMergeCapability: ({ ready }) => ({
         directMergeReady: ready,

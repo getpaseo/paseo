@@ -39,7 +39,6 @@ function installed(): InstalledPlugin {
     composerPillItems: [],
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
-    forgeClientProviders: [],
     workspacePanels: [],
     actions: [],
     keybindings: [],

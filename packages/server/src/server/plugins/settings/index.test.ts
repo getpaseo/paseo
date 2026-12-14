@@ -191,8 +191,8 @@ test("device-scoped settings are owned by the client", async () => {
   );
 });
 
-test("server reads classify invalid storage without echoing stored values", async () => {
-  const { directory, handlers } = await setup();
+test("server reads/updates serialize, notify, migrate once, and enforce client CAS", async () => {
+  const { directory, changes, handlers } = await setup();
   await writeFile(path.join(directory, "display.json"), '{"secret":"do-not-echo"}');
   expect(await handlers.settings.read()).toEqual({
     status: "invalid",
@@ -200,145 +200,108 @@ test("server reads classify invalid storage without echoing stored values", asyn
     code: "stored_invalid",
     error: expect.not.stringContaining("do-not-echo"),
   });
-});
 
-test("document updates serialize and unchanged does not write or invalidate", async () => {
-  const { changes, handlers } = await setup();
-  const observations: number[] = [];
-  const first = handlers.settings.update((current) => {
-    observations.push(current.count);
-    return { status: "commit", values: { ...current, count: 6 }, result: "first" };
-  });
-  const second = handlers.settings.update((current) => {
-    observations.push(current.count);
-    return { status: "commit", values: { ...current, count: 7 }, result: "second" };
-  });
-  expect(await first).toMatchObject({ status: "saved", result: "first" });
-  expect(await second).toMatchObject({ status: "saved", result: "second" });
-  const unchanged = await handlers.settings.update((current) => ({
-    status: "unchanged",
-    result: current.count,
-  }));
-  expect(unchanged).toMatchObject({ status: "unchanged", result: 7 });
-  expect(observations).toEqual([5, 6]);
-  expect(changes).toEqual(["display", "display"]);
-});
-
-test("server updates notify subscribers and clients exactly like a client save", async () => {
-  const { changes, handlers } = await setup();
+  const s2 = await setup();
   const notifications: unknown[] = [];
-  handlers.settings.subscribe((state) => {
+  s2.handlers.settings.subscribe((state) => {
     notifications.push(state);
   });
-  const saved = await handlers.settings.update((current) => ({
-    status: "commit",
-    values: { ...current, count: 6 },
-    result: null,
-  }));
-  expect(saved).toMatchObject({ status: "saved", values: { count: 6 } });
-  expect(notifications).toEqual([
-    { status: "ready", revision: saved.revision, values: { enabled: true, count: 6 } },
+  const observations: number[] = [];
+  const [first, second] = await Promise.all([
+    s2.handlers.settings.update((cur) => {
+      observations.push(cur.count);
+      return { status: "commit", values: { ...cur, count: 6 }, result: "first" };
+    }),
+    s2.handlers.settings.update((cur) => {
+      observations.push(cur.count);
+      return { status: "commit", values: { ...cur, count: 7 }, result: "second" };
+    }),
   ]);
-  expect(changes).toEqual(["display"]);
-  expect(await handlers.read.handle()).toMatchObject({
-    revision: saved.revision,
-    values: { count: 6 },
+  expect(first).toMatchObject({ status: "saved", result: "first" });
+  expect(second).toMatchObject({ status: "saved", result: "second" });
+  expect(
+    await s2.handlers.settings.update((cur) => ({ status: "unchanged", result: cur.count })),
+  ).toMatchObject({ status: "unchanged", result: 7 });
+  expect(observations).toEqual([5, 6]);
+  expect(s2.changes).toEqual(["display", "display"]);
+  expect(notifications).toHaveLength(2);
+  expect(await s2.handlers.read.handle()).toMatchObject({
+    revision: second.revision,
+    values: { count: 7 },
   });
-});
 
-test("migration and mutation persist once, including migration plus unchanged", async () => {
-  const first = await setup();
-  await first.handlers.write.handle({ revision: "missing", values: { count: 7 } });
-  const changed: string[] = [];
-  const upgradedStore = new PluginSettingsStore(first.directory, (id) => changed.push(id));
-  const upgraded = upgradedStore.register({
+  const v2Changes: string[] = [];
+  const v2 = new PluginSettingsStore(s2.directory, (id) => v2Changes.push(id)).register({
     ...definition,
     version: 2,
-    schema: z.object({ enabled: z.boolean().default(true), count: z.number().int() }),
-    migrate(values) {
-      return values;
-    },
+    migrate: (values) => values,
   });
   expect(
-    await upgraded.settings.update((current) => ({
+    await v2.settings.update((cur) => ({
       status: "commit",
-      values: { ...current, count: current.count + 1 },
+      values: { ...cur, count: cur.count + 1 },
       result: null,
     })),
   ).toMatchObject({ status: "saved", values: { count: 8 } });
-  expect(changed).toEqual(["display"]);
+  expect(v2Changes).toEqual(["display"]);
 
-  const thirdVersionChanges: string[] = [];
-  const thirdVersion = new PluginSettingsStore(first.directory, (id) =>
-    thirdVersionChanges.push(id),
-  ).register({
+  const v3Changes: string[] = [];
+  const v3 = new PluginSettingsStore(s2.directory, (id) => v3Changes.push(id)).register({
     ...definition,
     version: 3,
-    migrate(values) {
-      return values;
-    },
+    migrate: (values) => values,
   });
   expect(
-    await thirdVersion.settings.update((current) => ({
-      status: "unchanged",
-      result: current.count,
-    })),
+    await v3.settings.update((cur) => ({ status: "unchanged", result: cur.count })),
   ).toMatchObject({ status: "saved", result: 8 });
-  expect(thirdVersionChanges).toEqual(["display"]);
-});
+  expect(v3Changes).toEqual(["display"]);
 
-test("client CAS is checked after a queued server migration update", async () => {
-  const first = await setup();
-  const saved = await first.handlers.write.handle({ revision: "missing", values: { count: 5 } });
-  if (saved.status !== "saved") throw new Error("save failed");
   let releaseMigration!: () => void;
   const migrationGate = new Promise<void>((resolve) => {
     releaseMigration = resolve;
   });
-  const store = new PluginSettingsStore(first.directory, () => {});
-  const upgraded = store.register({
+  const savedBefore = await v3.read.handle();
+  const v4 = new PluginSettingsStore(s2.directory, () => {}).register({
     ...definition,
-    version: 2,
+    version: 4,
     async migrate(values) {
       await migrationGate;
       return values;
     },
   });
-  const serverUpdate = upgraded.settings.update((current) => ({
+  const serverUpdate = v4.settings.update((cur) => ({
     status: "commit",
-    values: { ...current, count: 6 },
+    values: { ...cur, count: 9 },
     result: null,
   }));
-  const clientWrite = upgraded.write.handle({ revision: saved.revision, values: { count: 9 } });
+  const clientWrite = v4.write.handle({ revision: savedBefore.revision, values: { count: 10 } });
   releaseMigration();
   expect(await serverUpdate).toMatchObject({ status: "saved" });
   expect(await clientWrite).toMatchObject({ status: "conflict" });
-  expect(await upgraded.settings.read()).toMatchObject({ values: { count: 6 } });
+  expect(await v4.settings.read()).toMatchObject({ values: { count: 9 } });
+  expect(changes).toEqual([]);
 });
 
-test("mutator input is deeply detached and frozen", async () => {
-  const nestedDefinition = defineSettings({
-    id: "nested",
-    scope: "host",
-    version: 1,
-    schema: z.object({ nested: z.object({ value: z.number() }).default({ value: 1 }) }),
-  });
-  const { store } = await setup();
-  const nested = store.register(nestedDefinition);
-  const result = await nested.settings.update((current) => {
-    expect(Object.isFrozen(current)).toBe(true);
-    expect(Object.isFrozen(current.nested)).toBe(true);
-    (current.nested as { value: number }).value = 9;
-    return { status: "unchanged", result: null };
-  });
-  expect(result).toMatchObject({ status: "invalid", code: "mutator_threw" });
-  expect(await nested.settings.read()).toMatchObject({
-    values: { nested: { value: 1 } },
-  });
-});
+test("mutator safety guards (freeze, thenable, reentry, throw, invalid next) and watchdog poisoning", async () => {
+  const { directory, changes, store, handlers } = await setup();
+  const nested = store.register(
+    defineSettings({
+      id: "nested",
+      scope: "host",
+      version: 1,
+      schema: z.object({ nested: z.object({ value: z.number() }).default({ value: 1 }) }),
+    }),
+  );
+  expect(
+    await nested.settings.update((cur) => {
+      expect(Object.isFrozen(cur)).toBe(true);
+      expect(Object.isFrozen(cur.nested)).toBe(true);
+      (cur.nested as { value: number }).value = 9;
+      return { status: "unchanged", result: null };
+    }),
+  ).toMatchObject({ status: "invalid", code: "mutator_threw" });
+  expect(await nested.settings.read()).toMatchObject({ values: { nested: { value: 1 } } });
 
-test("thenables, reentry, throws, and invalid next values do not commit and leave queue usable", async () => {
-  const { changes, handlers } = await setup();
   expect(
     await handlers.settings.update((() =>
       Promise.resolve({ status: "unchanged", result: null })) as never),
@@ -346,12 +309,12 @@ test("thenables, reentry, throws, and invalid next values do not commit and leav
 
   let nestedResult: unknown;
   expect(
-    await handlers.settings.update((current) => {
-      void handlers.settings.read().then((result) => {
-        nestedResult = result;
-        return null;
+    await handlers.settings.update((cur) => {
+      void handlers.settings.read().then((res) => {
+        nestedResult = res;
+        return undefined;
       });
-      return { status: "commit", values: { ...current, count: 8 }, result: null };
+      return { status: "commit", values: { ...cur, count: 8 }, result: null };
     }),
   ).toMatchObject({ status: "invalid", code: "reentrant_access" });
   await Promise.resolve();
@@ -371,39 +334,32 @@ test("thenables, reentry, throws, and invalid next values do not commit and leav
   ).toMatchObject({ status: "invalid", code: "next_invalid" });
   expect(changes).toEqual([]);
   expect(
-    await handlers.settings.update((current) => ({
+    await handlers.settings.update((cur) => ({
       status: "commit",
-      values: { ...current, count: 6 },
+      values: { ...cur, count: 6 },
       result: null,
     })),
   ).toMatchObject({ status: "saved", values: { count: 6 } });
-});
 
-test("watchdog poisons callers without releasing the blocked queue item", async () => {
   const poisoned: string[] = [];
-  const { directory } = await setup();
   await writeFile(
     path.join(directory, "display.json"),
     JSON.stringify({ version: 1, values: { count: 5 } }),
   );
-  const never = new Promise<never>(() => undefined);
-  const store = new PluginSettingsStore(
+  const stuck = new PluginSettingsStore(
     directory,
     () => {},
     5,
-    (message) => poisoned.push(message),
-  );
-  const handlers = store.register({
+    (msg) => poisoned.push(msg),
+  ).register({
     ...definition,
     version: 2,
-    migrate: () => never,
+    migrate: () => new Promise<never>(() => undefined),
   });
-  expect(await handlers.settings.read()).toMatchObject({
+  expect(await stuck.settings.read()).toMatchObject({ status: "invalid", code: "store_poisoned" });
+  expect(await stuck.settings.update(() => ({ status: "unchanged", result: null }))).toMatchObject({
     status: "invalid",
     code: "store_poisoned",
   });
-  expect(
-    await handlers.settings.update(() => ({ status: "unchanged", result: null })),
-  ).toMatchObject({ status: "invalid", code: "store_poisoned" });
   expect(poisoned).toEqual(["Settings access is unavailable until the plugin is reloaded."]);
 });

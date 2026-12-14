@@ -595,50 +595,29 @@ test("keeps reload and enable responsive while compiling a real plugin", async (
 });
 
 test("plugins read client presence from app heartbeats", async () => {
-  const pluginDirectory = await mkdtemp(path.join(tmpdir(), "paseo-presence-plugin-"));
-  roots.push(pluginDirectory);
+  const dir = await mkdtemp(path.join(tmpdir(), "paseo-presence-plugin-"));
+  roots.push(dir);
   await writeFile(
-    path.join(pluginDirectory, "paseo-plugin.json"),
+    path.join(dir, "paseo-plugin.json"),
     JSON.stringify({
       id: "presence",
       requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
     }),
   );
   await writeFile(
-    path.join(pluginDirectory, "index.server.ts"),
+    path.join(dir, "index.server.ts"),
     `import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-
 const read = defineRpc({ name: "read", input: z.object({}), output: z.unknown() });
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(read, () => server.presence());
-  return () => undefined;
-}`,
+export default function contribute(server: any) { server.handle(read, () => server.presence()); return () => undefined; }`,
   );
-
   const daemon = await createTestPaseoDaemon({ agentClients: createTestAgentClients() });
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.4.0",
-  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.4.0" });
   const readPresence = () => client.invokePluginRpc("presence", "read", {});
-  // Heartbeats are fire-and-forget, so read until the daemon has applied the latest one.
-  async function waitForPresence(expected: unknown): Promise<void> {
-    for (let attempt = 0; attempt < 50; attempt += 1) {
-      const presence = await readPresence();
-      if (JSON.stringify(presence) === JSON.stringify(expected)) return;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    expect(await readPresence()).toEqual(expected);
-  }
-
   try {
     await client.connect();
     await client.patchDaemonConfig({ pluginsEnabled: true });
-    await client.installDirectoryPlugin(pluginDirectory);
-
+    await client.installDirectoryPlugin(dir);
     await expect(readPresence()).resolves.toEqual({ userPresent: false, clients: [] });
 
     const activeAt = new Date().toISOString();
@@ -648,7 +627,7 @@ export default function contribute(server: PluginServerContext) {
       lastActivityAt: activeAt,
       appVisible: true,
     });
-    await waitForPresence({
+    await expect.poll(readPresence).toEqual({
       userPresent: true,
       clients: [
         {
@@ -667,7 +646,7 @@ export default function contribute(server: PluginServerContext) {
       lastActivityAt: idleAt,
       appVisible: false,
     });
-    await waitForPresence({
+    await expect.poll(readPresence).toEqual({
       userPresent: false,
       clients: [
         { deviceType: "mobile", appVisible: false, focusedAgentId: null, lastActivityAt: idleAt },

@@ -217,49 +217,47 @@ function matchesCloudHost(forgeId: string): ((host: string) => boolean) | undefi
   return (host) => normalized.has(normalizeHost(host));
 }
 
-function defaultForgeRegistryEntries(): Array<readonly [string, ForgeAdapterRegistration]> {
-  return [
-    // GitHub Enterprise Server is recognized at runtime by probeHost, exactly like
-    // self-hosted GitLab/Gitea: github.com short-circuits via matchHost, so the
-    // probe only runs on non-cloud hosts. The PR-status poll gates on the resolver
-    // alone (no cloud-identity check), so a probed GHES host polls normally.
-    [
-      "github",
-      {
-        createService: createGitHubService,
-        matchesHost: matchesCloudHost("github"),
-        probeHost: probeGitHubHost,
-      },
-    ],
-    [
-      "gitlab",
-      {
-        createService: createGitLabService,
-        matchesHost: matchesCloudHost("gitlab"),
-        probeHost: probeGitLabHost,
-      },
-    ],
-    [
-      "gitea",
-      {
-        createService: createGiteaService,
-        matchesHost: matchesCloudHost("gitea"),
-        probeHost: async (host) => (await resolveGiteaFamilyForge(host)) === "gitea",
-      },
-    ],
-    [
-      "forgejo",
-      {
-        createService: createGiteaService,
-        probeHost: async (host) => (await resolveGiteaFamilyForge(host)) === "forgejo",
-      },
-    ],
-    ["codeberg", { createService: createGiteaService, matchesHost: matchesCloudHost("codeberg") }],
-  ];
-}
+const DEFAULT_FORGE_ADAPTERS: ReadonlyArray<readonly [string, ForgeAdapterRegistration]> = [
+  // GitHub Enterprise Server is recognized at runtime by probeHost, exactly like
+  // self-hosted GitLab/Gitea: github.com short-circuits via matchHost, so the
+  // probe only runs on non-cloud hosts. The PR-status poll gates on the resolver
+  // alone (no cloud-identity check), so a probed GHES host polls normally.
+  [
+    "github",
+    {
+      createService: createGitHubService,
+      matchesHost: matchesCloudHost("github"),
+      probeHost: probeGitHubHost,
+    },
+  ],
+  [
+    "gitlab",
+    {
+      createService: createGitLabService,
+      matchesHost: matchesCloudHost("gitlab"),
+      probeHost: probeGitLabHost,
+    },
+  ],
+  [
+    "gitea",
+    {
+      createService: createGiteaService,
+      matchesHost: matchesCloudHost("gitea"),
+      probeHost: async (host) => (await resolveGiteaFamilyForge(host)) === "gitea",
+    },
+  ],
+  [
+    "forgejo",
+    {
+      createService: createGiteaService,
+      probeHost: async (host) => (await resolveGiteaFamilyForge(host)) === "forgejo",
+    },
+  ],
+  ["codeberg", { createService: createGiteaService, matchesHost: matchesCloudHost("codeberg") }],
+];
 
 export function createDefaultForgeRegistry(): ForgeRegistry {
-  return new ForgeRegistry(defaultForgeRegistryEntries());
+  return new ForgeRegistry(DEFAULT_FORGE_ADAPTERS);
 }
 
 export const defaultForgeRegistry = createDefaultForgeRegistry();

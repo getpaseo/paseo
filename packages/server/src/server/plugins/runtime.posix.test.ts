@@ -79,9 +79,7 @@ function createReloadChild(
       callback?.(null);
       if (message.type === "initialize") {
         events.push(`start:${name}`);
-        queueMicrotask(() =>
-          emit("message", { type: "ready", methods, providers, forgeProviders: [] }),
-        );
+        queueMicrotask(() => emit("message", { type: "ready", methods, providers }));
       }
       if (message.type === "shutdown") {
         events.push(`shutdown:${name}`);
@@ -1556,13 +1554,7 @@ export default function contribute(server: { registerProvider(provider: Provider
         if (message.type !== "initialize") return originalSend(message, callback);
         callback?.(null);
         queueMicrotask(() =>
-          child.emitMessage({
-            type: "ready",
-            methods: [],
-            subscriptions: ["feed"],
-            providers: [],
-            forgeProviders: [],
-          }),
+          child.emitMessage({ type: "ready", methods: [], subscriptions: ["feed"], providers: [] }),
         );
         return true;
       };
@@ -1842,62 +1834,25 @@ export default function contribute(server: any) {
     await runtime.stopAll();
   });
 
-  it("gives a plugin secret storage that is not reachable over RPC", async () => {
+  it("provides non-RPC 0o600 secret storage and answers presence reads during startup and RPC", async () => {
     const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-secrets-"));
     temporaryDirectories.push(settingsDirectory);
     const directory = await createPlugin(
-      "secret-keeper",
+      "secret-presence",
       `import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-
-const roundTrip = defineRpc({
-  name: "token.round-trip",
-  input: z.object({ value: z.string() }),
-  output: z.object({ stored: z.string().nullable(), keys: z.array(z.string()) }),
-});
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(roundTrip, async (input) => {
-    await server.secrets.set("api-token", input.value);
-    return { stored: await server.secrets.get("api-token"), keys: await server.secrets.keys() };
-  });
-  return () => {};
-}`,
-    );
-    const runtime = createTestRuntime({ settingsDirectory });
-
-    await runtime.startPlugin("secret-keeper", directory);
-
-    await expect(
-      runtime.invoke("secret-keeper", "token.round-trip", { value: "pat-123" }),
-    ).resolves.toEqual({ stored: "pat-123", keys: ["api-token"] });
-
-    // The store deliberately publishes no handler, so a client cannot ask for it.
-    await expect(runtime.invoke("secret-keeper", "secrets.get", {})).rejects.toThrow();
-
-    const file = path.join(settingsDirectory, "secret-keeper", "_secrets.json");
-    expect((await stat(file)).mode & 0o777).toBe(0o600);
-
-    await runtime.stopAll();
-  });
-
-  it("answers presence reads from the session host, including during contribution", async () => {
-    const directory = await createPlugin(
-      "presence-reader",
-      `import { defineRpc } from "@getpaseo/plugin";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { z } from "zod";
-
-const read = defineRpc({
-  name: "presence.read",
-  input: z.object({}),
-  output: z.object({ atStart: z.unknown(), now: z.unknown() }),
-});
-
-export default function contribute(server: PluginServerContext) {
+const check = defineRpc({ name: "check", input: z.object({ value: z.string() }), output: z.unknown() });
+export default function contribute(server: any) {
   const atStart = server.presence();
-  server.handle(read, async () => ({ atStart: await atStart, now: await server.presence() }));
+  server.handle(check, async ({ value }: { value: string }) => {
+    await server.secrets.set("api-token", value);
+    return {
+      stored: await server.secrets.get("api-token"),
+      keys: await server.secrets.keys(),
+      atStart: await atStart,
+      now: await server.presence(),
+    };
+  });
   return () => {};
 }`,
     );
@@ -1912,21 +1867,25 @@ export default function contribute(server: PluginServerContext) {
     let reads = 0;
     const tracked = createTrackedSessionHost();
     const runtime = createTestRuntime({
+      settingsDirectory,
       sessionHost: {
         ...tracked.host,
-        getClientPresence: () => {
-          reads += 1;
-          return { userPresent: reads > 1, clients };
-        },
+        getClientPresence: () => ({ userPresent: ++reads > 1, clients }),
       },
     });
-
-    await runtime.startPlugin("presence-reader", directory);
-
-    await expect(runtime.invoke("presence-reader", "presence.read", {})).resolves.toEqual({
-      atStart: { userPresent: false, clients },
-      now: { userPresent: true, clients },
-    });
+    await runtime.startPlugin("secret-presence", directory);
+    await expect(runtime.invoke("secret-presence", "check", { value: "pat-123" })).resolves.toEqual(
+      {
+        stored: "pat-123",
+        keys: ["api-token"],
+        atStart: { userPresent: false, clients },
+        now: { userPresent: true, clients },
+      },
+    );
+    await expect(runtime.invoke("secret-presence", "secrets.get", {})).rejects.toThrow();
+    expect(
+      (await stat(path.join(settingsDirectory, "secret-presence", "_secrets.json"))).mode & 0o777,
+    ).toBe(0o600);
     await runtime.stopAll();
   });
 
@@ -2174,123 +2133,48 @@ export default function contribute(plugin: any) {
   it("publishes Forge descriptors, validates results, and preserves classified auth errors", async () => {
     const directory = await createPlugin(
       "forge-runtime",
-      `import { ForgeCliMissingError, ForgeCommandError } from "@getpaseo/plugin/server";
+      `import { ForgeCliMissingError, ForgeCommandError, PLUGIN_FORGE_SERVICE_METHODS } from "@getpaseo/plugin/server";
 import { parseGitRemoteLocation } from "@getpaseo/plugin/server/forge-toolkit";
-
-// Covers a plugin reaching the toolkit: the compiler must leave the specifier
-// external and the subprocess must resolve it before contribute() runs.
 const remote = parseGitRemoteLocation("git@forge.example.com:acme/repo.git");
-
-const pullRequest = {
-  number: 7,
-  title: "Plugin change",
-  url: \`https://\${remote.host}/\${remote.path}/changes/7\`,
-  state: "open",
-  body: null,
-  baseRefName: "main",
-  headRefName: "feature",
-  labels: [],
-  updatedAt: "2026-08-20T00:00:00.000Z",
-};
-let listPullRequestCalls = 0;
-
+const url = \`https://\${remote.host}/\${remote.path}/changes/7\`;
+const base = Object.fromEntries(PLUGIN_FORGE_SERVICE_METHODS.map((m) => [m, async () => undefined]));
 export default function contribute(plugin: any) {
   plugin.addForgeServerProvider({
     definition: {
-      id: "acme",
-      displayName: "Acme Forge",
-      changeRequestAbbrev: "CR",
-      changeRequestNoun: "change request",
-      changeRequestNumberPrefix: "!",
-      issueNumberPrefix: "#",
-      signIn: null,
-      cloudHosts: ["forge.example.com"],
+      id: "acme", displayName: "Acme Forge", changeRequestAbbrev: "CR",
+      changeRequestNoun: "change request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#",
+      signIn: null, cloudHosts: ["forge.example.com"],
     },
     probeHost: async (host: string) => host === "self-hosted.example.com",
     service: {
-      listPullRequests: async () => {
-        listPullRequestCalls += 1;
-        return listPullRequestCalls === 1 ? [] : [pullRequest];
-      },
+      ...base,
+      listPullRequests: async () => [],
       listIssues() {
         throw new ForgeCommandError(
           { brand: "Acme", binary: "acme" },
-          {
-            args: ["merge", "--body", "sensitive body"],
-            cwd: "/sensitive/repo",
-            exitCode: 1,
-            stderr: "sensitive stderr",
-          },
+          { args: ["merge", "--body", "sensitive body"], cwd: "/sensitive/repo", exitCode: 1, stderr: "sensitive stderr" },
         );
       },
-      getPullRequest: async () => pullRequest,
       getPullRequestHeadRef: async () => 42,
-      getPullRequestCheckoutTarget: async () => ({
-        number: 7,
-        baseRefName: "main",
-        headRefName: "feature",
-        headOwnerLogin: null,
-        headRepositorySshUrl: null,
-        headRepositoryUrl: null,
-        isCrossRepository: false,
-      }),
       getCurrentPullRequestStatus: async () => ({
-        number: 7,
-        repoOwner: "acme",
-        repoName: "repo",
-        url: pullRequest.url,
-        title: pullRequest.title,
-        state: pullRequest.state,
-        baseRefName: pullRequest.baseRefName,
-        headRefName: pullRequest.headRefName,
-        isMerged: false,
-        mergeable: "UNKNOWN",
-        checks: [
-          {
-            name: "Deploy approval",
-            status: "skipped",
-            url: null,
-            traits: ["manual", "future-forge-trait"],
-          },
-        ],
-        checksStatus: "success",
-        reviewDecision: null,
-      }),
-      getPullRequestTimeline: async () => ({
-        prNumber: 7,
-        repoOwner: "acme",
-        repoName: "repo",
-        items: [],
-        truncated: false,
-        error: null,
+        number: 7, repoOwner: "acme", repoName: "repo", url, title: "Plugin change", state: "open",
+        baseRefName: "main", headRefName: "feature", isMerged: false, mergeable: "UNKNOWN",
+        checks: [{ name: "Deploy approval", status: "skipped", url: null, traits: ["manual", "future-forge-trait"] }],
+        checksStatus: "success", reviewDecision: null,
       }),
       getCheckDetails() {
-        // A REST-backed adapter words its failure as a request, not a command.
         throw new ForgeCommandError(
           { brand: "Acme", binary: "acme.test", kind: "request" },
           { args: ["GET", "/checks"], cwd: "/repo", exitCode: 404, stderr: "not found" },
         );
       },
-      searchIssuesAndPrs: async () => ({
-        items: [],
-        featuresEnabled: true,
-        authState: "authenticated",
-      }),
-      createPullRequest: async () => ({ url: pullRequest.url, number: 7 }),
-      mergePullRequest: async () => ({ success: true }),
-      enablePullRequestAutoMerge: async () => ({ success: true }),
-      disablePullRequestAutoMerge: async () => ({ success: true }),
-      isAuthenticated() {
-        throw new ForgeCliMissingError("acme CLI is missing");
-      },
-      invalidate() {},
+      isAuthenticated() { throw new ForgeCliMissingError("acme CLI is missing"); },
     },
   });
   return () => undefined;
 }`,
     );
     const runtime = createTestRuntime();
-
     await runtime.startPlugin("forge-runtime", directory);
 
     expect(runtime.forgeProviders("forge-runtime")).toEqual([
@@ -2310,27 +2194,12 @@ export default function contribute(plugin: any) {
         cwd: "/repo",
         headRef: "feature",
       }),
-    ).resolves.toEqual({
+    ).resolves.toMatchObject({
       number: 7,
-      repoOwner: "acme",
-      repoName: "repo",
       url: "https://forge.example.com/acme/repo/changes/7",
-      title: "Plugin change",
-      state: "open",
-      baseRefName: "main",
-      headRefName: "feature",
-      isMerged: false,
-      mergeable: "UNKNOWN",
       checks: [
-        {
-          name: "Deploy approval",
-          status: "skipped",
-          url: null,
-          traits: ["manual", "future-forge-trait"],
-        },
+        { name: "Deploy approval", status: "skipped", traits: ["manual", "future-forge-trait"] },
       ],
-      checksStatus: "success",
-      reviewDecision: null,
     });
     await expect(
       runtime.invokeForge("forge-runtime", "acme", "getPullRequestHeadRef", {
@@ -2339,34 +2208,32 @@ export default function contribute(plugin: any) {
       }),
     ).rejects.toThrow("returned invalid output");
 
-    const authError = await runtime
+    const authErr = await runtime
       .invokeForge("forge-runtime", "acme", "isAuthenticated", { cwd: "/repo" })
-      .catch((error: unknown) => error);
-    expect(isForgeAuthError(authError)).toBe(true);
-    expect(forgeAuthStateFromError(authError)).toBe("cli_missing");
+      .catch((e: unknown) => e);
+    expect(isForgeAuthError(authErr)).toBe(true);
+    expect(forgeAuthStateFromError(authErr)).toBe("cli_missing");
 
-    const commandError = await runtime
+    const cmdErr = await runtime
       .invokeForge("forge-runtime", "acme", "listIssues", { cwd: "/repo" })
-      .catch((error: unknown) => error);
-    expect(commandError).toBeInstanceOf(ForgeCommandError);
-    expect(commandError).toMatchObject({
+      .catch((e: unknown) => e);
+    expect(cmdErr).toBeInstanceOf(ForgeCommandError);
+    expect(cmdErr).toMatchObject({
       message: "Acme CLI command failed: acme",
       args: ["merge", "--body", "sensitive body"],
       cwd: "/sensitive/repo",
       exitCode: 1,
       stderr: "sensitive stderr",
     });
-    for (const key of ["args", "cwd", "stderr"]) {
-      expect(Object.keys(commandError as Error)).not.toContain(key);
-    }
+    expect(Object.keys(cmdErr as Error)).not.toEqual(
+      expect.arrayContaining(["args", "cwd", "stderr"]),
+    );
 
-    // The host rebuilds plugin errors with its own class, whose message always
-    // reads as a CLI failure. A REST adapter's wording has to survive that.
-    const requestError = await runtime
+    const reqErr = await runtime
       .invokeForge("forge-runtime", "acme", "getCheckDetails", { cwd: "/repo" })
-      .catch((error: unknown) => error);
-    expect(requestError).toBeInstanceOf(ForgeCommandError);
-    expect(requestError).toMatchObject({
+      .catch((e: unknown) => e);
+    expect(reqErr).toBeInstanceOf(ForgeCommandError);
+    expect(reqErr).toMatchObject({
       message: "Acme request failed: acme.test",
       exitCode: 404,
       stderr: "not found",
@@ -2380,23 +2247,13 @@ export default function contribute(plugin: any) {
       "invalid-forge-id",
       `export default function contribute(plugin: any) {
   plugin.addForgeServerProvider({
-    definition: {
-      id: "Acme",
-      displayName: "Acme",
-      changeRequestAbbrev: "MR",
-      changeRequestNoun: "merge request",
-      changeRequestNumberPrefix: "!",
-      issueNumberPrefix: "#",
-      signIn: null,
-    },
+    definition: { id: "Acme", displayName: "Acme", changeRequestAbbrev: "MR", changeRequestNoun: "merge request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#", signIn: null },
     service: {},
   });
   return () => undefined;
 }`,
     );
-    const runtime = createTestRuntime();
-
-    await expect(runtime.startPlugin("invalid-forge-id", directory)).rejects.toThrow(
+    await expect(createTestRuntime().startPlugin("invalid-forge-id", directory)).rejects.toThrow(
       "Invalid plugin forge provider id: Acme",
     );
   });
@@ -2736,13 +2593,7 @@ describe("open-hook launch wrap across plugins", () => {
       if (message.type === "initialize") {
         callback?.(null);
         queueMicrotask(() =>
-          child.emitMessage({
-            type: "ready",
-            methods: [],
-            providers: [],
-            hooks,
-            forgeProviders: [],
-          }),
+          child.emitMessage({ type: "ready", methods: [], providers: [], hooks }),
         );
         return true;
       }

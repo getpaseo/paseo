@@ -16162,9 +16162,9 @@ test("sends Forge context to the provider while keeping user text in the timelin
   const client = new (class extends TestAgentClient {
     override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
       return new (class extends TestAgentSession {
-        override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
+        override async startTurn(prompt?: AgentPromptInput) {
           providerPrompt = prompt;
-          return await super.startTurn();
+          return super.startTurn();
         }
       })(config);
     }
@@ -16190,7 +16190,6 @@ test("sends Forge context to the provider while keeping user text in the timelin
       ],
       { clientMessageId: "forge-user-message" },
     );
-
     expect(JSON.stringify(providerPrompt)).toContain("GitHub Issue #55: Issue");
     expect(await manager.getTimeline(agent.id)).toContainEqual(
       expect.objectContaining({

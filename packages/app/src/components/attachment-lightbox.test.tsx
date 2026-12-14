@@ -177,9 +177,11 @@ function click(element: Element) {
   });
 }
 
-function pagingProps(index: number, count: number, onSelect: (index: number) => void) {
-  return { index, count, onSelect };
-}
+const makePaging = (index: number, count: number, onSelect: (i: number) => void) => ({
+  index,
+  count,
+  onSelect,
+});
 
 function queryByTestId(testID: string): HTMLElement | null {
   return document.querySelector(`[data-testid="${testID}"]`);
@@ -249,41 +251,45 @@ describe("AttachmentLightbox", () => {
     expect(document.body.textContent ?? "").not.toContain("Couldn't load image");
   });
 
-  it("shows no paging controls for a single image", () => {
-    render(<AttachmentLightbox source={attachmentSource} onClose={vi.fn()} title="img-1.png" />);
-
+  it("supports title, paging controls, boundary disabling, and arrow-key paging without breaking Escape", () => {
+    const onClose = vi.fn();
+    render(<AttachmentLightbox source={attachmentSource} onClose={onClose} title="img-1.png" />);
     expect(queryByTestId("attachment-lightbox-previous")).toBeNull();
     expect(queryByTestId("attachment-lightbox-next")).toBeNull();
     expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("img-1.png");
-  });
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
 
-  it("pages with the buttons and shows the position", () => {
     const onSelect = vi.fn();
     render(
       <AttachmentLightbox
         source={assistantImageSource}
-        onClose={vi.fn()}
+        onClose={onClose}
         title="second.png"
-        paging={pagingProps(1, 3, onSelect)}
+        paging={makePaging(1, 3, onSelect)}
       />,
     );
-
     expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("second.png2 / 3");
     click(queryByTestId("attachment-lightbox-previous")!);
     click(queryByTestId("attachment-lightbox-next")!);
-    expect(onSelect.mock.calls).toEqual([[0], [2]]);
-  });
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onSelect.mock.calls).toEqual([[0], [2], [2], [0]]);
+    expect(onClose).toHaveBeenCalledTimes(1);
 
-  it("disables paging past either end", () => {
-    const onSelect = vi.fn();
+    onSelect.mockReset();
     render(
       <AttachmentLightbox
         source={assistantImageSource}
         onClose={vi.fn()}
-        paging={pagingProps(0, 2, onSelect)}
+        paging={makePaging(0, 2, onSelect)}
       />,
     );
-
     expect(queryByTestId("attachment-lightbox-previous")?.getAttribute("aria-disabled")).toBe(
       "true",
     );
@@ -291,39 +297,6 @@ describe("AttachmentLightbox", () => {
     click(queryByTestId("attachment-lightbox-previous")!);
     expect(onSelect).not.toHaveBeenCalled();
     expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("1 / 2");
-  });
-
-  it("pages with the arrow keys on web and still closes on Escape", () => {
-    const onSelect = vi.fn();
-    const onClose = vi.fn();
-    render(
-      <AttachmentLightbox
-        source={assistantImageSource}
-        onClose={onClose}
-        paging={pagingProps(1, 3, onSelect)}
-      />,
-    );
-
-    act(() => {
-      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
-      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft" }));
-      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
-    });
-
-    expect(onSelect.mock.calls).toEqual([[2], [0]]);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("ignores the arrow keys without paging", () => {
-    const onClose = vi.fn();
-    render(<AttachmentLightbox source={assistantImageSource} onClose={onClose} />);
-
-    act(() => {
-      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
-    });
-
-    expect(onClose).not.toHaveBeenCalled();
-    expect(queryByTestId("attachment-lightbox-caption")).toBeNull();
   });
 
   it("closes on Escape key on web", () => {

@@ -1,18 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildForgeSignInCommand as buildForgeSignInCommandForHost,
-  forgeFromRemoteUrl as forgeFromRemoteUrlForHost,
-  getForgePresentation as getForgePresentationForHost,
+  buildForgeSignInCommand,
+  forgeFromRemoteUrl,
+  getForgePresentation,
   normalizeForge,
 } from "./forge";
-import { BUILTIN_CLIENT_FORGE_HOST, ClientForgeRegistry } from "./client-forge-registry";
-
-const getForgePresentation = (forge: string) =>
-  getForgePresentationForHost(forge, BUILTIN_CLIENT_FORGE_HOST);
-const forgeFromRemoteUrl = (remoteUrl: string) =>
-  forgeFromRemoteUrlForHost(remoteUrl, BUILTIN_CLIENT_FORGE_HOST);
-const buildForgeSignInCommand = (forge: string, host: string | null) =>
-  buildForgeSignInCommandForHost(forge, host, BUILTIN_CLIENT_FORGE_HOST);
+import { ClientForgeRegistry } from "./client-forge-registry";
 
 describe("normalizeForge", () => {
   it("maps the gitlab discriminant to gitlab", () => {
@@ -113,7 +106,7 @@ describe("forgeFromRemoteUrl", () => {
     ]);
 
     expect(
-      forgeFromRemoteUrlForHost(
+      forgeFromRemoteUrl(
         "https://git.acme.example/example/repo.git",
         registry.getHostSnapshot("host-a"),
       ),

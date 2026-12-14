@@ -3,13 +3,13 @@ import { renderForgeLineAnchor } from "@getpaseo/plugin";
 import type {
   PluginForgeClientProviderContribution,
   PluginForgeClientView,
-  PluginForgeMergeCapability,
 } from "@getpaseo/plugin";
 import {
   DEV_FORGE_DEFINITIONS,
   FORGE_DEFINITIONS,
   type ForgeDefinition,
 } from "@getpaseo/protocol/forge-manifest";
+import { z } from "zod";
 import type {
   ClientForgeFactsEntry,
   ClientForgeLogicModule,
@@ -28,7 +28,6 @@ export interface ClientForgeHostSnapshot {
   readonly definitionsById: ReadonlyMap<string, ForgeDefinition>;
   readonly logicById: ReadonlyMap<string, ClientForgeLogicModule>;
   readonly factsByFamily: ReadonlyMap<string, ClientForgeFactsEntry<ForgeSpecificEnvelope>>;
-  /** Plugin view data stays declarative. Rendering is owned by forge-icon.tsx. */
   readonly pluginViewsById: ReadonlyMap<string, PluginForgeClientView>;
 }
 
@@ -39,34 +38,33 @@ export interface ClientForgeRegistryConflict {
 }
 
 const BUILTIN_DEFINITIONS = [...FORGE_DEFINITIONS, ...DEV_FORGE_DEFINITIONS];
-const BUILTIN_IDS = new Set(BUILTIN_DEFINITIONS.map((definition) => definition.id));
-
-function collectFactsByFamily(
-  modules: Iterable<ClientForgeLogicModule>,
-): Map<string, ClientForgeFactsEntry<ForgeSpecificEnvelope>> {
-  const factsByFamily = new Map<string, ClientForgeFactsEntry<ForgeSpecificEnvelope>>();
-  for (const module of modules) {
-    if (module.facts) {
-      factsByFamily.set(module.facts.family, module.facts);
-    }
-  }
-  return factsByFamily;
-}
+const BUILTIN_IDS = new Set(BUILTIN_DEFINITIONS.map((d) => d.id));
+const MergeMethodSchema = z.enum(["merge", "squash", "rebase"]);
+const MergeCapabilitySchema = z.object({
+  directMergeReady: z.boolean(),
+  canEnableAutoMerge: z.boolean(),
+  autoMergeEnabled: z.boolean(),
+  canDisableAutoMerge: z.boolean(),
+  mergeBlockedByQueue: z.boolean(),
+  allowedMethods: z.array(MergeMethodSchema),
+  preferredMethod: MergeMethodSchema.nullable(),
+});
 
 export const BUILTIN_CLIENT_FORGE_HOST: ClientForgeHostSnapshot = {
-  definitionsById: new Map(BUILTIN_DEFINITIONS.map((definition) => [definition.id, definition])),
-  logicById: new Map(CLIENT_FORGE_LOGIC_MODULES.map((module) => [module.id, module])),
-  factsByFamily: collectFactsByFamily(CLIENT_FORGE_LOGIC_MODULES),
+  definitionsById: new Map(BUILTIN_DEFINITIONS.map((d) => [d.id, d])),
+  logicById: new Map(CLIENT_FORGE_LOGIC_MODULES.map((m) => [m.id, m])),
+  factsByFamily: new Map(
+    CLIENT_FORGE_LOGIC_MODULES.flatMap((m) =>
+      m.facts ? [[m.facts.family, m.facts] as const] : [],
+    ),
+  ),
   pluginViewsById: new Map(),
 };
 
 function toUrlGrammar(
-  contribution: PluginForgeClientProviderContribution,
+  grammar: PluginForgeClientProviderContribution["urlGrammar"],
 ): ForgeUrlGrammar | undefined {
-  const grammar = contribution.urlGrammar;
-  if (!grammar) {
-    return undefined;
-  }
+  if (!grammar) return undefined;
   return {
     treeInfix: grammar.treeInfix,
     blobInfix: grammar.blobInfix,
@@ -80,46 +78,10 @@ function toUrlGrammar(
   };
 }
 
-function isMergeMethod(value: unknown): value is "merge" | "squash" | "rebase" {
-  return value === "merge" || value === "squash" || value === "rebase";
-}
-
-/** Validate the output of untrusted client callbacks before core UI consumes it. */
-function parseMergeCapability(value: unknown): MergeCapability | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const candidate = value as Partial<PluginForgeMergeCapability>;
-  if (
-    typeof candidate.directMergeReady !== "boolean" ||
-    typeof candidate.canEnableAutoMerge !== "boolean" ||
-    typeof candidate.autoMergeEnabled !== "boolean" ||
-    typeof candidate.canDisableAutoMerge !== "boolean" ||
-    typeof candidate.mergeBlockedByQueue !== "boolean" ||
-    !Array.isArray(candidate.allowedMethods) ||
-    !candidate.allowedMethods.every(isMergeMethod) ||
-    !(candidate.preferredMethod === null || isMergeMethod(candidate.preferredMethod))
-  ) {
-    return null;
-  }
-  return {
-    directMergeReady: candidate.directMergeReady,
-    canEnableAutoMerge: candidate.canEnableAutoMerge,
-    autoMergeEnabled: candidate.autoMergeEnabled,
-    canDisableAutoMerge: candidate.canDisableAutoMerge,
-    mergeBlockedByQueue: candidate.mergeBlockedByQueue,
-    allowedMethods: [...candidate.allowedMethods],
-    preferredMethod: candidate.preferredMethod,
-  };
-}
-
 function createFactsEntry(
-  contribution: PluginForgeClientProviderContribution,
+  facts: PluginForgeClientProviderContribution["facts"],
 ): ClientForgeFactsEntry<ForgeSpecificEnvelope> | undefined {
-  const facts = contribution.facts;
-  if (!facts) {
-    return undefined;
-  }
+  if (!facts) return undefined;
   const parse = (value: unknown): ForgeSpecificEnvelope | null => {
     try {
       const result = facts.schema.safeParse(value);
@@ -134,11 +96,10 @@ function createFactsEntry(
     parse,
     deriveMergeCapability(value: unknown) {
       const parsed = parse(value);
-      if (!parsed || !facts.deriveMergeCapability) {
-        return null;
-      }
+      if (!parsed || !facts.deriveMergeCapability) return null;
       try {
-        return parseMergeCapability(facts.deriveMergeCapability(parsed));
+        const cap = MergeCapabilitySchema.safeParse(facts.deriveMergeCapability(parsed));
+        return cap.success ? { ...cap.data, allowedMethods: [...cap.data.allowedMethods] } : null;
       } catch (error) {
         console.warn(`[Plugins] Forge merge capability failed for ${facts.family}`, error);
         return null;
@@ -148,25 +109,7 @@ function createFactsEntry(
   };
 }
 
-function toDefinition(
-  pluginId: string,
-  contribution: PluginForgeClientProviderContribution,
-): ForgeDefinition {
-  const definition = contribution.definition;
-  return {
-    ...definition,
-    cloudHosts: definition.cloudHosts ? [...definition.cloudHosts] : undefined,
-    iconKind: definition.id,
-    // The owning plugin is filled in here rather than taken from the bundle, so
-    // a provider cannot point setup at another plugin's settings screen.
-    ...(contribution.setup ? { setup: { pluginId, screenId: contribution.setup.screenId } } : {}),
-  };
-}
-
-function createHostSnapshot(providers: readonly InstalledClientForgeProvider[]): {
-  snapshot: ClientForgeHostSnapshot;
-  conflicts: ClientForgeRegistryConflict[];
-} {
+function createHostSnapshot(providers: readonly InstalledClientForgeProvider[]) {
   const definitionsById = new Map(BUILTIN_CLIENT_FORGE_HOST.definitionsById);
   const logicById = new Map(BUILTIN_CLIENT_FORGE_HOST.logicById);
   const factsByFamily = new Map(BUILTIN_CLIENT_FORGE_HOST.factsByFamily);
@@ -185,7 +128,7 @@ function createHostSnapshot(providers: readonly InstalledClientForgeProvider[]):
       });
       continue;
     }
-    const facts = createFactsEntry(contribution);
+    const facts = createFactsEntry(contribution.facts);
     if (facts && factsByFamily.has(facts.family)) {
       conflicts.push({
         pluginId,
@@ -194,25 +137,22 @@ function createHostSnapshot(providers: readonly InstalledClientForgeProvider[]):
       });
       continue;
     }
-
-    definitionsById.set(providerId, toDefinition(pluginId, contribution));
+    const def = contribution.definition;
+    definitionsById.set(providerId, {
+      ...def,
+      cloudHosts: def.cloudHosts ? [...def.cloudHosts] : undefined,
+      iconKind: def.id,
+      ...(contribution.setup ? { setup: { pluginId, screenId: contribution.setup.screenId } } : {}),
+    });
     logicById.set(providerId, {
       id: providerId,
-      urlGrammar: toUrlGrammar(contribution),
+      urlGrammar: toUrlGrammar(contribution.urlGrammar),
       facts,
     });
-    if (facts) {
-      factsByFamily.set(facts.family, facts);
-    }
-    if (contribution.view) {
-      pluginViewsById.set(providerId, contribution.view);
-    }
+    if (facts) factsByFamily.set(facts.family, facts);
+    if (contribution.view) pluginViewsById.set(providerId, contribution.view);
   }
-
-  return {
-    snapshot: { definitionsById, logicById, factsByFamily, pluginViewsById },
-    conflicts,
-  };
+  return { snapshot: { definitionsById, logicById, factsByFamily, pluginViewsById }, conflicts };
 }
 
 export class ClientForgeRegistry {
@@ -228,9 +168,7 @@ export class ClientForgeRegistry {
     this.listenersByHost.set(serverId, listeners);
     return () => {
       listeners.delete(listener);
-      if (listeners.size === 0) {
-        this.listenersByHost.delete(serverId);
-      }
+      if (listeners.size === 0) this.listenersByHost.delete(serverId);
     };
   }
 
@@ -239,26 +177,18 @@ export class ClientForgeRegistry {
     providers: readonly InstalledClientForgeProvider[],
   ): ClientForgeRegistryConflict[] {
     const { snapshot, conflicts } = createHostSnapshot(providers);
-    if (providers.length === 0) {
-      this.byHost.delete(serverId);
-    } else {
-      this.byHost.set(serverId, snapshot);
-    }
+    if (providers.length === 0) this.byHost.delete(serverId);
+    else this.byHost.set(serverId, snapshot);
     this.publish(serverId);
     return conflicts;
   }
 
   removeHost(serverId: string): void {
-    if (!this.byHost.delete(serverId)) {
-      return;
-    }
-    this.publish(serverId);
+    if (this.byHost.delete(serverId)) this.publish(serverId);
   }
 
   private publish(serverId: string): void {
-    for (const listener of this.listenersByHost.get(serverId) ?? []) {
-      listener();
-    }
+    for (const listener of this.listenersByHost.get(serverId) ?? []) listener();
   }
 }
 
@@ -273,44 +203,31 @@ export function useClientForgeHost(serverId: string): ClientForgeHostSnapshot {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function getClientForgeDefinition(
+export const getClientForgeDefinition = (
   host: ClientForgeHostSnapshot,
   id: string,
-): ForgeDefinition | null {
-  return host.definitionsById.get(id) ?? null;
-}
+): ForgeDefinition | null => host.definitionsById.get(id) ?? null;
 
-export function getClientForgeLogic(
+export const getClientForgeLogic = (
   host: ClientForgeHostSnapshot,
   id: string,
-): ClientForgeLogicModule | null {
-  return host.logicById.get(id) ?? null;
-}
+): ClientForgeLogicModule | null => host.logicById.get(id) ?? null;
 
-export function parseHostForgeFacts(
+function factsEntryFor(
   host: ClientForgeHostSnapshot,
   value: unknown,
-): ForgeSpecificEnvelope | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
+): ClientForgeFactsEntry<ForgeSpecificEnvelope> | undefined {
+  if (!value || typeof value !== "object") return undefined;
   const family = Reflect.get(value, "forge");
-  if (typeof family !== "string") {
-    return null;
-  }
-  return host.factsByFamily.get(family)?.parse(value) ?? null;
+  return typeof family === "string" ? host.factsByFamily.get(family) : undefined;
 }
 
-export function deriveHostMergeCapability(
+export const parseHostForgeFacts = (
   host: ClientForgeHostSnapshot,
   value: unknown,
-): MergeCapability | null {
-  if (!value || typeof value !== "object") {
-    return null;
-  }
-  const family = Reflect.get(value, "forge");
-  if (typeof family !== "string") {
-    return null;
-  }
-  return host.factsByFamily.get(family)?.deriveMergeCapability(value) ?? null;
-}
+): ForgeSpecificEnvelope | null => factsEntryFor(host, value)?.parse(value) ?? null;
+
+export const deriveHostMergeCapability = (
+  host: ClientForgeHostSnapshot,
+  value: unknown,
+): MergeCapability | null => factsEntryFor(host, value)?.deriveMergeCapability(value) ?? null;

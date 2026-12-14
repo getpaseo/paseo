@@ -1,18 +1,16 @@
-import { useCallback } from "react";
+import { ActionScope } from "@/actions";
+import { Modal } from "@/components/ui/modal";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useGlobalOverlayLayer } from "@/lib/overlay-root";
+import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import type { OverlayProps } from "@getpaseo/plugin/client/react-native";
-import { Modal, Platform } from "react-native";
-import { GestureHandlerRootView } from "react-native-gesture-handler";
+import { useCallback } from "react";
+import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
+import { Platform, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { OverlayLayer } from "./overlay-layer";
 
-/**
- * A native modal window, because it is the one escape that keeps the plugin's React context: a
- * `@gorhom/portal` host would render the plugin's children without the providers around them.
- * Android delivers Back to the topmost modal window and nowhere else, so a nested overlay closes
- * before its parent, and both close before any sheet or navigator underneath.
- */
 export function Overlay({
   open,
   onClose,
@@ -20,6 +18,7 @@ export function Overlay({
   accessibilityLabel,
   children,
 }: OverlayProps) {
+  const { t } = useTranslation();
   const layer = useGlobalOverlayLayer("modal", open);
   const handleKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
@@ -30,7 +29,46 @@ export function Overlay({
     },
     [onClose],
   );
-  useOverlayRegistration({ keys: ["Escape"], active: open, layer, onKeyDown: handleKeyDown });
+  const overlay = useOverlayRegistration({
+    keys: ["Escape"],
+    active: open,
+    layer,
+    onKeyDown: handleKeyDown,
+  });
+  const content = (
+    <>
+      <PressHighlight
+        testID="plugin-overlay-backdrop"
+        accessibilityLabel={t("common.actions.dismiss")}
+        focusable={false}
+        style={backdrop === "dim" ? styles.scrim : styles.fill}
+        onPress={onClose}
+      />
+      <View pointerEvents="box-none" style={styles.fill}>
+        {children}
+      </View>
+    </>
+  );
+
+  if (isWeb) {
+    if (!open) return null;
+    return createPortal(
+      <OverlayLayerProvider layer={layer}>
+        <View
+          ref={overlay.ref}
+          role="dialog"
+          aria-modal
+          aria-label={accessibilityLabel}
+          tabIndex={-1}
+          style={[styles.webRoot, { zIndex: layer }]}
+        >
+          <ActionScope activation={overlay.actionScope}>{content}</ActionScope>
+        </View>
+      </OverlayLayerProvider>,
+      getOverlayRoot(),
+    );
+  }
+
   return (
     <Modal
       visible={open}
@@ -39,20 +77,15 @@ export function Overlay({
       statusBarTranslucent={Platform.OS === "android"}
       onRequestClose={onClose}
     >
-      {/* Android opens the modal in its own window, outside the app's gesture root. */}
-      <GestureHandlerRootView
-        style={styles.root}
-        accessibilityViewIsModal
-        accessibilityLabel={accessibilityLabel}
-      >
-        <OverlayLayer backdrop={backdrop} onClose={onClose}>
-          {children}
-        </OverlayLayer>
-      </GestureHandlerRootView>
+      <View style={styles.fill} accessibilityViewIsModal accessibilityLabel={accessibilityLabel}>
+        {content}
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
+  fill: { ...StyleSheet.absoluteFillObject },
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.55)" },
+  webRoot: { ...StyleSheet.absoluteFillObject, pointerEvents: "auto" },
 });

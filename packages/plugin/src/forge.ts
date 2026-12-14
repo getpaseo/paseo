@@ -1,4 +1,4 @@
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 
 export interface PluginForgeSignInCommand {
   cli: string;
@@ -45,26 +45,15 @@ export interface PluginForgeFactsContribution {
   deriveMergeCapability?: (facts: unknown) => PluginForgeMergeCapability;
 }
 
-/**
- * Line and range anchor appended to a source URL, as templates rather than a
- * closed list of known styles: a forge Paseo has never seen still has to be able
- * to say how it spells one.
- *
- * `{start}` and `{end}` are substituted. `range` falls back to `single` when the
- * forge has no range syntax.
- */
 export interface PluginForgeLineAnchor {
   single: string;
   range?: string;
 }
 
-/** `#L12` and `#L12-L20`, used by GitHub, Gitea, Forgejo, and Codeberg. */
 export const GITHUB_LINE_ANCHOR: PluginForgeLineAnchor = {
   single: "#L{start}",
   range: "#L{start}-L{end}",
 };
-
-/** `#L12` and `#L12-20`. */
 export const GITLAB_LINE_ANCHOR: PluginForgeLineAnchor = {
   single: "#L{start}",
   range: "#L{start}-{end}",
@@ -75,9 +64,14 @@ export function renderForgeLineAnchor(
   start: number,
   end?: number,
 ): string {
-  const template =
-    end !== undefined && end > start ? (anchor.range ?? anchor.single) : anchor.single;
-  return template.replaceAll("{start}", String(start)).replaceAll("{end}", String(end ?? start));
+  const tpl = end !== undefined && end > start ? (anchor.range ?? anchor.single) : anchor.single;
+  return tpl.replaceAll("{start}", String(start)).replaceAll("{end}", String(end ?? start));
+}
+
+export interface PluginForgeReferencePath {
+  sigil?: "#" | "!";
+  kind: "change_request" | "issue";
+  infix: string;
 }
 
 export interface PluginForgeUrlGrammar {
@@ -86,12 +80,6 @@ export interface PluginForgeUrlGrammar {
   lineAnchor: PluginForgeLineAnchor;
   changeRequestChecksSuffix?: string;
   referencePaths?: readonly PluginForgeReferencePath[];
-}
-
-export interface PluginForgeReferencePath {
-  sigil?: "#" | "!";
-  kind: "change_request" | "issue";
-  infix: string;
 }
 
 export interface PluginForgeSvgPathIcon {
@@ -106,7 +94,6 @@ export interface PluginForgeClientView {
 }
 
 export interface PluginForgeSetupSurface {
-  /** A settings screen this same plugin registered with `addSettingsScreen`. */
   screenId: string;
 }
 
@@ -115,11 +102,6 @@ export interface PluginForgeClientProviderContribution {
   facts?: PluginForgeFactsContribution;
   urlGrammar?: PluginForgeUrlGrammar;
   view?: PluginForgeClientView;
-  /**
-   * Where the user finishes setup when `definition.signIn` is null. Without it
-   * Paseo can only say "set up <brand> on this host", which tells a user of a
-   * token-authenticated forge nothing about where to put the token.
-   */
   setup?: PluginForgeSetupSurface;
 }
 
@@ -131,8 +113,6 @@ export function defineForgeFacts<TFacts extends PluginForgeSpecificEnvelope>(
     schema: registration.schema,
     ...(registration.deriveMergeCapability
       ? {
-          // The host parses facts through `schema` before calling this callback.
-          // Parsing here as well would execute Zod transforms twice.
           deriveMergeCapability: (facts: unknown) =>
             registration.deriveMergeCapability?.(facts as TFacts) as PluginForgeMergeCapability,
         }
@@ -140,221 +120,284 @@ export function defineForgeFacts<TFacts extends PluginForgeSpecificEnvelope>(
   };
 }
 
-export function defineForgeClientProvider<Definition extends PluginForgeClientProviderContribution>(
-  definition: Definition,
-): Definition {
-  return definition;
-}
+export const defineForgeClientProvider = <D extends PluginForgeClientProviderContribution>(
+  d: D,
+): D => d;
 
 export type ForgeSearchKind = "issue" | "change_request";
-// COMPAT(githubSearchKind): added in v0.1.106, remove with the legacy
-// github_search_request RPC after 2026-12-28.
+// COMPAT(githubSearchKind): added in v0.1.106, remove with legacy github_search_request RPC after 2026-12-28.
 export type ForgeSearchRequestKind = ForgeSearchKind | "github-issue" | "github-pr" | "pr";
 
-export interface PullRequestSummary {
-  number: number;
-  title: string;
-  url: string;
-  state: string;
-  body: string | null;
-  projectPath?: string;
-  baseRefName: string;
-  headRefName: string;
-  labels: string[];
-  updatedAt: string;
-}
+const PosInt = z.number().int().positive();
+const Str = z.string();
+const OptStr = Str.optional();
+const NullStr = Str.nullable();
+const NullOptStr = Str.nullable().optional();
+const Num = z.number();
+const Bool = z.boolean();
 
-export interface PullRequestCheckoutRef {
-  remoteName?: string;
-  remoteUrl?: string;
-  remoteRef: string;
-}
+const IssueSummarySchema = z.object({
+  number: PosInt,
+  title: Str,
+  url: Str,
+  state: Str,
+  body: NullStr,
+  projectPath: OptStr,
+  labels: z.array(Str),
+  updatedAt: Str,
+});
+const PullRequestSummarySchema = IssueSummarySchema.extend({ baseRefName: Str, headRefName: Str });
+const PullRequestCheckoutRefSchema = z.object({
+  remoteName: OptStr,
+  remoteUrl: OptStr,
+  remoteRef: Str,
+});
+const PullRequestCheckoutTargetSchema = z.object({
+  number: PosInt,
+  baseRefName: Str,
+  headRefName: Str,
+  checkoutRefs: z.array(PullRequestCheckoutRefSchema).optional(),
+  headOwnerLogin: NullStr,
+  preferredPushUrl: OptStr,
+  headRepositorySshUrl: NullStr,
+  headRepositoryUrl: NullStr,
+  isCrossRepository: Bool,
+  headRefKind: z.enum(["branch", "pull-ref"]).optional(),
+});
+const PullRequestCheckSchema = z.object({
+  name: Str,
+  status: z.enum(["pending", "success", "failure", "cancelled", "skipped"]),
+  url: NullStr,
+  workflow: OptStr,
+  duration: OptStr,
+  checkRunId: Num.optional(),
+  workflowRunId: Num.optional(),
+  traits: z.array(Str).optional(),
+});
+const ForgeAuthStateSchema = z.enum([
+  "authenticated",
+  "unauthenticated",
+  "cli_missing",
+  "no_remote",
+  "error",
+]);
+const CurrentPullRequestStatusSchema = z.object({
+  number: PosInt.optional(),
+  repoOwner: OptStr,
+  repoName: OptStr,
+  projectPath: OptStr,
+  url: Str,
+  title: Str,
+  state: Str,
+  baseRefName: Str,
+  headRefName: Str,
+  headSha: OptStr,
+  isMerged: Bool,
+  isDraft: Bool.optional(),
+  mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
+  checks: z.array(PullRequestCheckSchema),
+  checksStatus: z.enum(["none", "pending", "success", "failure"]),
+  reviewDecision: z.enum(["approved", "changes_requested", "pending"]).nullable(),
+  forgeSpecific: z.object({ forge: Str }).catchall(z.unknown()).optional(),
+});
+const TimelineItemBase = z.object({
+  id: Str,
+  author: Str,
+  authorUrl: NullStr,
+  avatarUrl: NullStr,
+  body: Str,
+  createdAt: Num,
+  url: Str,
+});
+const PullRequestTimelineCommentLocationSchema = z.object({
+  path: Str,
+  line: Num.optional(),
+  startLine: Num.optional(),
+  threadId: OptStr,
+  isResolved: Bool.optional(),
+  isOutdated: Bool.optional(),
+});
+const PullRequestTimelineItemSchema = z.discriminatedUnion("kind", [
+  TimelineItemBase.extend({
+    kind: z.literal("review"),
+    reviewState: z.enum(["approved", "changes_requested", "commented"]),
+  }),
+  TimelineItemBase.extend({
+    kind: z.literal("comment"),
+    reviewId: OptStr,
+    threadId: OptStr,
+    threadIsResolved: Bool.optional(),
+    location: PullRequestTimelineCommentLocationSchema.optional(),
+  }),
+]);
+const PullRequestTimelineSchema = z.object({
+  prNumber: Num,
+  repoOwner: Str,
+  repoName: Str,
+  items: z.array(PullRequestTimelineItemSchema),
+  truncated: Bool,
+  error: z.object({ kind: z.enum(["not_found", "forbidden", "unknown"]), message: Str }).nullable(),
+});
+const PipelineStatus = z.enum([
+  "success",
+  "failed",
+  "running",
+  "pending",
+  "canceled",
+  "skipped",
+  "manual",
+  "created",
+  "unknown",
+]);
+const PipelineJobSchema = z.object({
+  id: Num,
+  name: Str,
+  stage: Str,
+  status: PipelineStatus,
+  rawStatus: Str,
+  url: NullStr,
+  allowFailure: Bool,
+  durationSeconds: Num.nullable(),
+});
+const PipelineDetailsSchema = z.object({
+  id: Num,
+  status: PipelineStatus,
+  rawStatus: Str,
+  url: NullStr,
+  ref: NullStr,
+  sha: NullStr,
+  stages: z.array(
+    z.object({ name: Str, status: PipelineStatus, jobs: z.array(PipelineJobSchema) }),
+  ),
+});
+const CheckDetailsSchema = z.object({
+  checkRunId: Num,
+  workflowRunId: Num.nullable().optional(),
+  name: Str,
+  status: NullOptStr,
+  conclusion: NullOptStr,
+  url: NullOptStr,
+  detailsUrl: NullOptStr,
+  output: z
+    .object({ title: NullOptStr, summary: NullOptStr, text: NullOptStr })
+    .nullable()
+    .optional(),
+  annotations: z.array(
+    z.object({
+      path: OptStr,
+      startLine: Num.optional(),
+      endLine: Num.optional(),
+      annotationLevel: OptStr,
+      message: OptStr,
+      title: OptStr,
+      rawDetails: OptStr,
+    }),
+  ),
+  failedJobs: z.array(
+    z.object({
+      jobId: Num,
+      name: Str,
+      status: NullOptStr,
+      conclusion: NullOptStr,
+      url: NullOptStr,
+      completedAt: OptStr,
+      logTail: OptStr,
+      logTruncated: Bool.optional(),
+    }),
+  ),
+  truncated: Bool,
+  pipeline: PipelineDetailsSchema.nullable().optional(),
+});
+const SearchResultSchema = z.object({
+  items: z.array(
+    z.object({
+      kind: z.enum(["issue", "change_request"]),
+      forge: OptStr,
+      number: Num,
+      title: Str,
+      url: Str,
+      state: Str,
+      body: NullStr,
+      labels: z.array(Str),
+      projectPath: OptStr,
+      baseRefName: NullOptStr,
+      headRefName: NullOptStr,
+      updatedAt: OptStr,
+    }),
+  ),
+  featuresEnabled: Bool,
+  authState: ForgeAuthStateSchema,
+  githubFeaturesEnabled: Bool.optional(),
+});
+const PullRequestCreateResultSchema = z.object({ url: Str, number: PosInt });
+const SuccessResultSchema = z.object({ success: z.literal(true) });
 
-export interface PullRequestCheckoutTarget {
-  number: number;
-  baseRefName: string;
-  headRefName: string;
-  checkoutRefs?: PullRequestCheckoutRef[];
-  headOwnerLogin: string | null;
-  preferredPushUrl?: string;
-  headRepositorySshUrl: string | null;
-  headRepositoryUrl: string | null;
-  isCrossRepository: boolean;
-  /** Synthetic pull refs must not track a remote branch; omission means a branch. */
-  headRefKind?: "branch" | "pull-ref";
-}
-
-export interface IssueSummary {
-  number: number;
-  title: string;
-  url: string;
-  state: string;
-  body: string | null;
-  projectPath?: string;
-  labels: string[];
-  updatedAt: string;
-}
-
-export type PullRequestCheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped";
-
-export interface PullRequestCheck {
-  name: string;
-  status: PullRequestCheckStatus;
-  url: string | null;
-  workflow?: string;
-  duration?: string;
-  checkRunId?: number;
-  workflowRunId?: number;
-  traits?: string[];
-}
-
-export type PullRequestChecksStatus = "none" | "pending" | "success" | "failure";
-export type PullRequestReviewDecision = "approved" | "changes_requested" | "pending" | null;
-export type PullRequestMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
-export type ForgeAuthState =
-  | "authenticated"
-  | "unauthenticated"
-  | "cli_missing"
-  | "no_remote"
-  | "error";
+export type IssueSummary = z.infer<typeof IssueSummarySchema>;
+export type PullRequestSummary = z.infer<typeof PullRequestSummarySchema>;
+export type PullRequestCheckoutRef = z.infer<typeof PullRequestCheckoutRefSchema>;
+export type PullRequestCheckoutTarget = z.infer<typeof PullRequestCheckoutTargetSchema>;
+export type PullRequestCheck = z.infer<typeof PullRequestCheckSchema>;
+export type PullRequestCheckStatus = PullRequestCheck["status"];
+export type ForgeAuthState = z.infer<typeof ForgeAuthStateSchema>;
 export type ForgeSpecificStatusFacts = PluginForgeSpecificEnvelope;
-
-export interface CurrentPullRequestStatus {
-  number?: number;
-  repoOwner?: string;
-  repoName?: string;
-  projectPath?: string;
-  url: string;
-  title: string;
-  state: string;
-  baseRefName: string;
-  headRefName: string;
-  headSha?: string;
-  isMerged: boolean;
-  isDraft?: boolean;
-  mergeable: PullRequestMergeable;
-  checks: PullRequestCheck[];
-  checksStatus: PullRequestChecksStatus;
-  reviewDecision: PullRequestReviewDecision;
-  forgeSpecific?: ForgeSpecificStatusFacts;
-}
-
-export type PullRequestTimelineReviewState = "approved" | "changes_requested" | "commented";
-
-interface PullRequestTimelineItemBase {
-  id: string;
-  author: string;
-  authorUrl: string | null;
-  avatarUrl: string | null;
-  body: string;
-  createdAt: number;
-  url: string;
-}
-
-export type PullRequestTimelineItem =
-  | (PullRequestTimelineItemBase & {
-      kind: "review";
-      reviewState: PullRequestTimelineReviewState;
-    })
-  | (PullRequestTimelineItemBase & {
-      kind: "comment";
-      reviewId?: string;
-      threadId?: string;
-      threadIsResolved?: boolean;
-      location?: PullRequestTimelineCommentLocation;
-    });
-
-export interface PullRequestTimelineCommentLocation {
-  path: string;
-  line?: number;
-  startLine?: number;
-  threadId?: string;
-  isResolved?: boolean;
-  isOutdated?: boolean;
-}
-
-export type PullRequestTimelineErrorKind = "not_found" | "forbidden" | "unknown";
-
-export interface PullRequestTimelineError {
-  kind: PullRequestTimelineErrorKind;
-  message: string;
-}
-
-export interface PullRequestTimeline {
-  prNumber: number;
-  repoOwner: string;
-  repoName: string;
-  items: PullRequestTimelineItem[];
-  truncated: boolean;
-  error: PullRequestTimelineError | null;
-}
-
-export interface PullRequestCreateResult {
-  url: string;
-  number: number;
-}
-
+export type CurrentPullRequestStatus = z.infer<typeof CurrentPullRequestStatusSchema>;
+export type PullRequestChecksStatus = CurrentPullRequestStatus["checksStatus"];
+export type PullRequestReviewDecision = CurrentPullRequestStatus["reviewDecision"];
+export type PullRequestMergeable = CurrentPullRequestStatus["mergeable"];
+export type PullRequestTimelineCommentLocation = z.infer<
+  typeof PullRequestTimelineCommentLocationSchema
+>;
+export type PullRequestTimelineItem = z.infer<typeof PullRequestTimelineItemSchema>;
+export type PullRequestTimelineReviewState = Extract<
+  PullRequestTimelineItem,
+  { kind: "review" }
+>["reviewState"];
+export type PullRequestTimeline = z.infer<typeof PullRequestTimelineSchema>;
+export type PullRequestTimelineError = NonNullable<PullRequestTimeline["error"]>;
+export type PullRequestTimelineErrorKind = PullRequestTimelineError["kind"];
+export type PullRequestCreateResult = z.infer<typeof PullRequestCreateResultSchema>;
 export type PullRequestMergeMethod = PluginForgeMergeMethod;
+export type PipelineJobStatus = z.infer<typeof PipelineStatus>;
+export type PipelineJob = z.infer<typeof PipelineJobSchema>;
+export type PipelineDetails = z.infer<typeof PipelineDetailsSchema>;
+export type PipelineStage = PipelineDetails["stages"][number];
+export type CheckDetails = z.infer<typeof CheckDetailsSchema>;
+export type CheckAnnotation = CheckDetails["annotations"][number];
+export type CheckFailedJob = CheckDetails["failedJobs"][number];
+export type SearchResult = z.infer<typeof SearchResultSchema>;
+export type PullRequestMergeResult = z.infer<typeof SuccessResultSchema>;
+export type PullRequestAutoMergeResult = PullRequestMergeResult;
 
 export interface PullRequestCommandStatus {
   mergeable?: PullRequestMergeable;
   forgeSpecific?: ForgeSpecificStatusFacts;
 }
-
 export interface MergePullRequestOptions {
   cwd: string;
   prNumber: number;
   mergeMethod: PullRequestMergeMethod;
   status?: PullRequestCommandStatus | null;
 }
-
-export interface EnablePullRequestAutoMergeOptions {
-  cwd: string;
-  prNumber: number;
-  mergeMethod: PullRequestMergeMethod;
-  status?: PullRequestCommandStatus | null;
-}
-
+export type EnablePullRequestAutoMergeOptions = MergePullRequestOptions;
 export interface DisablePullRequestAutoMergeOptions {
   cwd: string;
   prNumber: number;
   status?: PullRequestCommandStatus | null;
 }
-
-export interface PullRequestMergeResult {
-  success: true;
-}
-
-export interface PullRequestAutoMergeResult {
-  success: true;
-}
-
 export type ForgeReadOptions = { force?: false; reason?: string } | { force: true; reason: string };
-
 export type ListPullRequestsOptions = {
   cwd: string;
   query?: string;
   limit?: number;
 } & ForgeReadOptions;
-
-export type ListIssuesOptions = {
-  cwd: string;
-  query?: string;
-  limit?: number;
-} & ForgeReadOptions;
-
-export type GetPullRequestOptions = {
-  cwd: string;
-  number: number;
-} & ForgeReadOptions;
-
+export type ListIssuesOptions = ListPullRequestsOptions;
+export type GetPullRequestOptions = { cwd: string; number: number } & ForgeReadOptions;
 export type GetPullRequestTimelineOptions = {
   cwd: string;
   prNumber: number;
   repoOwner: string;
   repoName: string;
 } & ForgeReadOptions;
-
 export type GetCheckDetailsOptions = {
   cwd: string;
   repoOwner?: string;
@@ -363,112 +406,12 @@ export type GetCheckDetailsOptions = {
   workflowRunId?: number;
   changeRequestNumber?: number;
 } & ForgeReadOptions;
-
-export interface CheckAnnotation {
-  path?: string;
-  startLine?: number;
-  endLine?: number;
-  annotationLevel?: string;
-  message?: string;
-  title?: string;
-  rawDetails?: string;
-}
-
-export interface CheckFailedJob {
-  jobId: number;
-  name: string;
-  status?: string | null;
-  conclusion?: string | null;
-  url?: string | null;
-  completedAt?: string;
-  logTail?: string;
-  logTruncated?: boolean;
-}
-
-export type PipelineJobStatus =
-  | "success"
-  | "failed"
-  | "running"
-  | "pending"
-  | "canceled"
-  | "skipped"
-  | "manual"
-  | "created"
-  | "unknown";
-
-export interface PipelineJob {
-  id: number;
-  name: string;
-  stage: string;
-  status: PipelineJobStatus;
-  rawStatus: string;
-  url: string | null;
-  allowFailure: boolean;
-  durationSeconds: number | null;
-}
-
-export interface PipelineStage {
-  name: string;
-  status: PipelineJobStatus;
-  jobs: PipelineJob[];
-}
-
-export interface PipelineDetails {
-  id: number;
-  status: PipelineJobStatus;
-  rawStatus: string;
-  url: string | null;
-  ref: string | null;
-  sha: string | null;
-  stages: PipelineStage[];
-}
-
-export interface CheckDetails {
-  checkRunId: number;
-  workflowRunId?: number | null;
-  name: string;
-  status?: string | null;
-  conclusion?: string | null;
-  url?: string | null;
-  detailsUrl?: string | null;
-  output?: {
-    title?: string | null;
-    summary?: string | null;
-    text?: string | null;
-  } | null;
-  annotations: CheckAnnotation[];
-  failedJobs: CheckFailedJob[];
-  truncated: boolean;
-  pipeline?: PipelineDetails | null;
-}
-
-export interface SearchResult {
-  items: Array<{
-    kind: "issue" | "change_request";
-    forge?: string;
-    number: number;
-    title: string;
-    url: string;
-    state: string;
-    body: string | null;
-    labels: string[];
-    projectPath?: string;
-    baseRefName?: string | null;
-    headRefName?: string | null;
-    updatedAt?: string;
-  }>;
-  featuresEnabled: boolean;
-  authState: ForgeAuthState;
-  githubFeaturesEnabled?: boolean;
-}
-
 export type SearchIssuesAndPrsOptions = {
   cwd: string;
   query: string;
   limit?: number;
   kinds?: ForgeSearchRequestKind[];
 } & ForgeReadOptions;
-
 export interface CreatePullRequestOptions {
   cwd: string;
   title: string;
@@ -499,6 +442,34 @@ export const PLUGIN_FORGE_SERVICE_METHODS = [
 ] as const;
 
 export type PluginForgeServiceMethod = (typeof PLUGIN_FORGE_SERVICE_METHODS)[number];
+
+export const FORGE_RESULT_SCHEMAS: Record<PluginForgeServiceMethod | "probeHost", z.ZodType> = {
+  listPullRequests: z.array(PullRequestSummarySchema),
+  listIssues: z.array(IssueSummarySchema),
+  getPullRequest: PullRequestSummarySchema,
+  getPullRequestHeadRef: Str,
+  getPullRequestCheckoutTarget: PullRequestCheckoutTargetSchema,
+  defaultCheckoutRefs: z.array(PullRequestCheckoutRefSchema),
+  buildPrLocalBranchName: OptStr,
+  getCurrentPullRequestStatus: CurrentPullRequestStatusSchema.nullable(),
+  getPullRequestTimeline: PullRequestTimelineSchema,
+  getCheckDetails: CheckDetailsSchema,
+  searchIssuesAndPrs: SearchResultSchema,
+  createPullRequest: PullRequestCreateResultSchema,
+  mergePullRequest: SuccessResultSchema,
+  enablePullRequestAutoMerge: SuccessResultSchema,
+  disablePullRequestAutoMerge: SuccessResultSchema,
+  isAuthenticated: Bool,
+  invalidate: z.undefined(),
+  dispose: z.undefined(),
+  probeHost: Bool,
+};
+
+export const OPTIONAL_FORGE_SERVICE_METHODS: ReadonlySet<PluginForgeServiceMethod> = new Set([
+  "defaultCheckoutRefs",
+  "buildPrLocalBranchName",
+  "dispose",
+]);
 
 export interface PluginForgeServerService {
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
@@ -556,47 +527,33 @@ export interface PluginForgeServerProviderDescriptor {
   hasProbeHost: boolean;
 }
 
-export function defineForgeServerProvider<Definition extends PluginForgeServerProviderContribution>(
-  definition: Definition,
-): Definition {
-  return definition;
-}
+export const defineForgeServerProvider = <D extends PluginForgeServerProviderContribution>(
+  d: D,
+): D => d;
 
 export function normalizeForgeSearchKinds(
   kinds: readonly ForgeSearchRequestKind[] | undefined,
 ): ForgeSearchKind[] {
   if (!kinds) return ["issue", "change_request"];
-  return kinds.map((kind) => {
-    // COMPAT(githubSearchKind): added in v0.1.106, remove with the legacy
-    // github_search_request RPC after 2026-12-28.
-    if (kind === "github-issue") return "issue";
-    if (kind === "github-pr" || kind === "pr") return "change_request";
-    return kind;
+  // COMPAT(githubSearchKind): added in v0.1.106, remove with legacy github_search_request RPC after 2026-12-28.
+  return kinds.map((k) => {
+    if (k === "github-issue") return "issue";
+    if (k === "github-pr" || k === "pr") return "change_request";
+    return k;
   });
 }
 
 export function computeChecksStatus(checks: PullRequestCheck[]): PullRequestChecksStatus {
   if (checks.length === 0) return "none";
-  if (checks.some((check) => check.status === "failure")) return "failure";
-  if (checks.some((check) => check.status === "pending")) return "pending";
+  if (checks.some((c) => c.status === "failure")) return "failure";
+  if (checks.some((c) => c.status === "pending")) return "pending";
   return "success";
 }
 
-export function createUnavailableSearchResult(
+export const createUnavailableSearchResult = (
   authState: Exclude<ForgeAuthState, "authenticated">,
-): SearchResult {
-  return {
-    items: [],
-    featuresEnabled: false,
-    authState,
-    githubFeaturesEnabled: false,
-  };
-}
+): SearchResult => ({ items: [], featuresEnabled: false, authState, githubFeaturesEnabled: false });
 
-/**
- * Formats `PullRequestCheck.duration`. Every provider goes through this so a
- * check row reads the same whichever forge produced it.
- */
 export function formatCheckDuration(
   startedAt?: string | null,
   completedAt?: string | null,
@@ -606,8 +563,7 @@ export function formatCheckDuration(
   if (start <= 0 || end <= start) return undefined;
   const seconds = Math.floor((end - start) / 1_000);
   const minutes = Math.floor(seconds / 60);
-  const remaining = seconds % 60;
-  return minutes > 0 ? `${minutes}m ${remaining}s` : `${remaining}s`;
+  return minutes > 0 ? `${minutes}m ${seconds % 60}s` : `${seconds}s`;
 }
 
 export function parseOptionalTime(value: string | null | undefined): number {
@@ -616,15 +572,12 @@ export function parseOptionalTime(value: string | null | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export function compareTimelineItems(
+export const compareTimelineItems = (
   left: Pick<PullRequestTimelineItem, "createdAt" | "id">,
   right: Pick<PullRequestTimelineItem, "createdAt" | "id">,
-): number {
-  return left.createdAt - right.createdAt || left.id.localeCompare(right.id);
-}
+): number => left.createdAt - right.createdAt || left.id.localeCompare(right.id);
 
 export type PluginForgeErrorKind = "missing-cli" | "auth-failure" | "command-error";
-
 export interface ForgeCommandFailureParams {
   args: string[];
   cwd: string;
@@ -639,7 +592,6 @@ export class ForgeCliMissingError extends Error {
 export class ForgeAuthenticationError extends Error {
   readonly kind = "auth-failure" as const;
   readonly stderr: string;
-
   constructor(message: string, params: { stderr: string }) {
     super(message);
     this.stderr = params.stderr;
@@ -655,11 +607,7 @@ export class ForgeCommandError extends Error {
   readonly cwd: string;
   readonly exitCode: number | null;
   readonly stderr: string;
-
   constructor(
-    // `kind` defaults to "cli" so existing CLI-backed adapters keep their
-    // wording; a REST-backed adapter passes "request" and names its API host
-    // through `binary`.
     label: { brand: string; binary: string; kind?: "cli" | "request" },
     params: ForgeCommandFailureParams,
   ) {

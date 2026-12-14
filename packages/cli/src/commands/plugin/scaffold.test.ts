@@ -378,7 +378,27 @@ export default function contribute(client: PluginClientContext) {
     await Promise.all([
       writeFile(
         path.join(directory, "forge-definition.shared.ts"),
-        `import type { PluginForgeDefinition } from "@getpaseo/plugin";
+        `import type {
+  PluginForgeClientProviderContribution,
+  PluginForgeClientView,
+  PluginForgeDefinition,
+  PluginForgeFactsRegistration,
+  PluginForgeSignInCommand,
+} from "@getpaseo/plugin";
+import type { PluginForgeServerService } from "@getpaseo/plugin/server";
+// @ts-expect-error Client Forge presentation types are exported from the root module.
+import type { PluginForgeClientView as InvalidClientView } from "@getpaseo/plugin/server";
+// @ts-expect-error Server Forge service types are exported from the server module.
+import type { PluginForgeServerService as InvalidServerService } from "@getpaseo/plugin";
+
+export type ForgeModuleBoundarySmoke = [
+  PluginForgeClientProviderContribution,
+  PluginForgeClientView,
+  PluginForgeFactsRegistration,
+  PluginForgeSignInCommand,
+  PluginForgeDefinition,
+  PluginForgeServerService,
+];
 
 export const forgeDefinition = {
   id: "example",
@@ -393,48 +413,16 @@ export const forgeDefinition = {
 `,
       ),
       writeFile(
-        path.join(directory, "forge-module-boundaries.shared.ts"),
-        `import type {
-  PluginForgeClientProviderContribution,
-  PluginForgeClientView,
-  PluginForgeFactsRegistration,
-  PluginForgeSignInCommand,
-} from "@getpaseo/plugin";
-import type {
-  PluginForgeDefinition,
-  PluginForgeServerService,
-} from "@getpaseo/plugin/server";
-
-// @ts-expect-error Client Forge presentation types are exported from the root module.
-import type { PluginForgeClientView as InvalidClientView } from "@getpaseo/plugin/server";
-// @ts-expect-error Server Forge service types are exported from the server module.
-import type { PluginForgeServerService as InvalidServerService } from "@getpaseo/plugin";
-
-export type ForgeModuleBoundarySmoke = [
-  PluginForgeClientProviderContribution,
-  PluginForgeClientView,
-  PluginForgeFactsRegistration,
-  PluginForgeSignInCommand,
-  PluginForgeDefinition,
-  PluginForgeServerService,
-];
-`,
-      ),
-      writeFile(
-        path.join(directory, "forge.client.ts"),
+        path.join(directory, "index.client.tsx"),
         `import {
   defineForgeClientProvider,
   defineForgeFacts,
   GITLAB_LINE_ANCHOR,
   type PluginForgeMergeCapability,
 } from "@getpaseo/plugin";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { z } from "zod";
 import { forgeDefinition } from "./forge-definition.shared";
-
-const factsSchema = z.object({
-  forge: z.literal("example"),
-  ready: z.boolean(),
-});
 
 const mergeCapability: PluginForgeMergeCapability = {
   directMergeReady: true,
@@ -446,160 +434,19 @@ const mergeCapability: PluginForgeMergeCapability = {
   preferredMethod: "merge",
 };
 
-export const forgeClientProvider = defineForgeClientProvider({
+const forgeClientProvider = defineForgeClientProvider({
   definition: forgeDefinition,
   facts: defineForgeFacts({
     family: "example",
-    schema: factsSchema,
-    deriveMergeCapability: ({ ready }) => ({
-      ...mergeCapability,
-      directMergeReady: ready,
-    }),
+    schema: z.object({ forge: z.literal("example"), ready: z.boolean() }),
+    deriveMergeCapability: ({ ready }) => ({ ...mergeCapability, directMergeReady: ready }),
   }),
-  urlGrammar: {
-    treeInfix: "/tree/",
-    blobInfix: "/blob/",
-    lineAnchor: GITLAB_LINE_ANCHOR,
-  },
+  urlGrammar: { treeInfix: "/tree/", blobInfix: "/blob/", lineAnchor: GITLAB_LINE_ANCHOR },
   view: {
-    icon: {
-      kind: "svg-path",
-      viewBox: [0, 0, 24, 24] as const,
-      path: "M4 4h16v16H4z",
-    },
+    icon: { kind: "svg-path", viewBox: [0, 0, 24, 24] as const, path: "M4 4h16v16H4z" },
     brandColor: { light: "#123456", dark: "#abcdef" },
   },
 });
-`,
-      ),
-      writeFile(
-        path.join(directory, "forge.server.ts"),
-        `import {
-  createUnavailableSearchResult,
-  defineForgeServerProvider,
-  type PluginForgeServerService,
-  type PullRequestCheck,
-  type PullRequestSummary,
-} from "@getpaseo/plugin/server";
-import { forgeDefinition } from "./forge-definition.shared";
-
-const manualCheck: PullRequestCheck = {
-  name: "Deploy approval",
-  status: "skipped",
-  url: null,
-  traits: ["manual", "future-forge-trait"],
-};
-
-function pullRequest(number: number): PullRequestSummary {
-  return {
-    number,
-    title: "Example change",
-    url: \`https://forge.example.com/project/merge_requests/\${number}\`,
-    state: "opened",
-    body: null,
-    baseRefName: "main",
-    headRefName: "feature",
-    labels: [],
-    updatedAt: new Date(0).toISOString(),
-  };
-}
-
-const service: PluginForgeServerService = {
-  async listPullRequests() {
-    return [pullRequest(1)];
-  },
-  async listIssues() {
-    return [];
-  },
-  async getPullRequest({ number }) {
-    return pullRequest(number);
-  },
-  async getPullRequestHeadRef() {
-    return "feature";
-  },
-  async getPullRequestCheckoutTarget({ number }) {
-    return {
-      number,
-      baseRefName: "main",
-      headRefName: "feature",
-      checkoutRefs: [{ remoteRef: "refs/merge-requests/1/head" }],
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-      isCrossRepository: false,
-    };
-  },
-  defaultCheckoutRefs({ changeRequestNumber }) {
-    return [{ remoteRef: \`refs/merge-requests/\${changeRequestNumber}/head\` }];
-  },
-  buildPrLocalBranchName({ checkoutTarget }) {
-    return \`mr-\${checkoutTarget.number}\`;
-  },
-  async getCurrentPullRequestStatus() {
-    return {
-      url: "https://forge.example.com/project/merge_requests/1",
-      title: "Example change",
-      state: "opened",
-      baseRefName: "main",
-      headRefName: "feature",
-      isMerged: false,
-      mergeable: "UNKNOWN",
-      checks: [manualCheck],
-      checksStatus: "success",
-      reviewDecision: null,
-    };
-  },
-  async getPullRequestTimeline({ prNumber, repoOwner, repoName }) {
-    return {
-      prNumber,
-      repoOwner,
-      repoName,
-      items: [],
-      truncated: false,
-      error: null,
-    };
-  },
-  async getCheckDetails({ checkRunId }) {
-    return {
-      checkRunId: checkRunId ?? 0,
-      name: "Example check",
-      annotations: [],
-      failedJobs: [],
-      truncated: false,
-    };
-  },
-  async searchIssuesAndPrs() {
-    return createUnavailableSearchResult("unauthenticated");
-  },
-  async createPullRequest() {
-    return { url: "https://forge.example.com/project/merge_requests/1", number: 1 };
-  },
-  async mergePullRequest() {
-    return { success: true };
-  },
-  async enablePullRequestAutoMerge() {
-    return { success: true };
-  },
-  async disablePullRequestAutoMerge() {
-    return { success: true };
-  },
-  async isAuthenticated() {
-    return false;
-  },
-  invalidate() {},
-};
-
-export const forgeServerProvider = defineForgeServerProvider({
-  definition: forgeDefinition,
-  service,
-  probeHost: (host) => host === "forge.example.com",
-});
-`,
-      ),
-      writeFile(
-        path.join(directory, "index.client.tsx"),
-        `import type { PluginClientContext } from "@getpaseo/plugin/client";
-import { forgeClientProvider } from "./forge.client";
 
 export default function contribute(client: PluginClientContext) {
   client.addForgeClientProvider(forgeClientProvider);
@@ -609,11 +456,32 @@ export default function contribute(client: PluginClientContext) {
       ),
       writeFile(
         path.join(directory, "index.server.ts"),
-        `import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { forgeServerProvider } from "./forge.server";
+        `import {
+  createUnavailableSearchResult,
+  defineForgeServerProvider,
+  type PluginForgeServerService,
+  type PluginServerContext,
+  type PullRequestCheck,
+} from "@getpaseo/plugin/server";
+import { forgeDefinition } from "./forge-definition.shared";
+
+export const manualCheck: PullRequestCheck = {
+  name: "Deploy approval",
+  status: "skipped",
+  url: null,
+  traits: ["manual", "future-forge-trait"],
+};
+export const unavailable = createUnavailableSearchResult("unauthenticated");
+declare const service: PluginForgeServerService;
 
 export default function contribute(server: PluginServerContext) {
-  server.addForgeServerProvider(forgeServerProvider);
+  server.addForgeServerProvider(
+    defineForgeServerProvider({
+      definition: forgeDefinition,
+      service,
+      probeHost: (host) => host === "forge.example.com",
+    }),
+  );
   return () => {};
 }
 `,

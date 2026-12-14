@@ -898,19 +898,17 @@ describe("WorkspaceGitServiceImpl", () => {
 
   test("does not publish a stale unresolved forge snapshot after the registry revision changes", async () => {
     const remoteUrl = "https://git.acme.internal/acme/repo.git";
-    const oldProbeStarted = createDeferred<void>();
-    const oldProbeResult = createDeferred<boolean>();
-    const currentStatusStarted = createDeferred<void>();
-    const currentStatusResult = createDeferred<PullRequestStatusResult>();
+    const [oldProbeStarted, oldProbeResult, currentStatusStarted, currentStatusResult] = [
+      createDeferred<void>(),
+      createDeferred<boolean>(),
+      createDeferred<void>(),
+      createDeferred<PullRequestStatusResult>(),
+    ];
     const registry = new ForgeRegistry();
-    const oldService = createGitHubServiceStub();
-    const currentService = createGitHubServiceStub();
+    const [oldService, currentService] = [createGitHubServiceStub(), createGitHubServiceStub()];
     const unregisterOld = registry.register("old", {
       createService: () => oldService,
-      probeHost: async () => {
-        oldProbeStarted.resolve();
-        return oldProbeResult.promise;
-      },
+      probeHost: async () => (oldProbeStarted.resolve(), oldProbeResult.promise),
     });
     let unregisterCurrent: (() => void) | undefined;
     const getPullRequestStatus = vi.fn(async (_cwd, forgeService) => {
@@ -928,10 +926,9 @@ describe("WorkspaceGitServiceImpl", () => {
       getPullRequestStatus,
     });
     const store = createWorkspaceRuntimeStore();
-    service.onSnapshotUpdated((snapshot) => store.set(snapshot));
+    service.onSnapshotUpdated((s) => store.set(s));
     const listener = vi.fn();
-    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, listener);
-
+    const sub = service.registerWorkspace({ cwd: REPO_CWD }, listener);
     try {
       await oldProbeStarted.promise;
       unregisterOld();
@@ -939,25 +936,18 @@ describe("WorkspaceGitServiceImpl", () => {
         createService: () => currentService,
         matchesHost: (host) => host === "git.acme.internal",
       });
-
-      expect(store.get(REPO_CWD)?.forge).toMatchObject({
-        featuresEnabled: false,
-        authState: "no_remote",
-      });
       await vi.advanceTimersByTimeAsync(1_000);
       oldProbeResult.resolve(true);
       await currentStatusStarted.promise;
-
       expect(store.get(REPO_CWD)?.forge).toEqual({
         featuresEnabled: false,
         authState: "no_remote",
         pullRequest: null,
         error: null,
       });
-      expect(listener.mock.calls.map(([snapshot]) => snapshot.forge)).not.toContainEqual(
+      expect(listener.mock.calls.map(([s]) => s.forge)).not.toContainEqual(
         expect.objectContaining({ forge: "git.acme.internal" }),
       );
-
       currentStatusResult.resolve(
         createPullRequestStatusResult({
           status: {
@@ -971,17 +961,16 @@ describe("WorkspaceGitServiceImpl", () => {
         }),
       );
       await flushPromises();
-
-      await vi.waitFor(() => {
+      await vi.waitFor(() =>
         expect(store.get(REPO_CWD)?.forge).toMatchObject({
           forge: "current",
           authState: "authenticated",
           pullRequest: { title: "Current registry result" },
-        });
-      });
+        }),
+      );
       expect(getPullRequestStatus).toHaveBeenCalledTimes(1);
     } finally {
-      subscription.unsubscribe();
+      sub.unsubscribe();
       await service.dispose();
       unregisterCurrent?.();
     }

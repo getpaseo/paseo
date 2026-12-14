@@ -706,8 +706,8 @@ export function useGitActions({
       pullRequestMergeable: prStatus?.mergeable ?? "UNKNOWN",
       mergeCapability: deriveMergeCapability(
         prStatus?.forgeSpecific,
-        clientForgeHost,
         prStatus?.github,
+        clientForgeHost,
       ),
       hasPullRemote,
       hasPushRemote,
@@ -965,6 +965,7 @@ function getTranslatedGitActionLabels(
     t: (key: string, options?: Record<string, unknown>) => string;
   },
 ): Pick<GitAction, "label" | "pendingLabel" | "successLabel"> {
+  const vocab = forgeVocabulary(forge, clientForgeHost);
   switch (action.id) {
     case "commit":
       return {
@@ -993,65 +994,32 @@ function getTranslatedGitActionLabels(
     case "pr":
       return hasPullRequest
         ? {
-            label: t("workspace.git.actions.viewPr", forgeVocabulary(forge, clientForgeHost)),
-            pendingLabel: t(
-              "workspace.git.actions.viewPr",
-              forgeVocabulary(forge, clientForgeHost),
-            ),
-            successLabel: t(
-              "workspace.git.actions.viewPr",
-              forgeVocabulary(forge, clientForgeHost),
-            ),
+            label: t("workspace.git.actions.viewPr", vocab),
+            pendingLabel: t("workspace.git.actions.viewPr", vocab),
+            successLabel: t("workspace.git.actions.viewPr", vocab),
           }
         : {
-            label: t(
-              "workspace.git.actions.createPr.label",
-              forgeVocabulary(forge, clientForgeHost),
-            ),
-            pendingLabel: t(
-              "workspace.git.actions.createPr.pending",
-              forgeVocabulary(forge, clientForgeHost),
-            ),
-            successLabel: t(
-              "workspace.git.actions.createPr.success",
-              forgeVocabulary(forge, clientForgeHost),
-            ),
+            label: t("workspace.git.actions.createPr.label", vocab),
+            pendingLabel: t("workspace.git.actions.createPr.pending", vocab),
+            successLabel: t("workspace.git.actions.createPr.success", vocab),
           };
     case "merge-pr-squash":
       return {
-        label: t("workspace.git.actions.mergePr.squash", forgeVocabulary(forge, clientForgeHost)),
-        pendingLabel: t(
-          "workspace.git.actions.mergePr.pending",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
-        successLabel: t(
-          "workspace.git.actions.mergePr.success",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
+        label: t("workspace.git.actions.mergePr.squash", vocab),
+        pendingLabel: t("workspace.git.actions.mergePr.pending", vocab),
+        successLabel: t("workspace.git.actions.mergePr.success", vocab),
       };
     case "merge-pr-merge":
       return {
-        label: t("workspace.git.actions.mergePr.merge", forgeVocabulary(forge, clientForgeHost)),
-        pendingLabel: t(
-          "workspace.git.actions.mergePr.pending",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
-        successLabel: t(
-          "workspace.git.actions.mergePr.success",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
+        label: t("workspace.git.actions.mergePr.merge", vocab),
+        pendingLabel: t("workspace.git.actions.mergePr.pending", vocab),
+        successLabel: t("workspace.git.actions.mergePr.success", vocab),
       };
     case "merge-pr-rebase":
       return {
-        label: t("workspace.git.actions.mergePr.rebase", forgeVocabulary(forge, clientForgeHost)),
-        pendingLabel: t(
-          "workspace.git.actions.mergePr.pending",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
-        successLabel: t(
-          "workspace.git.actions.mergePr.success",
-          forgeVocabulary(forge, clientForgeHost),
-        ),
+        label: t("workspace.git.actions.mergePr.rebase", vocab),
+        pendingLabel: t("workspace.git.actions.mergePr.pending", vocab),
+        successLabel: t("workspace.git.actions.mergePr.success", vocab),
       };
     case "enable-pr-auto-merge-squash":
       return {

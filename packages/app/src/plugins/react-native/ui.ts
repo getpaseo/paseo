@@ -37,9 +37,5 @@ export { Markdown } from "./markdown";
 export { AgentChat } from "./agent-chat";
 
 export { Overlay } from "./overlay";
-
-export { pickImages } from "./image-picker";
-
-export { pickFiles } from "./file-picker";
-
-export { openImagePreview } from "./image-preview";
+export { pickFiles, pickImages } from "./media-picker";
+export { openImagePreview } from "../image-preview/store";

@@ -16,89 +16,39 @@ async function createStore() {
 }
 
 afterEach(async () => {
-  await Promise.all(
-    directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })),
-  );
+  await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 describe("PluginSecretStore", () => {
-  it("round-trips a value and reports absence as null", async () => {
-    const { store } = await createStore();
-
+  it("round-trips, lists, deletes, validates keys, writes 0o600, and serializes concurrent writes", async () => {
+    const { directory, store } = await createStore();
     expect(await store.get("api-token")).toBeNull();
     expect(await store.has("api-token")).toBe(false);
 
     await store.set("api-token", "secret-value");
-
     expect(await store.get("api-token")).toBe("secret-value");
     expect(await store.has("api-token")).toBe(true);
-  });
+    const file = path.join(directory, "_secrets.json");
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ "api-token": "secret-value" });
 
-  it("writes owner-only so another account on the host cannot read the token", async () => {
-    const { directory, store } = await createStore();
-
-    await store.set("api-token", "secret-value");
-
-    const mode = (await stat(path.join(directory, "_secrets.json"))).mode & 0o777;
-    expect(mode).toBe(0o600);
-  });
-
-  it("lists key names without exposing values", async () => {
-    const { store } = await createStore();
-
-    await store.set("b-token", "second");
-    await store.set("a-token", "first");
-
-    expect(await store.keys()).toEqual(["a-token", "b-token"]);
-  });
-
-  it("removes a key", async () => {
-    const { store } = await createStore();
-
-    await store.set("api-token", "secret-value");
     await store.delete("api-token");
-
     expect(await store.get("api-token")).toBeNull();
     expect(await store.keys()).toEqual([]);
-  });
 
-  it("keeps concurrent writes to different keys", async () => {
-    const { store } = await createStore();
-
-    await Promise.all([store.set("first", "1"), store.set("second", "2"), store.set("third", "3")]);
-
-    expect(await store.keys()).toEqual(["first", "second", "third"]);
-  });
-
-  it("rejects a key that is not a plain identifier", async () => {
-    const { store } = await createStore();
+    await Promise.all([store.set("b", "2"), store.set("a", "1"), store.set("c", "3")]);
+    expect(await store.keys()).toEqual(["a", "b", "c"]);
 
     await expect(store.set("../escape", "x")).rejects.toThrow("Invalid plugin secret key");
     await expect(store.get("Token")).rejects.toThrow("Invalid plugin secret key");
   });
 
-  it("treats an unreadable or corrupt file as empty instead of throwing", async () => {
+  it("recovers from corrupt storage and isolates from a settings document named secrets", async () => {
     const { directory, store } = await createStore();
     await writeFile(path.join(directory, "_secrets.json"), "{not json", "utf8");
-
     expect(await store.get("api-token")).toBeNull();
-
-    await store.set("api-token", "recovered");
-    expect(await store.get("api-token")).toBe("recovered");
-  });
-
-  it("leaves no temporary file behind", async () => {
-    const { directory, store } = await createStore();
-
     await store.set("api-token", "secret-value");
 
-    const raw = await readFile(path.join(directory, "_secrets.json"), "utf8");
-    expect(JSON.parse(raw)).toEqual({ "api-token": "secret-value" });
-  });
-
-  it("cannot be overwritten through a settings document that shares the plugin directory", async () => {
-    const { directory, store } = await createStore();
-    await store.set("api-token", "secret-value");
     const settings = new PluginSettingsStore(directory, () => {}).register(
       defineSettings({
         id: "secrets",
@@ -107,34 +57,25 @@ describe("PluginSecretStore", () => {
         schema: z.object({ label: z.string().default("") }),
       }),
     );
-
     expect(await settings.read.handle()).toMatchObject({ status: "ready", revision: "missing" });
     await settings.write.handle({ revision: "missing", values: { label: "client write" } });
-
     expect(await store.get("api-token")).toBe("secret-value");
   });
 
-  it("moves secrets written under the legacy file name once", async () => {
-    const { directory, store } = await createStore();
-    const legacy = path.join(directory, "secrets.json");
+  it("migrates legacy secrets.json once without touching settings envelopes", async () => {
+    const legacyCase = await createStore();
+    const legacy = path.join(legacyCase.directory, "secrets.json");
     await writeFile(legacy, JSON.stringify({ "api-token": "legacy-value" }), "utf8");
-
-    expect(await store.get("api-token")).toBe("legacy-value");
+    expect(await legacyCase.store.get("api-token")).toBe("legacy-value");
     await expect(access(legacy)).rejects.toThrow();
-    const moved = path.join(directory, "_secrets.json");
+    const moved = path.join(legacyCase.directory, "_secrets.json");
     expect((await stat(moved)).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(moved, "utf8"))).toEqual({ "api-token": "legacy-value" });
-  });
 
-  it("leaves a settings document named secrets where it is", async () => {
-    const { directory, store } = await createStore();
-    const document = JSON.stringify({ version: 1, values: { label: "not a secret" } });
-    await writeFile(path.join(directory, "secrets.json"), document, "utf8");
-
-    expect(await store.keys()).toEqual([]);
-    await store.set("api-token", "secret-value");
-
-    expect(await readFile(path.join(directory, "secrets.json"), "utf8")).toBe(document);
-    expect(await store.get("api-token")).toBe("secret-value");
+    const envelopeCase = await createStore();
+    const doc = JSON.stringify({ version: 1, values: { label: "not a secret" } });
+    await writeFile(path.join(envelopeCase.directory, "secrets.json"), doc, "utf8");
+    expect(await envelopeCase.store.keys()).toEqual([]);
+    await envelopeCase.store.set("api-token", "secret-value");
+    expect(await readFile(path.join(envelopeCase.directory, "secrets.json"), "utf8")).toBe(doc);
   });
 });

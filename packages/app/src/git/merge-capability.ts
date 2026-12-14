@@ -4,6 +4,7 @@ import {
   type MergeCapability,
 } from "@/git/client-forge-module";
 import {
+  BUILTIN_CLIENT_FORGE_HOST,
   deriveHostMergeCapability,
   type ClientForgeHostSnapshot,
 } from "@/git/client-forge-registry";
@@ -26,8 +27,8 @@ export type { LegacyGithubMergeFacts, MergeCapability };
  */
 export function deriveMergeCapability(
   forgeSpecific: unknown,
-  host: ClientForgeHostSnapshot,
   legacyGithubFacts?: LegacyGithubMergeFacts | null,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): MergeCapability | null {
   if (forgeSpecific === null || forgeSpecific === undefined) {
     if (legacyGithubFacts) {

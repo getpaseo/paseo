@@ -15,39 +15,39 @@ import {
 } from "@/git/client-forge-module";
 import { CLIENT_FORGE_VIEW_MODULES } from "@/git/forges/view";
 import { SvgPathIcon } from "@/components/icons/svg-path-icon";
-import type { ClientForgeHostSnapshot } from "@/git/client-forge-registry";
+import {
+  BUILTIN_CLIENT_FORGE_HOST,
+  type ClientForgeHostSnapshot,
+} from "@/git/client-forge-registry";
 import type { PluginForgeSvgPathIcon } from "@getpaseo/plugin";
 
 const FORGE_ICON_BY_KIND = new Map(
   CLIENT_FORGE_VIEW_MODULES.map((module) => [module.id, module.icon]),
 );
 
-/**
- * Raw brand icon component for an `iconKind`, for call sites that style with a
- * plain `color` prop. Falls back to a generic pull-request glyph.
- */
 const pluginIconComponents = new WeakMap<PluginForgeSvgPathIcon, ForgeIconComponent>();
+const pluginBrandColorMappings = new WeakMap<ForgeBrandColor, ForgeIconColorMapping>();
 
-function createPluginIconComponent(icon: PluginForgeSvgPathIcon): ForgeIconComponent {
-  const existing = pluginIconComponents.get(icon);
-  if (existing) {
-    return existing;
-  }
-  const viewBox = icon.viewBox.join(" ");
-  const PluginForgeIcon = (props: { size?: number; color?: string }) => (
-    <SvgPathIcon {...props} viewBox={viewBox} path={icon.path} />
-  );
-  pluginIconComponents.set(icon, PluginForgeIcon);
-  return PluginForgeIcon;
+function memoizeWeak<K extends object, V>(map: WeakMap<K, V>, key: K, create: (k: K) => V): V {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const value = create(key);
+  map.set(key, value);
+  return value;
 }
 
 export function getForgeIconComponent(
   iconKind: string,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): ForgeIconComponent {
   const pluginIcon = host.pluginViewsById.get(iconKind)?.icon;
   return pluginIcon
-    ? createPluginIconComponent(pluginIcon)
+    ? memoizeWeak(pluginIconComponents, pluginIcon, (icon) => {
+        const viewBox = icon.viewBox.join(" ");
+        return (props: { size?: number; color?: string }) => (
+          <SvgPathIcon {...props} viewBox={viewBox} path={icon.path} />
+        );
+      })
     : (FORGE_ICON_BY_KIND.get(iconKind) ?? GitPullRequest);
 }
 
@@ -55,33 +55,17 @@ const THEMED_ICON_BY_KIND = Object.fromEntries(
   CLIENT_FORGE_VIEW_MODULES.map((module) => [module.id, withUnistyles(module.icon)]),
 );
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-
-function PluginForgeIconRenderer({
-  icon,
-  ...props
-}: ForgeIconProps & { icon: PluginForgeSvgPathIcon }) {
-  return <SvgPathIcon {...props} viewBox={icon.viewBox.join(" ")} path={icon.path} />;
-}
-
-const ThemedPluginForgeIconRenderer = withUnistyles(PluginForgeIconRenderer);
+const ThemedPluginForgeIconRenderer = withUnistyles(
+  ({ icon, ...props }: ForgeIconProps & { icon: PluginForgeSvgPathIcon }) => (
+    <SvgPathIcon {...props} viewBox={icon.viewBox.join(" ")} path={icon.path} />
+  ),
+);
 
 /** Theme-driven color mapping, e.g. `(theme) => ({ color: theme.colors.foregroundMuted })`. */
 export type { ForgeIconColorMapping };
 
 function brandColorMapping(colors: ForgeBrandColor): ForgeIconColorMapping {
   return (theme) => ({ color: theme.colorScheme === "light" ? colors.light : colors.dark });
-}
-
-const pluginBrandColorMappings = new WeakMap<ForgeBrandColor, ForgeIconColorMapping>();
-
-function pluginBrandColorMapping(colors: ForgeBrandColor): ForgeIconColorMapping {
-  const existing = pluginBrandColorMappings.get(colors);
-  if (existing) {
-    return existing;
-  }
-  const mapping = brandColorMapping(colors);
-  pluginBrandColorMappings.set(colors, mapping);
-  return mapping;
 }
 
 const BRAND_COLOR_MAPPING_BY_KIND = new Map(
@@ -98,11 +82,11 @@ const BRAND_COLOR_MAPPING_BY_KIND = new Map(
  */
 export function getForgeBrandColorMapping(
   iconKind: string,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): ForgeIconColorMapping | null {
   const pluginColor = host.pluginViewsById.get(iconKind)?.brandColor;
   return pluginColor
-    ? pluginBrandColorMapping(pluginColor)
+    ? memoizeWeak(pluginBrandColorMappings, pluginColor, brandColorMapping)
     : (BRAND_COLOR_MAPPING_BY_KIND.get(iconKind) ?? null);
 }
 
@@ -114,12 +98,12 @@ export function ForgeBrandIcon({
   iconKind,
   size,
   uniProps,
-  host,
+  host = BUILTIN_CLIENT_FORGE_HOST,
 }: {
   iconKind: string;
   size: number;
   uniProps: ForgeIconColorMapping;
-  host: ClientForgeHostSnapshot;
+  host?: ClientForgeHostSnapshot;
 }) {
   const pluginIcon = host.pluginViewsById.get(iconKind)?.icon;
   if (pluginIcon) {

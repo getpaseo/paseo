@@ -42,7 +42,7 @@ describe("usePluginHostNavigation", () => {
     withdrawMock.mockReset();
   });
 
-  it("binds native launches to both the rendering host and plugin", async () => {
+  it("binds native launches, pinned agents, workspaces, pending messages, and withdrawals to the host/plugin", async () => {
     openPluginAgentLaunchMock.mockResolvedValue({
       status: "opened",
       clientInstanceId: "client-1",
@@ -68,35 +68,20 @@ describe("usePluginHostNavigation", () => {
       pluginId: "plugin-1",
       request,
     });
-  });
 
-  it("opens agents (pinned, so archived ones stay open) and workspaces on the rendering host", () => {
-    const { result } = renderHook(() => usePluginHostNavigation("host-1", "plugin-1"));
-
-    act(() => result.current.openAgent({ agentId: "agent-1" }));
-    act(() => result.current.openWorkspace({ workspaceId: "workspace-1" }));
-
-    expect(navigateToAgentMock).toHaveBeenCalledWith({
-      serverId: "host-1",
-      agentId: "agent-1",
-      pin: true,
-    });
-    expect(navigateToWorkspaceMock).toHaveBeenCalledWith({
-      serverId: "host-1",
-      workspaceId: "workspace-1",
-    });
-  });
-
-  it("shows a created agent's pending first message on the agent it opens", () => {
-    const { result } = renderHook(() => usePluginHostNavigation("host-1", "plugin-1"));
     const message = {
       clientMessageId: "message-1",
       text: "Do the work",
       images: [{ data: "aGk=", mimeType: "image/png" }],
     };
-
-    act(() => result.current.openAgent({ agentId: "agent-1", pendingMessage: message }));
-
+    act(() => {
+      result.current.openAgent({ agentId: "agent-1", pendingMessage: message });
+      result.current.openWorkspace({ workspaceId: "workspace-1" });
+      result.current.withdrawPendingAgentMessage?.({
+        agentId: "agent-1",
+        clientMessageId: "message-1",
+      });
+    });
     expect(showPluginPendingAgentMessageMock).toHaveBeenCalledWith({
       serverId: "host-1",
       agentId: "agent-1",
@@ -107,18 +92,10 @@ describe("usePluginHostNavigation", () => {
       agentId: "agent-1",
       pin: true,
     });
-  });
-
-  it("withdraws a pending first message on the rendering host", () => {
-    const { result } = renderHook(() => usePluginHostNavigation("host-1", "plugin-1"));
-
-    act(() =>
-      result.current.withdrawPendingAgentMessage?.({
-        agentId: "agent-1",
-        clientMessageId: "message-1",
-      }),
-    );
-
+    expect(navigateToWorkspaceMock).toHaveBeenCalledWith({
+      serverId: "host-1",
+      workspaceId: "workspace-1",
+    });
     expect(withdrawMock).toHaveBeenCalledWith("host-1", "agent-1", "message-1");
   });
 

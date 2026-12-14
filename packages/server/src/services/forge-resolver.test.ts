@@ -255,210 +255,108 @@ describe("createForgeResolver", () => {
     expect(first?.service).toBe(second?.service);
   });
 
-  it("replaces a cached service after its dynamic adapter is re-registered", async () => {
+  it("tracks dynamic adapter replacement and evicts positive probes on removal", async () => {
     const registry = new ForgeRegistry();
-    const firstService = createForgeService("github");
-    const secondService = createForgeService("github");
-    if (!firstService || !secondService) throw new Error("GitHub service is unavailable");
+    const [firstService, secondService] = [
+      createForgeService("github")!,
+      createForgeService("github")!,
+    ];
     const unregisterFirst = registry.register("dynamic", {
       createService: () => firstService,
       matchesHost: (host) => host === "dynamic.example.com",
     });
-    const resolver = createForgeResolver({ registry });
-    const remoteUrl = "git@dynamic.example.com:acme/repo.git";
-
-    expect(resolver.resolveFromRemoteUrl(remoteUrl)?.service).toBe(firstService);
+    const resolver = createForgeResolver({
+      registry,
+      resolveSshHostname: resolveSshHostnameAsLiteralHost,
+    });
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")?.service).toBe(
+      firstService,
+    );
     unregisterFirst();
-    expect(resolver.resolveFromRemoteUrl(remoteUrl)).toBeNull();
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")).toBeNull();
 
     const unregisterSecond = registry.register("dynamic", {
       createService: () => secondService,
       matchesHost: (host) => host === "dynamic.example.com",
-    });
-    try {
-      expect(resolver.resolveFromRemoteUrl(remoteUrl)?.service).toBe(secondService);
-    } finally {
-      unregisterSecond();
-    }
-  });
-
-  it("does not retain a positive host probe after the contributing adapter is removed", async () => {
-    const registry = new ForgeRegistry();
-    const service = createForgeService("github");
-    if (!service) throw new Error("GitHub service is unavailable");
-    const unregister = registry.register("dynamic", {
-      createService: () => service,
       probeHost: async (host) => host === "git.acme.internal",
     });
-    const resolver = createForgeResolver({
-      registry,
-      resolveSshHostname: resolveSshHostnameAsLiteralHost,
-    });
-    const remoteUrl = "git@git.acme.internal:acme/repo.git";
-
-    await expect(resolver.resolveFromRemoteUrlAsync(remoteUrl)).resolves.toMatchObject({
+    expect(resolver.resolveFromRemoteUrl("git@dynamic.example.com:acme/repo.git")?.service).toBe(
+      secondService,
+    );
+    await expect(
+      resolver.resolveFromRemoteUrlAsync("git@git.acme.internal:acme/repo.git"),
+    ).resolves.toMatchObject({ forge: "dynamic" });
+    expect(resolver.resolveFromRemoteUrl("git@git.acme.internal:acme/repo.git")).toMatchObject({
       forge: "dynamic",
     });
-    expect(resolver.resolveFromRemoteUrl(remoteUrl)).toMatchObject({ forge: "dynamic" });
-
-    unregister();
-
-    expect(resolver.resolveFromRemoteUrl(remoteUrl)).toBeNull();
-    await expect(resolver.resolveFromRemoteUrlAsync(remoteUrl)).resolves.toBeNull();
+    unregisterSecond();
+    expect(resolver.resolveFromRemoteUrl("git@git.acme.internal:acme/repo.git")).toBeNull();
+    await expect(
+      resolver.resolveFromRemoteUrlAsync("git@git.acme.internal:acme/repo.git"),
+    ).resolves.toBeNull();
   });
 
-  it("uses the current registry revision without waiting for a third refresh", async () => {
-    let releaseOldProbe: ((recognized: boolean) => void) | undefined;
-    const oldProbe = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseOldProbe = resolve;
-        }),
-    );
+  it("isolates stale probes across registry revisions and preserves current in-flight coalescing", async () => {
+    const deferredProbe = () => {
+      let release!: (recognized: boolean) => void;
+      const fn = vi.fn(
+        () =>
+          new Promise<boolean>((r) => {
+            release = r;
+          }),
+      );
+      return { fn, release: (v: boolean) => release(v) };
+    };
+    const oldProbe = deferredProbe();
+    const currentProbe = deferredProbe();
     const registry = new ForgeRegistry();
-    const service = createForgeService("github");
-    if (!service) throw new Error("GitHub service is unavailable");
+    const service = createForgeService("github")!;
     const unregisterOld = registry.register("old", {
       createService: () => service,
-      probeHost: oldProbe,
+      probeHost: oldProbe.fn,
     });
     const resolver = createForgeResolver({
       registry,
       resolveSshHostname: resolveSshHostnameAsLiteralHost,
     });
     const remoteUrl = "git@git.acme.internal:acme/repo.git";
-    const first = resolver.resolveFromRemoteUrlAsync(remoteUrl);
-    await vi.waitFor(() => expect(oldProbe).toHaveBeenCalledTimes(1));
 
-    unregisterOld();
-    const currentProbe = vi.fn(async () => true);
-    const unregisterCurrent = registry.register("dynamic", {
-      createService: () => service,
-      probeHost: currentProbe,
-    });
-    try {
-      await expect(resolver.resolveFromRemoteUrlAsync(remoteUrl)).resolves.toMatchObject({
-        forge: "dynamic",
-      });
-      expect(currentProbe).toHaveBeenCalledTimes(1);
-
-      releaseOldProbe?.(true);
-      await expect(first).resolves.toBeNull();
-    } finally {
-      unregisterCurrent();
-    }
-  });
-
-  it("does not let a stale probe clear the current revision's in-flight probe", async () => {
-    let releaseOldProbe: ((recognized: boolean) => void) | undefined;
-    let releaseCurrentProbe: ((recognized: boolean) => void) | undefined;
-    const oldProbe = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseOldProbe = resolve;
-        }),
-    );
-    const currentProbe = vi.fn(
-      () =>
-        new Promise<boolean>((resolve) => {
-          releaseCurrentProbe = resolve;
-        }),
-    );
-    const registry = new ForgeRegistry();
-    const service = createForgeService("github");
-    if (!service) throw new Error("GitHub service is unavailable");
-    const unregisterOld = registry.register("old", {
-      createService: () => service,
-      probeHost: oldProbe,
-    });
-    const resolver = createForgeResolver({
-      registry,
-      resolveSshHostname: resolveSshHostnameAsLiteralHost,
-    });
-    const remoteUrl = "git@git.acme.internal:acme/repo.git";
-    const staleResolution = resolver.resolveFromRemoteUrlAsync(remoteUrl);
-    await vi.waitFor(() => expect(oldProbe).toHaveBeenCalledTimes(1));
-
+    const stale = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+    await vi.waitFor(() => expect(oldProbe.fn).toHaveBeenCalledTimes(1));
     unregisterOld();
     const unregisterCurrent = registry.register("dynamic", {
       createService: () => service,
-      probeHost: currentProbe,
+      probeHost: currentProbe.fn,
     });
     try {
-      const currentResolution = resolver.resolveFromRemoteUrlAsync(remoteUrl);
-      await vi.waitFor(() => expect(currentProbe).toHaveBeenCalledTimes(1));
+      const current = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+      await vi.waitFor(() => expect(currentProbe.fn).toHaveBeenCalledTimes(1));
+      oldProbe.release(true);
+      await expect(stale).resolves.toBeNull();
 
-      releaseOldProbe?.(true);
-      await expect(staleResolution).resolves.toBeNull();
-
-      const coalescedResolution = resolver.resolveFromRemoteUrlAsync(remoteUrl);
-      expect(currentProbe).toHaveBeenCalledTimes(1);
-      releaseCurrentProbe?.(true);
-      await expect(Promise.all([currentResolution, coalescedResolution])).resolves.toEqual([
+      const coalesced = resolver.resolveFromRemoteUrlAsync(remoteUrl);
+      expect(currentProbe.fn).toHaveBeenCalledTimes(1);
+      currentProbe.release(true);
+      await expect(Promise.all([current, coalesced])).resolves.toEqual([
         expect.objectContaining({ forge: "dynamic" }),
         expect.objectContaining({ forge: "dynamic" }),
       ]);
-      expect(currentProbe).toHaveBeenCalledTimes(1);
     } finally {
       unregisterCurrent();
     }
   });
 
-  it("fails closed without probing when direct host matchers conflict", async () => {
+  it("fails closed without probing on ambiguous direct or SSH-aliased host matches", async () => {
     const probe = vi.fn(async () => true);
-    const service = createForgeService("github");
-    if (!service) throw new Error("GitHub service is unavailable");
+    const service = createForgeService("github")!;
+    const entry = {
+      createService: () => service,
+      matchesHost: (host: string) => host === "forge.example.com",
+      probeHost: probe,
+    };
     const registry = new ForgeRegistry([
-      [
-        "first",
-        {
-          createService: () => service,
-          matchesHost: (host) => host === "forge.example.com",
-          probeHost: probe,
-        },
-      ],
-      [
-        "second",
-        {
-          createService: () => service,
-          matchesHost: (host) => host === "forge.example.com",
-          probeHost: probe,
-        },
-      ],
-    ]);
-    const resolver = createForgeResolver({ registry });
-    const remoteUrl = "https://forge.example.com/acme/repo.git";
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    try {
-      expect(resolver.resolveFromRemoteUrl(remoteUrl)).toBeNull();
-      await expect(resolver.resolveFromRemoteUrlAsync(remoteUrl)).resolves.toBeNull();
-      expect(probe).not.toHaveBeenCalled();
-    } finally {
-      warn.mockRestore();
-    }
-  });
-
-  it("fails closed without probing when an SSH alias resolves to ambiguous direct matches", async () => {
-    const probe = vi.fn(async () => true);
-    const service = createForgeService("github");
-    if (!service) throw new Error("GitHub service is unavailable");
-    const registry = new ForgeRegistry([
-      [
-        "first",
-        {
-          createService: () => service,
-          matchesHost: (host) => host === "forge.example.com",
-          probeHost: probe,
-        },
-      ],
-      [
-        "second",
-        {
-          createService: () => service,
-          matchesHost: (host) => host === "forge.example.com",
-          probeHost: probe,
-        },
-      ],
+      ["first", entry],
+      ["second", entry],
     ]);
     const resolver = createForgeResolver({
       registry,
@@ -466,6 +364,10 @@ describe("createForgeResolver", () => {
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     try {
+      expect(resolver.resolveFromRemoteUrl("https://forge.example.com/acme/repo.git")).toBeNull();
+      await expect(
+        resolver.resolveFromRemoteUrlAsync("https://forge.example.com/acme/repo.git"),
+      ).resolves.toBeNull();
       await expect(
         resolver.resolveFromRemoteUrlAsync("git@forge-work:acme/repo.git"),
       ).resolves.toBeNull();

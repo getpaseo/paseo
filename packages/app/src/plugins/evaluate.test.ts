@@ -783,122 +783,53 @@ describe("evaluatePluginClientBundle", () => {
     }
   });
 
-  it("keeps a legacy command when its optional shortcut is invalid", () => {
-    const plugin = evaluatePluginClientBundle(
+  it("keeps legacy commands with invalid shortcuts and validates/normalizes Forge client providers", () => {
+    const cmd = evaluatePluginClientBundle(
       "review",
-      bundle(`
-        plugin.addCommandCenterItem({
-          id: "open", title: "Open", icon: "File", context: "global",
-          shortcut: "Mod+", onSelect() {},
-        });
-      `),
+      bundle(
+        `plugin.addCommandCenterItem({ id: "open", title: "Open", icon: "File", context: "global", shortcut: "Mod+", onSelect() {} });`,
+      ),
     );
-    expect(plugin.commandCenterItems).toEqual([
+    expect(cmd.commandCenterItems).toEqual([
       expect.objectContaining({ id: "open", context: "global", title: "Open" }),
     ]);
-    expect(plugin.keybindings).toEqual([]);
-  });
+    expect(cmd.keybindings).toEqual([]);
 
-  it("collects a declarative Forge client provider", () => {
-    const plugin = evaluatePluginClientBundle(
+    const forgeDef = (extra = "") =>
+      `{ id: "acme", displayName: " Acme ", changeRequestAbbrev: "MR", changeRequestNoun: "merge request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#", signIn: null, ${extra} }`;
+
+    const valid = evaluatePluginClientBundle(
       "acme",
       bundle(`
         plugin.addForgeClientProvider({
-          definition: {
-            id: "acme",
-            displayName: " Acme ",
-            changeRequestAbbrev: "MR",
-            changeRequestNoun: "merge request",
-            changeRequestNumberPrefix: "!",
-            issueNumberPrefix: "#",
-            signIn: { cli: "aliyun", command: "aliyun configure" },
-            cloudHosts: ["forge.example.com"],
-          },
-          view: {
-            icon: { kind: "svg-path", viewBox: [0, 0, 24, 24], path: "M0 0h24v24H0z" },
-            brandColor: { light: "#ff6a00", dark: "#ff6a00" },
-          },
+          definition: { ...${forgeDef()}, id: " 1.acme_forge ", cloudHosts: [" Code.Acme.Test. ", "ssh.code.acme.test"] },
+          facts: { family: " 2.shared_facts ", schema: { safeParse: (v) => ({ success: true, data: v }) } },
+          view: { icon: { kind: "svg-path", viewBox: [0, 0, 24, 24], path: "M0 0h24v24H0z" }, brandColor: { light: "#ff6a00", dark: "#ff6a00" } },
         });
       `),
     );
-
-    expect(plugin.forgeClientProviders).toEqual([
-      expect.objectContaining({
-        definition: expect.objectContaining({ id: "acme", displayName: "Acme" }),
-      }),
-    ]);
-  });
-
-  it("accepts daemon-compatible Forge ids and normalizes facts families and cloud hosts", () => {
-    const plugin = evaluatePluginClientBundle(
-      "acme",
-      bundle(`
-        plugin.addForgeClientProvider({
-          definition: {
-            id: " 1.acme_forge ",
-            displayName: "Acme",
-            changeRequestAbbrev: "CR",
-            changeRequestNoun: "change request",
-            changeRequestNumberPrefix: "!",
-            issueNumberPrefix: "#",
-            signIn: null,
-            cloudHosts: [" Code.Acme.Test. ", "ssh.code.acme.test"],
-          },
-          facts: {
-            family: " 2.shared_facts ",
-            schema: { safeParse(value) { return { success: true, data: value }; } },
-          },
-        });
-      `),
-    );
-
-    expect(plugin.forgeClientProviders[0]?.definition).toMatchObject({
+    expect(valid.forgeClientProviders?.[0]?.definition).toMatchObject({
       id: "1.acme_forge",
+      displayName: "Acme",
       cloudHosts: ["code.acme.test", "ssh.code.acme.test"],
     });
-    expect(plugin.forgeClientProviders[0]?.facts?.family).toBe("2.shared_facts");
-  });
+    expect(valid.forgeClientProviders?.[0]?.facts?.family).toBe("2.shared_facts");
 
-  it("rejects Forge cloud hosts that collide after normalization", () => {
     expect(() =>
       evaluatePluginClientBundle(
         "acme",
-        bundle(`
-          plugin.addForgeClientProvider({
-            definition: {
-              id: "acme",
-              displayName: "Acme",
-              changeRequestAbbrev: "CR",
-              changeRequestNoun: "change request",
-              changeRequestNumberPrefix: "!",
-              issueNumberPrefix: "#",
-              signIn: null,
-              cloudHosts: ["Code.Acme.Test.", "code.acme.test"],
-            },
-          });
-        `),
+        bundle(
+          `plugin.addForgeClientProvider({ definition: ${forgeDef('cloudHosts: ["Code.Acme.Test.", "code.acme.test"]')} });`,
+        ),
       ),
     ).toThrow("duplicate cloud hosts");
-  });
 
-  it("rejects malformed Forge client contributions", () => {
     expect(() =>
       evaluatePluginClientBundle(
         "acme",
-        bundle(`
-          plugin.addForgeClientProvider({
-            definition: {
-              id: "acme",
-              displayName: "Acme",
-              changeRequestAbbrev: "MR",
-              changeRequestNoun: "merge request",
-              changeRequestNumberPrefix: "!",
-              issueNumberPrefix: "#",
-              signIn: null,
-            },
-            view: { icon: { kind: "svg-path", viewBox: [0, 0, 0, 24], path: "M0 0" } },
-          });
-        `),
+        bundle(
+          `plugin.addForgeClientProvider({ definition: ${forgeDef()}, view: { icon: { kind: "svg-path", viewBox: [0, 0, 0, 24], path: "M0 0" } } });`,
+        ),
       ),
     ).toThrow("invalid SVG path icon");
   });
@@ -1278,7 +1209,7 @@ describe("evaluatePluginClientBundle", () => {
       })`,
     );
 
-    expect(plugin.forgeClientProviders[0]?.definition.displayName).toBe("Acme");
+    expect(plugin.forgeClientProviders?.[0]?.definition.displayName).toBe("Acme");
   });
 
   it("rejects modules that are not part of the client runtime", () => {

@@ -37,22 +37,14 @@ interface SettingsInvalid {
   error: string;
   code: PluginSettingsErrorCode;
 }
-
 interface StoredSettings {
   raw: string | null;
   revision: string;
 }
-
 type LoadedSettings<Schema extends ZodType> =
   | { status: "ready"; stored: StoredSettings; values: z.output<Schema>; migrated: boolean }
   | SettingsInvalid;
 
-interface ActiveMutation {
-  reentryDetected: boolean;
-}
-
-// Plugin programming errors get fixed messages: a mutator's own error text may carry values the
-// plugin never meant to surface.
 const FIXED_MESSAGES: Partial<Record<PluginSettingsErrorCode, string>> = {
   mutator_threw: "The settings update failed before any values were saved.",
   thenable_returned: "Settings mutators must return synchronously.",
@@ -60,13 +52,11 @@ const FIXED_MESSAGES: Partial<Record<PluginSettingsErrorCode, string>> = {
   store_poisoned: "Settings access is unavailable until the plugin is reloaded.",
 };
 
-function invalid(
+const invalid = (
   revision: string,
   code: PluginSettingsErrorCode,
-  error: string = FIXED_MESSAGES[code] ?? code,
-): SettingsInvalid {
-  return { status: "invalid", revision, error, code };
-}
+  error = FIXED_MESSAGES[code] ?? code,
+): SettingsInvalid => ({ status: "invalid", revision, error, code });
 
 function reportListenerError(id: string, error: unknown): void {
   console.error(`Plugin settings subscriber failed for ${id}`, error);
@@ -75,16 +65,9 @@ function reportListenerError(id: string, error: unknown): void {
 function copySettingsState<Schema extends ZodType>(
   state: PluginSettingsState<Schema>,
 ): PluginSettingsState<Schema> {
-  if (state.status === "invalid") return { ...state };
-  return { ...state, values: structuredClone(state.values) };
-}
-
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === "object" || typeof value === "function") &&
-    value !== null &&
-    typeof Reflect.get(value, "then") === "function"
-  );
+  return state.status === "invalid"
+    ? { ...state }
+    : { ...state, values: structuredClone(state.values) };
 }
 
 function deepFreeze<Value>(value: Value): DeepReadonly<Value> {
@@ -98,7 +81,7 @@ function deepFreeze<Value>(value: Value): DeepReadonly<Value> {
 /** One instance per installation. The subprocess lifetime gives writes a single owner. */
 export class PluginSettingsStore {
   private readonly definitions = new Map<string, SettingsDefinition>();
-  private readonly activeMutations = new Map<string, ActiveMutation>();
+  private readonly activeMutations = new Map<string, { reentryDetected: boolean }>();
   private queue: Promise<unknown> = Promise.resolve();
   private poisoned = false;
   private readonly poisonWaiters = new Set<() => void>();
@@ -143,14 +126,20 @@ export class PluginSettingsStore {
       this.serial(() => this.write(definition, input.revision, input.values, "save", notify));
     const reset = (input: z.output<typeof rpc.reset.input>) =>
       this.serial(() => this.write(definition, input.revision, {}, "reset", notify));
+    const runGuarded = <T>(work: () => Promise<T>): Promise<T | SettingsInvalid> => {
+      const active = this.activeMutations.get(definition.id);
+      if (active) {
+        active.reentryDetected = true;
+        return Promise.resolve(invalid("unknown", "reentrant_access"));
+      }
+      return work().catch((error: unknown) => {
+        if (this.poisoned) return invalid("unknown", "store_poisoned");
+        throw error;
+      });
+    };
     const settings: PluginSettings<Schema> = {
-      read: () => {
-        if (this.markReentry(definition.id)) {
-          return Promise.resolve(invalid("unknown", "reentrant_access"));
-        }
-        return read().catch((error: unknown) => this.poisonedOr(error));
-      },
-      subscribe(listener) {
+      read: () => runGuarded(read),
+      subscribe: (listener) => {
         listeners.add(listener);
         return () => {
           listeners.delete(listener);
@@ -160,14 +149,8 @@ export class PluginSettingsStore {
         mutate: (
           current: DeepReadonly<z.output<Schema>>,
         ) => PluginSettingsDecision<z.input<Schema>, Result>,
-      ): Promise<PluginSettingsUpdateResult<Schema, Result>> => {
-        if (this.markReentry(definition.id)) {
-          return Promise.resolve(invalid("unknown", "reentrant_access"));
-        }
-        return this.serial(() => this.update(definition, mutate, notify)).catch((error: unknown) =>
-          this.poisonedOr(error),
-        );
-      },
+      ): Promise<PluginSettingsUpdateResult<Schema, Result>> =>
+        runGuarded(() => this.serial(() => this.update(definition, mutate, notify))),
     };
     return {
       settings,
@@ -177,36 +160,18 @@ export class PluginSettingsStore {
     };
   }
 
-  private poisonedOr(error: unknown): SettingsInvalid {
-    if (this.poisoned) return invalid("unknown", "store_poisoned");
-    throw error;
-  }
-
-  private markReentry(id: string): boolean {
-    const active = this.activeMutations.get(id);
-    if (!active) return false;
-    active.reentryDetected = true;
-    return true;
-  }
-
-  /**
-   * A storage operation that never settles would block every later caller. The watchdog fails
-   * all waiting and future callers instead, without releasing the stuck item to a second writer.
-   */
   private serial<T>(work: () => Promise<T>): Promise<T> {
     if (this.poisoned) return Promise.reject(new Error(FIXED_MESSAGES.store_poisoned));
-    const guardedWork = async () => {
+    const pending = this.queue.then(async () => {
       if (this.poisoned) throw new Error(FIXED_MESSAGES.store_poisoned);
-      const pending = work();
       const watchdog =
         this.watchdogMs > 0 ? setTimeout(() => this.poison(), this.watchdogMs) : undefined;
       try {
-        return await pending;
+        return await work();
       } finally {
         if (watchdog) clearTimeout(watchdog);
       }
-    };
-    const pending = this.queue.then(guardedWork);
+    });
     this.queue = pending.catch(() => undefined);
     const poison = new Promise<never>((_resolve, reject) => {
       const waiter = () => reject(new Error(FIXED_MESSAGES.store_poisoned));
@@ -266,10 +231,9 @@ export class PluginSettingsStore {
   ): Promise<PluginSettingsState<Schema>> {
     const loaded = await this.load(definition);
     if (loaded.status === "invalid") return loaded;
-    if (!loaded.migrated) {
-      return { status: "ready", values: loaded.values, revision: loaded.stored.revision };
-    }
-    return this.commit(definition, loaded.values, notify);
+    return loaded.migrated
+      ? this.commit(definition, loaded.values, notify)
+      : { status: "ready", values: loaded.values, revision: loaded.stored.revision };
   }
 
   private async update<Schema extends ZodType, Result>(
@@ -281,8 +245,8 @@ export class PluginSettingsStore {
   ): Promise<PluginSettingsUpdateResult<Schema, Result>> {
     const loaded = await this.load(definition);
     if (loaded.status === "invalid") return loaded;
-    const revision = loaded.stored.revision;
-    const active: ActiveMutation = { reentryDetected: false };
+    const { revision } = loaded.stored;
+    const active = { reentryDetected: false };
     this.activeMutations.set(definition.id, active);
     let decision: PluginSettingsDecision<z.input<Schema>, Result>;
     try {
@@ -293,14 +257,22 @@ export class PluginSettingsStore {
       this.activeMutations.delete(definition.id);
     }
     if (active.reentryDetected) return invalid(revision, "reentrant_access");
-    if (isThenable(decision)) return invalid(revision, "thenable_returned");
+    if (
+      (typeof decision === "object" || typeof decision === "function") &&
+      decision !== null &&
+      typeof Reflect.get(decision, "then") === "function"
+    ) {
+      return invalid(revision, "thenable_returned");
+    }
     if (decision.status === "unchanged") {
-      // A migration still has to land once, even when the mutator keeps the values.
       if (!loaded.migrated) {
         return { status: "unchanged", values: loaded.values, revision, result: decision.result };
       }
-      const saved = await this.commit(definition, loaded.values, notify);
-      return { ...saved, status: "saved", result: decision.result };
+      return {
+        ...(await this.commit(definition, loaded.values, notify)),
+        status: "saved",
+        result: decision.result,
+      };
     }
     let next: z.output<Schema>;
     try {
@@ -309,8 +281,11 @@ export class PluginSettingsStore {
     } catch (error) {
       return invalid(revision, "next_invalid", message(error));
     }
-    const saved = await this.commit(definition, next, notify);
-    return { ...saved, status: "saved", result: decision.result };
+    return {
+      ...(await this.commit(definition, next, notify)),
+      status: "saved",
+      result: decision.result,
+    };
   }
 
   private async write<Schema extends ZodType>(
@@ -341,7 +316,6 @@ export class PluginSettingsStore {
     return { ...(await this.commit(definition, parsed, notify)), status: "saved" };
   }
 
-  /** Every committed document, whatever its origin, reaches subscribers and clients exactly once. */
   private async commit<Schema extends ZodType>(
     definition: SettingsDefinition<Schema>,
     values: z.output<Schema>,

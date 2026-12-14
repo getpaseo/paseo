@@ -130,7 +130,6 @@ function createPluginFilePanel(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
-    forgeClientProviders: [],
   };
   return {
     id: "plugin:test-plugin/notes",

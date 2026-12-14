@@ -78,12 +78,12 @@ import type { ComposerAttachment } from "@/attachments/types";
 import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { useDraftStore } from "@/stores/draft-store";
 import {
-  markAgentCreated,
-  markAgentRequestStarted,
+  createChatLaunchJournal,
+  LAUNCH_OUTCOME_UNKNOWN_MESSAGE,
   markLaunchOutcomeUnknown,
   markWorkspaceCreated,
   markWorkspaceRequestStarted,
-  LAUNCH_OUTCOME_UNKNOWN_MESSAGE,
+  resolveDraftLaunchIdentity,
   useLaunchOutcomeUnknown,
 } from "@/plugins/agent-launch";
 import type { MessagePayload } from "@/composer/types";
@@ -186,11 +186,6 @@ function isNewWorkspacePending(input: {
   launchReadOnly: boolean;
 }): boolean {
   return input.pendingAction !== null || input.isDraftHandoffActive || input.launchReadOnly;
-}
-
-/** A journal-backed launch with an unknown outcome locks the composer regardless of mode. */
-function resolveTerminalReadOnly(terminalTakesPrompt: boolean, launchReadOnly: boolean): boolean {
-  return !terminalTakesPrompt || launchReadOnly;
 }
 
 function buildFirstAgentContext(input: {
@@ -506,68 +501,8 @@ function buildComposerInitialValues(input: {
   return undefined;
 }
 
-/**
- * Plugin launch journal for the combined workspace + agent request. `ensureWorkspace` persists the
- * workspace request-start before the request goes out. The agent request-start milestone (and its
- * plugin event) needs a workspace id, so it is recorded at the first workspace snapshot. A failure
- * is attributed to the agent stage only once that milestone is on disk; otherwise it falls back to
- * the workspace stage, whose request-start already locks the draft as outcome unknown.
- */
-function createChatLaunchJournal(launchDraftId: string | null) {
-  let workspaceId: string | null = null;
-  let agentRequestRecorded: Promise<boolean> = Promise.resolve(false);
-  const recordWorkspace = (id: string): Promise<boolean> => {
-    if (!launchDraftId || workspaceId) return agentRequestRecorded;
-    workspaceId = id;
-    // Both calls enqueue on the journal's per-key queue synchronously, so they land before any
-    // later agent-created or outcome-unknown write.
-    agentRequestRecorded = Promise.all([
-      markWorkspaceCreated(launchDraftId, id),
-      markAgentRequestStarted(launchDraftId, id),
-    ]).then(
-      () => true,
-      (error) => {
-        console.warn("[Plugins] Failed to record agent launch workspace", {
-          draftId: launchDraftId,
-          error: toErrorMessage(error),
-        });
-        return false;
-      },
-    );
-    return agentRequestRecorded;
-  };
-  return {
-    workspaceKnown: (id: string): void => {
-      void recordWorkspace(id);
-    },
-    agentCreated: async (id: string, agentId: string): Promise<void> => {
-      if (!launchDraftId) return;
-      await recordWorkspace(id);
-      await markAgentCreated({ draftId: launchDraftId, workspaceId: id, agentId });
-    },
-    failed: async (error: unknown): Promise<void> => {
-      if (!launchDraftId) return;
-      const agentStage = workspaceId !== null && (await agentRequestRecorded);
-      await markLaunchOutcomeUnknown({
-        draftId: launchDraftId,
-        stage: agentStage ? "agent_create" : "workspace_create",
-        message: toErrorMessage(error),
-        ...(workspaceId ? { workspaceId } : {}),
-      });
-    },
-  };
-}
-
 function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   return runSlotSubmission(buildSubmissionSlot(input), () => createWorkspaceChatAgent(input));
-}
-
-function editableLaunchMetadata(draftId: string | undefined) {
-  const metadata = draftId ? useDraftStore.getState().getAgentLaunchMetadata(draftId) : undefined;
-  if (metadata?.submissionState === "outcome_unknown_readonly") {
-    throw new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
-  }
-  return metadata;
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
@@ -581,8 +516,15 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
   if (!provider) {
     throw new Error(input.labels.selectModel);
   }
-  const launchMetadata = editableLaunchMetadata(input.draftId);
-  const launchJournal = createChatLaunchJournal(launchMetadata?.draftId ?? null);
+  const identity = resolveDraftLaunchIdentity(
+    input.draftId ?? "",
+    () => `${input.draftId}:initial-message`,
+  );
+  if (identity.readOnly) throw new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
+  const launchJournal = createChatLaunchJournal(
+    identity.journalKey ? input.draftId : null,
+    toErrorMessage,
+  );
   const attachmentSubmitFormat = resolveComposerAttachmentSubmitFormat({
     supportsForgeAttachments: input.supportsForgeSearch,
   });
@@ -620,9 +562,8 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     },
     ...(Object.keys(composerState.metadata).length > 0 ? { metadata: composerState.metadata } : {}),
     initialPrompt: text,
-    ...(launchMetadata
-      ? { clientMessageId: launchMetadata.clientMessageId, labels: { ...launchMetadata.labels } }
-      : { clientMessageId: `${input.draftId}:initial-message` }),
+    clientMessageId: identity.clientMessageId,
+    ...(identity.labels ? { labels: identity.labels } : {}),
     ...(imagePayload.images ? { images: imagePayload.images } : {}),
     attachments: mergedAttachments.length > 0 ? mergedAttachments : undefined,
   };
@@ -1805,7 +1746,7 @@ export function NewWorkspaceScreen({
       key="terminal"
       inputMode="terminal"
       editingSession={composerEditing.terminal}
-      readOnly={resolveTerminalReadOnly(terminalTakesPrompt, launchOutcome.readOnly)}
+      readOnly={!terminalTakesPrompt || launchOutcome.readOnly}
       placeholder={terminalPlaceholder}
       submitLabel={terminalSubmitLabel}
       agentId={draftKey}

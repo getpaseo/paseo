@@ -78,16 +78,7 @@ function installedPluginIds(): string[] {
 function forgeBundle(displayName: string): string {
   return `(function() { return { default: function(plugin) {
     plugin.addForgeClientProvider({
-      definition: {
-        id: "acme",
-        displayName: ${JSON.stringify(displayName)},
-        changeRequestAbbrev: "MR",
-        changeRequestNoun: "merge request",
-        changeRequestNumberPrefix: "!",
-        issueNumberPrefix: "#",
-        signIn: null,
-        cloudHosts: ["forge.example.com"],
-      },
+      definition: { id: "acme", displayName: ${JSON.stringify(displayName)}, changeRequestAbbrev: "MR", changeRequestNoun: "merge request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#", signIn: null, cloudHosts: ["forge.example.com"] },
       view: { icon: { kind: "svg-path", viewBox: [0, 0, 24, 24], path: "M0 0h24v24H0z" } },
     });
     return function() {};
@@ -296,43 +287,28 @@ describe("PluginRegistry", () => {
     expect(pluginRegistry.getSnapshot()).toEqual([]);
   });
 
-  it("keeps Forge contributions host-scoped across reload and remove", () => {
+  it("scopes Forge contributions per host across reload, removal, and failed replacement", () => {
+    const acmeName = (host: string) =>
+      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot(host), "acme")?.displayName ??
+      null;
+
     pluginRegistry.installCatalog("host-a", [{ id: "acme", clientBundle: forgeBundle("Acme A") }]);
     pluginRegistry.installCatalog("host-b", [{ id: "acme", clientBundle: forgeBundle("Acme B") }]);
-
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-a"), "acme")?.displayName,
-    ).toBe("Acme A");
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-b"), "acme")?.displayName,
-    ).toBe("Acme B");
+    expect([acmeName("host-a"), acmeName("host-b")]).toEqual(["Acme A", "Acme B"]);
 
     pluginRegistry.installCatalog("host-a", [{ id: "acme", clientBundle: forgeBundle("Acme A2") }]);
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-a"), "acme")?.displayName,
-    ).toBe("Acme A2");
-
-    pluginRegistry.installCatalog("host-a", []);
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-a"), "acme"),
-    ).toBeNull();
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-b"), "acme")?.displayName,
-    ).toBe("Acme B");
-  });
-
-  it("removes the previous Forge contribution when replacement evaluation fails", () => {
-    pluginRegistry.installCatalog("host-a", [{ id: "acme", clientBundle: forgeBundle("Acme") }]);
+    expect(acmeName("host-a")).toBe("Acme A2");
 
     pluginRegistry.installCatalog(
       "host-a",
       [{ id: "acme", clientBundle: `(function() { throw new Error("broken bundle"); })` }],
       { replacePluginId: "acme" },
     );
-
-    expect(
-      getClientForgeDefinition(clientForgeRegistry.getHostSnapshot("host-a"), "acme"),
-    ).toBeNull();
+    expect(acmeName("host-a")).toBeNull();
     expect(pluginRegistry.getEvaluationError("host-a", "acme")).toContain("broken bundle");
+    expect(acmeName("host-b")).toBe("Acme B");
+
+    pluginRegistry.installCatalog("host-b", []);
+    expect(acmeName("host-b")).toBeNull();
   });
 });

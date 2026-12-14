@@ -232,31 +232,19 @@ describe("plugin host navigation", () => {
     expect(browsers).toEqual([]);
   });
 
-  it("opens only surfaces the plugin registered, and only while they are", () => {
+  it("opens registered surfaces and carries/withdraws pending first messages", () => {
     const { navigation, destinations, surfaces } = setup();
     navigation.openSurface!(" board ");
     expect(() => navigation.openSurface!("settings")).toThrow("Plugin surface is unavailable");
     surfaces.delete("board");
     expect(() => navigation.openSurface!("board")).toThrow("Plugin surface is unavailable");
-    expect(destinations).toEqual([{ surfaceId: "board" }]);
-  });
 
-  it("withdraws a pending first message on the selected or explicit host", () => {
-    const { navigation, destinations } = setup();
     navigation.withdrawPendingAgentMessage!({ agentId: "agent-1", clientMessageId: "message-1" });
     navigation.withdrawPendingAgentMessage!({
       agentId: "agent-2",
       clientMessageId: "message-2",
       serverId: "remote",
     });
-    expect(destinations).toEqual([
-      { withdraw: { serverId: "selected", agentId: "agent-1", clientMessageId: "message-1" } },
-      { withdraw: { serverId: "remote", agentId: "agent-2", clientMessageId: "message-2" } },
-    ]);
-  });
-
-  it("carries a created agent's pending first message to the agent it opens", () => {
-    const { navigation, destinations } = setup();
     navigation.openAgent({ agentId: "agent-1" });
     navigation.openAgent({
       agentId: "agent-2",
@@ -264,6 +252,9 @@ describe("plugin host navigation", () => {
       pendingMessage: { clientMessageId: "message-1", text: "Do the work" },
     });
     expect(destinations).toEqual([
+      { surfaceId: "board" },
+      { withdraw: { serverId: "selected", agentId: "agent-1", clientMessageId: "message-1" } },
+      { withdraw: { serverId: "remote", agentId: "agent-2", clientMessageId: "message-2" } },
       { serverId: "selected", agentId: "agent-1" },
       {
         serverId: "remote",

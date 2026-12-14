@@ -1,7 +1,11 @@
 import type { ForgeWeb } from "@getpaseo/protocol/messages";
 import type { ForgeReferenceSigil } from "@/git/client-forge-module";
 import { forgeFromRemoteUrl } from "@/git/forge";
-import { getClientForgeLogic, type ClientForgeHostSnapshot } from "@/git/client-forge-registry";
+import {
+  BUILTIN_CLIENT_FORGE_HOST,
+  getClientForgeLogic,
+  type ClientForgeHostSnapshot,
+} from "@/git/client-forge-registry";
 import { buildForgeReferenceUrl } from "@/git/forge-url";
 
 /**
@@ -30,7 +34,7 @@ export function createForgeShorthand(
     remoteUrl: string | null | undefined;
     forgeWeb?: ForgeWeb | null;
   },
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): ForgeShorthand | null {
   const remoteUrl = input.remoteUrl;
   const forge = input.forge || forgeFromRemoteUrl(remoteUrl, host);

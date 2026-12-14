@@ -164,12 +164,9 @@ interface PluginRequestOptions {
 
 function resolveInvocationResult(
   pending: PendingInvocation,
-  message: Extract<
-    PluginProcessMessage,
-    { type: "result" | "error" | "forge_result" | "forge_error" }
-  >,
+  message: Extract<PluginProcessMessage, { type: "result" | "error" | "forge_error" }>,
 ): void {
-  if (message.type === "result" || message.type === "forge_result") {
+  if (message.type === "result") {
     try {
       pending.resolve(pending.parseOutput ? pending.parseOutput(message.output) : message.output);
     } catch (error) {
@@ -1424,7 +1421,9 @@ export class PluginRuntime {
             } else if (message.type === "ready") {
               if (settled) return;
               try {
-                const forgeProviders = parsePluginForgeProviderDescriptors(message.forgeProviders);
+                const forgeProviders = parsePluginForgeProviderDescriptors(
+                  message.forgeProviders ?? [],
+                );
                 settled = true;
                 clearTimeout(timeout);
                 resolve({ ...message, forgeProviders });
@@ -1477,7 +1476,7 @@ export class PluginRuntime {
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
-      forgeProviders: ready.forgeProviders,
+      forgeProviders: ready.forgeProviders ?? [],
       child,
       outputCapture,
       pending,
@@ -1493,7 +1492,7 @@ export class PluginRuntime {
         pluginId,
         methods: ready.methods,
         providers: ready.providers,
-        forgeProviders: ready.forgeProviders.map((provider) => provider.definition.id),
+        forgeProviders: (ready.forgeProviders ?? []).map((provider) => provider.definition.id),
       },
       "Loaded plugin",
     );
@@ -1595,12 +1594,7 @@ export class PluginRuntime {
       void this.handleNotificationSend(loaded, message);
       return;
     }
-    if (
-      message.type !== "result" &&
-      message.type !== "error" &&
-      message.type !== "forge_result" &&
-      message.type !== "forge_error"
-    ) {
+    if (message.type !== "result" && message.type !== "error" && message.type !== "forge_error") {
       return;
     }
     const pending = loaded.pending.get(message.requestId);

@@ -3,7 +3,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { floatingActionsClearance } from "@/components/ui/floating-action-button";
 import { useState, useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import { TreeRail } from "@/components/tree-rail";
 import { TreeRailToggle } from "@/components/tree-rail-toggle";
 import { DiffStat } from "@/components/diff-stat";
@@ -62,14 +61,10 @@ import { WorkspaceBaseBranchPicker } from "@/git/workspace-base-branch-picker";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { createPluginNavigation } from "@/plugins/navigation";
 import { getForgePresentation, type Forge } from "@/git/forge";
-import {
-  buildForgeSetupGuidance,
-  computeForgeSetupAction,
-  type ForgeSetupAction,
-  type ForgeSetupGuidance,
-} from "@/git/forge-setup";
+import { buildForgeSetupGuidance, type ForgeSetupAction } from "@/git/forge-setup";
 import { type ClientForgeHostSnapshot, useClientForgeHost } from "@/git/client-forge-registry";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
+import type { ForgeAuthState } from "@getpaseo/protocol/messages";
 import { useCheckoutGitActionsStore } from "@/git/actions-store";
 import { useToast } from "@/contexts/toast-context";
 import { useSessionStore } from "@/stores/session-store";
@@ -1249,71 +1244,39 @@ function computePrErrorMessage(
   return prPayloadError?.message ?? null;
 }
 
-function parseForgeHost(url: string | null | undefined): string | null {
-  return url ? (parseGitRemoteLocation(url)?.host ?? null) : null;
-}
+// The precise setup step a workspace needs before its forge features work, or
+// null when nothing is actionable (authenticated, or no forge remote at all).
 
-// The setup callout names the next step for the workspace's forge; a plugin forge can also point
-// at its own settings screen.
-function useForgeSetupGuidance(input: {
-  action: ForgeSetupAction;
+// Drive the onboarding callout from the forge's auth state so the message names
+// the exact next step (install the CLI vs sign in) for whichever forge backs the
+// workspace — GitHub included. GitLab additionally requires the host to advertise
+// GitLab support, matching the rest of the GitLab UI.
+function computeForgeSetupAction(input: {
   forge: Forge;
-  remoteUrl: string | null | undefined;
-  clientForgeHost: ClientForgeHostSnapshot;
-  serverId: string;
-  workspaceId: string | null | undefined;
-  t: TFunction;
-}): { guidance: ForgeSetupGuidance | null; openSetup: () => void } {
-  const { action, forge, remoteUrl, clientForgeHost, serverId, workspaceId, t } = input;
-  const guidance = useMemo(
-    () =>
-      buildForgeSetupGuidance({
-        action,
-        forge,
-        host: parseForgeHost(remoteUrl),
-        clientForgeHost,
-        t,
-      }),
-    [action, clientForgeHost, forge, remoteUrl, t],
-  );
-  const setupTarget = guidance?.setup ?? null;
-  const openSetup = useCallback(() => {
-    if (!setupTarget) return;
-    createPluginNavigation({ serverId, workspaceId: workspaceId ?? null }).openSettings(
-      setupTarget.pluginId,
-      setupTarget.screenId,
-    );
-  }, [setupTarget, serverId, workspaceId]);
-  return { guidance, openSetup };
-}
-
-function ForgeSetupCallout({
-  guidance,
-  onOpenSetup,
-}: {
-  guidance: ForgeSetupGuidance | null;
-  onOpenSetup: () => void;
-}) {
-  if (!guidance) {
+  forgeProvidersSupported: boolean;
+  authState: ForgeAuthState | undefined;
+}): ForgeSetupAction {
+  // A daemon without pluggable forge support can't operate any non-GitHub forge,
+  // so don't offer a setup action for one it can't drive.
+  if (input.forge !== "github" && !input.forgeProvidersSupported) {
     return null;
   }
-  if (!guidance.setup) {
-    return (
-      <View style={styles.forgeSetupCallout} testID="forge-setup-callout">
-        <Text style={styles.forgeSetupCalloutText}>{guidance.message}</Text>
-      </View>
-    );
+  switch (input.authState) {
+    case "cli_missing":
+      return "install_cli";
+    case "unauthenticated":
+      return "sign_in";
+    case "authenticated":
+    case "no_remote":
+    case "error":
+      return null;
+    default:
+      return null;
   }
-  return (
-    <Pressable
-      style={styles.forgeSetupCallout}
-      testID="forge-setup-callout"
-      accessibilityRole="button"
-      onPress={onOpenSetup}
-    >
-      <Text style={styles.forgeSetupCalloutActionText}>{guidance.message}</Text>
-    </Pressable>
-  );
+}
+
+function parseForgeHost(url: string | null | undefined): string | null {
+  return url ? (parseGitRemoteLocation(url)?.host ?? null) : null;
 }
 
 function buildToggleButtonStyle(
@@ -1831,15 +1794,25 @@ export function ChangesSurface({
     forgeProvidersSupported,
     authState,
   });
-  const { guidance: forgeSetupGuidance, openSetup: handleOpenForgeSetup } = useForgeSetupGuidance({
-    action: forgeSetupAction,
-    forge,
-    remoteUrl: status?.remoteUrl,
-    clientForgeHost,
-    serverId,
-    workspaceId,
-    t,
-  });
+  const forgeSetupGuidance = useMemo(
+    () =>
+      buildForgeSetupGuidance({
+        action: forgeSetupAction,
+        forge,
+        host: parseForgeHost(status?.remoteUrl),
+        clientForgeHost,
+        t,
+      }),
+    [clientForgeHost, forgeSetupAction, forge, status?.remoteUrl, t],
+  );
+  const handleOpenForgeSetup = useCallback(() => {
+    const setup = forgeSetupGuidance?.setup;
+    if (!setup) return;
+    createPluginNavigation({ serverId, workspaceId: workspaceId ?? null }).openSettings(
+      setup.pluginId,
+      setup.screenId,
+    );
+  }, [forgeSetupGuidance?.setup, serverId, workspaceId]);
   const handleToggleDesktopTree = useCallback(() => {
     updateState({ ...instanceState, treeVisible: !desktopTreeVisible });
   }, [desktopTreeVisible, instanceState, updateState]);
@@ -2101,7 +2074,21 @@ export function ChangesSurface({
         />
       ) : null}
 
-      <ForgeSetupCallout guidance={forgeSetupGuidance} onOpenSetup={handleOpenForgeSetup} />
+      {forgeSetupGuidance?.setup ? (
+        <Pressable
+          style={styles.forgeSetupCallout}
+          testID="forge-setup-callout"
+          accessibilityRole="button"
+          onPress={handleOpenForgeSetup}
+        >
+          <Text style={styles.forgeSetupCalloutActionText}>{forgeSetupGuidance.message}</Text>
+        </Pressable>
+      ) : null}
+      {forgeSetupGuidance && !forgeSetupGuidance.setup ? (
+        <View style={styles.forgeSetupCallout} testID="forge-setup-callout">
+          <Text style={styles.forgeSetupCalloutText}>{forgeSetupGuidance.message}</Text>
+        </View>
+      ) : null}
 
       {prErrorMessage ? <Text style={styles.actionErrorText}>{prErrorMessage}</Text> : null}
 

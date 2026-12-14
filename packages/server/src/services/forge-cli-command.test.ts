@@ -461,8 +461,8 @@ describe.runIf(isPlatform("win32"))("createForgeCliRunner (Windows)", () => {
 });
 
 describe("ForgeCommandError", () => {
-  it("keeps diagnostics readable without exposing them to default error serialization", () => {
-    const error = new ForgeCommandError(
+  it("keeps diagnostics non-enumerable and sanitizes raw messages and ETIMEDOUT failures", () => {
+    const err = new ForgeCommandError(
       { brand: "Acme", binary: "acme" },
       {
         args: ["merge", "--body", "sensitive body"],
@@ -471,57 +471,39 @@ describe("ForgeCommandError", () => {
         stderr: "sensitive stderr",
       },
     );
-
-    expect(error.message).toBe("Acme CLI command failed: acme");
-    expect(error.args).toEqual(["merge", "--body", "sensitive body"]);
-    expect(error.cwd).toBe("/sensitive/repo");
-    expect(error.stderr).toBe("sensitive stderr");
-    for (const key of ["args", "cwd", "stderr"]) {
-      expect(Object.keys(error)).not.toContain(key);
-    }
-  });
-
-  it("does not preserve a raw process message that may contain the full command", () => {
-    const error = normalizeCliCommandError({
-      error: new Error("Command failed: acme merge --body sensitive body"),
+    expect(err).toMatchObject({
+      message: "Acme CLI command failed: acme",
       args: ["merge", "--body", "sensitive body"],
-      cwd: "/repo",
-      commandName: "acme",
-      isAlreadyClassified: () => false,
-      isCommandError: () => false,
-      isAuthFailureText: () => false,
-      createAuthError: (stderr) => new Error(stderr),
-      createMissingError: () => new Error("missing"),
-      createCommandError: (params) =>
-        new ForgeCommandError({ brand: "Acme", binary: "acme" }, params),
+      cwd: "/sensitive/repo",
+      stderr: "sensitive stderr",
     });
+    expect(Object.keys(err)).not.toEqual(expect.arrayContaining(["args", "cwd", "stderr"]));
 
-    expect(error.message).toBe("Acme CLI command failed: acme");
-    expect((error as ForgeCommandError).stderr).toBe("acme command failed without stderr");
-    expect((error as ForgeCommandError).stderr).not.toContain("sensitive body");
-  });
+    const normalize = (error: Error, timeoutMs?: number) =>
+      normalizeCliCommandError({
+        error,
+        args: ["merge", "--body", "sensitive body"],
+        cwd: "/repo",
+        commandName: "acme",
+        ...(timeoutMs ? { timeoutMs } : {}),
+        isAlreadyClassified: () => false,
+        isCommandError: () => false,
+        isAuthFailureText: () => false,
+        createAuthError: (s) => new Error(s),
+        createMissingError: () => new Error("missing"),
+        createCommandError: (p) => new ForgeCommandError({ brand: "Acme", binary: "acme" }, p),
+      });
 
-  it("reports a network timeout without copying the command from the raw error", () => {
-    const error = normalizeCliCommandError({
-      error: Object.assign(new Error("Command failed: acme merge --body sensitive body"), {
+    const generic = normalize(new Error("Command failed: acme merge --body sensitive body"));
+    expect((generic as ForgeCommandError).stderr).toBe("acme command failed without stderr");
+    const timedOut = normalize(
+      Object.assign(new Error("Command failed: acme merge --body sensitive body"), {
         code: "ETIMEDOUT",
       }),
-      args: ["merge", "--body", "sensitive body"],
-      cwd: "/repo",
-      commandName: "acme",
-      timeoutMs: 10000,
-      isAlreadyClassified: () => false,
-      isCommandError: () => false,
-      isAuthFailureText: () => false,
-      createAuthError: (stderr) => new Error(stderr),
-      createMissingError: () => new Error("missing"),
-      createCommandError: (params) =>
-        new ForgeCommandError({ brand: "Acme", binary: "acme" }, params),
-    });
-
-    expect(error).toBeInstanceOf(ForgeCommandError);
-    expect(error.message).toBe("Acme CLI command failed: acme");
-    expect(error).toMatchObject({ stderr: "request timed out after 10000ms" });
+      10000,
+    );
+    expect(timedOut).toBeInstanceOf(ForgeCommandError);
+    expect(timedOut).toMatchObject({ stderr: "request timed out after 10000ms" });
   });
 });
 

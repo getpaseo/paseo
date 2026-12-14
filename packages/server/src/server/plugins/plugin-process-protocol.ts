@@ -249,14 +249,13 @@ export type PluginProcessMessage =
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
       tunnelProviders?: PluginTunnelProviderMetadata[];
-      forgeProviders: PluginForgeServerProviderDescriptor[];
+      forgeProviders?: PluginForgeServerProviderDescriptor[];
     }
   | { type: "tunnel.event"; exposureId: string; event: TunnelEvent }
   | { type: "tunnel.closed"; exposureId: string; error?: string }
   | { type: "result"; requestId: string; output: unknown }
   | { type: "error"; requestId: string; error: string }
   | { type: "provider.installation.report"; requestId: string; report: ProviderUpdateReport }
-  | { type: "forge_result"; requestId: string; output: unknown }
   | { type: "forge_error"; requestId: string; error: PluginForgeSerializedError }
   | { type: "fatal"; error: string }
   | { type: "subscription.event"; subscriptionId: string; event: unknown }
@@ -627,7 +626,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),
-        forgeProviders: z.array(ForgeProviderDescriptorSchema),
+        forgeProviders: z.array(ForgeProviderDescriptorSchema).optional(),
       })
       .strict(),
     z
@@ -655,13 +654,6 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         type: z.literal("provider.installation.report"),
         requestId: z.string().min(1),
         report: ProviderUpdateReportSchema,
-      })
-      .strict(),
-    z
-      .object({
-        type: z.literal("forge_result"),
-        requestId: z.string().min(1),
-        output: z.unknown(),
       })
       .strict(),
     z

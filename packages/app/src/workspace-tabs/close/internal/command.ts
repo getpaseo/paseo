@@ -1,4 +1,4 @@
-import { discardAgentLaunchForClosedDraft } from "@/plugins/agent-launch/journal";
+import { discardAgentLaunchForClosedDraft } from "@/plugins/agent-launch";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";

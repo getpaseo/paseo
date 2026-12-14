@@ -23,7 +23,11 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
 import { prepareImageAttachmentsForSend } from "@/attachments/service";
-import { markAgentCreated, markAgentRequestStarted } from "@/plugins/agent-launch";
+import {
+  markAgentCreated,
+  markAgentRequestStarted,
+  useLaunchOutcomeUnknown,
+} from "@/plugins/agent-launch";
 import { useDraftStore } from "@/stores/draft-store";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
@@ -426,96 +430,85 @@ export function WorkspaceDraftComposer({
     [isCompactFormFactor, openInSidePane, serverId, workspaceId],
   );
 
-  const {
-    formErrorMessage,
-    isSubmitting: createIsSubmitting,
-    handleCreateFromInput,
-    continueCreateFromAttempt,
-  } = useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
-    draftId,
-    getPendingServerId: () => serverId,
-    initialAttempt: initialCreateAttempt,
-    allowEmptyText: allowsEmptyAutoSubmit,
-    validateBeforeSubmit: ({ text, attachments }) => {
-      const allowsEmptyDraftText = shouldAllowEmptyDraftText({
-        allowsEmptyAutoSubmit,
-        attachments,
-      });
-      return validateDraftSubmission({
-        text,
-        allowsEmptyAutoSubmit: allowsEmptyDraftText,
-        composerState,
-        autoSubmitConfig,
-        workspaceDirectory: draftWorkingDirectory,
-        isConnected,
-      });
-    },
-    onBeforeSubmit: async () => {
-      await composerState.persistFormPreferences();
-      if (isWeb) {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-      }
-      Keyboard.dismiss();
-      const metadata = useDraftStore.getState().getAgentLaunchMetadata(draftId);
-      if (metadata) {
-        const workspace = useSessionStore
-          .getState()
-          .sessions[serverId]?.workspaces.get(workspaceId);
-        if (!workspace || workspace.projectId !== metadata.projectId) {
-          throw new Error("The selected workspace is no longer in the launch project.");
+  const { formErrorMessage, isSubmitting, handleCreateFromInput, continueCreateFromAttempt } =
+    useDraftAgentCreateFlow<Agent, AgentSnapshotPayload>({
+      draftId,
+      getPendingServerId: () => serverId,
+      initialAttempt: initialCreateAttempt,
+      allowEmptyText: allowsEmptyAutoSubmit,
+      validateBeforeSubmit: ({ text, attachments }) => {
+        const allowsEmptyDraftText = shouldAllowEmptyDraftText({
+          allowsEmptyAutoSubmit,
+          attachments,
+        });
+        return validateDraftSubmission({
+          text,
+          allowsEmptyAutoSubmit: allowsEmptyDraftText,
+          composerState,
+          autoSubmitConfig,
+          workspaceDirectory: draftWorkingDirectory,
+          isConnected,
+        });
+      },
+      onBeforeSubmit: async () => {
+        await composerState.persistFormPreferences();
+        if (isWeb) {
+          (document.activeElement as HTMLElement | null)?.blur?.();
         }
-        await markAgentRequestStarted(draftId, workspaceId);
-      }
-    },
-    buildDraftAgent: (attempt) =>
-      buildDraftAgentSnapshot({
-        attempt,
-        serverId,
-        tabId,
-        workspaceDirectory: draftWorkingDirectory,
-        autoSubmitConfig,
-        composerState,
-        selectModelMessage: t("workspaceSetup.errors.selectModel"),
-      }),
-    createRequest: async ({ attempt, text, images, attachments, cwd }) => {
-      if (pendingAutoSubmit?.agentCreation) {
-        const result = await pendingAutoSubmit.agentCreation.result;
-        return { agentId: result.id, result };
-      }
-      return submitDraftCreateRequest({
-        draftId,
-        attempt,
-        text,
-        images,
-        attachments,
-        cwd,
-        client,
-        workspaceDirectory: draftWorkingDirectory,
-        workspaceId: workspaceFields?.id ?? null,
-        autoSubmitConfig,
-        composerState,
-        hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
-        selectModelMessage: t("workspaceSetup.errors.selectModel"),
-      });
-    },
-    onCreateSuccess: async ({ result }) => {
-      if (useDraftStore.getState().getAgentLaunchMetadata(draftId)) {
-        await markAgentCreated({ draftId, workspaceId, agentId: result.id });
-      }
-      clearDraftInput("sent");
-      clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
-      useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
-      onCreated(result);
-    },
-  });
-  const isLaunchOutcomeUnknown = useDraftStore((state) =>
-    Object.values(state.drafts).some(
-      (record) =>
-        record.agentLaunch?.draftId === draftId &&
-        record.agentLaunch.submissionState === "outcome_unknown_readonly",
-    ),
-  );
-  const isSubmitting = createIsSubmitting || isLaunchOutcomeUnknown;
+        Keyboard.dismiss();
+        const metadata = useDraftStore.getState().getAgentLaunchMetadata(draftId);
+        if (metadata) {
+          const workspace = useSessionStore
+            .getState()
+            .sessions[serverId]?.workspaces.get(workspaceId);
+          if (!workspace || workspace.projectId !== metadata.projectId) {
+            throw new Error("The selected workspace is no longer in the launch project.");
+          }
+          await markAgentRequestStarted(draftId, workspaceId);
+        }
+      },
+      buildDraftAgent: (attempt) =>
+        buildDraftAgentSnapshot({
+          attempt,
+          serverId,
+          tabId,
+          workspaceDirectory: draftWorkingDirectory,
+          autoSubmitConfig,
+          composerState,
+          selectModelMessage: t("workspaceSetup.errors.selectModel"),
+        }),
+      createRequest: async ({ attempt, text, images, attachments, cwd }) => {
+        if (pendingAutoSubmit?.agentCreation) {
+          const result = await pendingAutoSubmit.agentCreation.result;
+          return { agentId: result.id, result };
+        }
+        return submitDraftCreateRequest({
+          draftId,
+          attempt,
+          text,
+          images,
+          attachments,
+          cwd,
+          client,
+          workspaceDirectory: draftWorkingDirectory,
+          workspaceId: workspaceFields?.id ?? null,
+          autoSubmitConfig,
+          composerState,
+          hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
+          selectModelMessage: t("workspaceSetup.errors.selectModel"),
+        });
+      },
+      onCreateSuccess: async ({ result }) => {
+        if (useDraftStore.getState().getAgentLaunchMetadata(draftId)) {
+          await markAgentCreated({ draftId, workspaceId, agentId: result.id });
+        }
+        clearDraftInput("sent");
+        clearWorkspaceAttachments({ scopeKey: draftAttachmentScopeKey });
+        useWorkspaceDraftSubmissionStore.getState().clearDraftSetup({ draftId });
+        onCreated(result);
+      },
+    });
+  const launchOutcome = useLaunchOutcomeUnknown(draftId);
   const isReadyForPendingAutoSubmit = Boolean(
     pendingAutoSubmit &&
     draftInput.isHydrated &&
@@ -616,13 +609,9 @@ export function WorkspaceDraftComposer({
         workspaceId={workspaceId}
         isPaneFocused={isPaneFocused}
         onSubmitMessage={handleCreateFromInput}
-        isSubmitLoading={isSubmitting}
-        readOnly={isLaunchOutcomeUnknown}
-        placeholder={
-          isLaunchOutcomeUnknown
-            ? "This launch may already have created an agent. Check its Todo status."
-            : undefined
-        }
+        isSubmitLoading={isSubmitting || launchOutcome.readOnly}
+        readOnly={launchOutcome.readOnly}
+        placeholder={launchOutcome.placeholder}
         blurOnSubmit={true}
         textSource={draftInput.textSource}
         onChangeText={draftInput.editText}

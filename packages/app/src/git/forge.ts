@@ -11,7 +11,10 @@
  * still maps to GitHub so old daemons (which never send a forge) render exactly
  * as before.
  */
-import type { ForgeDefinition, ForgeSetupSurface } from "@getpaseo/protocol/forge-manifest";
+import {
+  getForgeDefinitionOrNeutral as getProtocolForgeDefinitionOrNeutral,
+  type ForgeSetupSurface,
+} from "@getpaseo/protocol/forge-manifest";
 import { normalizeHost, parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import type { ForgeAuthState } from "@getpaseo/protocol/messages";
 import {
@@ -22,6 +25,7 @@ import {
   type ForgeBranchTreeUrlInput,
 } from "@/git/forge-url";
 import {
+  BUILTIN_CLIENT_FORGE_HOST,
   getClientForgeDefinition,
   type ClientForgeHostSnapshot,
 } from "@/git/client-forge-registry";
@@ -52,7 +56,7 @@ export function parseForgeAuthState(value: unknown): ForgeAuthState | undefined 
 
 export function forgeFromRemoteUrl(
   remoteUrl: string | null | undefined,
-  clientForgeHost: ClientForgeHostSnapshot,
+  clientForgeHost: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   if (!remoteUrl) {
     return null;
@@ -103,27 +107,12 @@ export interface ForgePresentation {
   buildBranchTreeUrl: ((input: ForgeBranchTreeUrlInput) => string | null) | null;
 }
 
-function getForgeDefinitionOrNeutral(
-  forge: string,
-  host: ClientForgeHostSnapshot,
-): ForgeDefinition {
-  return (
-    getClientForgeDefinition(host, forge) ?? {
-      id: forge,
-      displayName: forge,
-      changeRequestAbbrev: "PR",
-      changeRequestNoun: "pull request",
-      changeRequestNumberPrefix: "#",
-      issueNumberPrefix: "#",
-      iconKind: "git",
-      signIn: null,
-    }
-  );
-}
+const getForgeDefinitionOrNeutral = (forge: string, host: ClientForgeHostSnapshot) =>
+  getClientForgeDefinition(host, forge) ?? getProtocolForgeDefinitionOrNeutral(forge);
 
 export function getForgePresentation(
   forge: string,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): ForgePresentation {
   const definition = getForgeDefinitionOrNeutral(forge, host);
   const isMergeRequest = definition.changeRequestAbbrev === "MR";
@@ -149,7 +138,7 @@ export function getForgePresentation(
 export function buildForgeSignInCommand(
   forge: string,
   remoteHost: string | null,
-  host: ClientForgeHostSnapshot,
+  host: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): string | null {
   const signIn = getForgeDefinitionOrNeutral(forge, host).signIn;
   if (!signIn) {

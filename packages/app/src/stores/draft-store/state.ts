@@ -24,19 +24,21 @@ export interface DraftInput {
 
 export type DraftLifecycleState = "active" | "abandoned" | "sent";
 
-export interface AgentLaunchDraftMetadata {
-  draftId: string;
-  serverId: string;
-  pluginId: string;
-  projectId: string;
-  launchId: string;
-  documentIncarnationId: string;
-  journalKey: string;
-  requestFingerprint: string;
-  labels: Readonly<Record<string, string>>;
-  clientMessageId: string;
-  submissionState: "editable" | "outcome_unknown_readonly";
-}
+export const AgentLaunchDraftMetadataSchema = z.strictObject({
+  draftId: z.string(),
+  serverId: z.string(),
+  pluginId: z.string(),
+  projectId: z.string(),
+  launchId: z.string(),
+  documentIncarnationId: z.string(),
+  journalKey: z.string(),
+  requestFingerprint: z.string(),
+  labels: z.record(z.string(), z.string()),
+  clientMessageId: z.string(),
+  submissionState: z.enum(["editable", "outcome_unknown_readonly"]),
+});
+
+export type AgentLaunchDraftMetadata = z.infer<typeof AgentLaunchDraftMetadataSchema>;
 
 export type CanonicalDraftInput = DraftInput;
 
@@ -159,21 +161,7 @@ export const CanonicalDraftInputSchema = z.strictObject({
 const DraftRecordSchema: z.ZodType<DraftRecord> = z.strictObject({
   input: CanonicalDraftInputSchema,
   lifecycle: z.enum(["active", "abandoned", "sent"]),
-  agentLaunch: z
-    .strictObject({
-      draftId: z.string(),
-      serverId: z.string(),
-      pluginId: z.string(),
-      projectId: z.string(),
-      launchId: z.string(),
-      documentIncarnationId: z.string(),
-      journalKey: z.string(),
-      requestFingerprint: z.string(),
-      labels: z.record(z.string(), z.string()),
-      clientMessageId: z.string(),
-      submissionState: z.enum(["editable", "outcome_unknown_readonly"]),
-    })
-    .optional(),
+  agentLaunch: AgentLaunchDraftMetadataSchema.optional(),
   updatedAt: z.number(),
   version: z.number().int().positive(),
 });

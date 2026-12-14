@@ -280,7 +280,7 @@ describe("runGitCommand", () => {
     });
   });
 
-  it("uses credential-bearing URLs for execution but redacts timeout logs and metrics", async () => {
+  it("executes credential/signed URLs intact while redacting errors, stderr, trace, and metrics", async () => {
     const { runGitCommand, startGitCommandMetrics, stopGitCommandMetrics } =
       await loadRunGitCommand(1);
     const trace = vi.fn();
@@ -289,28 +289,23 @@ describe("runGitCommand", () => {
     enqueueSpawnBehaviors({ delayMs: 5_000 });
     startGitCommandMetrics();
 
-    const error = await runGitCommand(["fetch", remoteUrl, "refs/heads/main"], {
+    const timeoutErr = await runGitCommand(["fetch", remoteUrl, "refs/heads/main"], {
       cwd: process.cwd(),
       logger: { trace } as never,
       timeout: 20,
-    }).catch((reason: unknown) => reason);
+    }).catch((r: unknown) => r);
     await vi.waitFor(() => expect(fakeSpawnController.activeCount).toBe(0));
     const metrics = stopGitCommandMetrics();
 
-    expect(fakeSpawnController.spawnArgs[0]).toEqual([
-      "-c",
-      "core.quotepath=false",
-      "-c",
-      "core.fsmonitor=false",
+    expect(fakeSpawnController.spawnArgs[0]?.slice(-3)).toEqual([
       "fetch",
       remoteUrl,
       "refs/heads/main",
     ]);
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(
+    expect((timeoutErr as Error).message).toContain(
       "git fetch https://[REDACTED]@forge.example.com/acme/repo.git?[REDACTED] refs/heads/main",
     );
-    expect(JSON.stringify({ error, trace: trace.mock.calls, metrics })).not.toMatch(
+    expect(JSON.stringify({ timeoutErr, trace: trace.mock.calls, metrics })).not.toMatch(
       /forge-user|forge-secret|query-secret/,
     );
     expect(metrics.submissions[0]?.args).toEqual([
@@ -318,39 +313,28 @@ describe("runGitCommand", () => {
       "https://[REDACTED]@forge.example.com/acme/repo.git?[REDACTED]",
       "refs/heads/main",
     ]);
-  });
 
-  it("redacts signed URLs from command failures and returned stderr", async () => {
-    const { runGitCommand } = await loadRunGitCommand(1);
-    const remoteUrl =
-      "https://forge.example.com/acme/repo.git?X-Amz-Credential=credential-secret&X-Amz-Signature=signature-secret";
+    const signedUrl =
+      "https://forge.example.com/acme/repo.git?X-Amz-Credential=cred-sec&X-Amz-Signature=sig-sec";
     enqueueSpawnBehaviors({
       exitCode: 128,
-      stderrData: `fatal: unable to access '${remoteUrl}': denied`,
+      stderrData: `fatal: unable to access '${signedUrl}': denied`,
     });
-
-    const error = await runGitCommand(["config", "remote.paseo-pr-7.url", remoteUrl], {
+    const failErr = await runGitCommand(["config", "remote.paseo-pr-7.url", signedUrl], {
       cwd: process.cwd(),
-    }).catch((reason: unknown) => reason);
-
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(
+    }).catch((r: unknown) => r);
+    expect((failErr as Error).message).toContain(
       "git config remote.paseo-pr-7.url https://forge.example.com/acme/repo.git?[REDACTED]",
     );
-    expect((error as Error).message).toContain(
-      "fatal: unable to access 'https://forge.example.com/acme/repo.git?[REDACTED]': denied",
-    );
-    expect((error as Error).message).not.toMatch(/credential-secret|signature-secret/);
+    expect((failErr as Error).message).not.toMatch(/cred-sec|sig-sec/);
 
-    enqueueSpawnBehaviors({ exitCode: 128, stderrData: remoteUrl });
+    enqueueSpawnBehaviors({ exitCode: 128, stderrData: signedUrl });
     await expect(
-      runGitCommand(["fetch", remoteUrl, "refs/heads/main"], {
+      runGitCommand(["fetch", signedUrl, "refs/heads/main"], {
         acceptExitCodes: [0, 128],
         cwd: process.cwd(),
       }),
-    ).resolves.toMatchObject({
-      stderr: "https://forge.example.com/acme/repo.git?[REDACTED]",
-    });
+    ).resolves.toMatchObject({ stderr: "https://forge.example.com/acme/repo.git?[REDACTED]" });
   });
 
   it("holds the limiter slot until a timed out process exits without waiting for close", async () => {

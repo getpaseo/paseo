@@ -87,7 +87,6 @@ function makePlugin(serverId: string): InstalledPlugin {
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
-    forgeClientProviders: [],
     chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],

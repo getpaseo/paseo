@@ -11,11 +11,11 @@ import { useSessionStore } from "@/stores/session-store";
 import { createUserMessage } from "@/types/stream";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { useDraftStore } from "@/stores/draft-store";
-import { markLaunchOutcomeUnknown } from "@/plugins/agent-launch";
 import {
   LAUNCH_OUTCOME_UNKNOWN_MESSAGE,
+  markLaunchOutcomeUnknown,
   resolveDraftLaunchIdentity,
-} from "@/plugins/agent-launch/identity";
+} from "@/plugins/agent-launch";
 
 interface CreateAttempt {
   clientMessageId: string;
@@ -75,43 +75,17 @@ function prepareCreateAttempt<TDraftAgent>(
   }
 }
 
-type LaunchIdentity = ReturnType<typeof resolveDraftLaunchIdentity>;
-
-function buildCreateAttempt(input: {
-  identity: LaunchIdentity;
-  text: string;
-  images: NonNullable<CreateAttempt["images"]>;
-  attachments: AgentAttachment[];
-}): CreateAttempt {
+function toPendingCreateAttempt(draftId: string, serverId: string, attempt: CreateAttempt) {
   return {
-    clientMessageId: input.identity.clientMessageId,
-    ...(input.identity.labels ? { labels: input.identity.labels } : {}),
-    text: input.text,
-    timestamp: new Date(),
-    ...(input.images.length > 0 ? { images: input.images } : {}),
-    ...(input.attachments.length > 0 ? { attachments: input.attachments } : {}),
-  };
-}
-
-function buildPendingCreateAttempt(input: {
-  draftId: string;
-  serverId: string;
-  attempt: CreateAttempt;
-  identity: LaunchIdentity;
-}) {
-  const { attempt } = input;
-  return {
-    draftId: input.draftId,
-    serverId: input.serverId,
+    draftId,
+    serverId,
     agentId: null,
     clientMessageId: attempt.clientMessageId,
-    ...(attempt.labels ? { labels: attempt.labels } : {}),
     text: attempt.text,
     timestamp: attempt.timestamp.getTime(),
-    ...(attempt.images && attempt.images.length > 0 ? { images: attempt.images } : {}),
-    ...(attempt.attachments && attempt.attachments.length > 0
-      ? { attachments: attempt.attachments }
-      : {}),
+    ...(attempt.labels ? { labels: attempt.labels } : {}),
+    ...(attempt.images?.length ? { images: attempt.images } : {}),
+    ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}),
   };
 }
 
@@ -251,22 +225,16 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       } catch (error) {
         const resolved =
           error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
-        const launchMetadata = useDraftStore.getState().getAgentLaunchMetadata(draftId);
-        if (launchMetadata) {
-          try {
-            await markLaunchOutcomeUnknown({
-              draftId,
-              stage: "agent_create",
-              message: resolved.message,
-            });
-          } catch (journalError) {
-            console.warn("[Plugins] Failed to record agent launch uncertainty", {
-              draftId,
-              error: journalError instanceof Error ? journalError.message : "journal failed",
-            });
-          }
-          const refreshed = useDraftStore.getState().getAgentLaunchMetadata(draftId);
-          if (refreshed?.submissionState === "outcome_unknown_readonly") {
+        if (useDraftStore.getState().getAgentLaunchMetadata(draftId)) {
+          await markLaunchOutcomeUnknown({
+            draftId,
+            stage: "agent_create",
+            message: resolved.message,
+          });
+          if (
+            useDraftStore.getState().getAgentLaunchMetadata(draftId)?.submissionState ===
+            "outcome_unknown_readonly"
+          ) {
             onCreateError?.(resolved);
             throw error;
           }
@@ -346,17 +314,17 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
         throw error;
       }
-      const attempt = buildCreateAttempt({
-        identity,
+      const attempt: CreateAttempt = {
+        clientMessageId: identity.clientMessageId,
+        ...(identity.labels ? { labels: identity.labels } : {}),
         text: trimmedPrompt,
-        images,
-        attachments: wirePayload.attachments,
-      });
+        timestamp: new Date(),
+        ...(images.length > 0 ? { images } : {}),
+        ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
+      };
 
       startCreateAttempt(attempt);
-      setPendingCreateAttempt(
-        buildPendingCreateAttempt({ draftId, serverId: pendingServerId, attempt, identity }),
-      );
+      setPendingCreateAttempt(toPendingCreateAttempt(draftId, pendingServerId, attempt));
 
       onCreateStart?.();
       await runCreateAttempt({ attempt, cwd });

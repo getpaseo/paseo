@@ -156,111 +156,62 @@ function requireForgeId(value: string, label: string): string {
   return id;
 }
 
-function requireForgeText(value: string, providerId: string, label: string): string {
-  const normalized = value.trim();
-  if (!normalized) {
-    throw new Error(`Forge provider ${providerId} has no ${label}`);
-  }
-  return normalized;
-}
-
 function normalizeForgeDefinition(
-  contribution: PluginForgeClientProviderContribution,
+  def: PluginForgeClientProviderContribution["definition"],
 ): PluginForgeClientProviderContribution["definition"] {
-  const definition = contribution.definition;
-  const id = requireForgeId(definition.id, "Forge provider id");
-  const signIn = definition.signIn
+  const id = requireForgeId(def.id, "Forge provider id");
+  const req = (value: string, label: string) => {
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(`Forge provider ${id} has no ${label}`);
+    return trimmed;
+  };
+  const signIn = def.signIn
     ? {
-        cli: definition.signIn.cli.trim(),
-        command: definition.signIn.command.trim(),
-        hostnameFlag: definition.signIn.hostnameFlag?.trim() || undefined,
+        cli: def.signIn.cli.trim(),
+        command: def.signIn.command.trim(),
+        hostnameFlag: def.signIn.hostnameFlag?.trim() || undefined,
       }
     : null;
-  if (signIn && (!signIn.cli || !signIn.command)) {
+  if (signIn && (!signIn.cli || !signIn.command))
     throw new Error(`Forge provider ${id} has an invalid sign-in recipe`);
-  }
-  const cloudHosts = definition.cloudHosts?.map(normalizeHost);
-  if (cloudHosts?.some((host) => !host)) {
-    throw new Error(`Forge provider ${id} has an empty cloud host`);
-  }
-  if (cloudHosts && new Set(cloudHosts).size !== cloudHosts.length) {
+  const cloudHosts = def.cloudHosts?.map(normalizeHost);
+  if (cloudHosts?.some((h) => !h)) throw new Error(`Forge provider ${id} has an empty cloud host`);
+  if (cloudHosts && new Set(cloudHosts).size !== cloudHosts.length)
     throw new Error(`Forge provider ${id} has duplicate cloud hosts`);
-  }
   return {
-    ...definition,
+    ...def,
     id,
-    displayName: requireForgeText(definition.displayName, id, "display name"),
-    changeRequestAbbrev: requireForgeText(
-      definition.changeRequestAbbrev,
-      id,
-      "change-request abbreviation",
-    ),
-    changeRequestNoun: requireForgeText(definition.changeRequestNoun, id, "change-request noun"),
-    changeRequestNumberPrefix: requireForgeText(
-      definition.changeRequestNumberPrefix,
-      id,
-      "change-request number prefix",
-    ),
-    issueNumberPrefix: requireForgeText(definition.issueNumberPrefix, id, "issue number prefix"),
+    displayName: req(def.displayName, "display name"),
+    changeRequestAbbrev: req(def.changeRequestAbbrev, "change-request abbreviation"),
+    changeRequestNoun: req(def.changeRequestNoun, "change-request noun"),
+    changeRequestNumberPrefix: req(def.changeRequestNumberPrefix, "change-request number prefix"),
+    issueNumberPrefix: req(def.issueNumberPrefix, "issue number prefix"),
     signIn,
     cloudHosts,
   };
 }
 
-function normalizeForgeFacts(
-  contribution: PluginForgeClientProviderContribution,
-  providerId: string,
-): PluginForgeClientProviderContribution["facts"] {
-  const facts = contribution.facts;
-  if (!facts) return undefined;
-  const family = requireForgeId(facts.family, "Forge facts family");
-  if (typeof facts.schema?.safeParse !== "function") {
-    throw new Error(`Forge provider ${providerId} has no valid facts schema`);
-  }
-  if (
-    facts.deriveMergeCapability !== undefined &&
-    typeof facts.deriveMergeCapability !== "function"
-  ) {
-    throw new Error(`Forge provider ${providerId} has an invalid merge capability callback`);
-  }
-  return { ...facts, family };
-}
-
-function validateForgeUrlGrammar(
-  contribution: PluginForgeClientProviderContribution,
-  providerId: string,
+function validateForgeGrammar(
+  g: PluginForgeClientProviderContribution["urlGrammar"],
+  id: string,
 ): void {
-  const grammar = contribution.urlGrammar;
-  if (!grammar) return;
-  if (!grammar.treeInfix.startsWith("/")) {
-    throw new Error(`Forge provider ${providerId} tree URL infix must start with /`);
-  }
-  if (!grammar.blobInfix.startsWith("/")) {
-    throw new Error(`Forge provider ${providerId} blob URL infix must start with /`);
-  }
-  if (grammar.changeRequestChecksSuffix && !grammar.changeRequestChecksSuffix.startsWith("/")) {
-    throw new Error(`Forge provider ${providerId} checks URL suffix must start with /`);
-  }
-  for (const referencePath of grammar.referencePaths ?? []) {
-    if (referencePath.kind !== "change_request" && referencePath.kind !== "issue") {
-      throw new Error(`Forge provider ${providerId} has an invalid reference path kind`);
-    }
-    if (!referencePath.infix.startsWith("/") || !referencePath.infix.endsWith("/")) {
-      throw new Error(
-        `Forge provider ${providerId} reference path infix must start and end with /`,
-      );
-    }
+  if (!g) return;
+  if (!g.treeInfix.startsWith("/") || !g.blobInfix.startsWith("/"))
+    throw new Error(`Forge provider ${id} URL infix must start with /`);
+  if (g.changeRequestChecksSuffix && !g.changeRequestChecksSuffix.startsWith("/"))
+    throw new Error(`Forge provider ${id} checks URL suffix must start with /`);
+  for (const ref of g.referencePaths ?? []) {
+    if (ref.kind !== "change_request" && ref.kind !== "issue")
+      throw new Error(`Forge provider ${id} has an invalid reference path kind`);
+    if (!ref.infix.startsWith("/") || !ref.infix.endsWith("/"))
+      throw new Error(`Forge provider ${id} reference path infix must start and end with /`);
   }
 }
 
-function validateForgeView(
-  contribution: PluginForgeClientProviderContribution,
-  providerId: string,
-): void {
-  const view = contribution.view;
-  if (!view) return;
-  const { icon, brandColor } = view;
-  const validIcon =
+function validateForgeView(v: PluginForgeClientProviderContribution["view"], id: string): void {
+  if (!v) return;
+  const { icon, brandColor } = v;
+  const ok =
     icon.kind === "svg-path" &&
     icon.viewBox.length === 4 &&
     icon.viewBox.every(Number.isFinite) &&
@@ -268,21 +219,30 @@ function validateForgeView(
     icon.viewBox[3] > 0 &&
     icon.path.trim().length > 0 &&
     icon.path.length <= MAX_FORGE_ICON_PATH_LENGTH;
-  if (!validIcon) {
-    throw new Error(`Forge provider ${providerId} has an invalid SVG path icon`);
-  }
-  if (brandColor && (!FORGE_COLOR.test(brandColor.light) || !FORGE_COLOR.test(brandColor.dark))) {
-    throw new Error(`Forge provider ${providerId} has invalid brand colors`);
-  }
+  if (!ok) throw new Error(`Forge provider ${id} has an invalid SVG path icon`);
+  if (brandColor && (!FORGE_COLOR.test(brandColor.light) || !FORGE_COLOR.test(brandColor.dark)))
+    throw new Error(`Forge provider ${id} has invalid brand colors`);
 }
 
 function normalizeForgeClientProvider(
   contribution: PluginForgeClientProviderContribution,
 ): PluginForgeClientProviderContribution {
-  const definition = normalizeForgeDefinition(contribution);
-  const facts = normalizeForgeFacts(contribution, definition.id);
-  validateForgeUrlGrammar(contribution, definition.id);
-  validateForgeView(contribution, definition.id);
+  const definition = normalizeForgeDefinition(contribution.definition);
+  const { id } = definition;
+  let facts = contribution.facts;
+  if (facts) {
+    const family = requireForgeId(facts.family, "Forge facts family");
+    if (typeof facts.schema?.safeParse !== "function")
+      throw new Error(`Forge provider ${id} has no valid facts schema`);
+    if (
+      facts.deriveMergeCapability !== undefined &&
+      typeof facts.deriveMergeCapability !== "function"
+    )
+      throw new Error(`Forge provider ${id} has an invalid merge capability callback`);
+    facts = { ...facts, family };
+  }
+  validateForgeGrammar(contribution.urlGrammar, id);
+  validateForgeView(contribution.view, id);
   return { ...contribution, definition, ...(facts ? { facts } : {}) };
 }
 
@@ -585,22 +545,19 @@ export function runPluginClientBundle(
     }
   }
 
-  function legacyShortcutAction(
+  const legacyShortcutAction = (
     item: Extract<PluginCommandCenterItemContribution, { context: string }>,
     actionId: string,
     title: PluginText,
     icon: ReturnType<typeof parsePluginIcon>,
-  ): PluginActionContribution<PluginText> {
-    const action = { id: actionId, title, icon };
-    switch (item.context) {
-      case "global":
-        return { ...action, context: item.context, run: item.onSelect };
-      case "workspace":
-        return { ...action, context: item.context, run: item.onSelect };
-      case "agent":
-        return { ...action, context: item.context, run: item.onSelect };
-    }
-  }
+  ) =>
+    ({
+      id: actionId,
+      title,
+      icon,
+      context: item.context,
+      run: item.onSelect,
+    }) as PluginActionContribution<PluginText>;
 
   const pluginContext: PluginClientContext = {
     ...runtime,
@@ -1179,7 +1136,7 @@ export function runPluginClientBundle(
         throw new Error(`Duplicate Forge provider: ${providerId}`);
       }
       forgeProviderIds.add(providerId);
-      return register(collector.forgeClientProviders, normalized, () =>
+      return register(collector.forgeClientProviders!, normalized, () =>
         forgeProviderIds.delete(providerId),
       );
     },

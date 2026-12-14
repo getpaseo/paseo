@@ -7,35 +7,12 @@ import { resolveExistingLaunchWorkspace } from "./index";
 vi.hoisted(() => {
   (globalThis as unknown as { __DEV__: boolean }).__DEV__ = false;
 });
-
 vi.mock("expo-router", () => ({ router: { push: vi.fn() } }));
 vi.mock("@/utils/client-id", () => ({ getOrCreateClientId: vi.fn(async () => "cid_test") }));
 vi.mock("@/stores/navigation-active-workspace-store", () => ({ navigateToWorkspace: vi.fn() }));
 
-function workspace(
-  id: string,
-  projectId: string,
-  archivingAt: string | null = null,
-): WorkspaceDescriptor {
-  return {
-    id,
-    projectId,
-    projectDisplayName: projectId,
-    projectRootPath: `/repos/${projectId}`,
-    projectKind: "git",
-    workspaceDirectory: `/repos/${projectId}/${id}`,
-    workspaceKind: "directory",
-    name: id,
-    title: null,
-    status: "done",
-    statusEnteredAt: null,
-    archivingAt,
-    activityAt: null,
-    diffStat: null,
-    scripts: [],
-    gitRuntime: {},
-  } as unknown as WorkspaceDescriptor;
-}
+const ws = (id: string, projectId: string, archivingAt: string | null = null) =>
+  ({ id, projectId, archivingAt, scripts: [], gitRuntime: {} }) as unknown as WorkspaceDescriptor;
 
 beforeEach(() => {
   useSessionStore.setState({ sessions: {} } as never);
@@ -43,15 +20,15 @@ beforeEach(() => {
   seedSessionWorkspaces(
     "host-1",
     new Map([
-      ["wks-a", workspace("wks-a", "project-1")],
-      ["wks-archived", workspace("wks-archived", "project-1", "2026-09-11T00:00:00.000Z")],
-      ["wks-other", workspace("wks-other", "project-2")],
+      ["wks-a", ws("wks-a", "project-1")],
+      ["wks-archived", ws("wks-archived", "project-1", "2026-09-11T00:00:00.000Z")],
+      ["wks-other", ws("wks-other", "project-2")],
     ]),
   );
 });
 
 describe("resolveExistingLaunchWorkspace", () => {
-  it("uses a valid same-project default and ignores archived or foreign defaults", () => {
+  it("picks valid same-project defaults, ignores archived/foreign ones, and returns undefined when absent", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     expect(
       resolveExistingLaunchWorkspace({
@@ -76,9 +53,6 @@ describe("resolveExistingLaunchWorkspace", () => {
     ).toBe("wks-a");
     expect(warn).toHaveBeenCalledTimes(2);
     warn.mockRestore();
-  });
-
-  it("returns nothing when the project has no unarchived workspace or the host is unknown", () => {
     expect(
       resolveExistingLaunchWorkspace({ serverId: "host-1", projectId: "project-3" }),
     ).toBeUndefined();

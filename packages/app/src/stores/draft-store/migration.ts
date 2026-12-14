@@ -2,13 +2,13 @@ import type { AttachmentMetadata, UserComposerAttachment } from "@/attachments/t
 import { isLegacyNewWorkspaceDraftKey, NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
 import { z } from "zod";
 import {
+  AgentLaunchDraftMetadataSchema,
   AttachmentMetadataSchema,
   LegacyDraftImageSchema,
   normalizeAttachmentMetadata,
   normalizeComposerAttachment,
   UserComposerAttachmentSchema,
   type CanonicalDraftInput,
-  type AgentLaunchDraftMetadata,
   type DraftLifecycleState,
   type DraftRecord,
   type DraftStoreState,
@@ -186,33 +186,14 @@ async function buildMigratedDraftRecord(
   ports: { migrateLegacyImages: MigrateLegacyImages },
   nowMs: number,
 ): Promise<DraftRecord> {
-  const metadata = parseAgentLaunchMetadata(parsed.agentLaunch);
+  const metadata = AgentLaunchDraftMetadataSchema.safeParse(parsed.agentLaunch);
   return {
     input: await migrateDraftInput({ rawInput: extractRawInput(parsed) }, ports),
     lifecycle: resolvePersistedLifecycle(parsed.lifecycle),
-    ...(metadata ? { agentLaunch: metadata } : {}),
+    ...(metadata.success ? { agentLaunch: metadata.data } : {}),
     updatedAt: parsed.updatedAt ?? nowMs,
     version: parsed.version ?? 1,
   };
-}
-
-const AgentLaunchDraftMetadataSchema: z.ZodType<AgentLaunchDraftMetadata> = z.strictObject({
-  draftId: z.string(),
-  serverId: z.string(),
-  pluginId: z.string(),
-  projectId: z.string(),
-  launchId: z.string(),
-  documentIncarnationId: z.string(),
-  journalKey: z.string(),
-  requestFingerprint: z.string(),
-  labels: z.record(z.string(), z.string()),
-  clientMessageId: z.string(),
-  submissionState: z.enum(["editable", "outcome_unknown_readonly"]),
-});
-
-function parseAgentLaunchMetadata(value: unknown): AgentLaunchDraftMetadata | undefined {
-  const parsed = AgentLaunchDraftMetadataSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
 }
 
 function migrateNewWorkspaceDraftKeys(

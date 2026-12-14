@@ -6,7 +6,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { resolveAppVersion } from "@/utils/app-version";
-import { removePluginAgentLaunchJournals } from "./agent-launch/journal";
+import { removePluginAgentLaunchJournals } from "./agent-launch";
 import { createPluginClientRuntime } from "./client-runtime";
 import {
   createMutableServerChannel,
@@ -350,7 +350,7 @@ export class PluginRegistry {
     const conflicts = clientForgeRegistry.replaceHost(
       serverId,
       installed.flatMap((plugin) =>
-        plugin.forgeClientProviders.map((contribution) => ({
+        (plugin.forgeClientProviders ?? []).map((contribution) => ({
           pluginId: plugin.id,
           contribution,
         })),
