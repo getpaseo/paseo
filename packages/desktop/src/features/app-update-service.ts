@@ -196,6 +196,10 @@ function buildDeferredInstallResult(currentVersion: string): AppUpdateInstallRes
 export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateService {
   let cachedUpdateInfo: RuntimeUpdateInfo | null = null;
   let downloadedUpdateVersion: string | null = null;
+  // The version this process's runtime has actually prepared, as opposed to
+  // downloadedUpdateVersion restored from disk after a relaunch. Only the
+  // runtime's own download completion counts here.
+  let runtimePreparedVersion: string | null = null;
   let configuredReleaseChannel: AppReleaseChannel | null = null;
   let preparationError: { version: string; message: string } | null = null;
   let preparingUpdateVersion: string | null = null;
@@ -246,6 +250,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
   function clearUpdateState(): void {
     cachedUpdateInfo = null;
     setStagedUpdate(null);
+    runtimePreparedVersion = null;
     preparationError = null;
     preparingUpdateVersion = null;
     deps.onDownloadProgress?.(null);
@@ -418,6 +423,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         // A superseded download can finish after a newer manifest check. Keep
         // the validated manifest as the install target in that case.
         cachedUpdateInfo ??= info;
+        runtimePreparedVersion = info.version;
         setStagedUpdate(info.version);
         if (preparingUpdateVersion === info.version) {
           preparingUpdateVersion = null;
@@ -692,7 +698,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     readyVersion: string,
     signal?: AbortSignal,
   ): Promise<"ready" | "aborted" | "superseded"> {
-    while (!isReadyToInstallVersion(readyVersion)) {
+    // A version restored from disk is not prepared in this process yet:
+    // downloadUpdate must run first so the runtime loads and verifies the
+    // cached package before quitAndInstall can use it.
+    while (!isReadyToInstallVersion(readyVersion) || runtimePreparedVersion !== readyVersion) {
       if (signal?.aborted) return "aborted";
       if (cachedUpdateInfo?.version !== readyVersion) return "superseded";
 
@@ -714,7 +723,11 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       // electron-updater can return an older, already-running download. Its
       // event clears that version, then the next iteration starts the newly
       // validated release instead of treating the stale artifact as ready.
+      // A successful downloadUpdate counts as runtime preparation even when
+      // no downloaded event follows (the restored-artifact path above), so
+      // the loop exits here instead of downloading again.
       if (attemptedVersion === readyVersion && !isReadyToInstallVersion(readyVersion)) {
+        runtimePreparedVersion = readyVersion;
         setStagedUpdate(readyVersion);
         clearPreparingVersion(readyVersion);
       } else if (preparingUpdateVersion === attemptedVersion) {
@@ -751,7 +764,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     }
 
     try {
-      if (!isReadyToInstallVersion(readyVersion)) {
+      if (!isReadyToInstallVersion(readyVersion) || runtimePreparedVersion !== readyVersion) {
         const preparation = await ensureUpdateDownloaded(readyVersion, signal);
         if (preparation === "aborted") {
           return buildDeferredInstallResult(currentVersion);
@@ -816,9 +829,10 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       { spaced: false },
     );
     if (signal.aborted || !check.hasUpdate) {
-      // Fail closed, but keep the verified package for the next launch.
+      // Fail closed, but keep the verified package for the next launch. Persist
+      // the version that was actually downloaded, not the manifest version.
       if (downloadedUpdateVersion && cachedUpdateInfo) {
-        await writeStagedUpdate(cachedUpdateInfo.version);
+        await writeStagedUpdate(downloadedUpdateVersion);
       }
       return false;
     }

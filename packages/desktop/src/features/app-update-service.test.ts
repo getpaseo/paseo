@@ -1361,6 +1361,7 @@ interface RunningApp {
   /** Finds `release` with an automatic check and finishes downloading it. */
   stage(release: RuntimeUpdateInfo): Promise<void>;
   quit(): Promise<boolean>;
+  installNow(): Promise<AppUpdateInstallResult>;
 }
 
 function startApp(
@@ -1405,6 +1406,12 @@ function startApp(
         currentVersion: version,
         releaseChannel: "stable",
         signal: new AbortController().signal,
+      });
+    },
+    installNow() {
+      return service.downloadAndInstallUpdate({
+        currentVersion: version,
+        releaseChannel: "stable",
       });
     },
   };
@@ -1711,6 +1718,56 @@ describe("staged update across launches", () => {
       expect(await relaunched.check()).toMatchObject({ hasUpdate: true, readyToInstall: true });
     });
   }
+
+  it("loads a restored update into the runtime before installing after relaunch", async () => {
+    const install = await createInstall();
+    const app = await install.launch("1.2.3");
+    await app.stage(pacedRelease("1.2.4"));
+    // Persist the staged update, then relaunch inside the check interval.
+    app.runtime.failNextCheck(new Error("ERR_CONNECTION_RESET"));
+    expect(await app.quit()).toBe(false);
+    install.advance(HOUR_MS);
+    const relaunched = await install.launch("1.2.3");
+    relaunched.publish(pacedRelease("1.2.4"));
+    expect(await relaunched.check()).toMatchObject({ hasUpdate: true, readyToInstall: true });
+    expect(relaunched.runtime.downloadCallCount).toBe(0);
+    expect(relaunched.runtime.downloadedVersions).toEqual([]);
+
+    relaunched.publish(pacedRelease("1.2.4"));
+    const result = await relaunched.installNow();
+    expect(result.installed).toBe(true);
+    expect(relaunched.runtime.downloadCallCount).toBe(1);
+    expect(relaunched.runtime.downloadedVersions).toEqual(["1.2.4"]);
+    expect(relaunched.runtime.installedVersions).toEqual(["1.2.4"]);
+  });
+
+  it("persists the downloaded version when a superseded download finishes", async () => {
+    const install = await createInstall();
+    const app = await install.launch("1.2.3");
+    const first = pacedRelease("1.2.4");
+    const second = pacedRelease("1.2.6");
+    // Download 1.2.4, then a newer manifest (1.2.6) is admitted before it
+    // finishes; the finished download leaves the manifest at 1.2.6.
+    app.publish(first);
+    await app.check();
+    // A manual check, so the six-hour interval cannot leave this queued.
+    app.publish(second);
+    await app.check({ intent: "manual" });
+    app.runtime.finishUpdateDownload(first);
+    // Quit-time revalidation cannot read the feed, so the run persists what
+    // it keeps: the downloaded 1.2.4, not the manifest's 1.2.6.
+    app.runtime.nextCheck(null);
+    expect(await app.quit()).toBe(false);
+
+    const relaunched = await install.launch("1.2.3");
+    // The persisted version is the one actually downloaded (1.2.4), so the
+    // relaunched check reports 1.2.4 ready, not the never-downloaded 1.2.6.
+    expect(await relaunched.check()).toMatchObject({
+      hasUpdate: true,
+      readyToInstall: true,
+      latestVersion: "1.2.4",
+    });
+  });
 });
 
 describe("update cooldown", () => {
