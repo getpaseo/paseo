@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -85,24 +85,31 @@ test("every executable daemon entrypoint enters the supervisor", async () => {
 });
 
 // Runs a command through the dev-home wrapper the same way `npm run cli` does and returns the
-// PASEO_HOME it resolved, with only the given variables in the environment.
+// PASEO_HOME it resolved and what it printed to stderr, with only the given variables set.
 function resolveDevHome(env) {
-  return execFileSync(
+  const result = spawnSync(
     "bash",
     [join(repoRoot, "scripts", "dev-home.sh"), "printenv", "PASEO_HOME"],
-    {
-      env: { PATH: process.env.PATH, ...env },
-      encoding: "utf8",
-    },
-  ).trim();
+    { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  return { home: result.stdout.trim(), stderr: result.stderr };
+}
+
+async function withScratchDir(run) {
+  const root = await mkdtemp(join(tmpdir(), "paseo-dev-home-"));
+  try {
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 test("dev scripts ignore the PASEO_HOME a Paseo agent inherits from its daemon", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-dev-home-"));
-  try {
+  await withScratchDir(async (root) => {
     const daemonHome = join(root, "daemon-home");
     const devRoot = join(root, "checkout");
-    const home = resolveDevHome({
+    const { home, stderr } = resolveDevHome({
       HOME: root,
       PASEO_DEV_ROOT: devRoot,
       PASEO_HOME: daemonHome,
@@ -110,22 +117,37 @@ test("dev scripts ignore the PASEO_HOME a Paseo agent inherits from its daemon",
     });
     assert.equal(home, join(devRoot, ".dev", "paseo-home"));
     assert.equal(existsSync(daemonHome), false);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+    assert.match(stderr, /Ignoring PASEO_HOME inherited from the Paseo agent's daemon/);
+  });
+});
+
+test("PASEO_DEV_HOME picks the dev home inside and outside a Paseo agent", async () => {
+  await withScratchDir(async (root) => {
+    const devHome = join(root, "dev-home");
+    for (const agentEnv of [{ PASEO_AGENT_ID: "agent-1" }, {}]) {
+      const { home, stderr } = resolveDevHome({
+        HOME: root,
+        PASEO_DEV_ROOT: join(root, "checkout"),
+        PASEO_HOME: join(root, "daemon-home"),
+        PASEO_DEV_HOME: devHome,
+        ...agentEnv,
+      });
+      assert.equal(home, devHome);
+      assert.equal(stderr, "");
+      // Like an explicit PASEO_HOME, a chosen home keeps its own config.json.
+      assert.equal(existsSync(join(devHome, "config.json")), false);
+    }
+  });
 });
 
 test("dev scripts use an explicit PASEO_HOME outside a Paseo agent", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-dev-home-"));
-  try {
+  await withScratchDir(async (root) => {
     const explicitHome = join(root, "explicit-home");
-    const home = resolveDevHome({
+    const { home } = resolveDevHome({
       HOME: root,
       PASEO_DEV_ROOT: join(root, "checkout"),
       PASEO_HOME: explicitHome,
     });
     assert.equal(home, explicitHome);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
+  });
 });
