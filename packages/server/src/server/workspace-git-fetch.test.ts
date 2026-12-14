@@ -720,6 +720,163 @@ describe("fetchWorkspaceGitRemote against a real remote", () => {
       });
     },
   );
+
+  test("fetches non-origin base remotes alongside origin and reports their ref moves", async () => {
+    await withLocalRemote(async ({ root, clone, git, run }) => {
+      const upstreamBare = join(root, "upstream.git");
+      const upstreamWork = join(root, "upstream-work");
+      git(root, ["clone", "--bare", clone, upstreamBare]);
+      git(root, ["clone", upstreamBare, upstreamWork]);
+      git(upstreamWork, ["config", "user.name", "Test"]);
+      git(upstreamWork, ["config", "user.email", "test@example.com"]);
+      git(clone, ["remote", "add", "upstream", upstreamBare]);
+      git(clone, ["fetch", "upstream"]);
+
+      const beforeUpstream = git(clone, ["rev-parse", "refs/remotes/upstream/main"]);
+      await writeFile(join(upstreamWork, "upstream.txt"), "from upstream\n");
+      git(upstreamWork, ["add", "upstream.txt"]);
+      git(upstreamWork, ["commit", "-m", "upstream advance"]);
+      git(upstreamWork, ["push", "origin", "main"]);
+      const expectedAfter = git(upstreamWork, ["rev-parse", "HEAD"]);
+
+      const result = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run, undefined, {
+        remotes: ["origin"],
+        baseRefs: ["refs/remotes/upstream/main"],
+      });
+
+      expect(result.error).toBeNull();
+      expect(result.changes).toContainEqual({
+        kind: "moved",
+        ref: "upstream/main",
+        beforeOid: beforeUpstream,
+        afterOid: expectedAfter,
+      });
+      expect(git(clone, ["rev-parse", "refs/remotes/upstream/main"])).toBe(expectedAfter);
+      await expectObjectStoreClean(clone);
+    });
+  });
+
+  test("fetches an upstream-only repository and isolates a failing sibling remote", async () => {
+    await withLocalRemote(async ({ root, clone, git, run }) => {
+      const upstreamBare = join(root, "upstream-only.git");
+      const upstreamWork = join(root, "upstream-only-work");
+      git(root, ["clone", "--bare", clone, upstreamBare]);
+      git(root, ["clone", upstreamBare, upstreamWork]);
+      git(upstreamWork, ["config", "user.name", "Test"]);
+      git(upstreamWork, ["config", "user.email", "test@example.com"]);
+      git(clone, ["remote", "rename", "origin", "upstream"]);
+      git(clone, ["remote", "set-url", "upstream", upstreamBare]);
+      git(clone, ["fetch", "upstream"]);
+
+      const beforeUpstream = git(clone, ["rev-parse", "refs/remotes/upstream/main"]);
+      await writeFile(join(upstreamWork, "only.txt"), "upstream only\n");
+      git(upstreamWork, ["add", "only.txt"]);
+      git(upstreamWork, ["commit", "-m", "upstream only advance"]);
+      git(upstreamWork, ["push", "origin", "main"]);
+      const expectedAfter = git(upstreamWork, ["rev-parse", "HEAD"]);
+
+      // Fetch only upstream (no origin remote exists).
+      const upstreamOnly = await fetchWorkspaceGitRemote(
+        clone,
+        { onRefSnapshot() {} },
+        run,
+        undefined,
+        { remotes: [], baseRefs: ["refs/remotes/upstream/main"] },
+      );
+      expect(upstreamOnly.error).toBeNull();
+      expect(upstreamOnly.changes).toContainEqual({
+        kind: "moved",
+        ref: "upstream/main",
+        beforeOid: beforeUpstream,
+        afterOid: expectedAfter,
+      });
+
+      // Adding a broken origin remote does not prevent upstream from updating or report a fatal error.
+      git(clone, ["remote", "add", "origin", join(root, "missing-origin.git")]);
+      await writeFile(join(upstreamWork, "second.txt"), "second\n");
+      git(upstreamWork, ["add", "second.txt"]);
+      git(upstreamWork, ["commit", "-m", "second advance"]);
+      git(upstreamWork, ["push", "origin", "main"]);
+      const secondAfter = git(upstreamWork, ["rev-parse", "HEAD"]);
+
+      const partial = await fetchWorkspaceGitRemote(clone, { onRefSnapshot() {} }, run, undefined, {
+        remotes: ["origin", "upstream"],
+      });
+      expect(partial.error).toBeNull();
+      expect(partial.changes).toContainEqual({
+        kind: "moved",
+        ref: "upstream/main",
+        beforeOid: expectedAfter,
+        afterOid: secondAfter,
+      });
+      await expectObjectStoreClean(clone);
+    });
+  });
+
+  test("warm fetch across remotes snapshots once before the first publish and reports every remote", async () => {
+    await withLocalRemote(async ({ root, clone, work, git, run }) => {
+      const upstreamBare = join(root, "upstream.git");
+      const upstreamWork = join(root, "upstream-work");
+      git(root, ["clone", "--bare", clone, upstreamBare]);
+      git(root, ["clone", upstreamBare, upstreamWork]);
+      git(upstreamWork, ["config", "user.name", "Test"]);
+      git(upstreamWork, ["config", "user.email", "test@example.com"]);
+      git(clone, ["remote", "add", "upstream", upstreamBare]);
+      git(clone, ["fetch", "upstream"]);
+      const targets = { remotes: ["origin", "upstream"] };
+
+      const coldResult = await fetchWorkspaceGitRemote(
+        clone,
+        { onRefSnapshot() {} },
+        run,
+        undefined,
+        targets,
+      );
+      expect(coldResult.error).toBeNull();
+      expect(coldResult.objectsDir).toBeTruthy();
+
+      const beforeOrigin = git(clone, ["rev-parse", "refs/remotes/origin/main"]);
+      const beforeUpstream = git(clone, ["rev-parse", "refs/remotes/upstream/main"]);
+      await writeFile(join(work, "origin.txt"), "from origin\n");
+      git(work, ["add", "origin.txt"]);
+      git(work, ["commit", "-m", "origin advance"]);
+      git(work, ["push", "origin", "main"]);
+      const afterOrigin = git(work, ["rev-parse", "HEAD"]);
+      await writeFile(join(upstreamWork, "upstream.txt"), "from upstream\n");
+      git(upstreamWork, ["add", "upstream.txt"]);
+      git(upstreamWork, ["commit", "-m", "upstream advance"]);
+      git(upstreamWork, ["push", "origin", "main"]);
+      const afterUpstream = git(upstreamWork, ["rev-parse", "HEAD"]);
+
+      const phases: Array<"before" | "after"> = [];
+      const warmResult = await fetchWorkspaceGitRemote(
+        clone,
+        {
+          onRefSnapshot(phase) {
+            phases.push(phase);
+          },
+        },
+        run,
+        { objectsDir: coldResult.objectsDir, skipRefSnapshotsWhenNoOp: true },
+        targets,
+      );
+      expect(warmResult.error).toBeNull();
+      expect(phases).toEqual(["before", "after"]);
+      expect(warmResult.changes).toContainEqual({
+        kind: "moved",
+        ref: "origin/main",
+        beforeOid: beforeOrigin,
+        afterOid: afterOrigin,
+      });
+      expect(warmResult.changes).toContainEqual({
+        kind: "moved",
+        ref: "upstream/main",
+        beforeOid: beforeUpstream,
+        afterOid: afterUpstream,
+      });
+      await expectObjectStoreClean(clone);
+    });
+  });
 });
 
 function countGitSubcommand(subcommands: readonly (string | undefined)[], target: string): number {
