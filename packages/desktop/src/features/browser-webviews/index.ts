@@ -3,6 +3,7 @@ import { getBrowserPartition, parseBrowserPartition } from "../browser-partition
 import {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
+  buildBrowserPopupWindowOptions,
   decideBrowserWindowOpenRequest,
   isAllowedBrowserWebviewUrl,
   PendingBrowserWindowOpenRequests,
@@ -12,6 +13,7 @@ import { PaseoBrowserWebviewRegistry, type BrowserWorkspaceScope } from "./regis
 export {
   BROWSER_NEW_TAB_REQUEST_EVENT,
   buildBrowserPopupWebPreferences,
+  buildBrowserPopupWindowOptions,
   decideBrowserWindowOpenRequest,
   PendingBrowserWindowOpenRequests,
 };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildBrowserPopupWebPreferences,
+  buildBrowserPopupWindowOptions,
   decideBrowserWindowOpenRequest,
   PendingBrowserWindowOpenRequests,
 } from ".";
@@ -189,5 +190,22 @@ describe("buildBrowserPopupWebPreferences", () => {
     expect(prefs.sandbox).toBe(true);
     expect(prefs.contextIsolation).toBe(true);
     expect(prefs.nodeIntegration).toBe(false);
+  });
+});
+
+describe("buildBrowserPopupWindowOptions", () => {
+  it("disables fullscreen on child popups so macOS fullscreen parents keep auxiliary windows", () => {
+    const parent = { id: "main-window" };
+    const openerSession = { id: "proxied-host-session" };
+    const options = buildBrowserPopupWindowOptions({ parent, openerSession });
+
+    expect(options.parent).toBe(parent);
+    expect(options.show).toBe(true);
+    expect(options.fullscreen).toBe(false);
+    expect(options.fullscreenable).toBe(false);
+    expect(options.autoHideMenuBar).toBe(true);
+    expect(options.webPreferences.session).toBe(openerSession);
+    expect(options.webPreferences.sandbox).toBe(true);
+    expect(options.webPreferences.contextIsolation).toBe(true);
   });
 });

@@ -57,6 +57,12 @@ export function createDesktopWindowOwner<TNavigationTarget>(
     });
   };
 
+  const revealWindow = (window: OwnedDesktopWindow<TNavigationTarget>): void => {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+  };
+
   const owner: DesktopWindowOwner<TNavigationTarget> = {
     openPrimary: (input = {}) =>
       open({
@@ -92,14 +98,25 @@ export function createDesktopWindowOwner<TNavigationTarget>(
         await owner.openOrFocusNavigation(target, options);
         return;
       }
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
+      revealWindow(window);
       const deliverable = port.deliverNavigation(window.webContentsId, target);
       if (deliverable) window.sendNavigation(deliverable);
     },
     async restoreWhenActivated() {
-      if (port.windows().length === 0) await owner.openPrimary();
+      const windows = port.windows().filter((candidate) => !candidate.isDestroyed());
+      if (windows.length === 0) {
+        await owner.openPrimary();
+        return;
+      }
+      const focused = port.focusedWindow();
+      const target =
+        (focused && !focused.isDestroyed() ? focused : null) ??
+        windows.find((candidate) => candidate.isVisible() && !candidate.isMinimized()) ??
+        windows[0];
+      if (!target || target.isDestroyed()) {
+        return;
+      }
+      revealWindow(target);
     },
     takePendingProject: (webContentsId) => pendingProjects.take(webContentsId),
   };

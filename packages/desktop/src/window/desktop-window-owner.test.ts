@@ -1,16 +1,23 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDesktopWindowOwner, type OwnedDesktopWindow } from "./desktop-window-owner.js";
 
 interface Target {
   id: string;
 }
 
+interface FakeWindow extends OwnedDesktopWindow<Target> {
+  setState(next: Partial<{ destroyed: boolean; visible: boolean; minimized: boolean }>): void;
+  restore: ReturnType<typeof vi.fn<() => void>>;
+  show: ReturnType<typeof vi.fn<() => void>>;
+  focus: ReturnType<typeof vi.fn<() => void>>;
+}
+
 function harness() {
-  const windows: OwnedDesktopWindow<Target>[] = [];
+  const windows: FakeWindow[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
   const sent: Array<{ webContentsId: number; target: Target }> = [];
   let nextId = 1;
-  let focused: OwnedDesktopWindow<Target> | null = null;
+  let focused: FakeWindow | null = null;
   let closeWindow = (_id: number) => {};
   const owner = createDesktopWindowOwner<Target>({
     async create(input) {
@@ -20,15 +27,26 @@ function harness() {
       });
       const id = nextId++;
       closeWindow = input.onClosed;
-      const window: OwnedDesktopWindow<Target> = {
+      const state = { destroyed: false, visible: true, minimized: false };
+      const restore = vi.fn(() => {
+        state.minimized = false;
+      });
+      const show = vi.fn(() => {
+        state.visible = true;
+      });
+      const focus = vi.fn();
+      const window: FakeWindow = {
         webContentsId: id,
-        isDestroyed: () => false,
-        isVisible: () => true,
-        isMinimized: () => false,
-        restore: () => {},
-        show: () => {},
-        focus: () => {},
+        isDestroyed: () => state.destroyed,
+        isVisible: () => state.visible,
+        isMinimized: () => state.minimized,
+        restore,
+        show,
+        focus,
         sendNavigation: (target) => sent.push({ webContentsId: id, target }),
+        setState(next) {
+          Object.assign(state, next);
+        },
       };
       windows.push(window);
       input.onCreated(id);
@@ -44,7 +62,7 @@ function harness() {
     launches,
     sent,
     windows,
-    setFocused: (window: OwnedDesktopWindow<Target>) => {
+    setFocused: (window: FakeWindow | null) => {
       focused = window;
     },
     close: (id: number) => closeWindow(id),
@@ -88,5 +106,54 @@ describe("desktop window owner", () => {
     await h.owner.openAdditional({ pendingProjectPath: "/project/a" });
     h.close(1);
     expect(h.owner.takePendingProject(1)).toBeNull();
+  });
+
+  it("opens a primary window on activation when no live windows exist", async () => {
+    const h = harness();
+    await h.owner.restoreWhenActivated();
+    expect(h.launches).toEqual([{ initialRoute: null, restoreWindowState: true }]);
+
+    h.windows[0].setState({ destroyed: true });
+    await h.owner.restoreWhenActivated();
+    expect(h.launches).toHaveLength(2);
+  });
+
+  it("shows and focuses an existing hidden window on activation without opening another", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.windows[0].setState({ visible: false });
+
+    await h.owner.restoreWhenActivated();
+
+    expect(h.launches).toHaveLength(1);
+    expect(h.windows[0].restore).not.toHaveBeenCalled();
+    expect(h.windows[0].show).toHaveBeenCalledTimes(1);
+    expect(h.windows[0].focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores, shows, and focuses a minimized window on activation", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    h.windows[0].setState({ visible: false, minimized: true });
+
+    await h.owner.restoreWhenActivated();
+
+    expect(h.launches).toHaveLength(1);
+    expect(h.windows[0].restore).toHaveBeenCalledTimes(1);
+    expect(h.windows[0].show).toHaveBeenCalledTimes(1);
+    expect(h.windows[0].focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses a visible window on activation instead of restoring a minimized sibling", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    await h.owner.openAdditional();
+    h.windows[0].setState({ visible: false, minimized: true });
+
+    await h.owner.restoreWhenActivated();
+
+    expect(h.windows[0].restore).not.toHaveBeenCalled();
+    expect(h.windows[1].show).toHaveBeenCalledTimes(1);
+    expect(h.windows[1].focus).toHaveBeenCalledTimes(1);
   });
 });
