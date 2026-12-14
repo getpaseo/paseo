@@ -849,11 +849,13 @@ async function assemblePaseoDaemon({
     next();
   });
 
-  // External MCP endpoint (/mcp): mounted after Host allowlist (DNS-rebinding check) and before
-  // global CORS, Web UI, and daemon bearer auth so browser requests carrying Origin are always
-  // refused with 403 and /mcp uses its own MCP Server auth independent of daemon credentials.
+  // External MCP endpoint (/mcp, with /mcp/agents aliased on the main daemon port):
+  // mounted after Host allowlist (DNS-rebinding check) and before global CORS, Web UI, and
+  // daemon bearer auth so browser requests carrying Origin are always refused with 403 and
+  // External MCP uses its own auth independent of daemon credentials.
   let mcpHttpHandler: express.RequestHandler | null = null;
-  app.all("/mcp", (req, res, next) => {
+  // COMPAT(legacyExternalMcpPath): added in v0.21.4, remove after 2027-06-14.
+  app.all(["/mcp", "/mcp/agents"], (req, res, next) => {
     if (!mcpHttpHandler) {
       res.status(404).setHeader("Cache-Control", "no-store").json({ error: "not_found" });
       return;

@@ -96,7 +96,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
       headers: { "content-type": "application/json", Authorization: `Bearer ${ownerToken}` },
       body: MCP_INIT_BODY,
     });
-    // The old agent bridge URL is no longer mounted and returns a normal 404.
+    // /mcp/agents aliases External MCP (off by default here) and never serves the internal agent bridge.
     expect(legacy.status).toBe(404);
 
     // Authenticated owner caller observes 404 when mcpEnabled=false.

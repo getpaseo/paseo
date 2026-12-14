@@ -6,23 +6,23 @@ Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/s
 
 ## Addresses and tunnel isolation
 
-External MCP mounts directly on the daemon's HTTP server at `POST /mcp` (for example `http://127.0.0.1:6767/mcp`). The daemon's own `daemon.listen` address decides which local and LAN interfaces accept `/mcp`.
+External MCP mounts directly on the daemon's HTTP server at `POST /mcp` (for example `http://127.0.0.1:6767/mcp`). On the main daemon server, `/mcp/agents` aliases the exact same External MCP handler (`COMPAT(legacyExternalMcpPath)`) for older client configurations while internal agents use `/_internal/mcp/agents`. The daemon's own `daemon.listen` address decides which local and LAN interfaces accept these routes.
 
 ```text
-daemon port (while enabled)        http://127.0.0.1:6767/mcp       daemon.listen
-+ tunnel (optional)                https://abc.tunnel.example/mcp  any TunnelProvider
+daemon port (while enabled)        http://127.0.0.1:6767/mcp       daemon.listen (/mcp/agents aliases /mcp)
++ tunnel (optional)                https://abc.tunnel.example/mcp  any TunnelProvider (/mcp only)
 + public URL (optional)            https://mcp.example.com/mcp     reverse proxy, own domain
 ```
 
-All active addresses work at the same time. When MCP Server is disabled, `/mcp` returns `404`. When enabled, non-`POST` requests return `405` with `Allow: POST`.
+All active addresses work at the same time. When MCP Server is disabled, `/mcp` and `/mcp/agents` return `404`. When enabled, non-`POST` requests return `405` with `Allow: POST`.
 
-On the main daemon server, `/mcp` mounts after `isHostnameAllowed` (DNS-rebinding protection) and before the global CORS middleware, `mountWebUi`, and `createRequireBearerMiddleware`. This gives three guarantees:
+On the main daemon server, `/mcp` and `/mcp/agents` mount after `isHostnameAllowed` (DNS-rebinding protection) and before the global CORS middleware, `mountWebUi`, and `createRequireBearerMiddleware`. This gives three guarantees:
 
-- Requests carrying an `Origin` header receive `403` before global CORS runs, even when tokens are off, so browser pages cannot call `/mcp`.
-- `/mcp` uses MCP Server authentication rather than the daemon password or `local-credential`.
-- When disabled, `GET /mcp` returns `404` instead of falling through to the web UI SPA.
+- Requests carrying an `Origin` header receive `403` before global CORS runs, even when tokens are off, so browser pages cannot call `/mcp` or `/mcp/agents`.
+- Both paths use MCP Server authentication rather than the daemon password or `local-credential`.
+- When disabled, `GET /mcp` and `GET /mcp/agents` return `404` instead of falling through to the web UI SPA.
 
-When both MCP Server and a tunnel provider are enabled, the daemon starts an internal loopback-only HTTP server on `127.0.0.1:0` (OS-assigned ephemeral port, hidden from config, protocol, and UI) mounting only the shared External MCP handler. `TunnelManager` exposes that ephemeral port (`id: "mcp-server"`, `slug: "paseo-mcp"`), so the public tunnel can reach `/mcp` and gets JSON `404` on every other path, never exposing the web UI, `/ws`, `/api/*`, or `/_internal/*`. When no tunnel is active, no second HTTP listener runs.
+When both MCP Server and a tunnel provider are enabled, the daemon starts an internal loopback-only HTTP server on `127.0.0.1:0` (OS-assigned ephemeral port, hidden from config, protocol, and UI) mounting only the shared External MCP handler at `/mcp`. `TunnelManager` exposes that ephemeral port (`id: "mcp-server"`, `slug: "paseo-mcp"`), so the public tunnel can reach `/mcp` and gets JSON `404` on every other path (including `/mcp/agents`), never exposing the web UI, `/ws`, `/api/*`, or `/_internal/*`. When no tunnel is active, no second HTTP listener runs.
 
 The public URL must use `https`, or `http` for a loopback host, because tokens cross it. A saved URL that fails this check, for example one edited into `config.json` by hand, is ignored and logged. Reverse proxies forwarding to the main daemon port must also be permitted by `daemon.hostnames`.
 

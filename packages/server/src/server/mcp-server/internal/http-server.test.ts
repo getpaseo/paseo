@@ -193,6 +193,7 @@ describe("MCP Server HTTP handler and tunnel listener", () => {
       "/",
       "/ws",
       "/api/health",
+      "/mcp/agents",
       "/_internal/mcp/agents",
       "/.well-known/oauth-authorization-server",
       "/oauth/register",

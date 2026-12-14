@@ -85,7 +85,7 @@ The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, 
 1. In the app, open **Settings → Host → MCP Server** and turn on **Enable MCP Server**.
 2. Choose **Connect an app**, then pick the client. The guide creates a token and shows the command or config entry with the token filled in.
 
-The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). Add a public HTTPS address with **Tunnel**, or set **Public URL** when your own reverse proxy forwards to the daemon. If your reverse proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`. Tunnels expose only `/mcp` and require token authentication.
+The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations. Add a public HTTPS address with **Tunnel**, or set **Public URL** when your own reverse proxy forwards to the daemon. If your reverse proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`. Tunnels expose only `/mcp` and require token authentication.
 
 A client sees only the tools its access allows:
 

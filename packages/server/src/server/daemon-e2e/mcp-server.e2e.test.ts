@@ -180,7 +180,7 @@ describe("MCP Server", () => {
     return listToolNames(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`, token);
   }
 
-  test("is off until the owner turns it on, and /mcp returns 404 while disabled", async () => {
+  test("is off until the owner turns it on, and /mcp and /mcp/agents return 404 while disabled", async () => {
     const status = await owner.getMcpServerStatus();
     expect(status).toEqual({
       enabled: false,
@@ -190,8 +190,11 @@ describe("MCP Server", () => {
       auth: { bearerTokens: true, defaultPermissions: [] },
     });
     expect((await owner.listMcpServerAccess()).credentials).toEqual([]);
-    expect((await fetch(daemonMcpUrl(), { method: "POST" })).status).toBe(404);
-    expect((await fetch(daemonMcpUrl(), { method: "GET" })).status).toBe(404);
+    for (const pathname of ["/mcp", "/mcp/agents"]) {
+      const url = `http://127.0.0.1:${daemon.port}${pathname}`;
+      expect((await fetch(url, { method: "POST" })).status, `POST ${pathname}`).toBe(404);
+      expect((await fetch(url, { method: "GET" })).status, `GET ${pathname}`).toBe(404);
+    }
   }, 60_000);
 
   test("with agent tools off, a token client works on the daemon port until its token is revoked", async () => {
@@ -279,33 +282,40 @@ describe("MCP Server", () => {
     expect(narrowed).toContain("list_hosts");
     expect(narrowed).not.toContain("list_workspaces");
 
-    // Even a same-origin or allowed-CORS browser Origin is refused with 403 before global CORS.
-    for (const origin of ["https://evil.example", `http://127.0.0.1:${daemon.port}`]) {
-      const fromBrowser = await fetch(mcpUrl, {
-        method: "POST",
-        headers: { Origin: origin, "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-      });
-      expect(fromBrowser.status, origin).toBe(403);
-      expect(fromBrowser.headers.get("access-control-allow-origin")).toBeNull();
+    // Even a same-origin or allowed-CORS browser Origin is refused with 403 before global CORS
+    // on both /mcp and the /mcp/agents alias.
+    for (const url of [mcpUrl, `http://127.0.0.1:${daemon.port}/mcp/agents`]) {
+      for (const origin of ["https://evil.example", `http://127.0.0.1:${daemon.port}`]) {
+        const fromBrowser = await fetch(url, {
+          method: "POST",
+          headers: { Origin: origin, "Content-Type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        });
+        expect(fromBrowser.status, `${url} ${origin}`).toBe(403);
+        expect(fromBrowser.headers.get("access-control-allow-origin")).toBeNull();
 
-      const preflight = await fetch(mcpUrl, {
-        method: "OPTIONS",
-        headers: { Origin: origin },
-      });
-      expect(preflight.status, `OPTIONS ${origin}`).toBe(403);
-      expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+        const preflight = await fetch(url, {
+          method: "OPTIONS",
+          headers: { Origin: origin },
+        });
+        expect(preflight.status, `OPTIONS ${url} ${origin}`).toBe(403);
+        expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+      }
     }
+
+    // /mcp/agents serves the same defaultPermissions catalog when tokens are off.
+    expect(await listToolNames(`http://127.0.0.1:${daemon.port}/mcp/agents`)).toEqual(narrowed);
 
     // Turning tokens back on refuses a client without one instead of granting the defaults.
     await owner.configureMcpServer({ auth: { bearerTokens: true } });
     await expect(listToolNames(mcpUrl)).rejects.toThrow();
   }, 60_000);
 
-  test("serves /mcp on the daemon port, returns 404 on /mcp/agents, and isolates tunnels on an ephemeral loopback listener", async () => {
+  test("aliases /mcp/agents to /mcp on the daemon port and isolates tunnels on an ephemeral loopback listener", async () => {
     const daemonBase = `http://127.0.0.1:${daemon.port}`;
-    // /mcp/agents has no shim and returns normal 404.
-    const legacy = await fetch(`${daemonBase}/mcp/agents`, {
+    const aliasUrl = `${daemonBase}/mcp/agents`;
+    // While MCP Server is disabled, /mcp/agents returns 404 even with the daemon's local credential.
+    const disabledAlias = await fetch(aliasUrl, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}`,
@@ -313,7 +323,7 @@ describe("MCP Server", () => {
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
-    expect(legacy.status).toBe(404);
+    expect(disabledAlias.status).toBe(404);
 
     const opened: Array<{ host: string; port: number }> = [];
     daemon.daemon.tunnelManager.registerProvider({
@@ -339,26 +349,48 @@ describe("MCP Server", () => {
       label: "Tunnel",
       permissions: ["daemon.read"],
     });
+    // When enabled, /mcp/agents uses the exact same External MCP auth, 405 check, and tool catalog as /mcp.
+    expect((await fetch(aliasUrl, { method: "POST" })).status).toBe(401);
+    expect(
+      (
+        await fetch(aliasUrl, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}` },
+        })
+      ).status,
+    ).toBe(401);
+    const aliasGet = await fetch(aliasUrl, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(aliasGet.status).toBe(405);
+    expect(aliasGet.headers.get("allow")).toBe("POST");
+    expect(await listToolNames(aliasUrl, token)).toEqual(
+      await listToolNames(daemonMcpUrl(), token),
+    );
+
     await owner.configureMcpServer({ tunnelProviderId: "e2e-fake" });
     expect(opened).toHaveLength(1);
     const ephemeral = opened[0]!;
     expect(ephemeral.host).toBe("127.0.0.1");
     expect(ephemeral.port).not.toBe(daemon.port);
 
-    // Ephemeral tunnel listener serves /mcp with MCP auth and returns 404 for daemon routes.
+    // Ephemeral tunnel listener serves /mcp only and returns 404 for /mcp/agents and daemon routes.
     const ephemeralBase = `http://127.0.0.1:${ephemeral.port}`;
     expect(await listToolNames(`${ephemeralBase}/mcp`, token)).toContain("list_hosts");
+    expect((await fetch(`${ephemeralBase}/mcp/agents`, { method: "POST" })).status).toBe(404);
     expect((await fetch(`${ephemeralBase}/api/health`)).status).toBe(404);
     expect((await fetch(`${ephemeralBase}/_internal/mcp/agents`, { method: "POST" })).status).toBe(
       404,
     );
     expect((await fetch(`${ephemeralBase}/ws`)).status).toBe(404);
 
-    // Disabling MCP Server returns 404 on /mcp and closes the ephemeral tunnel listener.
+    // Disabling MCP Server returns 404 on /mcp and /mcp/agents, and closes the ephemeral tunnel listener.
     const stopped = await owner.configureMcpServer({ enabled: false });
     expect(stopped.enabled).toBe(false);
     expect(stopped.mcpUrls).toEqual([]);
     expect((await fetch(`${daemonBase}/mcp`, { method: "POST" })).status).toBe(404);
+    expect((await fetch(aliasUrl, { method: "POST" })).status).toBe(404);
     await expect(fetch(`${ephemeralBase}/mcp`, { method: "POST" })).rejects.toThrow();
   }, 60_000);
 
