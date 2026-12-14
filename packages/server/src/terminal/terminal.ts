@@ -361,8 +361,12 @@ function prepareZshShellIntegrationRuntimeDir(sourceDir = resolveZshShellIntegra
 export function buildTerminalEnvironment(
   input: BuildTerminalEnvironmentInput,
 ): Record<string, string> {
+  const inheritedEnv = input.baseEnv ?? process.env;
   const hasExplicitColorFgBg = Object.keys(input.env).some(
     (key) => key.toLowerCase() === "colorfgbg" && input.env[key] !== undefined,
+  );
+  const hasExplicitColorTerm = [input.env, inheritedEnv].some((env) =>
+    Object.keys(env).some((key) => key.toLowerCase() === "colorterm" && env[key] !== undefined),
   );
   const terminalOverrides: Record<string, string> = {
     TERM: "xterm-256color",
@@ -370,9 +374,10 @@ export function buildTerminalEnvironment(
     ...(hasExplicitColorFgBg
       ? {}
       : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
+    ...(hasExplicitColorTerm ? {} : { COLORTERM: "truecolor" }),
   };
   const baseEnv: Record<string, string> = createExternalProcessEnv(
-    input.baseEnv ?? process.env,
+    inheritedEnv,
     input.env,
     terminalOverrides,
   );
