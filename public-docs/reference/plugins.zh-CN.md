@@ -2646,6 +2646,30 @@ export default function contribute(client: PluginClientContext) {
 
 当查询同时匹配原始消息时，聊天查找（Ctrl 或 Cmd+F）会在替换行中查找并高亮文本。宿主会在原始提示词文本或去掉 Markdown 语法的助手回复中搜索，然后由应用在你的渲染器绘制的文本中统计匹配。只由你的渲染器添加的文本不会被单独索引。匹配不会跨越渲染出的块，查找会跳过按钮、图标以及任何带有 `aria-hidden="true"` 的内容。查找只在 Web 和桌面应用中可用。
 
+### 在被替换的提示词上保留回退菜单 {#keep-rewind-on-a-replaced-prompt}
+
+替换 `user_message` 条目的渲染器会同时拿掉宿主气泡自带的回退菜单。通过 `data` 传入该条目的 `messageId`，并在提示词旁边渲染宿主的 `RewindMenu`。它只提供该 Agent 的 Provider 支持的回退模式（仅对话、仅文件或两者），如果没有支持模式或该提示词还没有 `messageId` 则不渲染。回退行为与宿主气泡完全一致：重新拉取时间线，且对话回退会把 `text` 放回空白输入框。在早于该能力的宿主上 `RewindMenu` 为 `undefined`，渲染前请先判空。
+
+```tsx
+import { RewindMenu } from "@getpaseo/plugin/client/ui";
+
+function Prompt({ agentId, host, item }: PluginTimelineItemProps<PromptData>) {
+  return (
+    <View>
+      <Text>{item.data.text}</Text>
+      {RewindMenu ? (
+        <RewindMenu
+          hostId={host.id}
+          agentId={agentId}
+          messageId={item.data.messageId}
+          text={item.data.text}
+        />
+      ) : null}
+    </View>
+  );
+}
+```
+
 ### 从 daemon 追加时间线行 {#append-a-timeline-row-from-the-daemon}
 
 服务端处理函数可以向标准历史记录中添加一行由插件拥有的内容：
