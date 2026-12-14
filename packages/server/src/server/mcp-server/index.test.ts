@@ -1,6 +1,8 @@
+import { createServer, type Server } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import express from "express";
 import { McpServer } from "@modelcontextprotocol/server";
 import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import pino from "pino";
@@ -11,7 +13,7 @@ import { OWNER_PERMISSIONS } from "../authorization/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
 import type { DaemonMcpServerConfig } from "../persisted-config.js";
 import { TunnelManager, type RegisteredTunnelProvider } from "../tunnels/manager.js";
-import { mcpServerSchema, PaseoMcpServer } from "./index.js";
+import { mcpServerSchema, PaseoMcpServer, type McpServerDaemonAddress } from "./index.js";
 
 const OWNER = new Set<DaemonPermission>(OWNER_PERMISSIONS);
 
@@ -28,15 +30,18 @@ function permissionServer(permissions: readonly DaemonPermission[]): McpServer {
   return server;
 }
 
-/** A tunnel provider that becomes ready at a fixed URL as soon as it opens. */
-function fakeTunnelProvider(url: string, opened: string[]): RegisteredTunnelProvider {
+/** A tunnel provider that records the target host:port it exposes and becomes ready immediately. */
+function fakeTunnelProvider(
+  url: string,
+  opened: Array<{ exposureId: string; host: string; port: number }>,
+): RegisteredTunnelProvider {
   return {
     id: "fake",
     pluginId: "fake-plugin",
     label: "Fake",
     status: async () => ({ status: "available" }),
     open(exposureId, target, callbacks) {
-      opened.push(`${exposureId} ${target.host}:${target.port}`);
+      opened.push({ exposureId, host: target.host, port: target.port });
       queueMicrotask(() => callbacks.onEvent({ type: "ready", url, stability: "ephemeral" }));
       return { close: async () => callbacks.onClosed() };
     },
@@ -48,6 +53,8 @@ describe("PaseoMcpServer", () => {
   let database: DaemonDatabase;
   let config: DaemonMcpServerConfig;
   let tunnels: TunnelManager;
+  let daemonAddress: McpServerDaemonAddress;
+  let daemonHttp: Server;
   let mcpServer: PaseoMcpServer;
 
   function createMcpServer(): PaseoMcpServer {
@@ -59,11 +66,26 @@ describe("PaseoMcpServer", () => {
           config = change(config);
         },
       },
+      getDaemonAddress: () => daemonAddress,
       tunnels,
       createMcpServer: permissionServer,
       logger: pino({ level: "silent" }),
-      defaultPort: 0,
     });
+  }
+
+  async function mountOnTestDaemonServer(instance: PaseoMcpServer): Promise<void> {
+    const app = express();
+    app.all("/mcp", instance.httpHandler);
+    daemonHttp = createServer(app);
+    await new Promise<void>((resolve) => daemonHttp.listen(0, "127.0.0.1", resolve));
+    const addr = daemonHttp.address();
+    if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
+    daemonAddress = { host: "127.0.0.1", port: addr.port };
+  }
+
+  async function closeTestDaemonServer(): Promise<void> {
+    daemonHttp.closeAllConnections();
+    await new Promise<void>((resolve) => daemonHttp.close(() => resolve()));
   }
 
   beforeEach(async () => {
@@ -71,15 +93,22 @@ describe("PaseoMcpServer", () => {
     database = openDatabase();
     config = {};
     tunnels = new TunnelManager();
+    daemonAddress = { host: "127.0.0.1", port: 6767 };
     mcpServer = createMcpServer();
+    await mountOnTestDaemonServer(mcpServer);
     await mcpServer.start();
   });
 
   afterEach(async () => {
     await mcpServer.stop();
+    await closeTestDaemonServer();
     database.close();
     await rm(home, { recursive: true, force: true });
   });
+
+  function daemonMcpUrl(): string {
+    return `http://127.0.0.1:${daemonAddress.port}/mcp`;
+  }
 
   function openDatabase(): DaemonDatabase {
     return openDaemonDatabase({
@@ -113,16 +142,20 @@ describe("PaseoMcpServer", () => {
     });
   }
 
-  test("starts disabled with Bearer tokens required and no default permissions", () => {
+  test("starts disabled with Bearer tokens required, no URLs, and /mcp returning 404", async () => {
     const status = mcpServer.getStatus();
-    expect(status.enabled).toBe(false);
-    expect(status.listener).toMatchObject({ host: "127.0.0.1", state: "stopped", url: null });
-    expect(status.auth).toEqual({ bearerTokens: true, defaultPermissions: [] });
-    expect(status.mcpUrls).toEqual([]);
+    expect(status).toEqual({
+      enabled: false,
+      tunnel: null,
+      publicUrl: null,
+      mcpUrls: [],
+      auth: { bearerTokens: true, defaultPermissions: [] },
+    });
+    expect((await fetch(daemonMcpUrl(), { method: "POST" })).status).toBe(404);
   });
 
-  test("preserves the saved tunnel provider while stopped and opens it when enabled", async () => {
-    const opened: string[] = [];
+  test("preserves the saved tunnel provider while stopped and opens an isolated ephemeral loopback listener when enabled", async () => {
+    const opened: Array<{ exposureId: string; host: string; port: number }> = [];
     tunnels.registerProvider(fakeTunnelProvider("https://saved.tunnel.example", opened));
 
     const stopped = await mcpServer.configure({ enabled: false, tunnelProviderId: "fake" }, OWNER);
@@ -145,39 +178,102 @@ describe("PaseoMcpServer", () => {
       state: "ready",
       url: "https://saved.tunnel.example",
     });
-    expect(started.mcpUrls).toContain("https://saved.tunnel.example/mcp");
+    expect(started.mcpUrls).toEqual(["https://saved.tunnel.example/mcp", daemonMcpUrl()]);
+
+    // The tunnel targets an internal ephemeral loopback listener, never the main daemon port.
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.exposureId).toBe("mcp-server");
+    expect(opened[0]?.host).toBe("127.0.0.1");
+    expect(opened[0]?.port).not.toBe(daemonAddress.port);
+
+    const ephemeralBase = `http://127.0.0.1:${opened[0]?.port}`;
+    const { token } = await mcpServer.createToken({
+      label: "Tunnel client",
+      permissions: ["daemon.read"],
+      expiresAt: null,
+      grantor: OWNER,
+    });
+    expect(await listTools(`${ephemeralBase}/mcp`, token)).toEqual(["tool_daemon_read"]);
+    expect((await fetch(`${ephemeralBase}/api/health`)).status).toBe(404);
+    expect((await fetch(`${ephemeralBase}/_internal/mcp/agents`, { method: "POST" })).status).toBe(
+      404,
+    );
+
+    // Turning off MCP Server closes both the tunnel exposure and the ephemeral listener.
+    await mcpServer.configure({ enabled: false }, OWNER);
+    expect(tunnels.getExposure("mcp-server")).toBeNull();
+    await expect(fetch(`${ephemeralBase}/mcp`, { method: "POST" })).rejects.toThrow();
   });
 
-  test("a tunnel attached before its provider loads opens once the provider registers", async () => {
+  test("a tunnel attached before its provider loads opens once the provider registers and tears down cleanly", async () => {
     const waiting = await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
     expect(waiting.tunnel).toMatchObject({ providerId: "fake", state: "error" });
     expect(waiting.tunnel?.error).toBeTruthy();
-    const localUrl = waiting.listener.url!;
-    expect(waiting.mcpUrls).toEqual([localUrl]);
+    expect(waiting.mcpUrls).toEqual([daemonMcpUrl()]);
 
-    const opened: string[] = [];
+    const opened: Array<{ exposureId: string; host: string; port: number }> = [];
     const ready = nextStatus((status) => status.tunnel?.state === "ready");
     tunnels.registerProvider(fakeTunnelProvider("https://abc.tunnel.example", opened));
     const status = await ready;
-    expect(opened).toEqual([`mcp-server 127.0.0.1:${waiting.listener.port}`]);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]?.host).toBe("127.0.0.1");
+    expect(opened[0]?.port).not.toBe(daemonAddress.port);
     expect(status.tunnel).toMatchObject({
       url: "https://abc.tunnel.example",
       stability: "ephemeral",
     });
-    expect(status.mcpUrls).toEqual(["https://abc.tunnel.example/mcp", localUrl]);
+    expect(status.mcpUrls).toEqual(["https://abc.tunnel.example/mcp", daemonMcpUrl()]);
 
+    const ephemeralUrl = `http://127.0.0.1:${opened[0]?.port}/mcp`;
     const detached = await mcpServer.configure({ tunnelProviderId: null }, OWNER);
     expect(detached.tunnel).toBeNull();
     expect(tunnels.getExposure("mcp-server")).toBeNull();
-    expect(detached.listener.state).toBe("listening");
+    expect(detached.mcpUrls).toEqual([daemonMcpUrl()]);
+    // The ephemeral listener is closed when no tunnel is active.
+    await expect(fetch(ephemeralUrl, { method: "POST" })).rejects.toThrow();
   });
 
-  test("auth settings apply to the next request without restarting the listener", async () => {
-    const started = await mcpServer.configure(
+  test("refuses configuring or keeping a tunnel while Bearer tokens are off", async () => {
+    // Turning tokens off while a tunnel is set is refused.
+    await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    await expect(
+      mcpServer.configure({ auth: { bearerTokens: false } }, OWNER),
+    ).rejects.toMatchObject({ code: "invalid_config" });
+    expect(mcpServer.getStatus().auth.bearerTokens).toBe(true);
+
+    // Removing the tunnel lets tokens be turned off.
+    await mcpServer.configure({ tunnelProviderId: null, auth: { bearerTokens: false } }, OWNER);
+    expect(mcpServer.getStatus().auth.bearerTokens).toBe(false);
+
+    // Configuring a tunnel while tokens are off is refused (enabled or disabled).
+    await expect(mcpServer.configure({ tunnelProviderId: "fake" }, OWNER)).rejects.toMatchObject({
+      code: "invalid_config",
+    });
+    await mcpServer.configure({ enabled: false }, OWNER);
+    await expect(mcpServer.configure({ tunnelProviderId: "fake" }, OWNER)).rejects.toMatchObject({
+      code: "invalid_config",
+    });
+
+    // Even a hand-edited config with tunnelProviderId + bearerTokens: false never opens a tunnel.
+    const opened: Array<{ exposureId: string; host: string; port: number }> = [];
+    tunnels.registerProvider(fakeTunnelProvider("https://never.tunnel.example", opened));
+    config = { enabled: true, tunnelProviderId: "fake", auth: { bearerTokens: false } };
+    await mcpServer.stop();
+    mcpServer = createMcpServer();
+    await mcpServer.start();
+    expect(opened).toEqual([]);
+    expect(mcpServer.getStatus().tunnel).toMatchObject({
+      providerId: "fake",
+      state: "error",
+    });
+  });
+
+  test("auth settings apply to the next request on the daemon /mcp route", async () => {
+    await mcpServer.configure(
       { enabled: true, auth: { defaultPermissions: ["daemon.read"] } },
       OWNER,
     );
-    const url = started.listener.url!;
+    const url = daemonMcpUrl();
     const { token } = await mcpServer.createToken({
       label: "App",
       permissions: ["daemon.read", "workspace.read"],
@@ -190,7 +286,6 @@ describe("PaseoMcpServer", () => {
     await expect(listTools(url, `${token.slice(0, -1)}x`)).rejects.toThrow();
 
     const open = await mcpServer.configure({ auth: { bearerTokens: false } }, OWNER);
-    expect(open.listener.port).toBe(started.listener.port);
     expect(open.auth).toEqual({ bearerTokens: false, defaultPermissions: ["daemon.read"] });
     expect(await listTools(url)).toEqual(["tool_daemon_read"]);
 
@@ -199,7 +294,7 @@ describe("PaseoMcpServer", () => {
     expect(await listTools(url, token)).toEqual(["tool_daemon_read", "tool_workspace_read"]);
   });
 
-  test("an address being removed keeps the old auth settings until it stops serving", async () => {
+  test("closing a tunnel finishes before looser auth settings take effect", async () => {
     let closeStarted!: () => void;
     const closing = new Promise<void>((resolve) => {
       closeStarted = resolve;
@@ -208,9 +303,11 @@ describe("PaseoMcpServer", () => {
     const released = new Promise<void>((resolve) => {
       releaseClose = resolve;
     });
+    const opened: Array<{ exposureId: string; host: string; port: number }> = [];
     tunnels.registerProvider({
-      ...fakeTunnelProvider("https://slow.tunnel.example", []),
-      open(_exposureId, _target, callbacks) {
+      ...fakeTunnelProvider("https://slow.tunnel.example", opened),
+      open(exposureId, target, callbacks) {
+        opened.push({ exposureId, host: target.host, port: target.port });
         queueMicrotask(() =>
           callbacks.onEvent({
             type: "ready",
@@ -227,23 +324,26 @@ describe("PaseoMcpServer", () => {
         };
       },
     });
-    const started = await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
-    const oldUrl = started.listener.url!;
+    await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    const ephemeralUrl = `http://127.0.0.1:${opened[0]?.port}/mcp`;
 
-    // One change both moves the listener and turns tokens off.
-    const moving = mcpServer.configure(
+    // One change both detaches the tunnel and turns tokens off.
+    const loosening = mcpServer.configure(
       {
-        listenHost: "localhost",
+        tunnelProviderId: null,
         auth: { bearerTokens: false, defaultPermissions: ["daemon.read"] },
       },
       OWNER,
     );
     await closing;
-    await expect(listTools(oldUrl)).rejects.toThrow();
+    // While the tunnel is still closing, neither the tunnel listener nor /mcp allows unauthenticated calls.
+    await expect(listTools(ephemeralUrl)).rejects.toThrow();
+    await expect(listTools(daemonMcpUrl())).rejects.toThrow();
 
     releaseClose();
-    const moved = await moving;
-    expect(await listTools(moved.listener.url!)).toEqual(["tool_daemon_read"]);
+    await loosening;
+    await expect(fetch(ephemeralUrl, { method: "POST" })).rejects.toThrow();
+    expect(await listTools(daemonMcpUrl())).toEqual(["tool_daemon_read"]);
   });
 
   test("an owner cannot grant permissions or change settings their session does not hold", async () => {
@@ -283,31 +383,39 @@ describe("PaseoMcpServer", () => {
     ).rejects.toMatchObject({ code: "permission_denied" });
     expect(config.auth?.bearerTokens).toBeUndefined();
 
-    // A tunnel operator can stop or narrow an open listener whose defaults exceed their
-    // permissions, but cannot start it or widen where it serves.
+    // A tunnel operator can stop or narrow an open MCP Server whose defaults exceed their
+    // permissions, but cannot start it or add a new public URL.
     await mcpServer.configure({ enabled: false, auth: { bearerTokens: false } }, OWNER);
     const tunnelOperator = new Set<DaemonPermission>(["tunnel.manage"]);
     await expect(mcpServer.configure({ enabled: true }, tunnelOperator)).rejects.toMatchObject({
       code: "permission_denied",
     });
 
-    await mcpServer.configure(
-      { enabled: true, listenHost: "0.0.0.0", publicUrl: "https://old.example.com" },
-      OWNER,
-    );
+    await mcpServer.configure({ enabled: true, publicUrl: "https://old.example.com" }, OWNER);
     await expect(
       mcpServer.configure({ publicUrl: "https://new.example.com" }, tunnelOperator),
-    ).rejects.toMatchObject({ code: "permission_denied" });
-    const narrowedHost = await mcpServer.configure({ listenHost: "127.0.0.1" }, tunnelOperator);
-    expect(narrowedHost.listener.host).toBe("127.0.0.1");
-    await expect(
-      mcpServer.configure({ listenHost: "0.0.0.0" }, tunnelOperator),
     ).rejects.toMatchObject({ code: "permission_denied" });
     const narrowed = await mcpServer.configure({ publicUrl: null }, tunnelOperator);
     expect(narrowed.publicUrl).toBeNull();
     const stopped = await mcpServer.configure({ enabled: false }, tunnelOperator);
     expect(stopped.enabled).toBe(false);
     expect(mcpServer.getAccess().credentials).toEqual([]);
+  });
+
+  test("orders mcpUrls as public URL, tunnel, LAN addresses when wildcard, and local daemon URL", async () => {
+    const opened: Array<{ exposureId: string; host: string; port: number }> = [];
+    tunnels.registerProvider(fakeTunnelProvider("https://abc.tunnel.example", opened));
+    daemonAddress = { host: "0.0.0.0", port: 6767 };
+
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    await mcpServer.configure(
+      { enabled: true, tunnelProviderId: "fake", publicUrl: "https://mcp.example.com" },
+      OWNER,
+    );
+    const status = await ready;
+    expect(status.mcpUrls[0]).toBe("https://mcp.example.com/mcp");
+    expect(status.mcpUrls[1]).toBe("https://abc.tunnel.example/mcp");
+    expect(status.mcpUrls.at(-1)).toBe("http://127.0.0.1:6767/mcp");
   });
 
   test("tokens survive a daemon restart", async () => {
@@ -318,14 +426,16 @@ describe("PaseoMcpServer", () => {
       grantor: OWNER,
     });
     await mcpServer.stop();
+    await closeTestDaemonServer();
     database.close();
 
     database = openDatabase();
     mcpServer = createMcpServer();
+    await mountOnTestDaemonServer(mcpServer);
     await mcpServer.start();
-    const status = await mcpServer.configure({ enabled: true }, OWNER);
+    await mcpServer.configure({ enabled: true }, OWNER);
     expect(mcpServer.getAccess().credentials).toEqual([credential]);
-    expect(await listTools(status.listener.url!, token)).toEqual(["tool_daemon_read"]);
+    expect(await listTools(daemonMcpUrl(), token)).toEqual(["tool_daemon_read"]);
   });
 
   test("refuses a token name that SQLite would cut short", async () => {
@@ -350,7 +460,7 @@ describe("PaseoMcpServer", () => {
     config = { publicUrl: "http://mcp.example.com" };
     const status = await mcpServer.configure({ enabled: true }, OWNER);
     expect(status.publicUrl).toBeNull();
-    expect(status.mcpUrls).toEqual([status.listener.url]);
+    expect(status.mcpUrls).toEqual([daemonMcpUrl()]);
 
     config = { ...config, publicUrl: "http://localhost:8080" };
     expect((await mcpServer.configure({}, OWNER)).mcpUrls[0]).toBe("http://localhost:8080/mcp");

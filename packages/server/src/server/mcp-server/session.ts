@@ -61,8 +61,6 @@ export class McpServerSession {
         const status = await this.mcpServer.configure(
           {
             enabled: message.enabled,
-            listenHost: message.listenHost,
-            port: message.port,
             tunnelProviderId: message.tunnelProviderId,
             publicUrl: message.publicUrl,
             auth: message.auth,

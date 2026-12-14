@@ -3,16 +3,9 @@ import type { McpServerCredential, McpServerStatus } from "@getpaseo/protocol/me
 export function fakeStatus(overrides: Partial<McpServerStatus> = {}): McpServerStatus {
   return {
     enabled: true,
-    listener: {
-      host: "127.0.0.1",
-      port: 6770,
-      state: "listening",
-      url: "http://127.0.0.1:6770/mcp",
-      error: null,
-    },
     tunnel: null,
     publicUrl: null,
-    mcpUrls: ["http://127.0.0.1:6770/mcp"],
+    mcpUrls: ["http://127.0.0.1:6767/mcp"],
     auth: { bearerTokens: true, defaultPermissions: [] },
     ...overrides,
   };
@@ -31,7 +24,7 @@ export function fakeTunnelStatus(
       detail: null,
       error: null,
     },
-    mcpUrls: [`${url}/mcp`, "http://127.0.0.1:6770/mcp"],
+    mcpUrls: [`${url}/mcp`, "http://127.0.0.1:6767/mcp"],
   });
 }
 

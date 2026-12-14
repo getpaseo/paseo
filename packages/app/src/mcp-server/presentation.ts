@@ -8,20 +8,35 @@ import {
 
 export type McpUrlKind = "public" | "tunnel" | "network" | "local";
 
-/** Which of the owner's addresses an MCP URL is, for its label in settings. */
-export function mcpUrlKind(status: McpServerStatus, url: string): McpUrlKind {
-  const origin = new URL(url).origin;
-  if (status.publicUrl && origin === new URL(status.publicUrl).origin) return "public";
-  if (status.tunnel?.url && origin === new URL(status.tunnel.url).origin) return "tunnel";
-  if (url === status.listener.url) return "local";
-  return "network";
+function matchesOrigin(url: string, base: string | null | undefined): boolean {
+  if (!base) return false;
+  try {
+    return new URL(url).origin === new URL(base).origin;
+  } catch {
+    return false;
+  }
 }
 
-/** A port typed by the owner, or null when it is not a usable TCP port. */
-export function parsePort(text: string): number | null {
-  if (!/^\d{1,5}$/u.test(text.trim())) return null;
-  const port = Number(text.trim());
-  return port >= 1 && port <= 65_535 ? port : null;
+/**
+ * The daemon's own local MCP URL from `status.mcpUrls`, or null when none is listed.
+ * `mcpUrls` orders public URL, tunnel URL, LAN URLs, and finally the local daemon URL.
+ */
+export function localMcpUrl(status: McpServerStatus): string | null {
+  for (let i = status.mcpUrls.length - 1; i >= 0; i -= 1) {
+    const url = status.mcpUrls[i];
+    if (!matchesOrigin(url, status.publicUrl) && !matchesOrigin(url, status.tunnel?.url)) {
+      return url;
+    }
+  }
+  return null;
+}
+
+/** Which of the owner's addresses an MCP URL is, for its label in settings. */
+export function mcpUrlKind(status: McpServerStatus, url: string): McpUrlKind {
+  if (matchesOrigin(url, status.publicUrl)) return "public";
+  if (matchesOrigin(url, status.tunnel?.url)) return "tunnel";
+  if (url === localMcpUrl(status)) return "local";
+  return "network";
 }
 
 export type CredentialAccess =

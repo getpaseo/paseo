@@ -2,23 +2,7 @@ import { z } from "zod";
 import { type DaemonPermission, DaemonPermissionSchema } from "./daemon-permissions.js";
 import { TunnelExposureStateSchema, TunnelStabilitySchema } from "./tunnels.js";
 
-export const MCP_SERVER_DEFAULT_LISTEN_HOST = "127.0.0.1";
-export const MCP_SERVER_DEFAULT_PORT = 6770;
-
-/**
- * The MCP Server listener. It always runs while the MCP Server is on and never shares the
- * daemon's own port. Binding 0.0.0.0 or putting a reverse proxy in front exposes it directly.
- */
-export const McpServerListenerStatusSchema = z.object({
-  host: z.string(),
-  port: z.number().int(),
-  state: z.enum(["stopped", "listening", "error"]),
-  /** The MCP URL at the listener's own address. */
-  url: z.string().nullable(),
-  error: z.string().nullable(),
-});
-
-/** An optional tunnel that adds a public URL for the running listener. */
+/** An optional tunnel that adds a public URL for the MCP Server. */
 export const McpServerTunnelStatusSchema = z.object({
   providerId: z.string(),
   state: TunnelExposureStateSchema,
@@ -38,9 +22,8 @@ export const McpServerAuthSettingsSchema = z.object({
 
 export const McpServerStatusSchema = z.object({
   enabled: z.boolean(),
-  listener: McpServerListenerStatusSchema,
   tunnel: McpServerTunnelStatusSchema.nullable(),
-  /** The owner's own URL for a reverse proxy or domain in front of the listener. */
+  /** The owner's own URL for a reverse proxy or domain in front of the daemon. */
   publicUrl: z.string().nullable(),
   /** Every MCP URL that works now, most public first. All of them can be used at once. */
   mcpUrls: z.array(z.string()),
@@ -89,8 +72,6 @@ export const McpServerConfigureRequestSchema = z.object({
   type: z.literal("mcp_server.configure.request"),
   requestId: z.string(),
   enabled: z.boolean().optional(),
-  listenHost: z.string().trim().min(1).max(256).optional(),
-  port: z.number().int().min(1).max(65535).optional(),
   tunnelProviderId: z.string().min(1).max(256).nullable().optional(),
   publicUrl: z.string().min(1).max(2048).nullable().optional(),
   auth: McpServerConfigureAuthPatchSchema.optional(),
@@ -153,7 +134,6 @@ export const McpServerCredentialsRevokeResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), credentialId: z.string(), revoked: z.boolean() }),
 });
 
-export type McpServerListenerStatus = z.infer<typeof McpServerListenerStatusSchema>;
 export type McpServerTunnelStatus = z.infer<typeof McpServerTunnelStatusSchema>;
 export type McpServerAuthSettings = z.infer<typeof McpServerAuthSettingsSchema>;
 export type McpServerConfigureAuthPatch = z.infer<typeof McpServerConfigureAuthPatchSchema>;

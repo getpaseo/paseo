@@ -7,7 +7,7 @@ import {
   snippetText,
   type ConnectAppId,
 } from "./connect-apps";
-import { credentialAccess, mcpUrlKind, parsePort } from "./presentation";
+import { credentialAccess, localMcpUrl, mcpUrlKind } from "./presentation";
 import { fakeCredential, fakeStatus, fakeTunnelStatus } from "./test-fixtures";
 
 function app(id: ConnectAppId) {
@@ -17,15 +17,15 @@ function app(id: ConnectAppId) {
 }
 
 describe("connectUrl", () => {
-  it("gives the listener's own URL unless the owner set a public URL", () => {
-    expect(connectUrl(fakeStatus())).toBe("http://127.0.0.1:6770/mcp");
+  it("gives the local daemon URL unless the owner set a public URL", () => {
+    expect(connectUrl(fakeStatus())).toBe("http://127.0.0.1:6767/mcp");
     // An ephemeral tunnel URL changes on restart, so saved apps would break.
     expect(connectUrl(fakeTunnelStatus("https://abc.tunnel.example", "ephemeral"))).toBe(
-      "http://127.0.0.1:6770/mcp",
+      "http://127.0.0.1:6767/mcp",
     );
     const withPublic = fakeStatus({
       publicUrl: "https://mcp.example.com",
-      mcpUrls: ["https://mcp.example.com/mcp", "http://127.0.0.1:6770/mcp"],
+      mcpUrls: ["https://mcp.example.com/mcp", "http://127.0.0.1:6767/mcp"],
     });
     expect(connectUrl(withPublic)).toBe("https://mcp.example.com/mcp");
   });
@@ -33,7 +33,6 @@ describe("connectUrl", () => {
   it("gives nothing while no URL is up", () => {
     const stopped = fakeStatus({
       enabled: false,
-      listener: { host: "127.0.0.1", port: 6770, state: "stopped", url: null, error: null },
       mcpUrls: [],
     });
     expect(connectUrl(stopped)).toBeNull();
@@ -41,7 +40,7 @@ describe("connectUrl", () => {
 });
 
 describe("setup snippets", () => {
-  const url = "http://127.0.0.1:6770/mcp";
+  const url = "http://127.0.0.1:6767/mcp";
   const tokensOn = guideMode(fakeStatus());
   const tokensOff = guideMode(
     fakeStatus({ auth: { bearerTokens: false, defaultPermissions: ["daemon.read"] } }),
@@ -52,13 +51,13 @@ describe("setup snippets", () => {
     expect(tokensOff).toBe("none");
     const claudeCode = app("claude-code");
     expect(snippetText(claudeCode, { url, mode: tokensOn, token: null })).toBe(
-      "claude mcp add --transport http paseo http://127.0.0.1:6770/mcp --header 'Authorization: Bearer <token>'",
+      "claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer <token>'",
     );
     expect(snippetText(claudeCode, { url, mode: tokensOn, token: "pmcp_x" })).toBe(
-      "claude mcp add --transport http paseo http://127.0.0.1:6770/mcp --header 'Authorization: Bearer pmcp_x'",
+      "claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer pmcp_x'",
     );
     expect(snippetText(claudeCode, { url, mode: tokensOff, token: "pmcp_x" })).toBe(
-      "claude mcp add --transport http paseo http://127.0.0.1:6770/mcp",
+      "claude mcp add --transport http paseo http://127.0.0.1:6767/mcp",
     );
   });
 
@@ -70,11 +69,11 @@ describe("setup snippets", () => {
     expect(snippetText(app("codex"), { url, mode: tokensOn, token: "pmcp_x" })).toBe(
       [
         "export PASEO_MCP_TOKEN=pmcp_x",
-        "codex mcp add paseo --url http://127.0.0.1:6770/mcp --bearer-token-env-var PASEO_MCP_TOKEN",
+        "codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO_MCP_TOKEN",
       ].join("\n"),
     );
     expect(snippetText(app("codex"), { url, mode: tokensOff, token: null })).toBe(
-      "codex mcp add paseo --url http://127.0.0.1:6770/mcp",
+      "codex mcp add paseo --url http://127.0.0.1:6767/mcp",
     );
   });
 
@@ -124,21 +123,17 @@ describe("settings presentation", () => {
       mcpUrls: [
         "https://mcp.example.com/mcp",
         "https://abc.tunnel.example/mcp",
-        "http://192.168.1.20:6770/mcp",
-        "http://127.0.0.1:6770/mcp",
+        "http://192.168.1.20:6767/mcp",
+        "http://127.0.0.1:6767/mcp",
       ],
     });
+    expect(localMcpUrl(status)).toBe("http://127.0.0.1:6767/mcp");
     expect(status.mcpUrls.map((url) => mcpUrlKind(status, url))).toEqual([
       "public",
       "tunnel",
       "network",
       "local",
     ]);
-  });
-
-  it("accepts only real TCP ports", () => {
-    expect(parsePort(" 6770 ")).toBe(6770);
-    for (const text of ["0", "65536", "-1", "67.7", "", "abc"]) expect(parsePort(text)).toBeNull();
   });
 
   it("names a credential's access by its preset when it matches one", () => {

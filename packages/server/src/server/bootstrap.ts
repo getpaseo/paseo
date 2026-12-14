@@ -127,7 +127,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
-import { mcpServerSchema, mountRetiredAgentMcpRoute, PaseoMcpServer } from "./mcp-server/index.js";
+import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import {
   createPaseoToolCatalog,
@@ -849,6 +849,18 @@ async function assemblePaseoDaemon({
     next();
   });
 
+  // External MCP endpoint (/mcp): mounted after Host allowlist (DNS-rebinding check) and before
+  // global CORS, Web UI, and daemon bearer auth so browser requests carrying Origin are always
+  // refused with 403 and /mcp uses its own MCP Server auth independent of daemon credentials.
+  let mcpHttpHandler: express.RequestHandler | null = null;
+  app.all("/mcp", (req, res, next) => {
+    if (!mcpHttpHandler) {
+      res.status(404).setHeader("Cache-Control", "no-store").json({ error: "not_found" });
+      return;
+    }
+    mcpHttpHandler(req, res, next);
+  });
+
   // CORS - allow same-origin + configured origins
   const fixedAllowedOrigins = [
     // Packaged desktop renderers use the custom paseo:// protocol scheme.
@@ -893,10 +905,6 @@ async function assemblePaseoDaemon({
     createTerminalActivityJsonParser(),
     handleTerminalActivityRequest,
   );
-
-  // Static directions for clients still configured with the old agent bridge URL. It answers before
-  // daemon auth, so a client whose credential no longer works still learns where to go.
-  mountRetiredAgentMcpRoute(app);
 
   // Serve the bundled browser web UI when enabled. Mounted after host/CORS
   // handling, but before daemon bearer auth, so static app files load without
@@ -1866,6 +1874,10 @@ async function assemblePaseoDaemon({
       read: () => daemonConfigStore.readMcpServer(),
       update: (change) => daemonConfigStore.updateMcpServer(change),
     },
+    getDaemonAddress: () =>
+      boundListenTarget?.type === "tcp"
+        ? { host: boundListenTarget.host, port: boundListenTarget.port }
+        : null,
     tunnels: tunnelManager,
     createMcpServer: (permissions) =>
       createPaseoMcpServer(
@@ -1882,6 +1894,7 @@ async function assemblePaseoDaemon({
       ),
     logger: logger.child({ module: "mcp-server" }),
   });
+  mcpHttpHandler = mcpServer.httpHandler;
   let mcpEnabled = config.mcpEnabled ?? true;
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalogFactory(

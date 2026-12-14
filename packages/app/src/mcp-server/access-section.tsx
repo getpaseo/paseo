@@ -84,14 +84,20 @@ function RequireTokensCard({ model, status }: { model: McpServerModel; status: M
     configureAuth.isPending && configureAuth.variables?.bearerTokens !== undefined
       ? configureAuth.variables.bearerTokens
       : status.auth.bearerTokens;
+  const lockedByTunnel = status.auth.bearerTokens && status.tunnel !== null;
 
   return (
     <SettingsCard>
       <SettingsSwitch
         label={t("mcpServer.auth.bearerTokens")}
-        hint={t("mcpServer.auth.bearerTokensHint")}
+        hint={
+          lockedByTunnel
+            ? t("mcpServer.auth.bearerTokensTunnelHint")
+            : t("mcpServer.auth.bearerTokensHint")
+        }
         value={bearerEnabled}
-        onValueChange={configureAuth.isPending ? undefined : setBearerTokens}
+        onValueChange={configureAuth.isPending || lockedByTunnel ? undefined : setBearerTokens}
+        disabled={configureAuth.isPending || lockedByTunnel}
         error={
           configureAuth.error
             ? t("mcpServer.server.saveFailed", { message: configureAuth.error.message })

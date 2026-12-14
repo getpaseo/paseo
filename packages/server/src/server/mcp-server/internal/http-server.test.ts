@@ -10,7 +10,7 @@ import { z } from "zod";
 import type { DaemonPermission, McpServerAuthSettings } from "@getpaseo/protocol/messages";
 import { openDaemonDatabase, type DaemonDatabase } from "../../database/index.js";
 import { CredentialStore, mcpServerSchema } from "./credential-store.js";
-import { createMcpServerRequestListener } from "./http-server.js";
+import { createMcpServerHttpHandler, createMcpServerTunnelListener } from "./http-server.js";
 
 function permissionServer(permissions: readonly DaemonPermission[]): McpServer {
   const server = new McpServer({ name: "test", version: "0.0.0" }, { capabilities: { tools: {} } });
@@ -24,8 +24,9 @@ function permissionServer(permissions: readonly DaemonPermission[]): McpServer {
   return server;
 }
 
-describe("MCP Server HTTP listener", () => {
+describe("MCP Server HTTP handler and tunnel listener", () => {
   let home: string;
+  let enabled: boolean;
   let auth: McpServerAuthSettings;
   let database: DaemonDatabase;
   let credentials: CredentialStore;
@@ -35,6 +36,7 @@ describe("MCP Server HTTP listener", () => {
 
   beforeEach(async () => {
     home = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-http-"));
+    enabled = true;
     auth = { bearerTokens: true, defaultPermissions: [] };
     const logger = pino({ level: "silent" });
     database = openDaemonDatabase({
@@ -43,12 +45,14 @@ describe("MCP Server HTTP listener", () => {
       logger,
     });
     credentials = new CredentialStore({ database, now: () => new Date(), logger });
-    const app = createMcpServerRequestListener({
+    const handler = createMcpServerHttpHandler({
+      isEnabled: () => enabled,
       credentials,
       auth: () => auth,
       createMcpServer: async (permissions) => permissionServer(permissions),
       logger,
     });
+    const app = createMcpServerTunnelListener(handler);
     server = createServer(app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const addr = server.address();
@@ -97,6 +101,26 @@ describe("MCP Server HTTP listener", () => {
     });
   }
 
+  test("returns 404 when disabled and 405 on non-POST when enabled", async () => {
+    enabled = false;
+    expect((await fetch(`${base}/mcp`, { method: "POST" })).status).toBe(404);
+    expect((await fetch(`${base}/mcp`, { method: "GET" })).status).toBe(404);
+    expect(
+      (
+        await fetch(`${base}/mcp`, {
+          method: "OPTIONS",
+          headers: { Origin: "https://evil.example" },
+        })
+      ).status,
+    ).toBe(404);
+
+    enabled = true;
+    auth = { bearerTokens: false, defaultPermissions: ["daemon.read"] };
+    const getRes = await fetch(`${base}/mcp`, { method: "GET" });
+    expect(getRes.status).toBe(405);
+    expect(getRes.headers.get("allow")).toBe("POST");
+  });
+
   test("with tokens required, only a valid token grants its own permissions", async () => {
     auth = { bearerTokens: true, defaultPermissions: ["daemon.read"] };
     const issued = credentials.issue({
@@ -119,8 +143,8 @@ describe("MCP Server HTTP listener", () => {
     expect(await listTools({ Authorization: `Bearer ${issued.token}` })).toEqual([
       "tool_workspace_write",
     ]);
-    // Any Host works: no OAuth issuer is advertised, so a reverse proxy needs no allowlist.
-    expect((await rawPost("/mcp", { Host: "any.proxy.example" })).status).toBe(401);
+    // On the isolated tunnel listener, arbitrary forwarded Host headers are accepted.
+    expect((await rawPost("/mcp", { Host: "any.tunnel.example" })).status).toBe(401);
   });
 
   test("with tokens off, every request gets the default permissions", async () => {
@@ -149,7 +173,7 @@ describe("MCP Server HTTP listener", () => {
     expect(await listTools()).toEqual([]);
   });
 
-  test("refuses browser pages even with tokens off, and serves nothing but /mcp", async () => {
+  test("refuses browser pages even with tokens off, and tunnel listener serves nothing but /mcp", async () => {
     auth = { bearerTokens: false, defaultPermissions: ["daemon.read"] };
     const browser = await fetch(`${base}/mcp`, {
       method: "POST",
@@ -157,6 +181,13 @@ describe("MCP Server HTTP listener", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
     expect(browser.status).toBe(403);
+
+    const preflight = await fetch(`${base}/mcp`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example" },
+    });
+    expect(preflight.status).toBe(403);
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
 
     for (const pathname of [
       "/",

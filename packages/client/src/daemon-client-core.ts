@@ -6943,8 +6943,6 @@ export class DaemonClientCore {
   /** Changes only the fields given. `null` clears the tunnel provider or public URL. */
   async configureMcpServer(patch: {
     enabled?: boolean;
-    listenHost?: string;
-    port?: number;
     tunnelProviderId?: string | null;
     publicUrl?: string | null;
     auth?: McpServerConfigureAuthPatch;

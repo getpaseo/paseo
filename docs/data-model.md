@@ -281,7 +281,7 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     cors: { allowedOrigins: string[] },
     relay: { enabled: boolean, endpoint: string, publicEndpoint: string, useTls: boolean, publicUseTls: boolean }, // new homes materialize enabled: false
     auth: { password: string },    // bcrypt hash, optional
-    mcpServer: { enabled: boolean, listenHost: string, port: number, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
+    mcpServer: { enabled: boolean, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
   },
   app: {
     baseUrl: string

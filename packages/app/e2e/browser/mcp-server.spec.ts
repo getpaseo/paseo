@@ -3,39 +3,38 @@ import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { test } from "../support/fixtures";
 import { openSettings } from "../support/helpers/app";
 import {
-  allocateFreePort,
   captureMcpScreenshot,
   closeSheet,
   createBearerToken,
   fetchMcpTools,
+  getE2EMcpUrl,
   openMcpServerSettings,
   openSetupGuide,
   resetMcpServerState,
   selectDefaultAccess,
-  setListenerPort,
   setSwitchRow,
   stripMcpServerFeature,
 } from "../support/helpers/mcp-server";
 import { openSettingsHost, seedSavedSettingsHosts } from "../support/helpers/settings";
 
 test.describe("MCP Server settings", () => {
-  test("starts off, turns on at a chosen port, and serves only clients with a token", async ({
+  test("starts off, turns on at the daemon /mcp URL, and serves only clients with a token", async ({
     page,
   }) => {
     await resetMcpServerState({ enabled: false });
-    const port = await allocateFreePort();
-    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+    const mcpUrl = getE2EMcpUrl();
 
     await openMcpServerSettings(page);
-    await expect(page.getByTestId("mcp-server-listener-status")).toHaveText("Stopped");
+    await expect(page.getByTestId("mcp-server-status")).toHaveText("Stopped");
     await expect(page.getByTestId("mcp-server-urls")).toContainText(
       "Turn on MCP Server to get a URL.",
     );
+    await expect(page.getByTestId("mcp-server-listener")).toHaveCount(0);
+    expect((await fetchMcpTools(mcpUrl)).status).toBe(404);
     await captureMcpScreenshot(page, "desktop-mcp-off");
 
-    await setListenerPort(page, port);
     await setSwitchRow(page, "mcp-server-enabled", true);
-    await expect(page.getByTestId("mcp-server-listener-status")).toHaveText("Listening");
+    await expect(page.getByTestId("mcp-server-status")).toHaveText("Listening");
     await expect(page.getByTestId("mcp-server-url")).toContainText(mcpUrl);
     await expect(page.getByTestId("mcp-server-credentials")).toHaveText("No tokens yet.");
 
@@ -49,12 +48,11 @@ test.describe("MCP Server settings", () => {
     expect(withToken.tools).not.toContain("create_agent");
   });
 
-  test("with tokens off, every client gets the default access, even with a wider token", async ({
+  test("with tokens off, disables tunnels and gives every client the default access, even with a wider token", async ({
     page,
   }) => {
-    const port = await allocateFreePort();
-    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
-    await resetMcpServerState({ enabled: true, port });
+    const mcpUrl = getE2EMcpUrl();
+    await resetMcpServerState({ enabled: true });
 
     await openMcpServerSettings(page);
     await page.getByTestId("mcp-server-create-token").getByRole("button").click();
@@ -67,6 +65,10 @@ test.describe("MCP Server settings", () => {
     );
 
     await setSwitchRow(page, "mcp-server-auth-bearer", false);
+    await expect(page.getByTestId("mcp-server-tunnel")).toContainText(
+      "Turn on Require tokens to use a tunnel.",
+    );
+    await expect(page.getByTestId("mcp-server-tunnel").getByRole("button")).toBeDisabled();
     await expect(page.getByTestId("mcp-server-no-auth-warning")).toContainText(
       "Every app that can reach an MCP URL gets the default access below, with or without a token.",
     );
@@ -85,9 +87,8 @@ test.describe("MCP Server settings", () => {
   });
 
   test("setup guides put a new token into the client's command", async ({ page }) => {
-    const port = await allocateFreePort();
-    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
-    await resetMcpServerState({ enabled: true, port });
+    const mcpUrl = getE2EMcpUrl();
+    await resetMcpServerState({ enabled: true });
 
     await openMcpServerSettings(page);
     await openSetupGuide(page, "codex");
@@ -106,8 +107,7 @@ test.describe("MCP Server settings", () => {
   });
 
   test("renders on a compact mobile viewport", async ({ page }) => {
-    const port = await allocateFreePort();
-    await resetMcpServerState({ enabled: true, port });
+    await resetMcpServerState({ enabled: true });
 
     await openMcpServerSettings(page);
     await page.setViewportSize({ width: 390, height: 844 });

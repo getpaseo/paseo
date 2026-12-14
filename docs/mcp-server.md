@@ -4,21 +4,27 @@ The MCP Server gives clients outside Paseo, such as Claude Code, Codex, or a scr
 
 Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#connect-other-mcp-clients).
 
-## Addresses
+## Addresses and tunnel isolation
 
-The MCP Server runs its own HTTP listener, separate from the daemon port (`:6767`) and from the agent bridge (`/_internal/mcp/agents`). The listener serves only `/mcp` and answers `404` everywhere else. It never serves the daemon WebSocket API or the web app.
+External MCP mounts directly on the daemon's HTTP server at `POST /mcp` (for example `http://127.0.0.1:6767/mcp`). The daemon's own `daemon.listen` address decides which local and LAN interfaces accept `/mcp`.
 
 ```text
-listener (always, while enabled)   http://127.0.0.1:6770/mcp       listenHost, port
+daemon port (while enabled)        http://127.0.0.1:6767/mcp       daemon.listen
 + tunnel (optional)                https://abc.tunnel.example/mcp  any TunnelProvider
 + public URL (optional)            https://mcp.example.com/mcp     reverse proxy, own domain
 ```
 
-All active addresses work at the same time. A tunnel adds an address without removing the local listener. Binding `0.0.0.0` or a LAN address exposes only the MCP Server listener, never the daemon port. The default port stays at `6770` so reverse proxies and saved client configurations keep working across restarts.
+All active addresses work at the same time. When MCP Server is disabled, `/mcp` returns `404`. When enabled, non-`POST` requests return `405` with `Allow: POST`.
 
-The public URL must use `https`, or `http` for a loopback host, because tokens cross it. A saved URL that fails this check, for example one edited into `config.json` by hand, is ignored and logged.
+On the main daemon server, `/mcp` mounts after `isHostnameAllowed` (DNS-rebinding protection) and before the global CORS middleware, `mountWebUi`, and `createRequireBearerMiddleware`. This gives three guarantees:
 
-`/mcp` refuses any request that carries an `Origin` header with `403`, even with tokens off, so a web page cannot call it from a browser.
+- Requests carrying an `Origin` header receive `403` before global CORS runs, even when tokens are off, so browser pages cannot call `/mcp`.
+- `/mcp` uses MCP Server authentication rather than the daemon password or `local-credential`.
+- When disabled, `GET /mcp` returns `404` instead of falling through to the web UI SPA.
+
+When both MCP Server and a tunnel provider are enabled, the daemon starts an internal loopback-only HTTP server on `127.0.0.1:0` (OS-assigned ephemeral port, hidden from config, protocol, and UI) mounting only the shared External MCP handler. `TunnelManager` exposes that ephemeral port (`id: "mcp-server"`, `slug: "paseo-mcp"`), so the public tunnel can reach `/mcp` and gets JSON `404` on every other path, never exposing the web UI, `/ws`, `/api/*`, or `/_internal/*`. When no tunnel is active, no second HTTP listener runs.
+
+The public URL must use `https`, or `http` for a loopback host, because tokens cross it. A saved URL that fails this check, for example one edited into `config.json` by hand, is ignored and logged. Reverse proxies forwarding to the main daemon port must also be permitted by `daemon.hostnames`.
 
 ## Authentication
 
@@ -26,10 +32,11 @@ The public URL must use `https`, or `http` for a loopback host, because tokens c
 
 - **Tokens on.** Only a valid token grants anything. A missing, unknown, revoked, or expired token gets `401`. It never falls back to the default permissions.
 - **Tokens off.** Every request gets `defaultPermissions` (`[]` by default). A presented token is ignored, so it neither widens nor narrows the defaults. Saved tokens stay and apply again when tokens are turned back on.
+- **Tunnel guard.** A public tunnel cannot run without tokens. Configuring `tunnelProviderId` while `bearerTokens` is `false`, or turning `bearerTokens` off while `tunnelProviderId` is set, is refused.
 
-New auth settings take effect after the addresses a change removes have closed. A tunnel can take seconds to close, and until then it serves under the old settings.
+New auth settings take effect after any removed tunnel exposure and ephemeral listener have closed. A tunnel can take seconds to close, and until then it serves under the old settings.
 
-Turning tokens off, or opening a new address while they are off, hands the default permissions to anyone who can reach the listener. Whoever makes that change must hold every default permission. Network settings need `tunnel.manage`, and authentication settings need `access.manage`.
+Turning tokens off, or opening a new address while they are off, hands the default permissions to anyone who can reach `/mcp`. Whoever makes that change must hold every default permission. Network settings need `tunnel.manage`, and authentication settings need `access.manage`.
 
 ## Tokens
 
@@ -47,7 +54,3 @@ Tokens live in `$PASEO_HOME/paseo.db`, in the `mcp_server_credentials` table of 
 Tokens store explicit permissions, never preset names, so expanding a preset does not widen existing tokens. The presets are Read-only, Orchestrate, and Full (`MCP_SERVER_PERMISSION_PRESETS`). The session that creates a token must hold every permission it grants, as described in [permissions](permissions.md).
 
 Each request builds an MCP server holding only the top-level tools its permissions allow. This catalog does not depend on `daemon.tools`. Tools meant only for Paseo's own agents, such as heartbeats, voice, and browser tools, never appear. Tools routed to [connected hosts](connected-hosts.md) carry the token's permissions, not the daemon owner's.
-
-## Retired `/mcp/agents` URL
-
-Outside clients once called the agent bridge on the daemon port at `/mcp/agents`. A `POST` there now gets `410 Gone` with a JSON body that points to Settings → MCP Server. Claude Code shows the body of a `410`. It replaces the body of a `404` with its own message. Codex shows only `HTTP response error`, so the public guide gives Codex users the steps to move. The route is tagged `COMPAT(retiredAgentMcpRoute)`.

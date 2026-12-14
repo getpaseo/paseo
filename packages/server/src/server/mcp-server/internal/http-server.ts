@@ -9,6 +9,8 @@ import type { CredentialStore } from "./credential-store.js";
 const MCP_BODY_LIMIT = "4mb";
 
 export interface McpServerHttpDependencies {
+  /** Whether the MCP Server is enabled and accepting requests. */
+  isEnabled(): boolean;
   credentials: CredentialStore;
   /** Effective auth settings, read per request so a change applies to the next request. */
   auth(): McpServerAuthSettings;
@@ -55,19 +57,41 @@ function resolveAccess(req: IncomingMessage, deps: McpServerHttpDependencies): R
   return { kind: "granted", permissions: credential.permissions };
 }
 
-/**
- * The MCP Server listener's routes. It serves only `/mcp`, never the daemon's own API,
- * WebSocket, or app.
- */
-export function createMcpServerRequestListener(deps: McpServerHttpDependencies): express.Express {
-  const app = express();
-  app.disable("x-powered-by");
-
-  app.all("/mcp", express.json({ limit: MCP_BODY_LIMIT }), (req, res) => {
-    void serveMcp(req, res);
+function parseJsonBody(
+  parser: express.RequestHandler,
+  req: express.Request,
+  res: express.Response,
+): Promise<{ ok: true } | { ok: false; status: number; error: unknown }> {
+  return new Promise((resolve) => {
+    parser(req, res, (error?: unknown) => {
+      if (!error) {
+        resolve({ ok: true });
+        return;
+      }
+      const status =
+        typeof (error as { status?: unknown }).status === "number"
+          ? (error as { status: number }).status
+          : 500;
+      resolve({ ok: false, status, error });
+    });
   });
+}
+
+/**
+ * Shared External MCP HTTP handler mounted on the daemon server (`/mcp`) and on the internal
+ * loopback tunnel listener when a tunnel is active. Enforces enablement, Origin refusal, MCP
+ * auth, POST-only method checks, and JSON parsing without delegating to outer middleware.
+ */
+export function createMcpServerHttpHandler(
+  deps: McpServerHttpDependencies,
+): express.RequestHandler {
+  const parseJson = express.json({ limit: MCP_BODY_LIMIT });
 
   const serveMcp = async (req: express.Request, res: express.Response): Promise<void> => {
+    if (!deps.isEnabled()) {
+      sendJson(res, 404, { error: "not_found" });
+      return;
+    }
     // MCP clients call from servers or CLIs. A browser page must never reach /mcp, even without auth.
     if (header(req, "origin") !== undefined) {
       sendJson(res, 403, {
@@ -94,6 +118,19 @@ export function createMcpServerRequestListener(deps: McpServerHttpDependencies):
       });
       return;
     }
+    if (req.body === undefined) {
+      const parsed = await parseJsonBody(parseJson, req, res);
+      if (!parsed.ok) {
+        if (parsed.status >= 500)
+          deps.logger.error({ err: parsed.error }, "MCP Server request failed");
+        if (!res.headersSent) {
+          sendJson(res, parsed.status, {
+            error: parsed.status >= 500 ? "server_error" : "invalid_request",
+          });
+        }
+        return;
+      }
+    }
     let handler: ReturnType<typeof createMcpHandler> | null = null;
     try {
       const server = await deps.createMcpServer(access.permissions);
@@ -116,21 +153,21 @@ export function createMcpServerRequestListener(deps: McpServerHttpDependencies):
     }
   };
 
+  return (req, res) => {
+    void serveMcp(req, res);
+  };
+}
+
+/**
+ * Isolated HTTP app for an active tunnel. Serves only `/mcp` through the shared handler and
+ * returns JSON 404 for every other path — never Web UI, `/ws`, `/api/*`, or `/_internal/*`.
+ */
+export function createMcpServerTunnelListener(mcpHandler: express.RequestHandler): express.Express {
+  const app = express();
+  app.disable("x-powered-by");
+  app.all("/mcp", mcpHandler);
   app.use((_req, res) => {
     sendJson(res, 404, { error: "not_found" });
   });
-
-  const handleError: express.ErrorRequestHandler = (error, _req, res, _next) => {
-    const status =
-      typeof (error as { status?: unknown }).status === "number"
-        ? (error as { status: number }).status
-        : 500;
-    if (status >= 500) deps.logger.error({ err: error }, "MCP Server request failed");
-    if (!res.headersSent) {
-      sendJson(res, status, { error: status >= 500 ? "server_error" : "invalid_request" });
-    }
-  };
-  app.use(handleError);
-
   return app;
 }

@@ -19,7 +19,7 @@ import {
   type McpServerModel,
 } from "./model";
 import { NetworkSection, ServerSection } from "./server-section";
-import { fakeCredential, fakeStatus } from "./test-fixtures";
+import { fakeCredential, fakeStatus, fakeTunnelStatus } from "./test-fixtures";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -158,13 +158,32 @@ describe("access", () => {
     expect(document.querySelector('[data-testid="mcp-server-credentials"]')).toBeNull();
   });
 
-  it("turns tokens off from the switch", async () => {
+  it("turns tokens off from the switch when no tunnel is configured", async () => {
     const { model, calls } = recordingModel();
     mount(<AccessSection model={model} status={fakeStatus()} access={EMPTY_ACCESS} />);
     await act(async () => {
       byTestId("mcp-server-auth-bearer").querySelector<HTMLElement>('[role="switch"]')?.click();
     });
     expect(calls).toEqual([{ configure: { auth: { bearerTokens: false } } }]);
+  });
+
+  it("locks Require tokens on while a tunnel is configured", async () => {
+    const { model, calls } = recordingModel();
+    mount(
+      <AccessSection
+        model={model}
+        status={fakeTunnelStatus("https://abc.tunnel.example")}
+        access={EMPTY_ACCESS}
+      />,
+    );
+    const row = byTestId("mcp-server-auth-bearer");
+    expect(row.textContent).toContain(
+      "Required while a tunnel is configured. Remove the tunnel to turn tokens off.",
+    );
+    await act(async () => {
+      row.querySelector<HTMLElement>('[role="switch"]')?.click();
+    });
+    expect(calls).toEqual([]);
   });
 });
 
@@ -184,27 +203,29 @@ describe("tokens", () => {
 });
 
 describe("server settings", () => {
-  it("shows listener status and listener errors without any agent-tools-off banner", () => {
+  it("shows live status badge and active URLs without any listen address control", () => {
     const { model } = recordingModel();
     mount(
-      <ServerSection
-        model={model}
-        status={fakeStatus({
-          listener: {
-            host: "0.0.0.0",
-            port: 6770,
-            state: "error",
-            url: null,
-            error: "Port 6770 is in use",
-          },
-          mcpUrls: [],
-        })}
-      />,
+      <>
+        <ServerSection model={model} status={fakeStatus()} />
+        <NetworkSection serverId="srv-1" model={model} status={fakeStatus()} />
+      </>,
     );
 
     expect(document.body.textContent).not.toContain("Agent tools are off");
-    expect(byTestId("mcp-server-listener-status").textContent).toContain("Error");
-    expect(byTestId("mcp-server-listener-error").textContent).toContain("Port 6770 is in use");
+    expect(byTestId("mcp-server-status").textContent).toContain("Listening");
+    expect(byTestId("mcp-server-url").textContent).toContain("http://127.0.0.1:6767/mcp");
+    expect(document.querySelector('[data-testid="mcp-server-listener"]')).toBeNull();
+  });
+
+  it("disables the tunnel picker with an explanation when tokens are off", () => {
+    const { model } = recordingModel();
+    mount(<NetworkSection serverId="srv-1" model={model} status={TOKENS_OFF} />);
+
+    const tunnelRow = byTestId("mcp-server-tunnel");
+    expect(tunnelRow.textContent).toContain("Turn on Require tokens to use a tunnel.");
+    const trigger = tunnelRow.querySelector<HTMLElement>('[role="button"]');
+    expect(trigger?.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("shows a saved tunnel provider while stopped and exposes provider load, error, retry, and success", async () => {
@@ -241,7 +262,6 @@ describe("server settings", () => {
     });
     const status = fakeStatus({
       enabled: false,
-      listener: { host: "127.0.0.1", port: 6770, state: "stopped", url: null, error: null },
       tunnel: {
         providerId: "cloudflare",
         state: "closed",
@@ -297,7 +317,7 @@ describe("setup guides", () => {
 
     await press("mcp-server-token-create");
     expect(byTestId("mcp-server-connect-snippet").textContent).toBe(
-      "claude mcp add --transport http paseo http://127.0.0.1:6770/mcp --header 'Authorization: Bearer pmcp_0123456789abcdef_secret'",
+      "claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer pmcp_0123456789abcdef_secret'",
     );
   });
 
@@ -307,7 +327,7 @@ describe("setup guides", () => {
     expect(byTestId("mcp-server-connect-no-auth")).toBeTruthy();
     expect(document.querySelector('[data-testid="mcp-server-token-create"]')).toBeNull();
     expect(byTestId("mcp-server-connect-snippet").textContent).toBe(
-      "codex mcp add paseo --url http://127.0.0.1:6770/mcp",
+      "codex mcp add paseo --url http://127.0.0.1:6767/mcp",
     );
   });
 });

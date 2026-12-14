@@ -152,8 +152,6 @@ describe("DaemonConfigStore", () => {
     tempDirs.push(paseoHome);
     const mcpServer = {
       enabled: false,
-      listenHost: "127.0.0.1",
-      port: 6770,
       tunnelProviderId: null,
       publicUrl: null,
       auth: { bearerTokens: true, defaultPermissions: [] },

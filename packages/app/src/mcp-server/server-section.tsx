@@ -22,24 +22,21 @@ import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-bad
 import { useFetchQuery } from "@/data/query";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
-import { mcpUrlKind, parsePort } from "./presentation";
+import { mcpUrlKind } from "./presentation";
 
 const NO_TUNNEL = "none";
 
-function listenerBadge(
-  listener: McpServerStatus["listener"],
+function serverBadge(
+  enabled: boolean,
   t: TFunction,
 ): { label: string; variant: StatusBadgeVariant } {
-  if (listener.state === "listening") {
+  if (enabled) {
     return { label: t("mcpServer.server.statusListening"), variant: "success" };
-  }
-  if (listener.state === "error") {
-    return { label: t("mcpServer.server.statusError"), variant: "error" };
   }
   return { label: t("mcpServer.server.statusStopped"), variant: "muted" };
 }
 
-/** Enable toggle, live listener status, and active MCP URLs with Copy buttons. */
+/** Enable toggle, live status badge, and active MCP URLs with Copy buttons. */
 export function ServerSection({
   model,
   status,
@@ -57,15 +54,14 @@ export function ServerSection({
     configure.isPending && configure.variables?.enabled !== undefined
       ? configure.variables.enabled
       : status.enabled;
-  const { listener } = status;
-  const badge = listenerBadge(listener, t);
+  const badge = serverBadge(status.enabled, t);
   const statusBadge = useMemo(
     () => (
       <StatusBadge
         size="xs"
         label={badge.label}
         variant={badge.variant}
-        testID="mcp-server-listener-status"
+        testID="mcp-server-status"
       />
     ),
     [badge.label, badge.variant],
@@ -89,14 +85,6 @@ export function ServerSection({
           testID="mcp-server-enabled"
         />
       </SettingsCard>
-      {listener.state === "error" && listener.error ? (
-        <InlineAlert
-          size="sm"
-          variant="error"
-          title={t("mcpServer.server.listenerError", { message: listener.error })}
-          testID="mcp-server-listener-error"
-        />
-      ) : null}
       {ephemeral ? (
         <InlineAlert
           size="sm"
@@ -131,7 +119,7 @@ function UrlRow({ status, url }: { status: McpServerStatus; url: string }) {
   );
 }
 
-/** Listen host/port, optional tunnel, and optional reverse-proxy public URL. */
+/** Optional tunnel and optional reverse-proxy public URL. */
 export function NetworkSection({
   serverId,
   model,
@@ -142,11 +130,9 @@ export function NetworkSection({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
-  const [editing, setEditing] = useState<"listener" | "publicUrl" | null>(null);
-  const editListener = useCallback(() => setEditing("listener"), []);
-  const editPublicUrl = useCallback(() => setEditing("publicUrl"), []);
-  const stopEditing = useCallback(() => setEditing(null), []);
-  const { listener } = status;
+  const [editingPublicUrl, setEditingPublicUrl] = useState(false);
+  const openPublicUrl = useCallback(() => setEditingPublicUrl(true), []);
+  const closePublicUrl = useCallback(() => setEditingPublicUrl(false), []);
   const providers = useFetchQuery({
     queryKey: ["mcp-server-tunnel-providers", serverId],
     queryFn: () => model.listTunnelProviders(),
@@ -160,24 +146,12 @@ export function NetworkSection({
   return (
     <SettingsSection title={t("mcpServer.network.section")}>
       <SettingsCard>
-        <SettingsDetailRow
-          label={t("mcpServer.server.listener")}
-          hint={
-            listener.state === "error" && listener.error
-              ? t("mcpServer.server.listenerError", { message: listener.error })
-              : t("mcpServer.server.listenerHint")
-          }
-          hintStatus={listener.state === "error" ? "error" : undefined}
-          summary={`${listener.host}:${listener.port}`}
-          onPress={editListener}
-          testID="mcp-server-listener"
-        />
         <TunnelRow model={model} status={status} providers={providers} />
         <SettingsDetailRow
           label={t("mcpServer.server.publicUrl")}
           hint={t("mcpServer.server.publicUrlHint")}
           summary={status.publicUrl ?? t("mcpServer.server.publicUrlNone")}
-          onPress={editPublicUrl}
+          onPress={openPublicUrl}
           testID="mcp-server-public-url"
         />
       </SettingsCard>
@@ -201,24 +175,21 @@ export function NetworkSection({
           </View>
         </InlineAlert>
       ) : null}
-      <ListenerSheet
-        model={model}
-        status={status}
-        visible={editing === "listener"}
-        onClose={stopEditing}
-      />
       <PublicUrlSheet
         model={model}
         status={status}
-        visible={editing === "publicUrl"}
-        onClose={stopEditing}
+        visible={editingPublicUrl}
+        onClose={closePublicUrl}
       />
     </SettingsSection>
   );
 }
 
-/** What the tunnel row says under its label: saved-while-stopped, live URL, or progress. */
+/** What the tunnel row says under its label: tokens-required notice, saved-while-stopped, live URL, or progress. */
 function tunnelHint(status: McpServerStatus, t: TFunction): string {
+  if (!status.auth.bearerTokens) {
+    return t("mcpServer.server.tunnelRequiresTokens");
+  }
   const { tunnel } = status;
   if (!tunnel || tunnel.state === "error") {
     return t("mcpServer.server.tunnelHint");
@@ -247,18 +218,22 @@ function TunnelRow({
       model.configure({ tunnelProviderId: providerId === NO_TUNNEL ? null : providerId }),
   });
   const current = status.tunnel?.providerId ?? NO_TUNNEL;
+  const tokensOff = !status.auth.bearerTokens;
+  const blockedByNoAuth = tokensOff && current === NO_TUNNEL;
   const options = useMemo(() => {
     const list = [{ value: NO_TUNNEL, label: t("mcpServer.server.tunnelNone") }];
-    for (const provider of providers.data ?? []) {
-      list.push({ value: provider.id, label: provider.label });
+    if (!tokensOff) {
+      for (const provider of providers.data ?? []) {
+        list.push({ value: provider.id, label: provider.label });
+      }
     }
-    // A provider that is saved while loading or from an unloaded plugin stays selectable so it
-    // remains visible and can be cleared.
+    // A provider that is saved while loading, while tokens are off, or from an unloaded plugin
+    // stays selectable so it remains visible and can be cleared.
     if (!list.some((option) => option.value === current)) {
       list.push({ value: current, label: current });
     }
     return list;
-  }, [current, providers.data, t]);
+  }, [current, providers.data, t, tokensOff]);
   const tunnelError =
     status.tunnel?.state === "error" && status.tunnel.error
       ? t("mcpServer.server.tunnelError", { message: status.tunnel.error })
@@ -266,11 +241,15 @@ function TunnelRow({
   return (
     <SettingsSelect
       label={t("mcpServer.server.tunnel")}
-      hint={providers.isPending ? t("mcpServer.server.tunnelLoading") : tunnelHint(status, t)}
+      hint={
+        !blockedByNoAuth && providers.isPending
+          ? t("mcpServer.server.tunnelLoading")
+          : tunnelHint(status, t)
+      }
       value={choose.isPending && choose.variables ? choose.variables : current}
       options={options}
       onValueChange={choose.mutate}
-      disabled={choose.isPending}
+      disabled={choose.isPending || blockedByNoAuth}
       error={
         choose.error
           ? t("mcpServer.server.saveFailed", { message: choose.error.message })
@@ -305,99 +284,6 @@ function EditSheet({
     >
       {visible ? children : null}
     </AdaptiveModalSheet>
-  );
-}
-
-function ListenerSheet({
-  model,
-  status,
-  visible,
-  onClose,
-}: {
-  model: McpServerModel;
-  status: McpServerStatus;
-  visible: boolean;
-  onClose(): void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <EditSheet
-      title={t("mcpServer.server.listener")}
-      visible={visible}
-      onClose={onClose}
-      testID="mcp-server-listener-sheet"
-    >
-      <ListenerForm model={model} status={status} onDone={onClose} />
-    </EditSheet>
-  );
-}
-
-function ListenerForm({
-  model,
-  status,
-  onDone,
-}: {
-  model: McpServerModel;
-  status: McpServerStatus;
-  onDone(): void;
-}) {
-  const { t } = useTranslation();
-  const [host, setHost] = useState(status.listener.host);
-  const [portText, setPortText] = useState(String(status.listener.port));
-  const [invalidPort, setInvalidPort] = useState(false);
-  const save = useMutation({
-    mutationFn: (patch: McpServerConfigPatch) => model.configure(patch),
-    onSuccess: onDone,
-  });
-  const { mutate } = save;
-  const submit = useCallback(() => {
-    const port = parsePort(portText);
-    setInvalidPort(port === null);
-    if (port !== null) mutate({ listenHost: host.trim(), port });
-  }, [host, mutate, portText]);
-  return (
-    <View style={styles.stack}>
-      <InlineAlert size="sm" variant="info" title={t("mcpServer.server.listenerHint")} />
-      <Field label={t("mcpServer.server.host")}>
-        <FormTextInput
-          initialValue={status.listener.host}
-          onChangeText={setHost}
-          accessibilityLabel={t("mcpServer.server.host")}
-          autoCapitalize="none"
-          autoCorrect={false}
-          testID="mcp-server-listener-host"
-        />
-      </Field>
-      <Field
-        label={t("mcpServer.server.port")}
-        error={invalidPort ? t("mcpServer.server.invalidPort") : null}
-      >
-        <FormTextInput
-          initialValue={String(status.listener.port)}
-          onChangeText={setPortText}
-          accessibilityLabel={t("mcpServer.server.port")}
-          keyboardType="number-pad"
-          invalid={invalidPort}
-          testID="mcp-server-listener-port"
-        />
-      </Field>
-      {save.error ? (
-        <InlineAlert
-          size="sm"
-          variant="error"
-          title={t("mcpServer.server.saveFailed", { message: save.error.message })}
-        />
-      ) : null}
-      <Button
-        variant="default"
-        onPress={submit}
-        loading={save.isPending}
-        disabled={save.isPending}
-        testID="mcp-server-listener-save"
-      >
-        {t("common.actions.save")}
-      </Button>
-    </View>
   );
 }
 

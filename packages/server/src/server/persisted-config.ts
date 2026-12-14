@@ -284,33 +284,24 @@ export const DaemonMcpServerAuthConfigSchema = z
 
 export const DaemonMcpServerConfigSchema = z
   .object({
-    enabled: z.boolean().optional().describe("Run the MCP Server listener. Defaults to false."),
-    listenHost: z
-      .string()
-      .min(1)
+    enabled: z
+      .boolean()
       .optional()
-      .describe(
-        "Interface the MCP Server listener binds. Defaults to 127.0.0.1. Use 0.0.0.0 or an interface address to expose it directly. This never exposes the daemon's own port.",
-      ),
-    port: z
-      .number()
-      .int()
-      .min(1)
-      .max(65535)
-      .optional()
-      .describe("MCP Server listener port. Defaults to 6770."),
+      .describe("Serve Paseo tools to outside MCP clients at /mcp. Defaults to false."),
     tunnelProviderId: z
       .string()
       .min(1)
       .nullable()
       .optional()
-      .describe("Tunnel provider that adds a public HTTPS URL for the listener. null means none."),
+      .describe(
+        "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens to stay true. null means none.",
+      ),
     publicUrl: z
       .url()
       .nullable()
       .optional()
       .describe(
-        "Your own URL for a reverse proxy or domain in front of the listener. null means none.",
+        "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
       ),
     auth: DaemonMcpServerAuthConfigSchema.optional().describe(
       "Authentication settings for the MCP Server.",
@@ -429,7 +420,7 @@ export const PersistedConfigSchema = z
           ),
         auth: DaemonAuthSchema.optional(),
         mcpServer: DaemonMcpServerConfigSchema.optional().describe(
-          "MCP Server: Paseo's tools over HTTP for clients outside Paseo, on its own listener.",
+          "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
         ),
       })
       .strict()

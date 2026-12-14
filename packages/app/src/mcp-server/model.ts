@@ -20,8 +20,6 @@ export interface McpServerObservation<Snapshot> {
 
 export interface McpServerConfigPatch {
   enabled?: boolean;
-  listenHost?: string;
-  port?: number;
   tunnelProviderId?: string | null;
   publicUrl?: string | null;
   auth?: McpServerConfigureAuthPatch;

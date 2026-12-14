@@ -1,10 +1,9 @@
 import { mkdir } from "node:fs/promises";
-import { createServer } from "node:net";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { wsRoutePatternForPort } from "./daemon-port";
+import { getE2EDaemonPort, wsRoutePatternForPort } from "./daemon-port";
 import { getServerId } from "./server-id";
 import { openHostSection } from "./settings";
 
@@ -13,8 +12,6 @@ const ARTIFACT_DIR = process.env.PASEO_MCP_ARTIFACT_DIR?.trim() || null;
 interface McpServerResetClient {
   configureMcpServer(patch: {
     enabled?: boolean;
-    listenHost?: string;
-    port?: number;
     tunnelProviderId?: string | null;
     publicUrl?: string | null;
     auth?: {
@@ -28,6 +25,11 @@ interface McpServerResetClient {
   close(): Promise<void>;
 }
 
+/** Returns the External MCP endpoint URL on the isolated E2E worker daemon. */
+export function getE2EMcpUrl(): string {
+  return `http://127.0.0.1:${getE2EDaemonPort()}/mcp`;
+}
+
 /** Saves a named full-page screenshot when `PASEO_MCP_ARTIFACT_DIR` is set. */
 export async function captureMcpScreenshot(page: Page, name: string): Promise<void> {
   if (!ARTIFACT_DIR) return;
@@ -36,43 +38,14 @@ export async function captureMcpScreenshot(page: Page, name: string): Promise<vo
   await page.screenshot({ path: path.join(ARTIFACT_DIR, `${name}.png`), fullPage: true });
 }
 
-/** Allocates an ephemeral loopback port for isolated listener tests. */
-export async function allocateFreePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        server.close();
-        reject(new Error("Could not allocate a free port"));
-        return;
-      }
-      const { port } = address;
-      server.close((err) => {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve(port);
-      });
-    });
-  });
-}
-
 /** Restores the worker daemon's MCP Server config and clears credentials before a scenario. */
-export async function resetMcpServerState(options?: {
-  enabled?: boolean;
-  port?: number;
-}): Promise<void> {
+export async function resetMcpServerState(options?: { enabled?: boolean }): Promise<void> {
   const client = await connectDaemonClient<McpServerResetClient>({
     clientIdPrefix: "mcp-server-reset",
   });
   try {
     await client.configureMcpServer({
       enabled: options?.enabled ?? false,
-      listenHost: "127.0.0.1",
-      port: options?.port ?? 6770,
       tunnelProviderId: null,
       publicUrl: null,
       auth: { bearerTokens: true, defaultPermissions: [] },
@@ -92,16 +65,6 @@ export async function openMcpServerSettings(page: Page, serverId = getServerId()
   await openSettings(page);
   await openHostSection(page, serverId, "mcp-server");
   await expect(page.getByTestId("page-title")).toHaveText("MCP Server");
-}
-
-/** Updates the listener port through the Listen address sheet. */
-export async function setListenerPort(page: Page, port: number): Promise<void> {
-  await page.getByTestId("mcp-server-listener").click();
-  await expect(page.getByTestId("mcp-server-listener-sheet")).toBeVisible();
-  await page.getByTestId("mcp-server-listener-port").fill(String(port));
-  await page.getByTestId("mcp-server-listener-save").click();
-  await expect(page.getByTestId("mcp-server-listener-sheet")).toBeHidden();
-  await expect(page.getByTestId("mcp-server-listener")).toContainText(`127.0.0.1:${port}`);
 }
 
 /** Sets a settings switch row (`mcp-server-enabled`, `mcp-server-auth-bearer`). */

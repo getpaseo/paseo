@@ -1,4 +1,5 @@
 import type { McpServerStatus } from "@getpaseo/protocol/messages";
+import { localMcpUrl } from "./presentation";
 
 export type ConnectAppId = "claude-code" | "codex" | "cursor" | "openclaw" | "other";
 
@@ -114,9 +115,10 @@ export function snippetText(
 
 /**
  * The URL to give an app. The owner's own public URL comes first because it does not change.
- * Otherwise the listener's own address, which works without a tunnel. Null while no URL is up.
+ * Otherwise the daemon's local URL, which works without a tunnel. Null while no URL is up.
  */
 export function connectUrl(status: McpServerStatus): string | null {
-  if (status.publicUrl) return status.mcpUrls[0] ?? status.listener.url;
-  return status.listener.url ?? status.mcpUrls[0] ?? null;
+  if (status.mcpUrls.length === 0) return null;
+  if (status.publicUrl) return status.mcpUrls[0] ?? null;
+  return localMcpUrl(status) ?? status.mcpUrls[0] ?? null;
 }

@@ -4,31 +4,31 @@ import { networkInterfaces } from "node:os";
 import type express from "express";
 import type { Logger } from "pino";
 import type { McpServer } from "@modelcontextprotocol/server";
-import {
-  MCP_SERVER_DEFAULT_LISTEN_HOST,
-  MCP_SERVER_DEFAULT_PORT,
-  type DaemonPermission,
-  type McpServerAccess,
-  type McpServerAuthSettings,
-  type McpServerConfigureAuthPatch,
-  type McpServerCredential,
-  type McpServerListenerStatus,
-  type McpServerStatus,
-  type McpServerTunnelStatus,
-  type TunnelExposure,
+import type {
+  DaemonPermission,
+  McpServerAccess,
+  McpServerAuthSettings,
+  McpServerConfigureAuthPatch,
+  McpServerCredential,
+  McpServerStatus,
+  McpServerTunnelStatus,
+  TunnelExposure,
 } from "@getpaseo/protocol/messages";
 import type { DaemonDatabase } from "../database/index.js";
 import type { DaemonMcpServerAuthConfig, DaemonMcpServerConfig } from "../persisted-config.js";
 import type { TunnelManager } from "../tunnels/manager.js";
 import { CredentialLimitError, CredentialStore } from "./internal/credential-store.js";
+import {
+  createMcpServerHttpHandler,
+  createMcpServerTunnelListener,
+} from "./internal/http-server.js";
 
 export { mcpServerSchema } from "./internal/credential-store.js";
-import { createMcpServerRequestListener } from "./internal/http-server.js";
 
 const TUNNEL_EXPOSURE_ID = "mcp-server";
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LOOPBACK_URL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const TUNNEL_REQUIRES_TOKENS_MESSAGE = "Require tokens must stay on while a tunnel is configured.";
 
 export type McpServerErrorCode = "invalid_config" | "permission_denied" | "limit_reached";
 
@@ -44,11 +44,14 @@ export class McpServerError extends Error {
 
 export interface McpServerConfigPatch {
   enabled?: boolean;
-  listenHost?: string;
-  port?: number;
   tunnelProviderId?: string | null;
   publicUrl?: string | null;
   auth?: McpServerConfigureAuthPatch;
+}
+
+export interface McpServerDaemonAddress {
+  host: string;
+  port: number;
 }
 
 export interface McpServerOptions {
@@ -59,19 +62,18 @@ export interface McpServerOptions {
     /** Reads, changes, and saves the settings as one step. A `change` that throws saves nothing. */
     update(change: (current: DaemonMcpServerConfig) => DaemonMcpServerConfig): Promise<void>;
   };
+  /** The daemon's main TCP listen address, or null when the daemon listens on a Unix socket. */
+  getDaemonAddress(): McpServerDaemonAddress | null;
   tunnels: Pick<TunnelManager, "expose" | "close" | "getExposure" | "subscribe">;
   /** Builds an MCP server with only the top-level tools these permissions allow. */
   createMcpServer(permissions: readonly DaemonPermission[]): Promise<McpServer> | McpServer;
   logger: Logger;
   now?: () => Date;
-  /** Port used when the config sets none. Tests pass 0 for a free port. */
-  defaultPort?: number;
 }
 
-type ListenerState =
+type TunnelListenerState =
   | { kind: "stopped" }
-  | { kind: "listening"; server: Server; host: string; port: number }
-  | { kind: "error"; host: string; port: number; error: string };
+  | { kind: "listening"; server: Server; port: number };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,7 +83,7 @@ function urlHost(host: string): string {
   return isIP(host) === 6 ? `[${host}]` : host;
 }
 
-/** The address a local process uses to reach a listener bound to `host`. */
+/** The address a local process uses to reach a daemon bound to `host`. */
 function reachableHost(host: string): string {
   return WILDCARD_HOSTS.has(host) ? "127.0.0.1" : host.replace(/^\[|\]$/gu, "");
 }
@@ -144,8 +146,6 @@ function assertCanConfigure(
 ): void {
   const touchesNetwork =
     patch.enabled !== undefined ||
-    patch.listenHost !== undefined ||
-    patch.port !== undefined ||
     patch.tunnelProviderId !== undefined ||
     patch.publicUrl !== undefined;
   if (touchesNetwork && !grantor.has("tunnel.manage")) {
@@ -166,22 +166,9 @@ function assertCanConfigure(
   }
 }
 
-function widensListenHost(current: DaemonMcpServerConfig, next: DaemonMcpServerConfig): boolean {
-  const prevHost = (current.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST).trim().toLowerCase();
-  const nextHost = (next.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST).trim().toLowerCase();
-  if (nextHost === prevHost) return false;
-  return !(LOOPBACK_HOSTS.has(nextHost) && !LOOPBACK_HOSTS.has(prevHost));
-}
-
 /** Whether `next` serves at an address `current` did not. */
-function widensExposure(
-  current: DaemonMcpServerConfig,
-  next: DaemonMcpServerConfig,
-  defaultPort: number,
-): boolean {
+function widensExposure(current: DaemonMcpServerConfig, next: DaemonMcpServerConfig): boolean {
   if (current.enabled !== true) return true;
-  if (widensListenHost(current, next)) return true;
-  if ((next.port ?? defaultPort) !== (current.port ?? defaultPort)) return true;
   if (next.tunnelProviderId && next.tunnelProviderId !== current.tunnelProviderId) return true;
   return Boolean(next.publicUrl && next.publicUrl !== current.publicUrl);
 }
@@ -193,11 +180,10 @@ function widensExposure(
 function exposesDefaultPermissions(
   current: DaemonMcpServerConfig,
   next: DaemonMcpServerConfig,
-  defaultPort: number,
 ): boolean {
   if (next.enabled !== true || resolveAuth(next).bearerTokens) return false;
   if (resolveAuth(current).bearerTokens) return true;
-  return widensExposure(current, next, defaultPort);
+  return widensExposure(current, next);
 }
 
 function mergeConfig(
@@ -207,8 +193,6 @@ function mergeConfig(
 ): DaemonMcpServerConfig {
   const next: DaemonMcpServerConfig = { ...current };
   if (patch.enabled !== undefined) next.enabled = patch.enabled;
-  if (patch.listenHost !== undefined) next.listenHost = patch.listenHost.trim();
-  if (patch.port !== undefined) next.port = patch.port;
   if (patch.tunnelProviderId !== undefined) {
     if (patch.tunnelProviderId === null) delete next.tunnelProviderId;
     else next.tunnelProviderId = patch.tunnelProviderId;
@@ -229,17 +213,21 @@ function mergeConfig(
 }
 
 /**
- * MCP Server: Paseo's top-level tools over HTTP for clients outside Paseo, on a dedicated listener
- * (default 127.0.0.1:6770), never the daemon's port. Each client uses a revocable Bearer token
- * with explicit permissions, or the owner turns tokens off and picks default permissions. A tunnel
- * or the owner's reverse proxy adds addresses; all of them work at the same time.
+ * MCP Server: Paseo's top-level tools over HTTP at `/mcp` on the daemon's main server.
+ * Each client uses a revocable Bearer token with explicit permissions, or the owner turns tokens
+ * off and picks default permissions. When a tunnel is configured, an internal loopback-only
+ * listener (`127.0.0.1:0`) mounts only `/mcp` so the tunnel never exposes the rest of the daemon.
  */
 export class PaseoMcpServer {
+  readonly httpHandler: express.RequestHandler;
+
   private readonly now: () => Date;
   private readonly credentials: CredentialStore;
-  /** The auth settings requests use. `reconcile` updates them once removed addresses are closed. */
+  /** Whether `/mcp` accepts requests. False until `start()` reconciles enabled config, and immediately false on `stop()`. */
+  private active = false;
+  /** The auth settings requests use. `reconcile` updates them once removed tunnels are closed. */
   private auth: McpServerAuthSettings;
-  private listener: ListenerState = { kind: "stopped" };
+  private tunnelListener: TunnelListenerState = { kind: "stopped" };
   private tunnel: McpServerTunnelStatus | null = null;
   private readonly statusListeners = new Set<(status: McpServerStatus) => void>();
   private readonly accessListeners = new Set<(access: McpServerAccess) => void>();
@@ -254,6 +242,13 @@ export class PaseoMcpServer {
       database: options.database,
       now: this.now,
       logger: options.logger,
+    });
+    this.httpHandler = createMcpServerHttpHandler({
+      isEnabled: () => this.active,
+      credentials: this.credentials,
+      auth: () => this.auth,
+      createMcpServer: async (permissions) => this.options.createMcpServer(permissions),
+      logger: this.options.logger,
     });
   }
 
@@ -273,17 +268,17 @@ export class PaseoMcpServer {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.active = false;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     await this.applying;
     await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
-    await this.closeListener();
+    await this.closeTunnelListener();
   }
 
   getStatus(): McpServerStatus {
     const config = this.options.config.read();
     return {
       enabled: config.enabled === true,
-      listener: this.listenerStatus(),
       tunnel: this.tunnel,
       publicUrl: this.publicUrl(),
       mcpUrls: this.mcpUrls(),
@@ -302,15 +297,14 @@ export class PaseoMcpServer {
     grantor: ReadonlySet<DaemonPermission>,
   ): Promise<McpServerStatus> {
     assertCanConfigure(patch, grantor);
-    if (patch.listenHost !== undefined && !patch.listenHost.trim()) {
-      throw new McpServerError("invalid_config", "Listen host cannot be empty.");
-    }
     const publicUrl =
       typeof patch.publicUrl === "string" ? normalizePublicUrl(patch.publicUrl) : patch.publicUrl;
-    const defaultPort = this.options.defaultPort ?? MCP_SERVER_DEFAULT_PORT;
     await this.options.config.update((current) => {
       const next = mergeConfig(current, patch, publicUrl);
-      if (exposesDefaultPermissions(current, next, defaultPort)) {
+      if (next.tunnelProviderId && !resolveAuth(next).bearerTokens) {
+        throw new McpServerError("invalid_config", TUNNEL_REQUIRES_TOKENS_MESSAGE);
+      }
+      if (exposesDefaultPermissions(current, next)) {
         assertSubset(resolveAuth(next).defaultPermissions, grantor);
       }
       return next;
@@ -364,7 +358,7 @@ export class PaseoMcpServer {
     return this.credentials.revoke(credentialId);
   }
 
-  /** Brings the listener and tunnel in line with the config. Runs one at a time. */
+  /** Brings runtime state and tunnel exposure in line with the config. Runs one at a time. */
   private apply(): Promise<void> {
     const run = this.applying.then(() => this.reconcile());
     this.applying = run.catch((error) => {
@@ -376,26 +370,42 @@ export class PaseoMcpServer {
   private async reconcile(): Promise<void> {
     if (this.stopped) return;
     const config = this.options.config.read();
-    const host = config.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST;
-    const port = config.port ?? this.options.defaultPort ?? MCP_SERVER_DEFAULT_PORT;
-    const listening = this.listener.kind === "listening" ? this.listener : null;
-    const sameAddress =
-      listening?.host === host && (config.port === undefined || listening.port === port);
-    if (!config.enabled || (listening && !sameAddress)) {
-      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
-      await this.closeListener();
+    const enabled = config.enabled === true;
+    const nextAuth = resolveAuth(config);
+    const savedProviderId = config.tunnelProviderId ?? null;
+    const canOpenTunnel = enabled && savedProviderId !== null && nextAuth.bearerTokens;
+
+    if (!enabled) {
+      this.active = false;
     }
-    const exposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
-    if (exposure && exposure.providerId !== config.tunnelProviderId) {
-      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
+
+    const currentExposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
+    const keepCurrentTunnel =
+      canOpenTunnel &&
+      currentExposure?.providerId === savedProviderId &&
+      this.tunnelListener.kind === "listening" &&
+      currentExposure.target.host === "127.0.0.1" &&
+      currentExposure.target.port === this.tunnelListener.port;
+
+    if (!keepCurrentTunnel) {
+      if (currentExposure) {
+        await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
+      }
+      await this.closeTunnelListener();
     }
-    // Addresses the new settings drop are closed by now, and new ones are not open yet, so no
-    // address ever serves requests with auth settings meant for a different set of addresses.
-    this.auth = resolveAuth(config);
-    if (config.enabled && this.listener.kind !== "listening") {
-      await this.listen(host, port);
-    }
-    await this.reconcileTunnel(config);
+
+    // Any removed tunnel exposure and ephemeral listener are closed by now, and any new tunnel is
+    // not open yet, so a tunnel never serves requests under looser auth settings meant for local use.
+    this.auth = nextAuth;
+    this.active = enabled && !this.stopped;
+
+    await this.reconcileTunnel({
+      enabled: this.active,
+      savedProviderId,
+      bearerTokens: nextAuth.bearerTokens,
+      keepCurrentTunnel,
+    });
+
     if (config.publicUrl && !this.publicUrl()) {
       this.options.logger.warn(
         { publicUrl: config.publicUrl },
@@ -405,62 +415,65 @@ export class PaseoMcpServer {
     this.emitStatus();
   }
 
-  private async listen(host: string, port: number): Promise<void> {
-    const server = createServer(
-      createMcpServerRequestListener({
-        credentials: this.credentials,
-        auth: () => this.auth,
-        createMcpServer: async (permissions) => this.options.createMcpServer(permissions),
-        logger: this.options.logger,
-      }),
-    );
-    try {
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(port, host.replace(/^\[|\]$/gu, ""), () => {
-          server.off("error", reject);
-          resolve();
-        });
+  private async startTunnelListener(): Promise<number> {
+    const server = createServer(createMcpServerTunnelListener(this.httpHandler));
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
       });
-    } catch (error) {
-      this.listener = { kind: "error", host, port, error: describe(error) };
-      this.options.logger.warn({ err: error, host, port }, "MCP Server could not listen");
-      return;
-    }
+    });
     const address = server.address();
-    const boundPort = typeof address === "object" && address ? address.port : port;
-    this.listener = { kind: "listening", server, host, port: boundPort };
-    this.options.logger.info({ host, port: boundPort }, "MCP Server listening");
+    if (!address || typeof address === "string") {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      throw new Error("MCP Server tunnel listener did not expose a TCP port");
+    }
+    this.tunnelListener = { kind: "listening", server, port: address.port };
+    this.options.logger.info(
+      { host: "127.0.0.1", port: address.port },
+      "MCP Server internal tunnel listener started",
+    );
+    return address.port;
   }
 
-  private async closeListener(): Promise<void> {
-    const listener = this.listener;
-    this.listener = { kind: "stopped" };
+  private async closeTunnelListener(): Promise<void> {
+    const listener = this.tunnelListener;
+    this.tunnelListener = { kind: "stopped" };
     if (listener.kind !== "listening") return;
     listener.server.closeAllConnections();
     await new Promise<void>((resolve) => listener.server.close(() => resolve()));
   }
 
-  private async reconcileTunnel(config: DaemonMcpServerConfig): Promise<void> {
-    const listening = this.listener.kind === "listening" ? this.listener : null;
-    const savedProviderId = config.tunnelProviderId ?? null;
-    const activeProviderId = listening && savedProviderId ? savedProviderId : undefined;
-    const target = listening ? { host: reachableHost(listening.host), port: listening.port } : null;
-    const current = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
-    if (
-      current &&
-      (current.providerId !== activeProviderId ||
-        current.target.host !== target?.host ||
-        current.target.port !== target?.port)
-    ) {
-      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID);
-    }
+  private async reconcileTunnel(input: {
+    enabled: boolean;
+    savedProviderId: string | null;
+    bearerTokens: boolean;
+    keepCurrentTunnel: boolean;
+  }): Promise<void> {
+    const { enabled, savedProviderId, bearerTokens, keepCurrentTunnel } = input;
     if (!savedProviderId) {
       this.tunnel = null;
       return;
     }
-    if (!target) {
-      // The saved tunnel stays visible while the listener is off, so the owner sees it will return.
+    if (!bearerTokens) {
+      this.options.logger.warn(
+        { providerId: savedProviderId },
+        "MCP Server refuses to open a tunnel while Bearer tokens are off",
+      );
+      this.tunnel = {
+        providerId: savedProviderId,
+        state: "error",
+        url: null,
+        stability: null,
+        detail: null,
+        error: TUNNEL_REQUIRES_TOKENS_MESSAGE,
+      };
+      return;
+    }
+    if (!enabled) {
+      // The saved tunnel stays visible while MCP Server is off, so the owner sees it will return.
       this.tunnel = {
         providerId: savedProviderId,
         state: "closed",
@@ -471,13 +484,18 @@ export class PaseoMcpServer {
       };
       return;
     }
-    if (this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)) return;
+    if (keepCurrentTunnel || this.stopped) return;
     try {
+      const port = await this.startTunnelListener();
+      if (this.stopped) {
+        await this.closeTunnelListener();
+        return;
+      }
       const exposure = await this.options.tunnels.expose({
         id: TUNNEL_EXPOSURE_ID,
         providerId: savedProviderId,
-        host: target.host,
-        port: target.port,
+        host: "127.0.0.1",
+        port,
         label: "MCP Server",
         slug: "paseo-mcp",
         waitForReady: false,
@@ -485,6 +503,7 @@ export class PaseoMcpServer {
       // The provider may already have reported ready, which makes the returned snapshot stale.
       this.trackExposure(this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID) ?? exposure);
     } catch (error) {
+      await this.closeTunnelListener();
       // Provider plugins register late. A providers.changed event retries.
       this.tunnel = {
         providerId: savedProviderId,
@@ -499,6 +518,7 @@ export class PaseoMcpServer {
 
   private trackExposure(exposure: TunnelExposure): void {
     if (exposure.providerId !== this.options.config.read().tunnelProviderId) return;
+    if (!this.active || !this.auth.bearerTokens) return;
     this.tunnel = {
       providerId: exposure.providerId,
       state: exposure.state,
@@ -508,27 +528,6 @@ export class PaseoMcpServer {
       error: exposure.error,
     };
     this.emitStatus();
-  }
-
-  private listenerStatus(): McpServerListenerStatus {
-    const config = this.options.config.read();
-    const listener = this.listener;
-    if (listener.kind === "listening") {
-      return {
-        host: listener.host,
-        port: listener.port,
-        state: "listening",
-        url: `http://${urlHost(reachableHost(listener.host))}:${listener.port}/mcp`,
-        error: null,
-      };
-    }
-    return {
-      host: config.listenHost ?? MCP_SERVER_DEFAULT_LISTEN_HOST,
-      port: config.port ?? this.options.defaultPort ?? MCP_SERVER_DEFAULT_PORT,
-      state: listener.kind,
-      url: null,
-      error: listener.kind === "error" ? listener.error : null,
-    };
   }
 
   /**
@@ -552,17 +551,24 @@ export class PaseoMcpServer {
   }
 
   private mcpUrls(): string[] {
-    const listener = this.listener;
-    if (listener.kind !== "listening") return [];
+    if (this.options.config.read().enabled !== true) return [];
     const urls: string[] = [];
+    const add = (url: string) => {
+      if (!urls.includes(url)) urls.push(url);
+    };
     const publicUrl = this.publicUrl();
-    if (publicUrl) urls.push(`${publicUrl}/mcp`);
+    if (publicUrl) add(`${publicUrl}/mcp`);
     const tunnelOrigin = this.tunnelOrigin();
-    if (tunnelOrigin) urls.push(`${tunnelOrigin}/mcp`);
-    if (WILDCARD_HOSTS.has(listener.host)) {
-      for (const address of lanAddresses()) urls.push(`http://${address}:${listener.port}/mcp`);
+    if (tunnelOrigin) add(`${tunnelOrigin}/mcp`);
+    const daemonAddress = this.options.getDaemonAddress();
+    if (daemonAddress) {
+      if (WILDCARD_HOSTS.has(daemonAddress.host)) {
+        for (const address of lanAddresses()) {
+          add(`http://${address}:${daemonAddress.port}/mcp`);
+        }
+      }
+      add(`http://${urlHost(reachableHost(daemonAddress.host))}:${daemonAddress.port}/mcp`);
     }
-    urls.push(`http://${urlHost(reachableHost(listener.host))}:${listener.port}/mcp`);
     return urls;
   }
 
@@ -577,22 +583,4 @@ export class PaseoMcpServer {
     const access = this.getAccess();
     for (const listener of this.accessListeners) listener(access);
   }
-}
-
-// COMPAT(retiredAgentMcpRoute): added in v0.21.4, remove after 2027-06-14.
-const RETIRED_AGENT_MCP_ROUTE = "/mcp/agents";
-
-/**
- * Outside MCP clients used to call the daemon's agent bridge at `/mcp/agents`. That route no
- * longer serves tools. A POST gets 410 Gone with directions, because MCP clients such as Claude
- * Code show the body of a 410 and replace the body of a 404 with their own message.
- */
-export function mountRetiredAgentMcpRoute(app: express.Express): void {
-  app.post(RETIRED_AGENT_MCP_ROUTE, (_req, res) => {
-    res.status(410).set("Cache-Control", "no-store").json({
-      error: "gone",
-      error_description:
-        "This endpoint moved. Open Settings → MCP Server in Paseo for the new URL and access settings.",
-    });
-  });
 }

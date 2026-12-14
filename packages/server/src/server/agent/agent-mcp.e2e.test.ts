@@ -1682,7 +1682,7 @@ describe("queued send_agent_prompt closure notifications", () => {
     const mcpClients: McpClient[] = [];
     async function connectAgentMcp(agentId: string): Promise<McpClient> {
       const client = await createMcpClient(
-        `http://127.0.0.1:${testDaemon.port}/mcp/agents?callerAgentId=${agentId}`,
+        `http://127.0.0.1:${testDaemon.port}/_internal/mcp/agents?callerAgentId=${agentId}`,
         testDaemon.daemon.agentManager.getAgentMcpToken(agentId),
       );
       mcpClients.push(client);

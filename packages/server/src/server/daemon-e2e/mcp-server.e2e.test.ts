@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
-import { createServer as createHttpServer } from "node:http";
-import net from "node:net";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -17,15 +16,6 @@ import { mcpServerSchema } from "../mcp-server/index.js";
 import { readLocalCredential } from "../local-credential.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-
-async function freePort(): Promise<number> {
-  const server = net.createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (typeof address !== "object" || !address) throw new Error("No port");
-  return address.port;
-}
 
 async function connectMcp(url: string, token?: string): Promise<McpClient> {
   const client = new McpClient({ name: "mcp-server-e2e", version: "0.0.0" });
@@ -44,6 +34,37 @@ async function listToolNames(url: string, token?: string): Promise<string[]> {
   } finally {
     await client.close();
   }
+}
+
+async function rawRequest(input: {
+  port: number;
+  path: string;
+  method: string;
+  headers?: Record<string, string>;
+}): Promise<{
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
+}> {
+  return await new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port: input.port,
+        path: input.path,
+        method: input.method,
+        headers: input.headers,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (body += chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      },
+    );
+    req.once("error", reject);
+    req.end();
+  });
 }
 
 interface RoutedHello {
@@ -123,9 +144,6 @@ async function createInspectingHostWire(targetPort: number, cleanup: Array<() =>
   };
 }
 
-const RETIRED_ROUTE_MESSAGE =
-  "This endpoint moved. Open Settings → MCP Server in Paseo for the new URL and access settings.";
-
 describe("MCP Server", () => {
   let daemon: TestPaseoDaemon;
   let owner: DaemonClient;
@@ -145,11 +163,15 @@ describe("MCP Server", () => {
     await daemon?.close();
   }, 60_000);
 
+  function daemonMcpUrl(): string {
+    return `http://127.0.0.1:${daemon.port}/mcp`;
+  }
+
   async function startMcpServer(): Promise<string> {
-    const port = await freePort();
-    const status = await owner.configureMcpServer({ enabled: true, port });
-    expect(status.listener).toMatchObject({ state: "listening", port });
-    return `http://127.0.0.1:${port}/mcp`;
+    const status = await owner.configureMcpServer({ enabled: true });
+    expect(status.enabled).toBe(true);
+    expect(status.mcpUrls).toEqual([daemonMcpUrl()]);
+    return daemonMcpUrl();
   }
 
   async function agentToolNames(agentId: string): Promise<string[]> {
@@ -158,20 +180,21 @@ describe("MCP Server", () => {
     return listToolNames(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`, token);
   }
 
-  test("is off until the owner turns it on", async () => {
+  test("is off until the owner turns it on, and /mcp returns 404 while disabled", async () => {
     const status = await owner.getMcpServerStatus();
-    expect(status).toMatchObject({
+    expect(status).toEqual({
       enabled: false,
-      listener: { host: "127.0.0.1", port: 6770, state: "stopped", url: null },
       tunnel: null,
       publicUrl: null,
       mcpUrls: [],
       auth: { bearerTokens: true, defaultPermissions: [] },
     });
     expect((await owner.listMcpServerAccess()).credentials).toEqual([]);
+    expect((await fetch(daemonMcpUrl(), { method: "POST" })).status).toBe(404);
+    expect((await fetch(daemonMcpUrl(), { method: "GET" })).status).toBe(404);
   }, 60_000);
 
-  test("with agent tools off, a token client works until its token is revoked", async () => {
+  test("with agent tools off, a token client works on the daemon port until its token is revoked", async () => {
     await owner.patchDaemonConfig({ tools: { enabled: false, groups: { schedules: false } } });
     const mcpUrl = await startMcpServer();
 
@@ -218,7 +241,7 @@ describe("MCP Server", () => {
       cwd: daemon.workDir,
       title: "Internal tools",
     });
-    expect((await owner.getMcpServerStatus()).listener.state).toBe("stopped");
+    expect((await owner.getMcpServerStatus()).enabled).toBe(false);
     const withServerOff = await agentToolNames(agent.id);
     expect(withServerOff).toEqual(
       expect.arrayContaining(["create_agent", "create_schedule", "create_heartbeat"]),
@@ -237,7 +260,7 @@ describe("MCP Server", () => {
     expect(await listToolNames(mcpUrl)).toContain("create_schedule");
   }, 60_000);
 
-  test("with tokens off, every client gets the default permissions and browsers are refused", async () => {
+  test("with tokens off, enforces Origin 403 before global CORS", async () => {
     const mcpUrl = await startMcpServer();
     const status = await owner.configureMcpServer({
       auth: { bearerTokens: false, defaultPermissions: ["daemon.read", "workspace.read"] },
@@ -256,40 +279,87 @@ describe("MCP Server", () => {
     expect(narrowed).toContain("list_hosts");
     expect(narrowed).not.toContain("list_workspaces");
 
-    const fromBrowser = await fetch(mcpUrl, {
-      method: "POST",
-      headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    });
-    expect(fromBrowser.status).toBe(403);
+    // Even a same-origin or allowed-CORS browser Origin is refused with 403 before global CORS.
+    for (const origin of ["https://evil.example", `http://127.0.0.1:${daemon.port}`]) {
+      const fromBrowser = await fetch(mcpUrl, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(fromBrowser.status, origin).toBe(403);
+      expect(fromBrowser.headers.get("access-control-allow-origin")).toBeNull();
+
+      const preflight = await fetch(mcpUrl, {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      });
+      expect(preflight.status, `OPTIONS ${origin}`).toBe(403);
+      expect(preflight.headers.get("access-control-allow-origin")).toBeNull();
+    }
 
     // Turning tokens back on refuses a client without one instead of granting the defaults.
     await owner.configureMcpServer({ auth: { bearerTokens: true } });
     await expect(listToolNames(mcpUrl)).rejects.toThrow();
   }, 60_000);
 
-  test("the listener serves only /mcp, and the daemon port serves no outside MCP", async () => {
-    const mcpUrl = await startMcpServer();
-    const base = new URL(mcpUrl).origin;
-    expect((await fetch(`${base}/api/health`)).status).toBe(404);
-    expect((await fetch(`${base}/_internal/mcp/agents`, { method: "POST" })).status).toBe(404);
-
+  test("serves /mcp on the daemon port, returns 404 on /mcp/agents, and isolates tunnels on an ephemeral loopback listener", async () => {
     const daemonBase = `http://127.0.0.1:${daemon.port}`;
-    // A client still configured with the old agent bridge URL gets directions, never tools.
-    await expect(
-      connectMcp(`${daemonBase}/mcp/agents`, readLocalCredential(daemon.paseoHome) ?? undefined),
-    ).rejects.toThrow(RETIRED_ROUTE_MESSAGE);
-    expect((await fetch(`${daemonBase}/mcp`, { method: "POST" })).status).toBe(404);
-
-    const stopped = await owner.configureMcpServer({ enabled: false });
-    expect(stopped.listener.state).toBe("stopped");
-    expect(stopped.mcpUrls).toEqual([]);
-    await expect(fetch(mcpUrl, { method: "POST" })).rejects.toThrow();
-    const restarted = await owner.configureMcpServer({ enabled: true });
-    expect(restarted.listener).toMatchObject({
-      state: "listening",
-      port: stopped.listener.port,
+    // /mcp/agents has no shim and returns normal 404.
+    const legacy = await fetch(`${daemonBase}/mcp/agents`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     });
+    expect(legacy.status).toBe(404);
+
+    const opened: Array<{ host: string; port: number }> = [];
+    daemon.daemon.tunnelManager.registerProvider({
+      id: "e2e-fake",
+      pluginId: "e2e-fake-plugin",
+      label: "E2E Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, target, callbacks) {
+        opened.push({ host: target.host, port: target.port });
+        queueMicrotask(() =>
+          callbacks.onEvent({
+            type: "ready",
+            url: "https://e2e.tunnel.example",
+            stability: "ephemeral",
+          }),
+        );
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+
+    await startMcpServer();
+    const { token } = await owner.createMcpServerToken({
+      label: "Tunnel",
+      permissions: ["daemon.read"],
+    });
+    await owner.configureMcpServer({ tunnelProviderId: "e2e-fake" });
+    expect(opened).toHaveLength(1);
+    const ephemeral = opened[0]!;
+    expect(ephemeral.host).toBe("127.0.0.1");
+    expect(ephemeral.port).not.toBe(daemon.port);
+
+    // Ephemeral tunnel listener serves /mcp with MCP auth and returns 404 for daemon routes.
+    const ephemeralBase = `http://127.0.0.1:${ephemeral.port}`;
+    expect(await listToolNames(`${ephemeralBase}/mcp`, token)).toContain("list_hosts");
+    expect((await fetch(`${ephemeralBase}/api/health`)).status).toBe(404);
+    expect((await fetch(`${ephemeralBase}/_internal/mcp/agents`, { method: "POST" })).status).toBe(
+      404,
+    );
+    expect((await fetch(`${ephemeralBase}/ws`)).status).toBe(404);
+
+    // Disabling MCP Server returns 404 on /mcp and closes the ephemeral tunnel listener.
+    const stopped = await owner.configureMcpServer({ enabled: false });
+    expect(stopped.enabled).toBe(false);
+    expect(stopped.mcpUrls).toEqual([]);
+    expect((await fetch(`${daemonBase}/mcp`, { method: "POST" })).status).toBe(404);
+    await expect(fetch(`${ephemeralBase}/mcp`, { method: "POST" })).rejects.toThrow();
   }, 60_000);
 
   test("a tool call routed to a connected host carries the token's permissions", async () => {
@@ -384,23 +454,40 @@ describe("MCP Server", () => {
   }, 60_000);
 });
 
-describe("the retired agent bridge URL", () => {
-  test("answers 410 Gone with directions, even when the old credential no longer works", async () => {
+describe("MCP Server on a password-protected daemon", () => {
+  test("authenticates /mcp with its own token independent of the daemon password, honors Host allowlist, and returns 404 when disabled", async () => {
     const daemon = await createTestPaseoDaemon({
       auth: { password: hashDaemonPassword("correct horse") },
+      hostnames: [],
+    });
+    const owner = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      password: "correct horse",
     });
     try {
-      const response = await fetch(`http://127.0.0.1:${daemon.port}/mcp/agents`, {
+      await owner.connect();
+      const mcpUrl = `http://127.0.0.1:${daemon.port}/mcp`;
+      expect((await fetch(mcpUrl, { method: "POST" })).status).toBe(404);
+
+      await owner.configureMcpServer({ enabled: true });
+      const { token } = await owner.createMcpServerToken({
+        label: "External",
+        permissions: ["daemon.read"],
+      });
+      // DNS-rebinding Host allowlist runs before /mcp on the main daemon port.
+      const badHost = await rawRequest({
+        port: daemon.port,
+        path: "/mcp",
         method: "POST",
-        headers: { Authorization: "Bearer stale-credential", "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        headers: { Host: "evil.attacker.example", Authorization: `Bearer ${token}` },
       });
-      expect(response.status).toBe(410);
-      expect(await response.json()).toEqual({
-        error: "gone",
-        error_description: RETIRED_ROUTE_MESSAGE,
-      });
+      expect(badHost.status).toBe(403);
+
+      // Daemon password is NOT accepted on /mcp, while the MCP Server token IS accepted.
+      await expect(listToolNames(mcpUrl, "correct horse")).rejects.toThrow();
+      expect(await listToolNames(mcpUrl, token)).toContain("list_hosts");
     } finally {
+      await owner.close();
       await daemon.close();
     }
   }, 60_000);
@@ -409,14 +496,13 @@ describe("the retired agent bridge URL", () => {
 describe("MCP Server across a restart", () => {
   test("keeps its settings, and its tokens as hashes in the private daemon database", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-restart-"));
-    const port = await freePort();
     let token: string;
     try {
       const first = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
       const firstOwner = new DaemonClient({ url: `ws://127.0.0.1:${first.port}/ws` });
       try {
         await firstOwner.connect();
-        await firstOwner.configureMcpServer({ enabled: true, port });
+        await firstOwner.configureMcpServer({ enabled: true });
         ({ token } = await firstOwner.createMcpServerToken({
           label: "Survives",
           permissions: ["daemon.read"],
@@ -449,7 +535,9 @@ describe("MCP Server across a restart", () => {
 
       const second = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
       try {
-        expect(await listToolNames(`http://127.0.0.1:${port}/mcp`, token)).toContain("list_hosts");
+        expect(await listToolNames(`http://127.0.0.1:${second.port}/mcp`, token)).toContain(
+          "list_hosts",
+        );
       } finally {
         await second.close();
       }

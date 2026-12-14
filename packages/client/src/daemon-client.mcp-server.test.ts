@@ -26,16 +26,9 @@ function createFakeTransport(features: Record<string, boolean | undefined>): {
 
   const statusPayload = {
     enabled: true,
-    listener: {
-      host: "127.0.0.1",
-      port: 6770,
-      state: "listening" as const,
-      url: "http://127.0.0.1:6770/mcp",
-      error: null,
-    },
     tunnel: null,
     publicUrl: null,
-    mcpUrls: ["http://127.0.0.1:6770/mcp"],
+    mcpUrls: ["http://127.0.0.1:6767/mcp"],
     auth: {
       bearerTokens: true,
       defaultPermissions: [],
