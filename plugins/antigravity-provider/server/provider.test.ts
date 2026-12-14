@@ -60,6 +60,19 @@ function sessionClosed(sessionId: string): ProviderEventPredicate {
   return (event) => event.type === "session.closed" && event.sessionId === sessionId;
 }
 
+function toolCallWithStatus(
+  sessionId: string,
+  callId: string,
+  status: "running" | "completed" | "canceled" | "failed",
+): ProviderEventPredicate {
+  return (event) =>
+    event.type === "timeline.item" &&
+    event.sessionId === sessionId &&
+    event.item.type === "tool_call" &&
+    event.item.callId === callId &&
+    event.item.status === status;
+}
+
 function isSessionReady(event: ProviderEvent): boolean {
   return event.type === "session.ready";
 }
@@ -2715,6 +2728,199 @@ describe("subagents", () => {
       await expect
         .poll(() => events.find(timelineAssistantText("replay-child", "Replay child reply")))
         .toBeDefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("does not reconcile a live invocation with a hidden baseline child", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-claim-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-claim-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          update({ sessionUpdate: "tool_call", toolCallId: "call-fresh", name: "invoke_subagent",
+            title: "Invoke subagent", kind: "other", status: "completed",
+            rawInput: { Role: "Twin", Prompt: "Same" } });
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const parentPath = await writeTranscriptLines(appDataDir, "agy-claim-1", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Twin"', Prompt: '"Same"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T09:00:00Z\nCreated the following subagent:\n{"conversationId":"old-twin"}\n',
+      },
+    ]);
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-claim",
+        sessionId: "claim-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeFile(
+        parentPath,
+        (await readFile(parentPath, "utf8")) +
+          JSON.stringify({
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [{ name: "invoke_subagent", args: { Role: '"Twin"', Prompt: '"Same"' } }],
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 3,
+            type: "GENERIC",
+            status: "DONE",
+            content:
+              'Created At: 2026-12-04T09:00:01Z\nCreated the following subagent:\n{"conversationId":"fresh-twin"}\n',
+          }) +
+          "\n",
+        "utf8",
+      );
+      await writeTranscriptLines(appDataDir, "fresh-twin", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Fresh reply" },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "claim-parent",
+        prompt: {
+          clientMessageId: "claim-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() => lastTimelineToolCall(events, "claim-parent", "call-fresh"))
+        .toMatchObject({ item: { detail: { childSessionId: "fresh-twin" } } });
+      expect(events.some(sessionOpenedFor("old-twin"))).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps the terminal tool update when its output exceeds the emitted history limit", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-payload-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-payload-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-payload",
+        sessionId: "payload-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-payload-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Payload"', Prompt: '"Big read"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T10:00:00Z\nCreated the following subagent:\n{"conversationId":"payload-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "payload-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "read_file", args: { Path: '"/big.txt"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content: "x".repeat(2 * 1024 * 1024 + 4096),
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T10:00:01Z sender=system content=Subagent payload-child has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "payload-parent",
+        prompt: {
+          clientMessageId: "payload-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.find(toolCallWithStatus("payload-child", "payload-child:call:0:0", "completed")),
+        )
+        .toMatchObject({
+          item: { detail: { type: "plain_text", label: "read_file", text: "Output omitted" } },
+        });
+      expect(
+        events.some(toolCallWithStatus("payload-child", "payload-child:call:0:0", "running")),
+      ).toBe(true);
     } finally {
       await connection.close();
     }

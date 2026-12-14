@@ -129,6 +129,21 @@ interface StepContext {
   emit: boolean;
 }
 
+function omitToolCallPayload(
+  item: Extract<ProviderTimelineItem, { type: "tool_call" }>,
+): ProviderTimelineItem {
+  const base = {
+    type: "tool_call" as const,
+    id: item.id,
+    callId: item.callId,
+    name: item.name,
+    detail: { type: "plain_text" as const, label: item.name, text: "Output omitted" },
+  };
+  return item.status === "failed"
+    ? { ...base, status: "failed" as const, error: { message: "Tool output omitted" } }
+    : { ...base, status: item.status, error: null };
+}
+
 function isSafeSessionId(id: string): boolean {
   return id.length > 0 && id !== "." && id !== ".." && !/[\\/]/.test(id) && !id.includes("\0");
 }
@@ -606,7 +621,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     let best: ChildState | null = null;
     let bestScore = 0;
     for (const child of this.children.values()) {
-      if (child.toolCallId !== null || child.parentId !== this.rootOwner.id) continue;
+      // Baseline children are hidden history, not discoveries from this session's live work.
+      if (!child.opened || child.toolCallId !== null || child.parentId !== this.rootOwner.id) {
+        continue;
+      }
       const score = invokeMatchScore(invocation, {
         role: child.role,
         typeName: child.typeName,
@@ -795,17 +813,20 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (this.closed || !child.opened) return;
     // Cap what reaches the timeline, not what is read: lifecycle records past the limit still have
     // to settle turns and nested children.
-    if (!child.emittedItemIds.has(item.id) && child.emittedItemIds.size >= MAX_CHILD_ITEMS) {
-      return;
+    const seen = child.emittedItemIds.has(item.id);
+    if (!seen && child.emittedItemIds.size >= MAX_CHILD_ITEMS) return;
+    let outgoing = item;
+    if (child.emittedBytes + JSON.stringify(item).length > MAX_CHILD_EMITTED_BYTES) {
+      // A call already on screen still needs its terminal status when its payload is over budget.
+      if (item.type !== "tool_call" || !seen || item.status === "running") return;
+      outgoing = omitToolCallPayload(item);
     }
-    const itemBytes = JSON.stringify(item).length;
-    if (child.emittedBytes + itemBytes > MAX_CHILD_EMITTED_BYTES) return;
     child.emittedItemIds.add(item.id);
-    child.emittedBytes += itemBytes;
+    child.emittedBytes += JSON.stringify(outgoing).length;
     this.emitEvent({
       type: "timeline.item",
       sessionId: child.id,
-      item,
+      item: outgoing,
       ...(timestamp ? { timestamp } : {}),
     });
   }
