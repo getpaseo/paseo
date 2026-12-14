@@ -111,6 +111,7 @@ import type {
   PiAgentMessage,
   PiImageContent,
   PiModel,
+  PiPromptAck,
   PiRpcSlashCommand,
   PiRuntimeEvent,
   PiSessionState,
@@ -1212,7 +1213,8 @@ export class PiRpcAgentSession implements AgentSession {
   private readonly pendingNoTurnOutputs: Array<{ turnId: string; message: string }> = [];
   private activePromptRequestId: string | null = null;
   // Pi answers `prompt` only after extension preflight (input handlers, the compaction check and
-  // before_agent_start), so events can arrive for a turn whose prompt is still unanswered.
+  // before_agent_start), and a prompt is sent only after manual compaction ends, so events can
+  // arrive for a turn whose prompt is still unanswered.
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
@@ -1360,20 +1362,25 @@ export class PiRpcAgentSession implements AgentSession {
 
     void (async () => {
       try {
-        if (this.compactionPromise) {
-          // Pi RPC rejects prompts until the manual compaction request settles.
-          await this.compactionPromise.catch(() => undefined);
-          const turnCanceled =
-            this.closed || this.activeTurnId !== turnId || this.interruptingTurn?.turnId === turnId;
-          if (turnCanceled) {
-            return;
-          }
-        }
         const preflight = { turnId, sawCustomMessage: false };
         this.promptPreflight = preflight;
-        const ack = await this.runtimeSession.prompt(payload.text, payload.images).finally(() => {
+        let ack: PiPromptAck;
+        try {
+          if (this.compactionPromise) {
+            // Pi RPC rejects prompts until the manual compaction request settles.
+            await this.compactionPromise.catch(() => undefined);
+            const turnCanceled =
+              this.closed ||
+              this.activeTurnId !== turnId ||
+              this.interruptingTurn?.turnId === turnId;
+            if (turnCanceled) {
+              return;
+            }
+          }
+          ack = await this.runtimeSession.prompt(payload.text, payload.images);
+        } finally {
           if (this.promptPreflight === preflight) this.promptPreflight = null;
-        });
+        }
         this.activePromptRequestId = ack.requestId ?? null;
         const correlatedResult = ack.requestId
           ? this.pendingPromptResults.get(ack.requestId)
