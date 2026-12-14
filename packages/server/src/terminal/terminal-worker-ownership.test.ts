@@ -303,4 +303,26 @@ describe("terminal worker ownership", () => {
     });
     expect(commands).toHaveLength(1);
   });
+
+  it("treats a Windows stderr-only query failure as unknown rather than gone", async () => {
+    const inspector = createTerminalWorkerProcessInspector({
+      platform: "win32",
+      commandRunner: {
+        exec: async () => ({
+          stdout: "",
+          stderr: "Get-CimInstance : Invalid class",
+        }),
+      },
+    });
+
+    expect(
+      await identifyTerminalWorker(workerRecord(), {
+        inspector,
+        probeSocket: async () => "refused",
+      }),
+    ).toMatchObject({
+      status: "unknown",
+      reason: expect.stringContaining("Get-CimInstance"),
+    });
+  });
 });
