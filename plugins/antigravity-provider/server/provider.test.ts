@@ -2926,6 +2926,122 @@ describe("subagents", () => {
     }
   });
 
+  it("cancels pending tool rows before closing a killed child", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-kill-pending-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-kill-pending-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-kill-pending",
+        sessionId: "kill-pending-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      const parentPath = await writeTranscriptLines(appDataDir, "agy-kill-pending-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Victim"', Prompt: '"Slow work"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T11:00:00Z\nCreated the following subagent:\n{"conversationId":"victim"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "victim", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "read_file", args: { Path: '"/slow.txt"' } }],
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "kill-pending-parent",
+        prompt: {
+          clientMessageId: "kill-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Start" }] },
+        },
+      });
+      await expect
+        .poll(() => events.some(toolCallWithStatus("victim", "victim:call:0:0", "running")))
+        .toBe(true);
+      await writeFile(
+        parentPath,
+        (await readFile(parentPath, "utf8")) +
+          JSON.stringify({
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              { name: "manage_subagents", args: { Action: "kill", ConversationIds: ["victim"] } },
+            ],
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 3,
+            type: "GENERIC",
+            status: "DONE",
+            content: "Canceled victim",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "kill-pending-parent",
+        prompt: {
+          clientMessageId: "kill-turn-2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Kill it" }] },
+        },
+      });
+      await expect
+        .poll(() => events.find(toolCallWithStatus("victim", "victim:call:0:0", "canceled")))
+        .toMatchObject({ item: { status: "canceled" } });
+      const canceledIndex = events.findIndex(
+        toolCallWithStatus("victim", "victim:call:0:0", "canceled"),
+      );
+      const closedIndex = events.findIndex(sessionClosed("victim"));
+      expect(closedIndex).toBeGreaterThan(canceledIndex);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("degrades cleanly to expandable plain_text cards when wrapped, --remote-agent, or subsession is omitted", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

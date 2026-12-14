@@ -1488,10 +1488,28 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.killChildrenOf(childId);
     if (child.opened) {
       if (child.running) this.finishChildTurn(child, "canceled");
+      this.cancelPendingToolCalls(child);
       this.emitEvent({ type: "session.closed", sessionId: child.id });
     }
+    child.pendingToolCalls.length = 0;
     child.running = false;
     child.closed = true;
+  }
+
+  /** Closed children are never polled again, so their running rows need a terminal state here. */
+  private cancelPendingToolCalls(child: ChildState): void {
+    for (const pending of child.pendingToolCalls) {
+      if (!pending.emittedRunning) continue;
+      this.emitChildItem(child, {
+        type: "tool_call",
+        id: pending.callId,
+        callId: pending.callId,
+        name: pending.name,
+        status: "canceled",
+        error: null,
+        detail: mapTranscriptToolDetail(pending.name, pending.args),
+      });
+    }
   }
 
   private killChildrenOf(parentId: string): void {
@@ -1526,6 +1544,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
           state: "canceled",
         });
       }
+      this.cancelPendingToolCalls(child);
+      child.pendingToolCalls.length = 0;
       child.closed = true;
       this.context.emit({ type: "session.closed", sessionId: child.id });
     }
