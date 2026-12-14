@@ -108,6 +108,19 @@ describe("app update install attempts", () => {
     expect(await relaunched.hasFailedInstall("1.2.4")).toBe(false);
   });
 
+  it("forgets a discarded attempt", async () => {
+    const install = await createInstall();
+    const first = install.launch("1.2.3");
+    await first.record(attempt);
+
+    await first.discard();
+
+    const relaunched = install.launch("1.2.3");
+    await relaunched.start();
+    expect(install.failedInstalls).toEqual([]);
+    expect(await relaunched.hasFailedInstall("1.2.4")).toBe(false);
+  });
+
   it("answers that nothing failed on a fresh install", async () => {
     const install = await createInstall();
     const attempts = install.launch("1.2.3");

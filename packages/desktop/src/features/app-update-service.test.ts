@@ -200,6 +200,7 @@ const unpaced: AppUpdatePacing = {
 const unrecorded: AppUpdateInstallAttempts = {
   start: async () => undefined,
   record: async () => undefined,
+  discard: async () => undefined,
   hasFailedInstall: async () => false,
 };
 
@@ -2112,6 +2113,37 @@ describe("install attempts", () => {
     const relaunched = install.launch("1.2.3", Date.parse("2026-04-28T13:00:00.000Z"));
     await relaunched.installAttempts.start();
     expect(await relaunched.installAttempts.hasFailedInstall("1.2.4")).toBe(true);
+  });
+
+  it.each([
+    {
+      name: "reports it did not start",
+      fail: (launch: Launch) => {
+        launch.runtime.nextQuitAndInstallResult = { started: false, errorMessage: "no installer" };
+      },
+    },
+    {
+      name: "throws",
+      fail: (launch: Launch) => {
+        launch.runtime.quitAndInstall = () => {
+          throw new Error("spawn failed");
+        };
+      },
+    },
+  ])("leaves no failed install behind when the installer launch $name", async ({ fail }) => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    fail(first);
+
+    const installed = await installOnQuit(first);
+
+    expect(installed).toBe(false);
+    const second = install.launch("1.2.3");
+    await second.installAttempts.start();
+    expect(await second.installAttempts.hasFailedInstall("1.2.4")).toBe(false);
+    await stageUpdate(second);
+    expect(await installOnQuit(second)).toBe(true);
   });
 
   it("does not run the installer again at quit for a target whose install failed", async () => {

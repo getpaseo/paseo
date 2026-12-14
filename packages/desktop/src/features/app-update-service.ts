@@ -183,12 +183,20 @@ async function performQuitAndInstall(
     isSilent: !restart,
     isForceRunAfter: restart,
   });
-  const launch = await runtime.quitAndInstall({
-    targetVersion,
-    isSilent: !restart,
-    isForceRunAfter: restart,
-  });
+  let launch: AppUpdateInstallLaunchResult;
+  try {
+    launch = await runtime.quitAndInstall({
+      targetVersion,
+      isSilent: !restart,
+      isForceRunAfter: restart,
+    });
+  } catch (error) {
+    await installAttempts.discard();
+    throw error;
+  }
   if (!launch.started) {
+    // No installer ran, so the next launch has nothing to account for.
+    await installAttempts.discard();
     throw new Error(launch.errorMessage ?? "Failed to launch update installer.");
   }
 }

@@ -20,6 +20,8 @@ export interface AppUpdateInstallAttempts {
   start(): Promise<void>;
   /** Persists the attempt. Call before the installer is launched. */
   record(attempt: AppUpdateInstallAttempt): Promise<void>;
+  /** Forgets the attempt. Call when the installer never started, so there is nothing to find. */
+  discard(): Promise<void>;
   /** Whether the last install of this target ended with the app still on the old version. */
   hasFailedInstall(targetVersion: string): Promise<boolean>;
 }
@@ -136,6 +138,11 @@ export function createAppUpdateInstallAttempts(
       guarded(undefined, async () => {
         failedInstall = null;
         await store(attempt);
+      }),
+    discard: () =>
+      guarded(undefined, async () => {
+        failedInstall = null;
+        await discardRecord(deps.filePath());
       }),
     hasFailedInstall: (targetVersion) =>
       guarded(false, async () => failedInstall?.targetVersion === targetVersion),
