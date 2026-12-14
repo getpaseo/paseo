@@ -31,6 +31,7 @@ import {
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
 } from "./sidebar-projection";
+import { prioritizeRunningWorkspaces } from "./sidebar-running-order";
 import type { SidebarProjectIconTarget } from "@/utils/sidebar-project-row-model";
 import { filterWorkspacesByLabels, type SidebarWorkspaceGroup } from "./sidebar-labels";
 import { filterWorkspacesByProjects, resolveActiveProjectFilters } from "./sidebar-project-filter";
@@ -112,6 +113,43 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
       }
     }
   }
+}
+
+function areWorkspacePlacementListsEqual(
+  left: readonly SidebarWorkspacePlacement[],
+  right: readonly SidebarWorkspacePlacement[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index]?.workspaceKey !== right[index]?.workspaceKey) return false;
+  }
+  return true;
+}
+
+function arePinnedGroupOrdersEqual(left: PinnedSidebarGroups, right: PinnedSidebarGroups): boolean {
+  if (left === right) return true;
+  if (
+    !areWorkspacePlacementListsEqual(left.pinnedChats, right.pinnedChats) ||
+    !areWorkspacePlacementListsEqual(
+      left.unpinnedUnownedWorkspaces,
+      right.unpinnedUnownedWorkspaces,
+    ) ||
+    left.unpinnedProjects.length !== right.unpinnedProjects.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.unpinnedProjects.length; index += 1) {
+    const leftProject = left.unpinnedProjects[index]!;
+    const rightProject = right.unpinnedProjects[index]!;
+    if (
+      leftProject.viewKey !== rightProject.viewKey ||
+      !areWorkspacePlacementListsEqual(leftProject.workspaces, rightProject.workspaces)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function areStringSetsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
@@ -330,11 +368,42 @@ export function SidebarModelProvider({
       workspaceSort,
     ],
   );
+  const prevShortcutPinnedGroupsRef = useRef<PinnedSidebarGroups | null>(null);
+  const shortcutPinnedGroups = useMemo(() => {
+    const base = structuralProjection.pinnedGroups;
+    if (groupMode !== "project") {
+      prevShortcutPinnedGroupsRef.current = base;
+      return base;
+    }
+    const getEntry = (item: SidebarWorkspacePlacement) =>
+      filteredWorkspaceEntriesByKey.get(item.workspaceKey);
+    const nextUnowned = prioritizeRunningWorkspaces(base.unpinnedUnownedWorkspaces, getEntry);
+    let changed = nextUnowned !== base.unpinnedUnownedWorkspaces;
+    const nextProjects = base.unpinnedProjects.map((project) => {
+      const nextWorkspaces = prioritizeRunningWorkspaces(project.workspaces, getEntry);
+      if (nextWorkspaces === project.workspaces) return project;
+      changed = true;
+      return { ...project, workspaces: [...nextWorkspaces] };
+    });
+    const candidate = changed
+      ? {
+          ...base,
+          unpinnedUnownedWorkspaces: [...nextUnowned],
+          unpinnedProjects: nextProjects,
+        }
+      : base;
+    const previous = prevShortcutPinnedGroupsRef.current;
+    if (previous && arePinnedGroupOrdersEqual(previous, candidate)) {
+      return previous;
+    }
+    prevShortcutPinnedGroupsRef.current = candidate;
+    return candidate;
+  }, [filteredWorkspaceEntriesByKey, groupMode, structuralProjection.pinnedGroups]);
   const shortcutModel = useMemo(
     () =>
       buildSidebarShortcutModel({
         groupMode,
-        pinnedGroups: structuralProjection.pinnedGroups,
+        pinnedGroups: shortcutPinnedGroups,
         workspaceGroups,
         pinnedCollapsed,
         workspacesCollapsed,
@@ -346,7 +415,7 @@ export function SidebarModelProvider({
       collapsedWorkspaceGroupKeys,
       groupMode,
       pinnedCollapsed,
-      structuralProjection.pinnedGroups,
+      shortcutPinnedGroups,
       workspaceGroups,
       workspacesCollapsed,
     ],

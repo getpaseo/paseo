@@ -281,4 +281,108 @@ describe("sidebar model", () => {
 
     expect(listRenders).toBe(0);
   });
+
+  it("re-ranks project shortcut targets when a lower workspace starts running and stays stable while running", () => {
+    const now = "2026-12-14T12:00:00.000Z";
+    act(() => {
+      setHostProfiles([
+        {
+          serverId: SERVER_ID,
+          label: "Model Test Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              createdAt: new Date("2026-12-14T12:00:00Z"),
+            }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              createdAt: new Date("2026-12-14T11:00:00Z"),
+            }),
+          ],
+          [
+            "ws-3",
+            makeWorkspace({
+              id: "ws-3",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              createdAt: new Date("2026-12-14T10:00:00Z"),
+            }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+    });
+
+    const { result } = renderHook(() => useSidebarModel(), { wrapper: Provider });
+    expect(result.current.shortcutModel.shortcutTargets.map((t) => t.workspaceId)).toEqual([
+      "ws-1",
+      "ws-2",
+      "ws-3",
+    ]);
+
+    act(() => {
+      useSessionStore.getState().mergeWorkspaces(SERVER_ID, [
+        makeWorkspace({
+          id: "ws-3",
+          projectId: "prj-1",
+          projectDisplayName: "Project 1",
+          createdAt: new Date("2026-12-14T10:00:00Z"),
+          status: "running",
+          statusEnteredAt: new Date("2026-12-14T11:30:00Z"),
+        }),
+        makeWorkspace({
+          id: "ws-2",
+          projectId: "prj-1",
+          projectDisplayName: "Project 1",
+          createdAt: new Date("2026-12-14T11:00:00Z"),
+          status: "running",
+          statusEnteredAt: new Date("2026-12-14T11:00:00Z"),
+        }),
+      ]);
+    });
+
+    const afterRunning = result.current;
+    expect(afterRunning.shortcutModel.shortcutTargets.map((t) => t.workspaceId)).toEqual([
+      "ws-3",
+      "ws-2",
+      "ws-1",
+    ]);
+
+    // An unrelated metadata update while ws-3/ws-2 keep the same running rank keeps shortcutModel identity.
+    act(() => {
+      useSessionStore.getState().mergeWorkspaces(SERVER_ID, [
+        makeWorkspace({
+          id: "ws-3",
+          projectId: "prj-1",
+          projectDisplayName: "Project 1",
+          createdAt: new Date("2026-12-14T10:00:00Z"),
+          status: "running",
+          statusEnteredAt: new Date("2026-12-14T11:30:00Z"),
+          diffStat: { additions: 5, deletions: 1 },
+        }),
+      ]);
+    });
+    expect(result.current).toBe(afterRunning);
+  });
 });

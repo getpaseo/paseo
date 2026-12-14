@@ -278,4 +278,39 @@ describe("sortUngroupedWorkspaces", () => {
 
     expect(keys(rows)).toEqual(["srv:old", "srv:new"]);
   });
+
+  it("floats running workspaces to the top by most recently started in time sorts", () => {
+    const rows = [
+      ws({
+        workspaceKey: "srv:idle-newest",
+        createdAt: d("2026-03-10T12:00:00Z"),
+        lastUserMessageAt: d("2026-03-10T12:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-1h-ago",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-03-10T11:00:00Z"),
+        createdAt: d("2026-03-01T00:00:00Z"),
+        lastUserMessageAt: d("2026-03-10T11:00:00Z"),
+      }),
+      ws({
+        workspaceKey: "srv:running-30m-ago",
+        statusBucket: "running",
+        statusEnteredAt: d("2026-03-10T11:30:00Z"),
+        createdAt: d("2026-02-01T00:00:00Z"),
+        lastUserMessageAt: d("2026-03-10T11:30:00Z"),
+      }),
+    ];
+
+    expect(keys(sortUngroupedWorkspaces(rows, "created", projectNames))).toEqual([
+      "srv:running-30m-ago",
+      "srv:running-1h-ago",
+      "srv:idle-newest",
+    ]);
+    expect(keys(sortUngroupedWorkspaces(rows, "lastPrompt", projectNames))).toEqual([
+      "srv:running-30m-ago",
+      "srv:running-1h-ago",
+      "srv:idle-newest",
+    ]);
+  });
 });

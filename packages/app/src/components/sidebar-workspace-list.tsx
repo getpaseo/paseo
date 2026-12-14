@@ -125,6 +125,7 @@ import {
   selectCollapsedRow,
   selectSidebarGroupVisibility,
 } from "@/components/sidebar/sidebar-group-visibility";
+import { prioritizeRunningWorkspaces } from "@/components/sidebar/sidebar-running-order";
 import {
   registerSidebarVisibleWorkspaceKeysReader,
   useIsSidebarSelectionMode,
@@ -1553,6 +1554,13 @@ function ProjectBlock({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
   const workspaceEntriesByKey = useSidebarProjectEntries(project.workspaces, entriesStore);
+  const orderedWorkspaces = useMemo(
+    () =>
+      prioritizeRunningWorkspaces(project.workspaces, (item) =>
+        workspaceEntriesByKey.get(item.workspaceKey),
+      ),
+    [project.workspaces, workspaceEntriesByKey],
+  );
   const groupReveal = useSidebarGroupReveal();
   const visibilityPolicy = useMemo(
     () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
@@ -1564,7 +1572,7 @@ function ProjectBlock({
     canToggle: canToggleWorkspaces,
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
-    items: project.workspaces,
+    items: orderedWorkspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
     collapsed,
@@ -1684,26 +1692,41 @@ function ProjectBlock({
   } else {
     if (project.workspaces.length > 0) {
       const leadingWorkspaceRow = leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null;
+      const pinnedRunningWorkspaces = manualSort
+        ? visibleWorkspaces.filter(
+            (item) => workspaceEntriesByKey.get(item.workspaceKey)?.statusBucket === "running",
+          )
+        : [];
+      const draggableWorkspaces =
+        manualSort && pinnedRunningWorkspaces.length > 0
+          ? visibleWorkspaces.filter(
+              (item) => workspaceEntriesByKey.get(item.workspaceKey)?.statusBucket !== "running",
+            )
+          : visibleWorkspaces;
       projectChildren = (
         <>
           {manualSort ? (
-            <>
+            <View
+              testID={`sidebar-workspace-list-${project.viewKey}`}
+              style={styles.workspaceListContainer}
+            >
               {leadingWorkspaceRow}
-              <DraggableList
-                testID={`sidebar-workspace-list-${project.viewKey}`}
-                data={visibleWorkspaces}
-                keyExtractor={workspaceKeyExtractor}
-                renderItem={renderWorkspace}
-                onDragEnd={handleWorkspaceDragEnd}
-                extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-                scrollEnabled={false}
-                useDragHandle
-                nestable={useNestable}
-                simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostActive}
-                containerStyle={styles.workspaceListContainer}
-              />
-            </>
+              {pinnedRunningWorkspaces.map((item) => renderWorkspaceRow(item))}
+              {draggableWorkspaces.length > 0 ? (
+                <DraggableList
+                  data={draggableWorkspaces}
+                  keyExtractor={workspaceKeyExtractor}
+                  renderItem={renderWorkspace}
+                  onDragEnd={handleWorkspaceDragEnd}
+                  extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+                  scrollEnabled={false}
+                  useDragHandle
+                  nestable={useNestable}
+                  simultaneousGestureRef={parentGestureRef}
+                  gestureHostPresented={dragGestureHostActive}
+                />
+              ) : null}
+            </View>
           ) : (
             <View
               testID={`sidebar-workspace-list-${project.viewKey}`}
@@ -1807,6 +1830,13 @@ function NoProjectBlock({
 }) {
   const { t } = useTranslation();
   const workspaceEntriesByKey = useSidebarProjectEntries(workspaces, entriesStore);
+  const orderedWorkspaces = useMemo(
+    () =>
+      prioritizeRunningWorkspaces(workspaces, (item) =>
+        workspaceEntriesByKey.get(item.workspaceKey),
+      ),
+    [workspaces, workspaceEntriesByKey],
+  );
   const groupReveal = useSidebarGroupReveal();
   const toggleWorkspaceGroupCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleWorkspaceGroupCollapsed,
@@ -1821,7 +1851,7 @@ function NoProjectBlock({
     canToggle: canToggleWorkspaces,
     hiddenCount: hiddenWorkspaceCount,
   } = useLimitedSidebarGroup({
-    items: workspaces,
+    items: orderedWorkspaces,
     selection: selectionEnabled ? activeWorkspaceSelection : null,
     expanded: workspacesExpanded,
     collapsed,
@@ -2384,18 +2414,18 @@ function ProjectModeList({
         return keys;
       }
       if (current.workspacesCollapsed) return keys;
-      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
-        current.entriesStore.getSnapshot(),
-      );
+      const entries = current.entriesStore.getSnapshot();
+      const getEntry = (item: SidebarWorkspacePlacement) => entries.get(item.workspaceKey);
+      const policy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(entries);
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
       const groups = [
         {
-          items: current.unpinnedUnownedWorkspaces,
+          items: prioritizeRunningWorkspaces(current.unpinnedUnownedWorkspaces, getEntry),
           expanded: current.noProjectWorkspacesExpanded,
           collapsed: current.noProjectCollapsed,
         },
         ...current.unpinnedProjects.map((project) => ({
-          items: project.workspaces,
+          items: prioritizeRunningWorkspaces(project.workspaces, getEntry),
           expanded: current.expandedProjectKeys.has(project.viewKey),
           collapsed: current.collapsedProjectKeys.has(project.viewKey),
         })),
