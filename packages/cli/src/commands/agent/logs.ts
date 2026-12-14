@@ -188,6 +188,30 @@ function usesJsonOutput(options: AgentLogsOptions): boolean {
   return options.json === true || options.format?.trim().toLowerCase() === "json";
 }
 
+/**
+ * For plain-text `--tail`, the daemon already pages by projected rows, so the
+ * client can stop after collecting enough projected entries instead of pulling
+ * the whole timeline and curating it down. Fetch one extra entry: the first
+ * entry of a page can be a fragment of a merged message, and the final
+ * transcript still keeps only the last `tailCount` entries.
+ */
+function boundedTextTailCount(
+  options: AgentLogsOptions,
+  tailCount: number | undefined,
+  sinceTimestampMs: number | undefined,
+): number | undefined {
+  if (
+    tailCount === undefined ||
+    tailCount === 0 ||
+    usesJsonOutput(options) ||
+    options.filter ||
+    sinceTimestampMs !== undefined
+  ) {
+    return undefined;
+  }
+  return tailCount + 1;
+}
+
 type StreamingTextType = "assistant_message" | "reasoning";
 
 const THOUGHT_PREFIX = "[Thought] ";
@@ -458,6 +482,10 @@ export async function runLogsCommand(
       (!usesJsonOutput(options) || options.filter || sinceTimestampMs !== undefined)
     ) {
       fetchTailCount = undefined;
+    }
+    const boundedTailCount = boundedTextTailCount(options, tailCount, sinceTimestampMs);
+    if (boundedTailCount !== undefined) {
+      fetchTailCount = boundedTailCount;
     }
     let timelineItems = await fetchOneShotTimelineItems(
       client,
