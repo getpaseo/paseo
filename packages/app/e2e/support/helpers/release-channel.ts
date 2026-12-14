@@ -19,9 +19,17 @@ export async function openDesktopUpdateSettings(
     throw new Error("E2E_SERVER_ID is not set");
   }
   await page.addInitScript(
-    (input: { serverId: string; confirmNightly: boolean; releaseChannel: string; theme: string }) => {
+    (input: {
+      serverId: string;
+      confirmNightly: boolean;
+      releaseChannel: string;
+      theme: string;
+    }) => {
       const stored = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
-      localStorage.setItem("@paseo:app-settings", JSON.stringify({ ...stored, theme: input.theme }));
+      localStorage.setItem(
+        "@paseo:app-settings",
+        JSON.stringify({ ...stored, theme: input.theme }),
+      );
       const state = {
         settings: {
           releaseChannel: input.releaseChannel,
@@ -91,7 +99,9 @@ export async function chooseReleaseChannel(page: Page, label: "Stable" | "Nightl
 
 export async function nightlyQuestions(page: Page): Promise<string[]> {
   return page.evaluate(
-    () => (window as unknown as { __desktopUpdates: { questions: string[] } }).__desktopUpdates.questions,
+    () =>
+      (window as unknown as { __desktopUpdates: { questions: string[] } }).__desktopUpdates
+        .questions,
   );
 }
 

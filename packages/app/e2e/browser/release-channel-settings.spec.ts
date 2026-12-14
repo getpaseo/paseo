@@ -18,8 +18,12 @@ test("choosing Nightly warns first, then links to issues and changes", async ({ 
 
   expect(await nightlyQuestions(page)).toEqual([NIGHTLY_WARNING]);
   await expect.poll(() => storedReleaseChannel(page)).toBe("nightly");
-  await expect(releaseChannelRow(page)).toContainText("Built from main on days it changes. Things may break.");
-  await expect(releaseChannelRow(page).getByRole("link", { name: "Report an issue" })).toBeVisible();
+  await expect(releaseChannelRow(page)).toContainText(
+    "Built from main on days it changes. Things may break.",
+  );
+  await expect(
+    releaseChannelRow(page).getByRole("link", { name: "Report an issue" }),
+  ).toBeVisible();
   await expect(releaseChannelRow(page).getByRole("link", { name: "View changes" })).toBeVisible();
 
   await chooseReleaseChannel(page, "Stable");

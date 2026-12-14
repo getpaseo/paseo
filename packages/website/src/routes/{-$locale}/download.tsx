@@ -377,10 +377,20 @@ function NightlyNotice() {
         <Trans i18nKey="download.nightlySettings" components={NIGHTLY_SETTINGS_COMPONENTS} />
       </p>
       <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-        <a href={NIGHTLY_ISSUE_URL} target="_blank" rel="noopener noreferrer" className={NOTICE_LINK_CLASS}>
+        <a
+          href={NIGHTLY_ISSUE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={NOTICE_LINK_CLASS}
+        >
           {t("download.reportIssue")}
         </a>
-        <a href={NIGHTLY_CHANGES_URL} target="_blank" rel="noopener noreferrer" className={NOTICE_LINK_CLASS}>
+        <a
+          href={NIGHTLY_CHANGES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={NOTICE_LINK_CLASS}
+        >
           {t("download.viewChanges")}
         </a>
       </p>

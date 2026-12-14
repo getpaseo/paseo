@@ -3140,7 +3140,8 @@ export const fr: TranslationResources = {
       releaseChannel: {
         label: "Canal de publication",
         description: "Des builds Nightly sont disponibles les jours où main change",
-        nightlyDescription: "Compilée depuis main les jours où elle change. Des choses peuvent casser.",
+        nightlyDescription:
+          "Compilée depuis main les jours où elle change. Des choses peuvent casser.",
         leavingNightly: "Cette Nightly reste installée jusqu'à ce que Stable la rattrape",
         stable: "Stable",
         nightly: "Nightly",
