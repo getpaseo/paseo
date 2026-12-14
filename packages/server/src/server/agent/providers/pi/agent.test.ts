@@ -4024,6 +4024,33 @@ describe("PiRpcAgentClient", () => {
     expect(events.eventTypes()).not.toContain("turn_failed");
   });
 
+  test("sends a prompt waiting on compaction when an extension adds context as compaction ends", async () => {
+    const { pi, session, events } = await createSession();
+    onTestFinished(() => session.close());
+    const fakeSession = pi.latestSession();
+    const compactionFinished = Promise.withResolvers<void>();
+    fakeSession.compactCompletion = compactionFinished.promise;
+    const handler = session.tryHandleOutOfBand("/compact");
+    const compaction = handler!.run({ emit: () => {} });
+    const { turnId } = await session.startTurn("continue after compaction");
+    await flushTurnScheduling();
+
+    // A session_compact handler calling pi.sendMessage() while Pi is idle appends the message
+    // before Pi answers the compact request.
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "custom", display: false, content: [{ type: "text", text: "Context" }] },
+    });
+    compactionFinished.resolve();
+    await compaction;
+    await flushTurnScheduling();
+    expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
+    expect(events.turnLifecycleEvents()).toEqual([]);
+
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+  });
+
   test.each(["interrupt", "close"] as const)(
     "does not send a prompt waiting on compaction after %s",
     async (action) => {
