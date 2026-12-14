@@ -38,7 +38,7 @@ const THINKING_LEVEL_RANKS: Readonly<Record<string, number>> = {
   max: 7,
   maximum: 7,
   extreme: 7,
-  ultra: 7,
+  ultra: 8,
 };
 
 const NUMERIC_BUDGET_PATTERN = /^(\d+(?:\.\d+)?)(k|m)?$/;

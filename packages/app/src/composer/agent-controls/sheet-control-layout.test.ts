@@ -80,6 +80,14 @@ describe("classifySheetControl", () => {
     expect(classifySheetControl(action("open"))).toBe("action");
   });
 
+  it("keeps Max and Ultra as distinct stops on the Codex thinking slider", () => {
+    const thinking = select("thinking", {
+      choices: choices("Low", "Medium", "High", "XHigh", "Max", "Ultra"),
+    });
+    expect(classifySheetControl(thinking)).toBe("slider");
+    expect(isOrderedThinkingRange(choices("High", "Ultra", "Max"))).toBe(false);
+  });
+
   it("draws an ordered thinking range as a slider, even with eight stops", () => {
     expect(classifySheetControl(claudeThinking)).toBe("slider");
     expect(
