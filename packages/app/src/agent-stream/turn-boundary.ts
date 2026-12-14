@@ -1,4 +1,4 @@
-import { getAssistantReply, type StreamItem } from "@/types/stream";
+import { getAssistantReply, type AssistantMessageItem, type StreamItem } from "@/types/stream";
 
 /** The daemon's timeline cursor; the row's anchor stays in the client. */
 interface TimelineBoundaryCursor {
@@ -19,11 +19,22 @@ export function resolveAssistantTurnForkBoundary(input: {
   if (!reply) {
     return undefined;
   }
-  if (input.supportsTimelineCursor && reply.timelineCursor) {
+  return resolveAssistantMessageForkBoundary({
+    item: reply,
+    supportsTimelineCursor: input.supportsTimelineCursor,
+  });
+}
+
+export function resolveAssistantMessageForkBoundary(input: {
+  item: Pick<AssistantMessageItem, "messageId" | "timelineCursor">;
+  supportsTimelineCursor: boolean;
+}): AssistantTurnForkBoundary | undefined {
+  const { item } = input;
+  if (input.supportsTimelineCursor && item.timelineCursor) {
     return {
-      boundaryCursor: { epoch: reply.timelineCursor.epoch, seq: reply.timelineCursor.seq },
-      ...(reply.messageId ? { boundaryMessageId: reply.messageId } : {}),
+      boundaryCursor: { epoch: item.timelineCursor.epoch, seq: item.timelineCursor.seq },
+      ...(item.messageId ? { boundaryMessageId: item.messageId } : {}),
     };
   }
-  return reply.messageId ? { boundaryMessageId: reply.messageId } : undefined;
+  return item.messageId ? { boundaryMessageId: item.messageId } : undefined;
 }
