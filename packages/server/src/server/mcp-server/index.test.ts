@@ -199,6 +199,53 @@ describe("PaseoMcpServer", () => {
     expect(await listTools(url, token)).toEqual(["tool_daemon_read", "tool_workspace_read"]);
   });
 
+  test("an address being removed keeps the old auth settings until it stops serving", async () => {
+    let closeStarted!: () => void;
+    const closing = new Promise<void>((resolve) => {
+      closeStarted = resolve;
+    });
+    let releaseClose!: () => void;
+    const released = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    tunnels.registerProvider({
+      ...fakeTunnelProvider("https://slow.tunnel.example", []),
+      open(_exposureId, _target, callbacks) {
+        queueMicrotask(() =>
+          callbacks.onEvent({
+            type: "ready",
+            url: "https://slow.tunnel.example",
+            stability: "ephemeral",
+          }),
+        );
+        return {
+          close: async () => {
+            closeStarted();
+            await released;
+            callbacks.onClosed();
+          },
+        };
+      },
+    });
+    const started = await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    const oldUrl = started.listener.url!;
+
+    // One change both moves the listener and turns tokens off.
+    const moving = mcpServer.configure(
+      {
+        listenHost: "localhost",
+        auth: { bearerTokens: false, defaultPermissions: ["daemon.read"] },
+      },
+      OWNER,
+    );
+    await closing;
+    await expect(listTools(oldUrl)).rejects.toThrow();
+
+    releaseClose();
+    const moved = await moving;
+    expect(await listTools(moved.listener.url!)).toEqual(["tool_daemon_read"]);
+  });
+
   test("an owner cannot grant permissions or change settings their session does not hold", async () => {
     const accessManager = new Set<DaemonPermission>(["daemon.read", "access.manage"]);
     await expect(

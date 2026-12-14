@@ -27,6 +27,8 @@ The public URL must use `https`, or `http` for a loopback host, because tokens c
 - **Tokens on.** Only a valid token grants anything. A missing, unknown, revoked, or expired token gets `401`. It never falls back to the default permissions.
 - **Tokens off.** Every request gets `defaultPermissions` (`[]` by default). A presented token is ignored, so it neither widens nor narrows the defaults. Saved tokens stay and apply again when tokens are turned back on.
 
+New auth settings take effect after the addresses a change removes have closed. A tunnel can take seconds to close, and until then it serves under the old settings.
+
 Turning tokens off, or opening a new address while they are off, hands the default permissions to anyone who can reach the listener. Whoever makes that change must hold every default permission. Network settings need `tunnel.manage`, and authentication settings need `access.manage`.
 
 ## Tokens

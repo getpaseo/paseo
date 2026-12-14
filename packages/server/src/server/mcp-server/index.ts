@@ -237,6 +237,8 @@ function mergeConfig(
 export class PaseoMcpServer {
   private readonly now: () => Date;
   private readonly credentials: CredentialStore;
+  /** The auth settings requests use. `reconcile` updates them once removed addresses are closed. */
+  private auth: McpServerAuthSettings;
   private listener: ListenerState = { kind: "stopped" };
   private tunnel: McpServerTunnelStatus | null = null;
   private readonly statusListeners = new Set<(status: McpServerStatus) => void>();
@@ -247,6 +249,7 @@ export class PaseoMcpServer {
 
   constructor(private readonly options: McpServerOptions) {
     this.now = options.now ?? (() => new Date());
+    this.auth = resolveAuth(options.config.read());
     this.credentials = new CredentialStore({
       database: options.database,
       now: this.now,
@@ -382,6 +385,13 @@ export class PaseoMcpServer {
       await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
       await this.closeListener();
     }
+    const exposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
+    if (exposure && exposure.providerId !== config.tunnelProviderId) {
+      await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
+    }
+    // Addresses the new settings drop are closed by now, and new ones are not open yet, so no
+    // address ever serves requests with auth settings meant for a different set of addresses.
+    this.auth = resolveAuth(config);
     if (config.enabled && this.listener.kind !== "listening") {
       await this.listen(host, port);
     }
@@ -399,7 +409,7 @@ export class PaseoMcpServer {
     const server = createServer(
       createMcpServerRequestListener({
         credentials: this.credentials,
-        auth: () => resolveAuth(this.options.config.read()),
+        auth: () => this.auth,
         createMcpServer: async (permissions) => this.options.createMcpServer(permissions),
         logger: this.options.logger,
       }),
