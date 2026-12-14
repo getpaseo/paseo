@@ -1,6 +1,6 @@
 import { useMemo, type ComponentType } from "react";
 import { withUnistyles } from "react-native-unistyles";
-import { densityIconSize, type DensityIconSize } from "@/styles/density";
+import { densityIconSize, type DensityIconSizes } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 
 type IconComponent = ComponentType<{ size: number; color: string; strokeWidth?: number }>;
@@ -34,7 +34,7 @@ export function DensityIcon({
   strokeWidth,
 }: {
   icon: IconComponent;
-  size: DensityIconSize;
+  size: DensityIconSizes;
   /** Only for a glyph that reads larger than others at the same size. */
   sizeAdjustment?: number;
   color: IconColor;

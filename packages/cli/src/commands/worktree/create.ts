@@ -3,6 +3,7 @@ import type { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import type { CommandError, OutputSchema, SingleResult } from "../../output/index.js";
 import { buildCreateWorktreeRequest, type WorktreeCreateOptions } from "./create-input.js";
+import { resolveRepositoryDirectory } from "./repository-directory.js";
 
 export interface WorktreeCreateResult {
   name: string;
@@ -38,7 +39,7 @@ export async function runCreateCommandWithDeps(
     ): Promise<Pick<Awaited<ReturnType<typeof connectToDaemon>>, "createPaseoWorktree" | "close">>;
   },
 ): Promise<SingleResult<WorktreeCreateResult>> {
-  const cwd = options.cwd ?? process.cwd();
+  const cwd = resolveRepositoryDirectory(options);
   const request = buildCreateWorktreeRequest(options, cwd);
 
   const client = await deps.connectToDaemon({ target: options.daemonTarget });

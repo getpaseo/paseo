@@ -41,6 +41,12 @@ export function parseMarkdownSync(markdown, {
   }
   return result;
 }
+export function isMarkdownParserReady() {
+  return readyParser !== null;
+}
+export async function preloadMarkdownParser() {
+  await initializeParser();
+}
 export async function parseMarkdown(markdown, flags = {}) {
   await initializeParser();
   return parseMarkdownSync(markdown, flags);

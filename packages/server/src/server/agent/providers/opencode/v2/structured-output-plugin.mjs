@@ -34,11 +34,11 @@ export async function registerStructuredOutput(context) {
       },
     });
   });
-  const hook = await context.session.hook("context", async (input) => {
+  async function configureTool(input) {
     const schema = await schemaFor(input.sessionID);
     if (schema === undefined) {
       delete input.tools[STRUCTURED_OUTPUT_TOOL];
-      return;
+      return false;
     }
     const tool = input.tools[STRUCTURED_OUTPUT_TOOL];
     if (!tool) throw new Error("Structured-output tool is unavailable");
@@ -48,12 +48,20 @@ export async function registerStructuredOutput(context) {
       required: ["value"],
       additionalProperties: false,
     };
+    return true;
+  }
+  const hook = await context.session.hook("context", async (input) => {
+    if (!(await configureTool(input))) return;
     input.system.push({
       type: "text",
       text: `Complete the user's task, then submit the final answer using ${STRUCTURED_OUTPUT_TOOL}. Its value must satisfy the tool schema. Do not finish with an ordinary text answer. After the tool accepts the value, end the turn without additional text or tool calls.`,
     });
   });
+  const compaction = await context.session.hook("compaction", async (input) => {
+    await configureTool(input);
+  });
   return async () => {
+    await compaction.dispose();
     await hook.dispose();
     await tools.dispose();
   };

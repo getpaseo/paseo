@@ -2,9 +2,9 @@ import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
-import { createMessageCollector, type MessageCollector } from "../test-utils/message-collector.js";
 
 function tmpCwd(): string {
   return mkdtempSync(path.join(tmpdir(), "daemon-e2e-"));
@@ -12,15 +12,20 @@ function tmpCwd(): string {
 
 describe("daemon E2E - permission flow: Claude", () => {
   let ctx: DaemonTestContext;
-  let collector: MessageCollector;
+  let permissionResolutions: SessionOutboundMessage[];
 
   beforeEach(async () => {
     ctx = await createDaemonTestContext();
-    collector = createMessageCollector(ctx.client);
+    permissionResolutions = [];
+    const subscription = ctx.client.observeEvents(["agent_permission_resolved"]);
+    subscription.subscribe({
+      snapshot: () => {},
+      update: (message) => permissionResolutions.push(message),
+    });
+    await subscription.ready;
   });
 
   afterEach(async () => {
-    collector.unsubscribe();
     await ctx.cleanup();
   }, 60_000);
 
@@ -37,7 +42,6 @@ describe("daemon E2E - permission flow: Claude", () => {
         modeId: "default",
       });
 
-      collector.clear();
       await ctx.client.sendMessage(
         agent.id,
         "You must call the Bash command tool with the exact command `rm -f permission.txt`. After approval, run it and reply DONE.",
@@ -54,16 +58,16 @@ describe("daemon E2E - permission flow: Claude", () => {
       expect(finalState.status).toBe("idle");
       expect(existsSync(filePath)).toBe(false);
 
-      const hasPermissionResolved = collector.messages.some((m) => {
-        if (m.type !== "agent_stream") return false;
-        if (m.payload.agentId !== agent.id) return false;
-        return (
-          m.payload.event.type === "permission_resolved" &&
-          m.payload.event.requestId === permission.id &&
-          m.payload.event.resolution.behavior === "allow"
-        );
-      });
-      expect(hasPermissionResolved).toBe(true);
+      await expect
+        .poll(() => permissionResolutions)
+        .toContainEqual({
+          type: "agent_permission_resolved",
+          payload: expect.objectContaining({
+            agentId: agent.id,
+            requestId: permission.id,
+            resolution: expect.objectContaining({ behavior: "allow" }),
+          }),
+        });
 
       await ctx.client.deleteAgent(agent.id);
     } finally {
@@ -84,7 +88,6 @@ describe("daemon E2E - permission flow: Claude", () => {
         modeId: "default",
       });
 
-      collector.clear();
       await ctx.client.sendMessage(
         agent.id,
         "You must call the Bash command tool with the exact command `rm -f permission.txt`. If approval is denied, reply DENIED and stop.",
@@ -104,16 +107,16 @@ describe("daemon E2E - permission flow: Claude", () => {
       expect(finalState.status).toBe("idle");
       expect(existsSync(filePath)).toBe(true);
 
-      const hasPermissionResolved = collector.messages.some((m) => {
-        if (m.type !== "agent_stream") return false;
-        if (m.payload.agentId !== agent.id) return false;
-        return (
-          m.payload.event.type === "permission_resolved" &&
-          m.payload.event.requestId === permission.id &&
-          m.payload.event.resolution.behavior === "deny"
-        );
-      });
-      expect(hasPermissionResolved).toBe(true);
+      await expect
+        .poll(() => permissionResolutions)
+        .toContainEqual({
+          type: "agent_permission_resolved",
+          payload: expect.objectContaining({
+            agentId: agent.id,
+            requestId: permission.id,
+            resolution: expect.objectContaining({ behavior: "deny" }),
+          }),
+        });
 
       await ctx.client.deleteAgent(agent.id);
     } finally {

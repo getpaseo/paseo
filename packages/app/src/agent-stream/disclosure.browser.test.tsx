@@ -242,6 +242,28 @@ const longEditDetail = {
   newString: "new line\n".repeat(80),
 };
 
+describe("tool detail empty state", () => {
+  it("insets the empty-state text from the disclosure edge", () => {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToolCallDetailsContent maxHeight={200} />
+        </QueryClientProvider>,
+      ),
+    );
+    const text = view().getByText("No additional details available");
+    const style = getComputedStyle(text);
+    expect(style.paddingTop).toBe("12px");
+    expect(style.paddingRight).toBe("12px");
+    expect(style.paddingBottom).toBe("12px");
+    expect(style.paddingLeft).toBe("12px");
+    const textBox = text.getBoundingClientRect();
+    const containerBox = container.getBoundingClientRect();
+    expect(textBox.left).toBeGreaterThanOrEqual(containerBox.left);
+    expect(textBox.right).toBeLessThanOrEqual(containerBox.right);
+  });
+});
+
 describe("capped tool scrolling", () => {
   it.each([longShellDetail, longEditDetail])(
     "gives a capped $type detail one vertical scroll owner",

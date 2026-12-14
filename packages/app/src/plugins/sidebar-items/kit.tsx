@@ -1,8 +1,19 @@
+import type { PluginIconProps } from "@getpaseo/plugin";
 import type { SidebarRowProps } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type ComponentType,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
+import { DensityIcon } from "@/components/ui/density-icon";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { SidebarSeparator as AppSidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { parsePluginIcon, pluginIconComponent } from "../icons";
 import { useSidebarItemFrame } from "./frame";
@@ -14,7 +25,7 @@ import { useSidebarItemFrame } from "./frame";
  */
 export function SidebarRow({ id, icon, label, onPress, active, trailing }: SidebarRowProps) {
   const frame = useSidebarItemFrame("SidebarRow");
-  const { anchorTo, offerAnchor, releaseAnchor } = frame;
+  const { anchorTo, offerAnchor, releaseAnchor, presentation } = frame;
   const rowRef = useRef<View | null>(null);
   useEffect(() => {
     const node = rowRef.current;
@@ -35,26 +46,85 @@ export function SidebarRow({ id, icon, label, onPress, active, trailing }: Sideb
     anchorTo(rowRef.current);
     onPress();
   }, [anchorTo, onPress]);
-  return (
-    <View ref={rowRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>
+  const testID = id ? `${frame.testID}-${id}` : frame.testID;
+  const rowLabel = label ?? frame.title;
+  let row: ReactElement;
+  if (presentation === "menu") {
+    row = (
+      <MenuRow
+        icon={iconComponent}
+        label={rowLabel}
+        trailing={trailing}
+        onSelect={handlePress}
+        testID={testID}
+      />
+    );
+  } else {
+    row = (
       <SidebarHeaderRow
         icon={iconComponent}
-        label={label ?? frame.title}
+        label={rowLabel}
         onPress={handlePress}
         isActive={active}
         trailing={trailing}
-        testID={id ? `${frame.testID}-${id}` : frame.testID}
-        variant={frame.section === "footer" ? "inline" : "compact"}
+        testID={testID}
+        variant={ROW_VARIANTS[presentation]}
       />
+    );
+  }
+  return (
+    <View ref={rowRef} collapsable={false} onStartShouldSetResponderCapture={anchorHere}>
+      {row}
     </View>
   );
 }
 
+/** A row of the menu sheet the item sits in, drawn like the sheet's own rows. */
+function MenuRow({
+  icon,
+  label,
+  trailing,
+  onSelect,
+  testID,
+}: {
+  icon: ComponentType<PluginIconProps> | null;
+  label: string;
+  trailing: ReactNode;
+  onSelect: () => void;
+  testID: string;
+}) {
+  const leading = useMemo(
+    () => (icon ? <DensityIcon icon={icon} size="sm" color="foregroundMuted" /> : null),
+    [icon],
+  );
+  const trailingElement = useMemo(
+    () => (trailing == null ? null : <View>{trailing}</View>),
+    [trailing],
+  );
+  return (
+    <DropdownMenuItem
+      leading={leading}
+      trailing={trailingElement}
+      onSelect={onSelect}
+      closeOnSelect={false}
+      testID={testID}
+    >
+      {label}
+    </DropdownMenuItem>
+  );
+}
+
+const ROW_VARIANTS = {
+  row: "compact",
+  inline: "inline",
+} as const;
+
 /** The sidebar's separator line, run edge to edge across the section like the app's own. */
 export function SidebarSeparator() {
   const frame = useSidebarItemFrame("SidebarSeparator");
+  if (frame.presentation === "menu") return <DropdownMenuSeparator />;
   return (
-    <View style={frame.section === "footer" ? styles.footer : styles.header}>
+    <View style={frame.presentation === "row" ? styles.header : styles.footer}>
       <AppSidebarSeparator />
     </View>
   );

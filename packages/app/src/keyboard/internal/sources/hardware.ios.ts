@@ -1,5 +1,6 @@
 import { requireNativeModule } from "expo-modules-core";
 import type { ClaimedShortcut, HardwareKeyboardEvent } from "./hardware";
+import { createIosHardwareClaimBridge } from "./ios-claims";
 interface HardwareKeyboardModule {
   getHardwareKeyboardPresent(): boolean;
   addListener(event: "onHardwareKeyboardPresenceChanged", handler: () => void): { remove(): void };
@@ -11,6 +12,7 @@ interface HardwareKeyboardModule {
   ): { remove(): void };
 }
 const module = requireNativeModule<HardwareKeyboardModule>("PaseoHardwareKeyboard");
+const claimBridge = createIosHardwareClaimBridge(module);
 export function subscribeHardwareKeyboard(
   handler: (event: HardwareKeyboardEvent) => void,
 ): () => void {
@@ -18,10 +20,10 @@ export function subscribeHardwareKeyboard(
   return () => subscription.remove();
 }
 export function setHardwareKeyboardOverlayKeys(keys: readonly string[]): void {
-  module.setOverlayKeys(keys);
+  claimBridge.setOverlayKeys(keys);
 }
 export function setHardwareKeyboardClaimedShortcuts(shortcuts: readonly ClaimedShortcut[]): void {
-  module.setClaimedShortcuts(shortcuts);
+  claimBridge.setClaimedShortcuts(shortcuts);
 }
 
 export function getHardwareKeyboardPresent(): boolean {

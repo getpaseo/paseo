@@ -47,10 +47,10 @@ export async function runUsageCommand(
     // Report-ID queries only select known accounts. Discover before selecting, including on cold hosts.
     const { reports } = await client.listUsageReports();
     let entry = reports.find((report) => report.id === selection.id);
-    if (entry && options.refresh) {
+    if (!entry || options.refresh) {
       const refreshed = await client.listUsageReports({
         reportIds: [selection.id],
-        forceRefresh: true,
+        forceRefresh: options.refresh,
       });
       entry = refreshed.reports.find((report) => report.id === selection.id);
     }

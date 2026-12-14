@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { renameSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { expect, test } from "vitest";
@@ -349,3 +349,221 @@ test.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+test("parallel directory scanning completes well under deadline under synthetic await latency while bounding concurrency", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-parallel-"));
+  const subdirs = 64;
+  await Promise.all(
+    Array.from({ length: subdirs }, async (_, index) => {
+      const dir = join(root, `dir-${index}`);
+      await mkdir(dir);
+      await writeFile(join(dir, "file.txt"), "x");
+    }),
+  );
+  // Symlinks to directories must not be followed into the watched directory set.
+  await symlink(join(root, "dir-0"), join(root, "link-to-dir-0"));
+
+  const delayMs = 15;
+  const delay = () => new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+  let activeReads = 0;
+  let peakReads = 0;
+  const watchedDirs = new Set<string>();
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  let active = true;
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    (directory) => {
+      watchedDirs.add(directory);
+      return { close: () => {}, on: () => {} } as never;
+    },
+    {
+      stat: (async (...args: Parameters<typeof stat>) => {
+        await delay();
+        return stat(...args);
+      }) as typeof stat,
+      readdir: (async (...args: Parameters<typeof readdir>) => {
+        activeReads += 1;
+        peakReads = Math.max(peakReads, activeReads);
+        try {
+          await delay();
+          return await readdir(...args);
+        } finally {
+          activeReads -= 1;
+        }
+      }) as typeof readdir,
+    },
+  );
+  try {
+    const startedAt = performance.now();
+    await backend.start();
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(watchedDirs.size).toBe(subdirs + 1);
+    expect(watchedDirs.has(join(root, "link-to-dir-0"))).toBe(false);
+    expect(peakReads).toBeGreaterThan(1);
+    expect(peakReads).toBeLessThanOrEqual(16);
+    // Serial scan of 64 dirs * 4 awaits * 15ms would take >= 3,840ms; bounded parallel scan finishes well under 1.5s.
+    expect(elapsedMs).toBeLessThan(1_500);
+  } finally {
+    active = false;
+    await backend.close();
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parallel directory scan stops promptly on abort and drains in-flight workers before resolving", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-abort-"));
+  const subdirs = 48;
+  await Promise.all(
+    Array.from({ length: subdirs }, (_, index) => mkdir(join(root, `dir-${index}`))),
+  );
+
+  let active = true;
+  let inFlightOps = 0;
+  let startedSubdirReads = 0;
+  let closedWatchers = 0;
+  let createdWatchers = 0;
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics: observer.getDiagnostics(),
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    () => {
+      createdWatchers += 1;
+      return {
+        close: () => {
+          closedWatchers += 1;
+        },
+        on: () => {},
+      } as never;
+    },
+    {
+      readdir: (async (...args: Parameters<typeof readdir>) => {
+        inFlightOps += 1;
+        try {
+          const target = String(args[0]);
+          if (target !== root) {
+            startedSubdirReads += 1;
+            if (startedSubdirReads === 4) {
+              active = false;
+            }
+            await new Promise<void>((resolve) => setTimeout(resolve, 10));
+          }
+          return await readdir(...args);
+        } finally {
+          inFlightOps -= 1;
+        }
+      }) as typeof readdir,
+    },
+  );
+  try {
+    await backend.start();
+    // Every in-flight worker must have settled before start() resolved.
+    expect(inFlightOps).toBe(0);
+    expect(startedSubdirReads).toBeLessThan(subdirs);
+  } finally {
+    active = false;
+    await backend.close();
+    expect(closedWatchers).toBe(createdWatchers);
+    expect(backend.getDiagnostics().nativeHandleCount).toBe(0);
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("parallel directory scan enforces maxWatchedDirectories without leaking watchers or double-counting", async () => {
+  const root = await mkdtemp(join(tmpdir(), "linux-scan-limit-"));
+  // Build a 2-level tree (4 branches x 10 leaves = 45 dirs) so concurrent workers hit the cap together.
+  await Promise.all(
+    Array.from({ length: 4 }, async (_, branch) => {
+      const branchDir = join(root, `branch-${branch}`);
+      await mkdir(branchDir);
+      await Promise.all(
+        Array.from({ length: 10 }, (_leaf, leaf) => mkdir(join(branchDir, `leaf-${leaf}`))),
+      );
+    }),
+  );
+
+  let active = true;
+  let inFlightOps = 0;
+  let createdWatchers = 0;
+  let closedWatchers = 0;
+  const paths = createObserverPaths(process.platform);
+  const observer = createFileObserver();
+  const metrics = observer.getDiagnostics();
+  const backend = createLinuxBackend(
+    {
+      root,
+      metrics,
+      isActive: () => active,
+      isIgnored: () => false,
+      isIgnoredRoot: () => false,
+      isPathInside: paths.isInside,
+      queueEvent: () => {},
+      fail: (error) => {
+        throw error;
+      },
+    },
+    paths,
+    () => {
+      createdWatchers += 1;
+      return {
+        close: () => {
+          closedWatchers += 1;
+        },
+        on: () => {},
+      } as never;
+    },
+    {
+      maxWatchedDirectories: 20,
+      readdir: (async (...args: Parameters<typeof readdir>) => {
+        inFlightOps += 1;
+        try {
+          await new Promise<void>((resolve) => setTimeout(resolve, 5));
+          return await readdir(...args);
+        } finally {
+          inFlightOps -= 1;
+        }
+      }) as typeof readdir,
+    },
+  );
+  try {
+    await expect(backend.start()).rejects.toThrow(
+      `Recursive file observation exceeded 20 directories under ${root}`,
+    );
+    expect(inFlightOps).toBe(0);
+    expect(metrics.directoryLimitFailureCount).toBe(1);
+  } finally {
+    active = false;
+    await backend.close();
+    expect(closedWatchers).toBe(createdWatchers);
+    expect(backend.getDiagnostics().nativeHandleCount).toBe(0);
+    await observer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

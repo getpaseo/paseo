@@ -2,9 +2,10 @@ import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
-import { ArrowLeft } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import {
@@ -17,6 +18,7 @@ import {
   HEADER_INNER_HEIGHT_MOBILE,
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
+import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useTopBand } from "@/window-layout";
 
@@ -38,6 +40,7 @@ interface CompactHeaderProps {
   loading?: boolean;
   /** Icon actions inherit the island chrome through the shared button primitives. */
   actions?: ReactNode;
+  testID?: string;
 }
 
 /**
@@ -57,6 +60,7 @@ export function CompactHeader({
   subtitle,
   loading = false,
   actions,
+  testID,
 }: CompactHeaderProps) {
   const insets = useSafeAreaInsets();
   const inTopBand = useTopBand() !== null;
@@ -75,27 +79,31 @@ export function CompactHeader({
 
   return (
     <IconButtonChromeProvider value="header-island">
-      <View style={rootStyle}>
-        <View
-          style={[
-            usesTitlebarHeight ? styles.titlebarRow : styles.row,
-            inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
-          ]}
-        >
-          <View style={styles.island}>
-            {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+      <TitlebarDragSurface style={styles.chromeContainer}>
+        <WindowChromeSafeArea placement="inline">
+          <View style={rootStyle} testID={testID}>
+            <View
+              style={[
+                usesTitlebarHeight ? styles.titlebarRow : styles.row,
+                inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
+              ]}
+            >
+              <View style={styles.island}>
+                {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
+              </View>
+              <View style={styles.titleGroup}>
+                <CompactHeaderTitle
+                  loading={loading}
+                  title={title}
+                  titleTestID={titleTestID}
+                  subtitle={subtitle}
+                />
+              </View>
+              {actions ? <View style={styles.actionsIsland}>{actions}</View> : null}
+            </View>
           </View>
-          <View style={styles.titleGroup}>
-            <CompactHeaderTitle
-              loading={loading}
-              title={title}
-              titleTestID={titleTestID}
-              subtitle={subtitle}
-            />
-          </View>
-          {actions ? <View style={styles.island}>{actions}</View> : null}
-        </View>
-      </View>
+        </WindowChromeSafeArea>
+      </TitlebarDragSurface>
     </IconButtonChromeProvider>
   );
 }
@@ -144,16 +152,15 @@ function BackButton({ onBack }: { onBack?: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={t("common.actions.back")}
     >
-      <ThemedArrowLeft
-        size={iconButtonChromeGlyphSize("large")}
-        strokeWidth={1.5}
-        uniProps={mutedIconColorMapping}
-      />
+      <ThemedArrowLeft size={iconButtonChromeGlyphSize("large")} uniProps={mutedIconColorMapping} />
     </HeaderToggleButton>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  chromeContainer: {
+    position: "relative",
+  },
   root: {
     paddingHorizontal: theme.spacing[3],
   },
@@ -182,6 +189,12 @@ const styles = StyleSheet.create((theme) => ({
   island: {
     flexDirection: "row",
     alignItems: "center",
+  },
+  actionsIsland: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
   },
   title: {
     fontSize: theme.fontSize.base,

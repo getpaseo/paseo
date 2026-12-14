@@ -49,6 +49,8 @@ static NSString *ENRMTablePlainTextFromNode(MarkdownASTNode *node)
 {
   if (!node)
     return @"";
+  if (node.type == MarkdownNodeTypeLineBreak)
+    return @" ";
   NSMutableString *buffer = [node.content mutableCopy] ?: [NSMutableString string];
   for (MarkdownASTNode *child in node.children) {
     [buffer appendString:ENRMTablePlainTextFromNode(child)];
@@ -163,7 +165,7 @@ static NSArray<NSArray<TableCellData *> *> *ENRMTableBuildRows(MarkdownASTNode *
         cell.isHeader = isSectionHead || (cellNode.type == MarkdownNodeTypeTableHeaderCell);
         cell.alignment = ENRMTableTextAlignmentFromString(cellNode.attributes[@"align"]);
         cell.plainText = ENRMTablePlainTextFromNode(cellNode);
-        cell.markdownText = markdownFromASTNodeChildren(cellNode);
+        cell.markdownText = markdownFromTableCell(cellNode);
 
         StyleConfig *cellConfig = cell.isHeader ? headerCellConfig : bodyCellConfig;
         cell.attributedText =

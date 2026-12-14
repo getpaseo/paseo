@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import type { AddressInfo, Socket } from "node:net";
@@ -6,6 +8,9 @@ import path from "node:path";
 import pino from "pino";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
+import { OWNER_PERMISSIONS } from "../authorization/index.js";
+import { DaemonClient } from "../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { HubExecutionAgents } from "./daemon-executions.js";
 import {
   HubRelationshipController,
@@ -650,7 +655,7 @@ async function connectController(
     paseoHome,
     hostname: "test-daemon.local",
     serverId: "server-1",
-    daemonPublicKey: "daemon-public-key",
+    daemonKeyFingerprint: `sha256:${createHash("sha256").update("daemon-public-key").digest("hex")}`,
     logger: pino({ level: "silent" }),
     remote: new DirectHubRelationshipRemote(),
     clock,
@@ -663,6 +668,7 @@ async function connectController(
     hubUrl: hub.origin,
     token: "enrollment-token",
     permissions: ["hub.execute"],
+    callerPermissions: () => OWNER_PERMISSIONS,
   });
   return controller;
 }
@@ -680,3 +686,62 @@ async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T>
     if (timer) clearTimeout(timer);
   }
 }
+
+test("daemon Hub enrollment HTTP POST payload and persisted state omit the raw pairing public key", async () => {
+  const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
+  const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const keypair = JSON.parse(
+    readFileSync(path.join(daemon.paseoHome, "daemon-keypair.json"), "utf8"),
+  ) as { publicKeyB64: string };
+  const expectedFingerprint = `sha256:${createHash("sha256").update(keypair.publicKeyB64).digest("hex")}`;
+
+  let postedBody: Record<string, unknown> | undefined;
+  let pendingFileWhileEnrolling: string | undefined;
+  const server = createServer(async (request, response) => {
+    let rawBody = "";
+    for await (const chunk of request) rawBody += chunk;
+    if (request.url !== "/api/daemons/enroll") {
+      response.writeHead(404).end();
+      return;
+    }
+    postedBody = JSON.parse(rawBody) as Record<string, unknown>;
+    const relationshipPath = path.join(daemon.paseoHome, "hub-relationship.json");
+    if (existsSync(relationshipPath)) {
+      pendingFileWhileEnrolling = readFileSync(relationshipPath, "utf8");
+    }
+    const address = server.address() as AddressInfo;
+    response.writeHead(200, { "content-type": "application/json" }).end(
+      JSON.stringify({
+        daemonId: postedBody.daemonId,
+        permissions: postedBody.permissions,
+        webSocketUrl: `ws://127.0.0.1:${address.port}/daemon`,
+      }),
+    );
+  });
+  const webSockets = new WebSocketServer({ server });
+  webSockets.on("headers", (headers) => headers.push("x-paseo-session-protocol: 1"));
+  openServers.push(server);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address() as AddressInfo;
+    await admin.connect();
+    await admin.connectHub(`http://127.0.0.1:${address.port}`, "enrollment-token", ["hub.execute"]);
+
+    expect(postedBody).toBeDefined();
+    expect(postedBody?.daemonPublicKey).toBe(expectedFingerprint);
+    expect(postedBody?.daemonPublicKey).not.toBe(keypair.publicKeyB64);
+    expect(pendingFileWhileEnrolling).toBeDefined();
+    expect(pendingFileWhileEnrolling).not.toContain(keypair.publicKeyB64);
+    expect(pendingFileWhileEnrolling).toContain(expectedFingerprint);
+    const activeFile = readFileSync(path.join(daemon.paseoHome, "hub-relationship.json"), "utf8");
+    expect(activeFile).not.toContain(keypair.publicKeyB64);
+  } finally {
+    webSockets.close();
+    await admin.close();
+    await daemon.close();
+  }
+});

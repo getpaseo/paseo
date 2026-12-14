@@ -89,11 +89,14 @@ export interface StreamRenderInput {
   boundary: StreamHistoryBoundary;
   renderers: StreamSegmentRenderers;
   listEmptyComponent: ReactNode;
+  pluginFooters?: ReactNode;
   viewportRef: RefObject<StreamViewportHandle | null>;
   routeBottomAnchorRequest: BottomAnchorRouteRequest | null;
   isAuthoritativeHistoryReady: boolean;
   isInitialHistoryLoading?: boolean;
   revealInitialHistory?: boolean;
+  /** When supplied, the host pane owns the full-pane initial-fill loading overlay. */
+  onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   onNearBottomChange: (value: boolean) => void;
   // The history row under the top of the viewport, for surfaces that mark where the reader
   // is in the transcript. Only the web viewport measures it today.

@@ -7,6 +7,60 @@ export interface CommandCenterIconProps {
 
 export type CommandCenterIcon = ComponentType<CommandCenterIconProps>;
 
+/**
+ * A scoped drill-down list opened inside Command Center instead of closing it.
+ * `items` filters in-memory contributions; `workspace-files` delegates to Command Center's
+ * daemon-backed workspace file search so `Cmd+P` and the `Search files` action share one view.
+ */
+export type CommandCenterSublist =
+  | {
+      kind: "items";
+      id: string;
+      title: string;
+      placeholder: string;
+      items: readonly CommandCenterContribution[];
+    }
+  | {
+      kind: "workspace-files";
+      id: string;
+      title: string;
+      placeholder: string;
+    };
+
+export interface CommandCenterActionPresentation {
+  kind: "action";
+  title: string;
+  subtitle?: string;
+  /** Quiet current value shown on the trailing side (never matched by top-level search). */
+  value?: string;
+  sectionTitle?: string;
+  icon?: CommandCenterIcon;
+  shortcutKeys?: ShortcutKey[][];
+  testId?: string;
+}
+
+export interface CommandCenterChoicePresentation {
+  kind: "choice";
+  path: readonly [string, ...string[]];
+  icon?: CommandCenterIcon;
+  selected: boolean;
+  testId?: string;
+}
+
+export type CommandCenterContributionPresentation =
+  | CommandCenterActionPresentation
+  | CommandCenterChoicePresentation;
+
+type CommandCenterContributionEffect =
+  | {
+      run(): void | Promise<void>;
+      sublist?: undefined;
+    }
+  | {
+      sublist: CommandCenterSublist;
+      run?: undefined;
+    };
+
 interface CommandCenterContributionBase {
   id: string;
   group: string;
@@ -14,29 +68,11 @@ interface CommandCenterContributionBase {
   rank: number;
   keywords: readonly string[];
   visibility: "always" | "query";
-  run(): void | Promise<void>;
+  presentation: CommandCenterContributionPresentation;
 }
 
-export type CommandCenterContribution =
-  | (CommandCenterContributionBase & {
-      presentation: {
-        kind: "action";
-        title: string;
-        subtitle?: string;
-        sectionTitle?: string;
-        icon?: CommandCenterIcon;
-        shortcutKeys?: ShortcutKey[][];
-      };
-    })
-  | (CommandCenterContributionBase & {
-      presentation: {
-        kind: "choice";
-        path: readonly [string, ...string[]];
-        icon?: CommandCenterIcon;
-        selected: boolean;
-        testId?: string;
-      };
-    });
+export type CommandCenterContribution = CommandCenterContributionBase &
+  CommandCenterContributionEffect;
 
 export interface CommandCenterContributionSnapshot {
   contributions: readonly CommandCenterContribution[];

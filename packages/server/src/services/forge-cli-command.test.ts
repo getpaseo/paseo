@@ -62,6 +62,23 @@ exit 1
     ).resolves.toBe(false);
   });
 
+  it("rejects a host at the deadline when the CLI ignores SIGTERM", async () => {
+    const cli = writeFakeCli(`#!/bin/sh
+if [ "$1" = "--version" ]; then
+  exit 0
+fi
+exec "$FORGE_TEST_NODE" -e 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 12000);'
+`);
+
+    await expect(
+      probeHostViaCliAuthStatus({
+        cli,
+        host: "git.acme.internal",
+        envOverlay: { FORGE_TEST_NODE: process.execPath },
+      }),
+    ).resolves.toBe(false);
+  }, 20_000);
+
   it("rejects a host when the CLI is missing", async () => {
     await expect(
       probeHostViaCliAuthStatus({
@@ -136,12 +153,11 @@ describe.skipIf(isPlatform("win32"))("createForgeCliRunner", () => {
     }
   }
 
-  it("kills a hung CLI invocation after the configured timeout", async () => {
-    const cli = writeSlowCli();
+  it("kills a CLI that ignores SIGTERM at the configured timeout", async () => {
     const runner = createForgeCliRunner({
-      binary: cli,
+      binary: process.execPath,
       envOverlay: {},
-      timeoutMs: 100,
+      timeoutMs: 500,
       isAuthFailureText: () => false,
       errorClasses: {
         isAlreadyClassified: () => false,
@@ -152,7 +168,12 @@ describe.skipIf(isPlatform("win32"))("createForgeCliRunner", () => {
       },
     });
 
-    await expect(runner.run(["arg"], { cwd: tempDir })).rejects.toThrow();
+    await expect(
+      runner.run(
+        ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(7), 2000);"],
+        { cwd: tempDir },
+      ),
+    ).rejects.toMatchObject({ killed: true, signal: "SIGKILL" });
   });
 
   it("classifies a timed-out invocation through normalizeError", async () => {
@@ -371,7 +392,8 @@ describe.runIf(isPlatform("win32"))("createForgeCliRunner (Windows)", () => {
   });
 
   afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true });
+    // Windows can keep the copied .exe locked for a moment after its process exits.
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   class FakeCommandError extends Error {

@@ -63,6 +63,8 @@ using namespace facebook::react;
 - (instancetype)initWithFrame:(CGRect)frame
 {
   if (self = [super initWithFrame:frame]) {
+    // The iOS status-bar tap region can overlap app header buttons (#11027).
+    self.scrollView.scrollsToTop = NO;
 #if defined(__IPHONE_26_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0
     if (@available(iOS 26.0, *)) {
       UIScrollView *scrollView = self.scrollView;

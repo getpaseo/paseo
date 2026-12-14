@@ -6,6 +6,7 @@ import type { TestInfo, BrowserContext } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 
 async function chooseChinese(page: Page) {
@@ -40,6 +41,7 @@ export async function verifyPluginTranslations(page: Page, info: TestInfo) {
     await client.installDirectoryPlugin(example.directory);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["translation-notes"]);
     await page.getByRole("button", { name: "Workspace notes", exact: true }).click();
     await expect(page.getByText("App language: en", { exact: true })).toBeVisible();
     await page
@@ -125,6 +127,7 @@ export async function verifyPluginToolTranslations(page: Page, info: TestInfo) {
     await client.installDirectoryPlugin(example.directory);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, ["translation-notes"]);
     await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
     const commandCenter = await openCommandCenter(page);
     await commandCenter.getByTestId("command-center-input").fill("Show notes tools");

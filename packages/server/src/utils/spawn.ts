@@ -4,7 +4,15 @@ import {
   execCommand as execCli,
   type SpawnProcessOptions as CliSpawnOptions,
 } from "@getpaseo/plugin/server";
-import { createExternalCommandProcessEnv, type ProcessEnvRecord } from "../server/paseo-env.js";
+import {
+  createExternalCommandProcessEnv,
+  createPaseoInternalEnv,
+  stripAppImageRuntimeEnv,
+  stripLinuxDesktopRuntimeEnv,
+  type ProcessEnvRecord,
+} from "../server/paseo-env.js";
+
+export { stripAppImageRuntimeEnv, stripLinuxDesktopRuntimeEnv };
 
 interface ExternalEnvOptions {
   baseEnv?: ProcessEnvRecord;
@@ -39,7 +47,7 @@ export function spawnProcess(
   const resolvedBaseEnv = env ?? baseEnv ?? process.env;
   const childEnv =
     options?.envMode === "internal"
-      ? ({ ...resolvedBaseEnv, ...envOverlay } as NodeJS.ProcessEnv)
+      ? createPaseoInternalEnv({ ...resolvedBaseEnv, ...envOverlay })
       : createExternalCommandProcessEnv(
           command,
           resolvedBaseEnv,
@@ -62,7 +70,7 @@ export async function execCommand(
   const resolvedBaseEnv = env ?? baseEnv ?? process.env;
   const childEnv =
     options?.envMode === "internal"
-      ? ({ ...resolvedBaseEnv, ...envOverlay } as NodeJS.ProcessEnv)
+      ? createPaseoInternalEnv({ ...resolvedBaseEnv, ...envOverlay })
       : createExternalCommandProcessEnv(
           command,
           resolvedBaseEnv,

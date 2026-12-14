@@ -1,10 +1,11 @@
 import { connectDaemonClient } from "./daemon-client-loader";
 import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { seedWorkspace } from "./seed-client";
-import { getE2EDaemonPort } from "./daemon-port";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "./daemon-port";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { createWsFrameAssembler, parseWsJsonFrame, sendWsFrames } from "./ws-frames";
 import type { SeededWorkspace } from "./seed-client";
 
 type WebSocketMessage = string | Buffer;
@@ -301,24 +302,19 @@ function isArchiveRequestForSubagent(message: WebSocketMessage, subagentId: stri
 }
 
 function archiveRequestId(message: WebSocketMessage, subagentId: string): string | null {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(rawMessage) as {
-      type?: unknown;
-      message?: { type?: unknown; agentId?: unknown; requestId?: unknown };
-    };
-    if (
-      envelope.type === "session" &&
-      envelope.message?.type === "archive_agent_request" &&
-      envelope.message.agentId === subagentId &&
-      typeof envelope.message.requestId === "string"
-    ) {
-      return envelope.message.requestId;
-    }
-    return null;
-  } catch {
-    return null;
+  const envelope = parseWsJsonFrame<{
+    type?: unknown;
+    message?: { type?: unknown; agentId?: unknown; requestId?: unknown };
+  }>(message);
+  if (
+    envelope?.type === "session" &&
+    envelope.message?.type === "archive_agent_request" &&
+    envelope.message.agentId === subagentId &&
+    typeof envelope.message.requestId === "string"
+  ) {
+    return envelope.message.requestId;
   }
+  return null;
 }
 
 export async function detachSubagentFromTrack(page: Page, childId: string): Promise<void> {
@@ -387,6 +383,7 @@ export async function delegateFleetThroughMcp() {
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${parent.id}`),
+        { requestInit: getE2EMcpRequestInit() },
       ),
     );
     expect(await call("list_hosts")).toMatchObject({
@@ -463,16 +460,15 @@ export async function delegateFleetThroughMcp() {
               direction: "tail",
               limit: 100,
             });
-            return timeline.entries
-              .flatMap(({ item }) =>
-                item.type === "tool_call" && item.agentMessage ? [item.agentMessage] : [],
-              )
-              .filter(
-                (message) =>
-                  message.event === "finished" &&
-                  message.sender.id === child.agentId &&
-                  message.text.includes(`Server: ${child.serverId}`),
-              ).length;
+            return timeline.entries.filter(
+              ({ item }) =>
+                item.type === "tool_call" &&
+                item.name === "agent_finished" &&
+                item.detail.type === "plain_text" &&
+                item.detail.label === child.title &&
+                item.detail.text?.includes(child.agentId) &&
+                item.detail.text.includes(`Server: ${child.serverId}`),
+            ).length;
           })
           .toBe(1);
       },
@@ -481,4 +477,146 @@ export async function delegateFleetThroughMcp() {
     await close();
     throw error;
   }
+}
+
+/** Seeds an idle subagent of `parentId` that runs in another project's workspace and directory. */
+export async function seedSubagentInOtherProject(
+  parentWorkspace: Pick<SeededWorkspace, "client">,
+  otherWorkspace: Pick<SeededWorkspace, "repoPath" | "workspaceId">,
+  input: { parentId: string; title: string },
+): Promise<{ id: string; cwd: string }> {
+  const child = await parentWorkspace.client.createAgent({
+    provider: "mock",
+    cwd: otherWorkspace.repoPath,
+    workspaceId: otherWorkspace.workspaceId,
+    title: input.title,
+    modeId: "load-test",
+    model: "ten-second-stream",
+    thinkingOptionId: "high",
+    labels: {
+      [PARENT_AGENT_ID_LABEL]: input.parentId,
+    },
+  });
+  return { id: child.id, cwd: otherWorkspace.repoPath };
+}
+
+export interface ProvidersSnapshotWatch {
+  /** Requested at least once, every request answered, and nothing new for a moment. */
+  settled(): boolean;
+}
+
+/** Watches the provider catalog requests the app makes for one directory. */
+export async function watchProvidersSnapshot(
+  page: Page,
+  cwd: string,
+): Promise<ProvidersSnapshotWatch> {
+  const QUIET_MS = 300;
+  const pending = new Set<string>();
+  let requested = 0;
+  let lastActivity = 0;
+
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    const assembleClient = createWsFrameAssembler();
+    const assembleServer = createWsFrameAssembler();
+    ws.onMessage((raw) => {
+      const assembled = assembleClient(raw);
+      if (!assembled) return;
+      const requestId = providersSnapshotRequestId(assembled.text, cwd);
+      if (requestId) {
+        requested += 1;
+        pending.add(requestId);
+        lastActivity = Date.now();
+      }
+      sendWsFrames(server, assembled.frames);
+    });
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const requestId = providersSnapshotResponseId(assembled.text);
+      if (requestId && pending.delete(requestId)) lastActivity = Date.now();
+      sendWsFrames(ws, assembled.frames);
+    });
+  });
+
+  return {
+    settled: () => requested > 0 && pending.size === 0 && Date.now() - lastActivity >= QUIET_MS,
+  };
+}
+
+function providersSnapshotRequestId(text: string | null, cwd: string): string | null {
+  const envelope = parseSessionMessage<{ type?: unknown; cwd?: unknown; requestId?: unknown }>(
+    text,
+  );
+  return envelope?.type === "get_providers_snapshot_request" &&
+    envelope.cwd === cwd &&
+    typeof envelope.requestId === "string"
+    ? envelope.requestId
+    : null;
+}
+
+function providersSnapshotResponseId(text: string | null): string | null {
+  const envelope = parseSessionMessage<{ type?: unknown; payload?: { requestId?: unknown } }>(text);
+  const requestId = envelope?.payload?.requestId;
+  return envelope?.type === "get_providers_snapshot_response" && typeof requestId === "string"
+    ? requestId
+    : null;
+}
+
+function parseSessionMessage<T>(text: string | null): T | null {
+  if (text === null) return null;
+  try {
+    const envelope = JSON.parse(text) as { type?: unknown; message?: T };
+    return envelope.type === "session" && envelope.message ? envelope.message : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SubagentRowFrame {
+  facts: string | null;
+  meta: string | null;
+  /** Layout size, which the panel's open animation does not scale. */
+  rowSize: string;
+  panelSize: string;
+}
+
+/**
+ * Opens the subagents panel and reads the row on every painted frame until the panel settles,
+ * so a value the row paints and then replaces shows up even when it lasts one frame.
+ */
+export async function openSubagentsTrackRecordingRow(
+  page: Page,
+  childId: string,
+): Promise<SubagentRowFrame[]> {
+  await page.evaluate((rowId) => {
+    const frames: SubagentRowFrame[] = [];
+    // The window starts at the row's first painted frame, so a slow click cannot use it up.
+    let firstPaint: number | null = null;
+    const read = (testId: string) =>
+      document.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    const size = (element: HTMLElement) => `${element.offsetWidth}x${element.offsetHeight}`;
+    const tick = () => {
+      const row = read(`subagents-track-row-${rowId}`);
+      const panel = read("subagents-track-header-panel");
+      if (row && panel) {
+        firstPaint ??= performance.now();
+        frames.push({
+          facts: read(`subagents-track-row-facts-${rowId}`)?.textContent ?? null,
+          meta: read(`subagents-track-row-meta-${rowId}`)?.textContent ?? null,
+          rowSize: size(row),
+          panelSize: size(panel),
+        });
+      }
+      if (firstPaint === null || performance.now() - firstPaint < 1_500) {
+        requestAnimationFrame(tick);
+      } else (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames = frames;
+    };
+    requestAnimationFrame(tick);
+  }, childId);
+  await page.getByTestId("subagents-track-header").click();
+  const handle = await page.waitForFunction(
+    () => (window as { __subagentRowFrames?: SubagentRowFrame[] }).__subagentRowFrames,
+  );
+  return (await handle.jsonValue()) as SubagentRowFrame[];
 }

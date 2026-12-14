@@ -1,6 +1,7 @@
 import React, { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View, type ViewStyle } from "react-native";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import {
@@ -34,7 +35,7 @@ function mount(node: ReactNode): void {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(node));
+  act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
 }
 
@@ -120,6 +121,27 @@ describe("anchored menu surface on web", () => {
     },
   );
 
+  it("mounts its content once per open", async () => {
+    const lifecycle: string[] = [];
+    function RecordsMounts() {
+      useEffect(() => {
+        lifecycle.push("mount");
+        return () => {
+          lifecycle.push("unmount");
+        };
+      }, []);
+      return <View testID="body" style={SHORT} />;
+    }
+    mountMenuAbovePill(<RecordsMounts />);
+
+    await wait(SETTLE_MS);
+
+    expect(element("panel").getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      element("pill").getBoundingClientRect().top,
+    );
+    expect(lifecycle).toEqual(["mount"]);
+  });
+
   it("widens when its content widens after the entering animation", async () => {
     mountMenuAbovePill(<GrowsAfterOpen afterMs={GROWS_BEFORE_CLEANUP_MS} from={SHORT} to={WIDE} />);
 
@@ -190,5 +212,323 @@ describe("submenu flyout on a touch screen", () => {
     await wait(HOVER_CLOSE_SETTLED_MS);
 
     expect(document.querySelector('[data-testid="show-option"]')).not.toBeNull();
+  });
+});
+
+/** A mouse resting on a row: the browser reports it entering, with no click. */
+function hover(target: HTMLElement): void {
+  act(() => {
+    target.dispatchEvent(
+      new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse", isPrimary: true }),
+    );
+  });
+}
+
+/** Past the hover-open delay, so a timer the close left behind has fired. */
+const HOVER_OPEN_SETTLED_MS = 300;
+
+describe("submenu hover cut short by closing the menu", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("reopens on its root page", async () => {
+    mount(
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>,
+    );
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    hover(element("show-row"));
+    act(() => element("panel-backdrop").click());
+    await wait(HOVER_OPEN_SETTLED_MS);
+    act(() => element("pill").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    expect(document.querySelector('[data-testid="show-row"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="panel-show"]')).toBeNull();
+  });
+});
+
+/**
+ * A flyout overlaps its parent by a few points (`SUBMENU_OVERLAP`, plus the surface border on the
+ * left side). It must stop short of the 13pt inset where the parent's labels start.
+ */
+const MAX_OVERLAP = 12;
+/** Past the hover-open delay and the surface's first placement. */
+const FLYOUT_PLACED_MS = 400;
+
+const AT_RIGHT_EDGE = { position: "absolute", top: 40, right: 8 } as const;
+const AWAY_FROM_EDGE = { position: "absolute", top: 40, left: 40 } as const;
+
+function mountSubmenuAt(position: typeof AT_RIGHT_EDGE | typeof AWAY_FROM_EDGE): void {
+  mount(
+    <View style={position}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+          <Text>Open menu</Text>
+        </MenuTrigger>
+        <MenuSurface pages={SUB_PAGES} align="end" minWidth={220} testID="panel">
+          <MenuSubTrigger id="show" testID="show-row">
+            Show
+          </MenuSubTrigger>
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("submenu flyout side", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("opens to the left of a menu at the right edge instead of covering it", async () => {
+    mountSubmenuAt(AT_RIGHT_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.right).toBeLessThanOrEqual(panel.left + MAX_OVERLAP);
+    expect(flyout.left).toBeGreaterThanOrEqual(0);
+  });
+
+  it("opens to the right when there is room", async () => {
+    mountSubmenuAt(AWAY_FROM_EDGE);
+    await wait(FLYOUT_PLACED_MS);
+    act(() => element("show-row").click());
+    await wait(FLYOUT_PLACED_MS);
+
+    const panel = element("panel").getBoundingClientRect();
+    const flyout = element("panel-show").getBoundingClientRect();
+    expect(flyout.left).toBeGreaterThanOrEqual(panel.right - MAX_OVERLAP);
+  });
+});
+
+function scrollerInside(root: HTMLElement): HTMLElement {
+  const candidates = [root, ...Array.from(root.querySelectorAll<HTMLElement>("*"))];
+  const scroller = candidates.find((candidate) => {
+    const overflowY = getComputedStyle(candidate).overflowY;
+    return (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      candidate.scrollHeight > candidate.clientHeight + 1
+    );
+  });
+  if (!scroller) throw new Error("The scrollable menu surface has no scroll viewport");
+  return scroller;
+}
+
+describe("scrollable menu surface on window resize", () => {
+  const ITEM_COUNT = 40;
+
+  beforeEach(async () => {
+    await page.viewport(1280, 720);
+  });
+
+  it("stays inside the window when shrunk and scrolls to the last item", async () => {
+    mount(
+      <View style={AWAY_FROM_EDGE}>
+        <MenuRoot>
+          <MenuTrigger testID="pill" accessibilityLabel="Open menu">
+            <Text>Open menu</Text>
+          </MenuTrigger>
+          <MenuSurface scrollable width={232} testID="panel">
+            {Array.from({ length: ITEM_COUNT }, (_, index) => (
+              <MenuItem key={index} testID={`scroll-item-${index}`} closeOnSelect={false}>
+                {`Item ${index}`}
+              </MenuItem>
+            ))}
+          </MenuSurface>
+        </MenuRoot>
+      </View>,
+    );
+    act(() => element("pill").click());
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    const initialRect = panel.getBoundingClientRect();
+    expect(initialRect.top).toBeGreaterThanOrEqual(0);
+    expect(initialRect.bottom).toBeLessThanOrEqual(window.innerHeight);
+    expect(initialRect.height).toBeLessThan(window.innerHeight);
+
+    // Wait for initial item focus so it does not reset scroll position right after scrolling.
+    await expect
+      .poll(() => document.activeElement?.getAttribute("data-testid"))
+      .toBe("scroll-item-0");
+
+    const lastItem = element(`scroll-item-${ITEM_COUNT - 1}`);
+    expect(lastItem.getBoundingClientRect().bottom).toBeGreaterThan(window.innerHeight);
+
+    await page.viewport(1280, 540);
+    await expect.poll(() => panel.getBoundingClientRect().bottom).toBeLessThanOrEqual(540);
+
+    const scroller = scrollerInside(panel);
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+    await expect
+      .poll(() => {
+        const row = lastItem.getBoundingClientRect();
+        const surface = panel.getBoundingClientRect();
+        return row.top >= surface.top && row.bottom <= surface.bottom + 1;
+      })
+      .toBe(true);
+  });
+});
+
+const BOUNDED_MAX_HEIGHT = 440;
+const RAW_ROOT_STYLE: ViewStyle = { flex: 1, minHeight: 0 };
+const RAW_SCROLL_STYLE: ViewStyle = { flex: 1 };
+const RAW_HEADER_STYLE: ViewStyle = { height: 48, justifyContent: "center" };
+const RAW_FOOTER_STYLE: ViewStyle = { height: 48, justifyContent: "center" };
+const RAW_ROW_STYLE: ViewStyle = { height: 40, justifyContent: "center" };
+const RAW_SHORT_STYLE: ViewStyle = { height: 96, justifyContent: "center" };
+const RAW_OVERFLOW_STYLE: ViewStyle = { height: 900 };
+
+function mountBoundedRawCanvas(body: ReactNode): void {
+  mount(
+    <View style={AWAY_FROM_EDGE}>
+      <MenuRoot>
+        <MenuTrigger testID="pill" accessibilityLabel="Open panel">
+          <Text>Open panel</Text>
+        </MenuTrigger>
+        <MenuSurface
+          scrollable={false}
+          minWidth={280}
+          maxWidth={420}
+          maxHeight={BOUNDED_MAX_HEIGHT}
+          testID="panel"
+        >
+          {body}
+        </MenuSurface>
+      </MenuRoot>
+    </View>,
+  );
+  act(() => element("pill").click());
+}
+
+describe("bounded non-scrollable menu surface (raw canvas)", () => {
+  beforeEach(async () => {
+    await page.viewport(1280, 900);
+  });
+
+  it("hugs short content with 0px outer padding", async () => {
+    mountBoundedRawCanvas(
+      <View testID="raw-short" style={RAW_SHORT_STYLE}>
+        <Text>Short</Text>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel").getBoundingClientRect();
+    const shortBox = element("raw-short").getBoundingClientRect();
+    // 1px border on each side, 0px outer padding.
+    expect(panel.height).toBeLessThan(150);
+    expect(Math.abs(shortBox.top - panel.top - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.bottom - shortBox.bottom - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(shortBox.left - panel.left - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panel.right - shortBox.right - 1)).toBeLessThanOrEqual(1);
+  });
+
+  it("caps tall header + ScrollView + footer at maxHeight, pins header/footer, and scrolls body", async () => {
+    mountBoundedRawCanvas(
+      <View style={RAW_ROOT_STYLE}>
+        <View testID="raw-header" style={RAW_HEADER_STYLE}>
+          <Text>Fixed Header</Text>
+        </View>
+        <ScrollView testID="raw-scroll" style={RAW_SCROLL_STYLE}>
+          {Array.from({ length: 30 }, (_, index) => (
+            <View key={index} testID={`raw-row-${index}`} style={RAW_ROW_STYLE}>
+              <Text>{`Row ${index}`}</Text>
+            </View>
+          ))}
+        </ScrollView>
+        <View testID="raw-footer" style={RAW_FOOTER_STYLE}>
+          <Text>Fixed Footer</Text>
+        </View>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    const panelRect = panel.getBoundingClientRect();
+    const headerBefore = element("raw-header").getBoundingClientRect();
+    const footerBefore = element("raw-footer").getBoundingClientRect();
+    expect(panelRect.height).toBeLessThanOrEqual(BOUNDED_MAX_HEIGHT + 1);
+    expect(panelRect.height).toBeGreaterThan(400);
+    expect(Math.abs(headerBefore.top - panelRect.top - 1)).toBeLessThanOrEqual(1);
+    expect(Math.abs(panelRect.bottom - footerBefore.bottom - 1)).toBeLessThanOrEqual(1);
+
+    const scroller = scrollerInside(panel);
+    const lastRow = element("raw-row-29");
+    expect(lastRow.getBoundingClientRect().bottom).toBeGreaterThan(footerBefore.top);
+
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+
+    await expect
+      .poll(() => {
+        const row = lastRow.getBoundingClientRect();
+        const scrollerRect = scroller.getBoundingClientRect();
+        return row.top >= scrollerRect.top - 1 && row.bottom <= scrollerRect.bottom + 1;
+      })
+      .toBe(true);
+
+    // Header and footer remain pinned in place after scrolling.
+    expect(element("raw-header").getBoundingClientRect().top).toBe(headerBefore.top);
+    expect(element("raw-footer").getBoundingClientRect().bottom).toBe(footerBefore.bottom);
+  });
+
+  it("clips tall non-scrolling content at maxHeight and respects shorter viewports", async () => {
+    mountBoundedRawCanvas(
+      <View testID="raw-overflow" style={RAW_OVERFLOW_STYLE}>
+        <Text>Tall static</Text>
+      </View>,
+    );
+
+    await expect
+      .poll(() => {
+        const found = document.querySelector('[data-testid="panel"]');
+        return found instanceof HTMLElement ? found.getBoundingClientRect().top : -9999;
+      })
+      .toBeGreaterThan(0);
+
+    const panel = element("panel");
+    expect(panel.getBoundingClientRect().height).toBeLessThanOrEqual(BOUNDED_MAX_HEIGHT + 1);
+    expect(getComputedStyle(panel).overflowY).toBe("hidden");
+
+    await page.viewport(1280, 360);
+    await expect.poll(() => panel.getBoundingClientRect().height).toBeLessThanOrEqual(360 - 16 + 1);
   });
 });

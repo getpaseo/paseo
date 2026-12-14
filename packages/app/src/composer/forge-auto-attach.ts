@@ -14,10 +14,13 @@ import { buildForgeSearchQueryOptions, type ForgeSearchClient } from "@/git/use-
 import { extractForgeRefs, type ForgeRef } from "@/git/forge-refs";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import { isAttachmentSelectedForForgeItem, toggleForgeAttachment } from "./actions";
+import { forgeItemKey } from "./attachments/forge-item-key";
 
 const AUTO_ATTACH_DEBOUNCE_MS = 300;
 
 interface ComposerForgeAutoAttachInput {
+  /** Whether links in the text become attachments: off for a composer that takes none. */
+  enabled: boolean;
   text: string;
   remoteUrl: string | null | undefined;
   attachments: UserComposerAttachment[];
@@ -148,7 +151,7 @@ export function useComposerForgeAutoAttach(
   ]);
 
   const markForgeAttachmentRemoved = useCallback((attachment: ComposerAttachment | undefined) => {
-    const key = attachmentKey(attachment);
+    const key = forgeItemKey(attachment);
     if (key) {
       removedRefKeysRef.current.add(key);
     }
@@ -163,6 +166,11 @@ export function useComposerForgeAutoAttach(
   );
 }
 
+/** The forge links in the text that auto-attach would act on. */
+function linkedForgeRefs(params: ComposerForgeAutoAttachInput): ForgeRef[] {
+  return params.enabled ? extractForgeRefs(params.text, params.remoteUrl) : [];
+}
+
 function getLookupCandidateKey(
   params: ComposerForgeAutoAttachInput,
   removedRefKeys: ReadonlySet<string>,
@@ -174,7 +182,7 @@ function getLookupCandidateRefs(
   params: ComposerForgeAutoAttachInput,
   removedRefKeys: ReadonlySet<string>,
 ): ForgeRef[] {
-  return extractForgeRefs(params.text, params.remoteUrl).filter((ref) => {
+  return linkedForgeRefs(params).filter((ref) => {
     const key = forgeRefKey(ref);
     return !removedRefKeys.has(key) && !hasForgeAttachment(params.attachments, ref);
   });
@@ -195,7 +203,7 @@ function getLookupRelevanceKey(
   params: ComposerForgeAutoAttachInput,
   removedRefKeys: ReadonlySet<string>,
 ): string {
-  return extractForgeRefs(params.text, params.remoteUrl)
+  return linkedForgeRefs(params)
     .map(forgeRefKey)
     .filter((key) => !removedRefKeys.has(key))
     .sort()
@@ -203,7 +211,7 @@ function getLookupRelevanceKey(
 }
 
 function getPresentChangeRequestKey(params: ComposerForgeAutoAttachInput): string {
-  return extractForgeRefs(params.text, params.remoteUrl)
+  return linkedForgeRefs(params)
     .filter((ref) => ref.kind === "change_request")
     .map(forgeRefKey)
     .sort()
@@ -247,7 +255,7 @@ function suppressRefsCarriedAcrossTargets({
   previousTargetRef.current = { serverId: params.serverId, cwd: params.cwd };
   if (!targetChanged) return;
 
-  for (const ref of extractForgeRefs(params.text, params.remoteUrl)) {
+  for (const ref of linkedForgeRefs(params)) {
     removedRefKeys.add(forgeRefKey(ref));
   }
 }
@@ -260,7 +268,7 @@ function notifyNewChangeRequestRefs({
   presentChangeRequestKeysRef: RefObject<Set<string>>;
 }): void {
   const currentKeys = new Set(
-    extractForgeRefs(params.text, params.remoteUrl)
+    linkedForgeRefs(params)
       .filter((ref) => ref.kind === "change_request")
       .map(forgeRefKey),
   );
@@ -448,7 +456,7 @@ function refsReadyForLookup({
     return [];
   }
 
-  return extractForgeRefs(params.text, params.remoteUrl).filter((ref) => {
+  return linkedForgeRefs(params).filter((ref) => {
     const key = forgeRefKey(ref);
     return (
       !removedRefKeys.has(key) &&
@@ -488,9 +496,7 @@ async function fetchForgeRefSearch({
 }
 
 function isRefStillPresent(ref: ForgeRef, params: ComposerForgeAutoAttachInput): boolean {
-  return extractForgeRefs(params.text, params.remoteUrl).some(
-    (candidate) => forgeRefKey(candidate) === forgeRefKey(ref),
-  );
+  return linkedForgeRefs(params).some((candidate) => forgeRefKey(candidate) === forgeRefKey(ref));
 }
 
 function isSameLookupTarget(
@@ -505,7 +511,7 @@ function isSameLookupTarget(
 }
 
 function hasForgeAttachment(attachments: UserComposerAttachment[], ref: ForgeRef): boolean {
-  return attachments.some((attachment) => attachmentKey(attachment) === forgeRefKey(ref));
+  return attachments.some((attachment) => forgeItemKey(attachment) === forgeRefKey(ref));
 }
 
 function forgeItemMatchesRef(item: ForgeSearchItem, ref: ForgeRef): boolean {
@@ -518,16 +524,4 @@ function forgeItemKind(ref: ForgeRef): ForgeSearchItem["kind"] {
 
 function forgeRefKey(ref: ForgeRef): string {
   return `${forgeItemKind(ref)}:${ref.number}`;
-}
-
-function attachmentKey(attachment: ComposerAttachment | undefined): string | null {
-  if (
-    attachment?.kind !== "forge_change_request" &&
-    attachment?.kind !== "forge_issue" &&
-    attachment?.kind !== "github_pr" &&
-    attachment?.kind !== "github_issue"
-  ) {
-    return null;
-  }
-  return `${attachment.item.kind}:${attachment.item.number}`;
 }

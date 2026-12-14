@@ -8,7 +8,7 @@ interface Target {
 function harness() {
   const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
-  const sent: Target[] = [];
+  const sent: Array<{ webContentsId: number; target: Target }> = [];
   let nextId = 1;
   let focused: OwnedDesktopWindow<Target> | null = null;
   let closeWindow = (_id: number) => {};
@@ -28,7 +28,7 @@ function harness() {
         restore: () => {},
         show: () => {},
         focus: () => {},
-        sendAgent: (target) => sent.push(target),
+        sendNavigation: (target) => sent.push({ webContentsId: id, target }),
       };
       windows.push(window);
       input.onCreated(id);
@@ -36,8 +36,8 @@ function harness() {
     },
     windows: () => windows,
     focusedWindow: () => focused,
-    agentRoute: (target) => `/agent/${target.id}`,
-    deliverAgent: (_id, target) => target,
+    navigationRoute: (target) => `/agent/${target.id}`,
+    deliverNavigation: (_id, target) => target,
   });
   return {
     owner,
@@ -64,13 +64,23 @@ describe("desktop window owner", () => {
     expect(h.owner.takePendingProject(2)).toBe("/project/b");
   });
 
-  it("focuses an existing window and delivers agent routing through its inbox", async () => {
+  it("focuses an existing window and delivers navigation through its inbox", async () => {
     const h = harness();
     await h.owner.openPrimary();
     h.setFocused(h.windows[0]);
-    await h.owner.openOrFocusAgent({ id: "agent-7" });
+    await h.owner.openOrFocusNavigation({ id: "agent-7" });
     expect(h.launches).toHaveLength(1);
-    expect(h.sent).toEqual([{ id: "agent-7" }]);
+    expect(h.sent).toEqual([{ webContentsId: 1, target: { id: "agent-7" } }]);
+  });
+
+  it("prefers the sender window when preferredWindow is specified", async () => {
+    const h = harness();
+    await h.owner.openPrimary();
+    await h.owner.openAdditional();
+    h.setFocused(h.windows[0]);
+
+    await h.owner.openOrFocusNavigation({ id: "agent-9" }, { preferredWindow: h.windows[1] });
+    expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-9" } }]);
   });
 
   it("removes pending routing state when a window closes", async () => {

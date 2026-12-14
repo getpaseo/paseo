@@ -43,10 +43,11 @@ Paseo does not search inside a directory that Git ignores as a whole, such as `n
 The built-in `worktree-include` plugin reads the file from the checkout you create the worktree from. That source can itself be another worktree. Keep the plugin enabled for copying to run.
 
 - Without `.worktreeinclude`, the plugin copies nothing.
-- Matching files must exist in the source checkout.
+- Matching files must exist in the source checkout and remain gitignored and untracked in the destination worktree.
+- Untrusted cross-repository checkouts, such as fork pull requests, skip copying.
 - Existing destination files are skipped, preserving their contents.
 - Copies happen during creation, with no ongoing synchronization between checkouts.
-- A copy error aborts creation and removes the new worktree. Avoid including symlinked directories or nested repositories, which cannot be copied as files.
+- A copy error or a symlink in a destination path aborts creation and removes the new worktree. Avoid including symlinked directories or nested repositories, which cannot be copied as files.
 
 ## Run commands during setup
 

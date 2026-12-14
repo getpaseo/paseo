@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { isWeb } from "@/constants/platform";
 
 // A touch tablet running the desktop layout is still `isWeb === false || true`
@@ -62,13 +62,23 @@ function browserMatchMedia(): MatchMedia | null {
 // Native builds run on iOS and Android touch screens. A paired mouse or pen is
 // filtered per gesture event by its pointer type, not by this capability.
 const NATIVE_POINTER_CAPABILITIES: PointerCapabilities = { finePointer: false, touchScreen: true };
-const nativeSource: PointerCapabilitiesSource = {
-  getSnapshot: () => NATIVE_POINTER_CAPABILITIES,
-  subscribe: () => () => {},
-  hasTouchPrimaryPointer: () => true,
-};
 
-const source = isWeb ? createPointerCapabilitiesSource(browserMatchMedia()) : nativeSource;
+export function createNativePointerCapabilitiesSource(): PointerCapabilitiesSource {
+  return {
+    getSnapshot: () => NATIVE_POINTER_CAPABILITIES,
+    subscribe: () => () => {},
+    hasTouchPrimaryPointer: () => true,
+  };
+}
+
+const defaultSource = isWeb
+  ? createPointerCapabilitiesSource(browserMatchMedia())
+  : createNativePointerCapabilitiesSource();
+const PointerCapabilitiesContext = createContext<PointerCapabilitiesSource>(defaultSource);
+
+/** Overrides the pointer capability source for subtrees under test. */
+export const PointerCapabilitiesProvider = PointerCapabilitiesContext.Provider;
+
 const SERVER_SNAPSHOT: PointerCapabilities = { finePointer: false, touchScreen: false };
 
 function getServerSnapshot(): PointerCapabilities {
@@ -76,12 +86,13 @@ function getServerSnapshot(): PointerCapabilities {
 }
 
 export function usePointerCapabilities(): PointerCapabilities {
-  return useSyncExternalStore(source.subscribe, source.getSnapshot, getServerSnapshot);
+  const activeSource = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(activeSource.subscribe, activeSource.getSnapshot, getServerSnapshot);
 }
 
 /** True when a mouse-like pointer drives the UI, read at call time. */
 export function hasFinePointer(): boolean {
-  return source.getSnapshot().finePointer;
+  return defaultSource.getSnapshot().finePointer;
 }
 
 /**
@@ -90,5 +101,5 @@ export function hasFinePointer(): boolean {
  * pointer.
  */
 export function hasTouchPrimaryPointer(): boolean {
-  return source.hasTouchPrimaryPointer();
+  return defaultSource.hasTouchPrimaryPointer();
 }

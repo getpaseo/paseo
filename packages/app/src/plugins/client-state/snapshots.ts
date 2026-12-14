@@ -69,6 +69,7 @@ export function createPluginWorkspaceSnapshot(
     statusEnteredAt: serializeTimestamp(workspace.statusEnteredAt),
     archivingAt: workspace.archivingAt,
     diffStat,
+    metadata: cloneAndFreeze(workspace.metadata ?? {}),
   });
   const byHost = workspaceSnapshots.get(workspace) ?? new Map<string, CachedWorkspace>();
   byHost.set(hostId, { language: i18n.language, snapshot });
@@ -115,6 +116,7 @@ const indicatorLabelKeys = {
   needs_input: "sidebar.statusBucket.needsInput",
   failed: "sidebar.statusBucket.failed",
   running: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
   attention: "sidebar.statusBucket.readyToReview",
   done: "sidebar.statusBucket.done",
 } as const;

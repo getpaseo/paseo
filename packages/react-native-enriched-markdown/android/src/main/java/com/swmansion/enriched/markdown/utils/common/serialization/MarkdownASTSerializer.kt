@@ -12,12 +12,11 @@ object MarkdownASTSerializer {
     return buffer.toString()
   }
 
-  fun serializeChildren(node: MarkdownASTNode): String {
+  /** A table row is one line, so a cell's line break goes back to `<br>`. */
+  fun serializeTableCell(cell: MarkdownASTNode): String {
     val buffer = StringBuilder()
-    for (child in node.children) {
-      appendNode(child, buffer)
-    }
-    return buffer.toString()
+    appendChildren(cell, buffer)
+    return buffer.toString().replace("\\\n", "<br>")
   }
 
   /**
@@ -184,7 +183,7 @@ object MarkdownASTSerializer {
     for (section in node.children) {
       for (row in section.children) {
         if (row.type != NodeType.TableRow) continue
-        val cells = row.children.map { serializeChildren(it) }
+        val cells = row.children.map { serializeTableCell(it) }
         buffer.append("| ")
         buffer.append(cells.joinToString(" | "))
         buffer.append(" |\n")

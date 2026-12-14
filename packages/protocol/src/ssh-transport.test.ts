@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildSshTunnelArgs, parseSshTransportUri, validateSshHost } from "./ssh-transport.js";
+import {
+  buildSshTunnelArgs,
+  parseSshTransportUri,
+  serializeSshTransportUri,
+  validateSshHost,
+} from "./ssh-transport.js";
 
 describe("SSH transport", () => {
   it("parses SSH targets with Paseo's default daemon port", () => {
@@ -62,5 +67,24 @@ describe("SSH transport", () => {
 
   it.each(["", "-oProxyCommand=bad", "bad host"])("rejects unsafe SSH host %j", (host) => {
     expect(() => validateSshHost(host)).toThrow();
+  });
+
+  it.each([
+    [{ host: "build-box", daemonPort: 6767 }, "ssh://build-box"],
+    [
+      { host: "deploy@example.com", sshPort: 2222, daemonPort: 7777 },
+      "ssh://deploy@example.com:2222?daemonPort=7777",
+    ],
+    [{ host: "::1", sshPort: 2222, daemonPort: 6767 }, "ssh://[::1]:2222"],
+    [{ host: "[::1]", sshPort: 2222, daemonPort: 6767 }, "ssh://[::1]:2222"],
+    [{ host: "me@[::1]", daemonPort: 7000 }, "ssh://me@[::1]?daemonPort=7000"],
+    [{ host: "me@fe80::1", daemonPort: 6767 }, "ssh://me@[fe80::1]"],
+    [{ host: "first.last+ci@box", daemonPort: 6767 }, "ssh://first.last%2Bci@box"],
+  ])("serializes %o as %s and parses it back", (target, uri) => {
+    expect(serializeSshTransportUri(target)).toBe(uri);
+    const parsed = parseSshTransportUri(uri);
+    expect(serializeSshTransportUri(parsed)).toBe(uri);
+    expect(parsed.sshPort).toBe(target.sshPort);
+    expect(parsed.daemonPort).toBe(target.daemonPort);
   });
 });

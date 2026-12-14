@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   openNewWorkspaceComposer,
   selectWorkspaceIsolation,
@@ -33,12 +34,7 @@ function parseEnvelope(message: WebSocketMessage): {
   type?: unknown;
   message?: Record<string, unknown>;
 } | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw) as { type?: unknown; message?: Record<string, unknown> };
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
 }
 
 function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {

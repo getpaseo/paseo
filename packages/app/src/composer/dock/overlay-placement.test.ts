@@ -27,5 +27,6 @@ it("keeps dock overlays outside keyboard translation in every native layout", ()
     ts.forEachChild(node, visit);
   }
   visit(source);
-  expect(surfaces).toBe(2);
+  // The centered form's view, and the chat dock's content and composer views.
+  expect(surfaces).toBe(3);
 });

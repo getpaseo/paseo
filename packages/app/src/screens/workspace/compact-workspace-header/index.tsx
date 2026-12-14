@@ -9,6 +9,7 @@ import {
   WindowLayoutActions,
 } from "@/window-layout";
 import { IconButtonChromeProvider } from "@/components/ui/icon-button-chrome";
+import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 
 export { MobileWorkspaceTabSwitcher } from "./tab-switcher";
 
@@ -59,9 +60,12 @@ export function CompactWorkspaceHeader({
     overflow: children,
     explorer: explorerAction,
   };
-  const actions = resolveWorkspaceBarActions(headerVariant).map((symbol) => (
-    <Fragment key={symbol}>{symbols[symbol]}</Fragment>
-  ));
+  const actions = [
+    <HostRefusalHeaderButton key="refusal" serverId={serverId} />,
+    ...resolveWorkspaceBarActions(headerVariant).map((symbol) => (
+      <Fragment key={symbol}>{symbols[symbol]}</Fragment>
+    )),
+  ];
 
   return (
     <IconButtonChromeProvider value="header-island">

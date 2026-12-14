@@ -260,6 +260,9 @@ describe("importing a renamed Claude session", () => {
     const imported = await importSession(sessionId);
 
     expect(imported.config.title).toBe("Slow query hunt");
+    expect(imported.timeline.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "user_message", text: "Trace the slow query" }),
+    );
   });
 
   test("reads the rename from behind more records than one read covers", async () => {

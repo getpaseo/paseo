@@ -6,8 +6,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import type { BarcodeScanningResult, BarcodeSettings } from "expo-camera";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { openPairScan } from "./pair-scan-model";
-import { isWeb } from "@/constants/platform";
+import { openPairScan, type PairScanState } from "./pair-scan-model";
+import { getIsElectron, isWeb } from "@/constants/platform";
+import { resolveHostRefusal } from "@/hosts/host-refusal";
+import { HostRefusalBody } from "@/hosts/host-refusal-body";
 import { PairLinkModal } from "./pair-link-modal";
 import { Button } from "@/components/ui/button";
 
@@ -80,6 +82,12 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     textAlign: "center",
     fontSize: theme.fontSize.base,
+  },
+  refusalBox: {
+    marginTop: theme.spacing[4],
+    paddingHorizontal: theme.spacing[4],
+    alignItems: "center",
+    gap: theme.spacing[1],
   },
   permissionCard: {
     marginTop: theme.spacing[6],
@@ -202,9 +210,7 @@ export function PairScanContent({
               {scanState.status === "pairing" ? (
                 <Text style={styles.helperText}>{t("pairing.scan.pairing")}</Text>
               ) : null}
-              {scanState.status === "stopped" && scanState.error ? (
-                <Text style={styles.helperText}>{scanState.error}</Text>
-              ) : null}
+              <PairScanStoppedError scanState={scanState} />
               {scanState.status === "stopped" ? (
                 <Button
                   style={styles.scanAgainButton}
@@ -231,3 +237,34 @@ export function PairScanContent({
 }
 
 const BARCODE_SCANNER_SETTINGS: BarcodeSettings = { barcodeTypes: ["qr"] };
+
+function PairScanStoppedError({ scanState }: { scanState: PairScanState }) {
+  const { t } = useTranslation();
+  if (scanState.status !== "stopped") return null;
+  if (scanState.helloRejection) {
+    const presentation = resolveHostRefusal({
+      rejection: scanState.helloRejection,
+      hostName: scanState.hostName ?? "host",
+      t,
+      canUpdateApp: getIsElectron(),
+      canScanQr: !isWeb,
+    });
+    return (
+      <View style={styles.refusalBox} testID="pair-scan-refusal">
+        <Text style={styles.helperText}>{presentation.title}</Text>
+        <HostRefusalBody
+          presentation={presentation}
+          centered
+          numberOfLines={3}
+          testIDPrefix="pair-scan-refusal"
+        />
+      </View>
+    );
+  }
+  if (!scanState.error) return null;
+  return (
+    <Text style={styles.helperText} dataDetectorType="none">
+      {scanState.error}
+    </Text>
+  );
+}

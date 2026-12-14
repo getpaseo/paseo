@@ -3,6 +3,8 @@ import {
   IDENTITY_COLOR_NAMES,
   deriveIdentityColorName,
   identityColor,
+  identityForeground,
+  identityTint,
 } from "@/styles/identity-colors";
 
 function contrastRatio(foreground: string, background: string): number {
@@ -34,6 +36,14 @@ describe("identity colors", () => {
     for (const color of IDENTITY_COLOR_NAMES) {
       expect(contrastRatio(identityColor(color), "#ffffff")).toBeGreaterThanOrEqual(4.2);
       expect(contrastRatio(identityColor(color), "#ffffff")).toBeLessThanOrEqual(4.8);
+    }
+  });
+
+  it("derives translucent tints matching the status tint alpha ramp per color scheme", () => {
+    for (const color of IDENTITY_COLOR_NAMES) {
+      expect(identityTint(color)).toBe(`${identityColor(color)}1a`);
+      expect(identityTint(color, "light")).toBe(`${identityForeground(color, "light")}1f`);
+      expect(identityTint(color, "dark")).toBe(`${identityForeground(color, "dark")}29`);
     }
   });
 });

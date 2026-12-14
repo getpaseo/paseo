@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   openGlobalNewWorkspaceComposer,
@@ -13,12 +14,7 @@ const CREATE_AGENT_PREFERENCES_KEY = "@paseo:create-agent-preferences";
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const rawMessage = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(rawMessage);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
@@ -101,7 +97,8 @@ test.describe("New Workspace mode cycle safety", () => {
   // Regression guard for the P1 safety bug: cycling the execution mode with Shift+Tab in
   // the New Workspace composer must never reach a backgrounded, still-mounted agent's mode
   // control and silently change that (possibly running) agent's mode — e.g. into a
-  // permissive/bypass mode. See use-keyboard-action-handler.ts.
+  // permissive/bypass mode. The New Workspace screen's `paseo/new-workspace` action scope
+  // must shadow a backgrounded composer's handler.
   test("Shift+Tab in New Workspace never changes a backgrounded agent's mode", async ({ page }) => {
     const seeded = await seedWorkspace({ repoPrefix: "mode-cycle-safety-" });
     await seedCodexDefaultPreferences(page);

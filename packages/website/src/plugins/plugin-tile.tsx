@@ -14,7 +14,7 @@ export function PluginTile({ plugin, size }: { plugin: Plugin; size: keyof typeo
   return (
     <div
       aria-hidden
-      className={`flex flex-shrink-0 items-center justify-center border border-white/10 bg-white/[0.06] font-medium text-white/80 ${SIZE_CLASS[size]}`}
+      className={`flex flex-shrink-0 items-center justify-center border border-hairline bg-surface-hover font-medium text-foreground/85 ${SIZE_CLASS[size]}`}
     >
       {pluginOverviewUrl(plugin.icon) ? (
         <img src={plugin.icon} alt="" className="h-full w-full rounded-[inherit] object-cover" />

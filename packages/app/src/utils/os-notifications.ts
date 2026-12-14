@@ -129,7 +129,7 @@ function dispatchWebNotificationClick(detail: WebNotificationClickDetail): boole
       cancelable: true,
     },
   );
-  return !dispatch(event);
+  return !dispatch.call(globalThis, event);
 }
 
 function attachWebClickHandler(
@@ -137,7 +137,10 @@ function attachWebClickHandler(
   data: Record<string, unknown> | undefined,
 ): void {
   notification.addEventListener("click", () => {
-    dispatchWebNotificationClick({ data });
+    globalThis.focus?.();
+    if (hasNotificationClickTarget(data)) {
+      dispatchWebNotificationClick({ data });
+    }
   });
 }
 
@@ -161,9 +164,7 @@ export async function sendOsNotification(payload: OsNotificationPayload): Promis
         data: payload.data,
         icon: getWebNotificationIconUrl(),
       }) as WebNotificationInstance;
-      if (hasNotificationClickTarget(payload.data)) {
-        attachWebClickHandler(notification, payload.data);
-      }
+      attachWebClickHandler(notification, payload.data);
       return true;
     }
   }

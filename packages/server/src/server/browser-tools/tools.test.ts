@@ -1055,19 +1055,50 @@ describe("registerBrowserTools", () => {
     expect(response.content).toEqual([{ type: "text", text: "Browser wait matched text." }]);
   });
 
-  test("tab tools keep empty context when there is no caller agent", async () => {
-    const harness = new BrowserToolHarness(null, null);
-    harness.broker.setResponse(snapshotPayload());
+  test.each([
+    { toolName: "browser_snapshot", input: { browserId: BROWSER_ID } },
+    { toolName: "browser_click", input: { browserId: BROWSER_ID, ref: "@e1" } },
+    { toolName: "browser_fill", input: { browserId: BROWSER_ID, ref: "@e1", value: "Ada" } },
+    { toolName: "browser_wait", input: { browserId: BROWSER_ID, text: "Ready" } },
+    { toolName: "browser_type", input: { browserId: BROWSER_ID, text: "Ada" } },
+    { toolName: "browser_keypress", input: { browserId: BROWSER_ID, key: "Enter" } },
+    { toolName: "browser_navigate", input: { browserId: BROWSER_ID, url: "https://example.com" } },
+    { toolName: "browser_back", input: { browserId: BROWSER_ID } },
+    { toolName: "browser_forward", input: { browserId: BROWSER_ID } },
+    { toolName: "browser_reload", input: { browserId: BROWSER_ID } },
+    { toolName: "browser_screenshot", input: { browserId: BROWSER_ID } },
+    {
+      toolName: "browser_upload",
+      input: { browserId: BROWSER_ID, ref: "@e1", filePaths: ["a.txt"] },
+    },
+    { toolName: "browser_hover", input: { browserId: BROWSER_ID, ref: "@e1" } },
+    { toolName: "browser_select", input: { browserId: BROWSER_ID, ref: "@e1", value: "fr" } },
+    {
+      toolName: "browser_drag",
+      input: { browserId: BROWSER_ID, sourceRef: "@e1", targetRef: "@e2" },
+    },
+    { toolName: "browser_logs", input: { browserId: BROWSER_ID } },
+    { toolName: "browser_evaluate", input: { browserId: BROWSER_ID, function: "() => 1" } },
+    { toolName: "browser_scroll", input: { browserId: BROWSER_ID, deltaX: 0, deltaY: 100 } },
+    { toolName: "browser_resize", input: { browserId: BROWSER_ID, width: 800, height: 600 } },
+    { toolName: "browser_close_tab", input: { browserId: BROWSER_ID } },
+  ])("$toolName returns browser_denied when workspaceId is absent", async ({ toolName, input }) => {
+    for (const harness of [
+      new BrowserToolHarness({ id: "agent-1", cwd: "/repo" }),
+      new BrowserToolHarness(null, null),
+    ]) {
+      const response = await harness.execute(toolName, input);
 
-    const response = await harness.execute("browser_snapshot", { browserId: BROWSER_ID });
-
-    expect(harness.broker.calls).toEqual([
-      { command: { command: "snapshot", args: { browserId: BROWSER_ID } } },
-    ]);
-    expect(response.structuredContent).toEqual({
-      ok: true,
-      result: snapshotPayload().result,
-      context: { browserId: BROWSER_ID },
-    });
+      expect(harness.broker.calls).toEqual([]);
+      expect(response.content).toEqual([{ type: "text", text: WORKSPACE_CONTEXT_MESSAGE }]);
+      expect(response.structuredContent).toMatchObject({
+        ok: false,
+        error: {
+          code: "browser_denied",
+          message: WORKSPACE_CONTEXT_MESSAGE,
+          retryable: false,
+        },
+      });
+    }
   });
 });

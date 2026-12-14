@@ -1,4 +1,10 @@
-import type { ReplicaHostRows, ReplicaRow, ReplicaRowChanges, ReplicaRowStore } from "./row-store";
+import type {
+  ReplicaHostIndex,
+  ReplicaRow,
+  ReplicaRowChanges,
+  ReplicaRowSize,
+  ReplicaRowStore,
+} from "./row-store";
 
 export type SqliteValue = string | number | null;
 
@@ -32,6 +38,13 @@ const CREATE_META_SQL = `
 
 interface StoredMeta {
   value: string;
+}
+
+interface StoredRowSize {
+  server_id: string;
+  kind: ReplicaRow["kind"];
+  id: string;
+  bytes: number;
 }
 
 interface StoredRow {
@@ -89,18 +102,20 @@ export function createSqliteReplicaRowStore(
     }
   }
 
-  async function readAll(): Promise<ReplicaHostRows[]> {
-    const storedRows = await getConnection().all<StoredRow>(
-      "SELECT server_id, kind, id, payload FROM rows ORDER BY server_id, kind, id",
+  async function readIndex(): Promise<ReplicaHostIndex[]> {
+    // The database stores text as UTF-8, so the blob length is the payload's UTF-8 size.
+    const storedRows = await getConnection().all<StoredRowSize>(
+      `SELECT server_id, kind, id, length(CAST(payload AS BLOB)) AS bytes FROM rows
+       ORDER BY server_id, kind, id`,
     );
-    const hosts = new Map<string, ReplicaRow[]>();
+    const hosts = new Map<string, ReplicaRowSize[]>();
     for (const storedRow of storedRows) {
       const rows = hosts.get(storedRow.server_id) ?? [];
       rows.push({
         serverId: storedRow.server_id,
         kind: storedRow.kind,
         id: storedRow.id,
-        payload: storedRow.payload,
+        bytes: storedRow.bytes,
       });
       hosts.set(storedRow.server_id, rows);
     }
@@ -169,5 +184,5 @@ export function createSqliteReplicaRowStore(
     await getConnection().run("DELETE FROM rows");
   }
 
-  return { open, read, readAll, apply, deleteHost, renameHost, clear };
+  return { open, read, readIndex, apply, deleteHost, renameHost, clear };
 }

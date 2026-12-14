@@ -8,6 +8,7 @@ import { connectDaemonClient } from "./daemon-client-loader";
 import { addConnectedHostAndReload } from "./hosts";
 import { gotoAppShell, openSettings } from "./app";
 import { openHostSection, selectSettingsHost } from "./settings";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 import {
   backToPlugins,
@@ -108,9 +109,16 @@ export async function expectAppMismatch(page: Page) {
   ).toBeVisible();
 }
 
-export async function correctRequirementAndReload(page: Page, directory: string) {
+export async function correctRequirementAndReload(
+  page: Page,
+  directory: string,
+  options?: { approvePrompt?: boolean },
+) {
   await writeRequirements(directory, pluginRequirements.paseo);
   await reloadRequirementsPlugin(page);
+  if (options?.approvePrompt) {
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
+  }
   await backToPlugins(page, PLUGIN_ID);
   await expectPluginHealthy(page, PLUGIN_ID);
   await expect(page.getByText(/Your app is/)).toHaveCount(0);

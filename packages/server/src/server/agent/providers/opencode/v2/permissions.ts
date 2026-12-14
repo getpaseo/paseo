@@ -8,16 +8,27 @@ import type {
   AgentStreamEvent,
 } from "../../../agent-sdk-types.js";
 import { splitMultiSelectAnswer } from "../../question-card-answer.js";
+import type { SessionMcp } from "./session-mcp.js";
+import { isOpenCodeNotFound } from "../http-error.js";
+
+// OpenCode drops a pending request without a reply event when the tool call that asked is
+// interrupted. Paseo resolves its copy the same way OpenCode resolved the original: unanswered.
+const DROPPED: AgentPermissionResponse = {
+  behavior: "deny",
+  message: "OpenCode no longer has this request.",
+};
 
 export class SessionPermissions {
   private readonly pending = new Map<string, AgentPermissionRequest>();
   private readonly permissionOwners = new Map<string, string>();
   private readonly forms = new Map<string, FormInfo>();
+  private readonly replying = new Set<string>();
   constructor(
     private readonly getClient: () => V2Api,
     private readonly id: string,
     private readonly config: AgentSessionConfig,
     private readonly emit: (event: AgentStreamEvent) => void,
+    private readonly mcp?: Pick<SessionMcp, "identify">,
   ) {}
   observe(event: import("@opencode/client").OpenCodeEvent) {
     if (event.type === "permission.replied") {
@@ -40,7 +51,26 @@ export class SessionPermissions {
       this.permissionOwners.get(requestId) === sessionID
     );
   }
+  hasPendingForSession(sessionID: string): boolean {
+    for (const requestId of this.pending.keys()) {
+      if (this.isOwnedBy(requestId, sessionID)) return true;
+    }
+    return false;
+  }
   async respondToPermission(requestId: string, response: AgentPermissionResponse) {
+    this.replying.add(requestId);
+    try {
+      await this.reply(requestId, response);
+    } catch (error) {
+      if (!isOpenCodeNotFound(error)) throw error;
+      this.resolvePending(requestId, DROPPED);
+      return;
+    } finally {
+      this.replying.delete(requestId);
+    }
+    this.resolvePending(requestId, response);
+  }
+  private async reply(requestId: string, response: AgentPermissionResponse) {
     const form = this.forms.get(requestId);
     if (form) {
       if (response.behavior === "deny")
@@ -73,20 +103,26 @@ export class SessionPermissions {
           : {}),
       });
     }
-    this.resolvePending(requestId, response);
   }
   async reconcile(sessionID: string) {
     const [permissions, forms] = await Promise.all([
       this.getClient().permission.list({ sessionID }),
       this.getClient().session.form.list({ sessionID }),
     ]);
+    const live = new Set([...permissions, ...forms].map((request) => request.id));
+    for (const id of this.pending.keys()) {
+      if (live.has(id) || this.replying.has(id) || !this.isOwnedBy(id, sessionID)) continue;
+      this.resolvePending(id, DROPPED);
+    }
     for (const request of permissions) {
       if (this.pending.has(request.id)) continue;
+      const mcp = this.mcp?.identify(request.action);
       const pending: AgentPermissionRequest = {
         id: request.id,
         provider: "opencode",
         kind: "tool",
         name: request.action,
+        ...(mcp ? { mcp } : {}),
         description: request.message ?? request.resources.join("\n"),
         actions: [
           { id: "once", label: "Allow once", behavior: "allow" },
@@ -96,7 +132,7 @@ export class SessionPermissions {
       };
       this.pending.set(request.id, pending);
       this.permissionOwners.set(request.id, sessionID);
-      if (!this.config.toolPolicy && this.config.providerOptions?.["auto_accept"] === true)
+      if (this.config.providerOptions?.["auto_accept"] === true)
         await this.respondToPermission(request.id, { behavior: "allow" });
       else this.emit({ type: "permission_requested", provider: "opencode", request: pending });
     }

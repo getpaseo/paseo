@@ -1,9 +1,9 @@
 ---
 title: Hub triggers
 description: Connect events, schedules, and webhooks to agents running on your Paseo daemons.
-nav: Triggers
+nav: Overview
 order: 64
-category: Hub
+category: Triggers
 ---
 
 # Triggers
@@ -42,7 +42,7 @@ See the [Trigger YAML reference](/docs/hub/configuration/reference) for every su
 
 When you create or edit a trigger in the Hub dashboard, choose the daemon and enter its working directory first. Hub asks that daemon for its available providers, models, execution modes, and thinking options.
 
-Only daemons granted `hub.execute` appear as targets. Hub supports any provider configured on your Paseo daemon, including Claude Code, Codex, OpenCode, Pi, and custom or plugin providers. Hub automatically preapproves its own MCP tools when the provider supports preapproval.
+Only daemons granted `hub.execute` appear as targets. Hub supports any provider configured on your Paseo daemon, including Claude Code, Codex, OpenCode, Pi, and custom or plugin providers. Hub preapproves its own MCP tools on every provider.
 
 Changing the daemon or working directory reloads the available choices. If an existing trigger names a model, mode, or thinking option that the daemon no longer reports, Hub marks that value unavailable without overwriting it. You can keep the authored value, pick a current value, or edit the YAML directly.
 
@@ -64,7 +64,7 @@ Hub always validates agent settings against a connected target daemon for `paseo
 
 Triggers default to **Same conversation** (`continuation: { mode: conversation }`). Follow-up messages in the same Slack or Discord thread, events on the same GitHub issue or pull request, and events on the same Linear issue continue the existing agent session instead of starting a new one. Events without a conversation start a new agent.
 
-If the agent is still busy, the new prompt steers its current work. Each arrival keeps its own reply destination, output limits, and completion contract. If the reusable workspace was archived, Hub restores it before delivering the follow-up prompt.
+If the agent is still busy, the new prompt steers its current work. Each arrival keeps its own reply destination, output limits, and completion contract. If the reusable workspace was archived, Hub unarchives it before delivering the follow-up prompt.
 
 Choose **Custom key** (`{ mode: key, key: "..." }`) to group arrivals by an input expression, or **New agent** (`{ mode: new }`) to start a fresh agent every time.
 
@@ -110,7 +110,7 @@ Hub includes an `executionId` in each prompt. On a continuing agent, pass that `
 | `discord.mention`                      | The bot is mentioned in a Discord channel or thread.                    |
 | `schedule.tick`                        | A recurring calendar schedule fires in your timezone.                   |
 | `webhook.received`                     | An authenticated HTTP `POST` arrives at the trigger's webhook endpoint. |
-| `manual.run`                           | A run is dispatched through the Hub API.                                |
+| `manual.run`                           | A run is started with `paseo hub run` or the Hub API.                   |
 
 Read the guide for each trigger source:
 

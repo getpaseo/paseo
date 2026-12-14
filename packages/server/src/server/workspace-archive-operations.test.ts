@@ -128,6 +128,25 @@ describe("WorkspaceArchiveOperations", () => {
     expect(runs).toBe(1);
   });
 
+  test.each([false, true])(
+    "an in-flight archive with force=%s only accepts matching requests",
+    async (force) => {
+      const operations = new WorkspaceArchiveOperations();
+      const archive = parkedArchive(["agent-a"]);
+      const first = operations.archive("ws", archive.run, force);
+      await archive.started;
+
+      try {
+        await expect(operations.archive("ws", archive.run, !force)).rejects.toThrow(
+          "An archive with different force settings is already running.",
+        );
+      } finally {
+        archive.release();
+        await first;
+      }
+    },
+  );
+
   test("an archive requested during an undo runs after the undo, and wins", async () => {
     const operations = new WorkspaceArchiveOperations();
     await operations.archive("ws", async () => archived(["agent-a"]));

@@ -151,6 +151,8 @@ function workspace(input: {
   projectDisplayName: string;
   status?: WorkspaceDescriptor["status"];
   statusEnteredAt?: Date | null;
+  waitingOn?: number;
+  heartbeatCount?: number;
 }): WorkspaceDescriptor {
   return {
     createdAt: null,
@@ -165,6 +167,8 @@ function workspace(input: {
     name: input.name,
     status: input.status ?? "done",
     statusEnteredAt: input.statusEnteredAt ?? null,
+    ...(input.waitingOn !== undefined ? { waitingOn: input.waitingOn } : {}),
+    ...(input.heartbeatCount !== undefined ? { heartbeatCount: input.heartbeatCount } : {}),
     archivingAt: null,
     diffStat: null,
     scripts: [],
@@ -505,6 +509,230 @@ describe("shared sidebar workspace model", () => {
 
     expect(nextEntries.get("srv:one")).toBe(previousEntries.get("srv:one"));
     expect(nextEntries.get("srv:two")).not.toBe(previousEntries.get("srv:two"));
+  });
+
+  it("reads the waiting count from the workspace descriptor, and shows none for an older daemon", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:lead", "srv:old"] })],
+    });
+    const entries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [
+        {
+          serverId: "srv",
+          workspaceAgentActivity: new Map(),
+          workspaces: new Map([
+            [
+              "lead",
+              workspace({
+                id: "lead",
+                name: "lead",
+                projectId: "project",
+                projectDisplayName: "project",
+                status: "waiting",
+                waitingOn: 3,
+              }),
+            ],
+            [
+              "old",
+              workspace({
+                id: "old",
+                name: "old",
+                projectId: "project",
+                projectDisplayName: "project",
+              }),
+            ],
+          ]),
+        },
+      ],
+    });
+
+    expect(entries.get("srv:lead")).toMatchObject({ statusBucket: "waiting", waitingOn: 3 });
+    expect(entries.get("srv:old")).toMatchObject({ waitingOn: 0 });
+  });
+
+  it("gives a row a new identity when its own count changes and keeps its neighbours'", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
+    });
+    const two = workspace({
+      id: "two",
+      name: "two",
+      projectId: "project",
+      projectDisplayName: "project",
+      status: "waiting",
+      waitingOn: 2,
+    });
+    const build = (
+      oneWaitingOn: number,
+      previousEntries?: ReturnType<typeof buildSidebarWorkspaceEntries>,
+    ) =>
+      buildSidebarWorkspaceEntries({
+        placements: model.workspaces,
+        sessions: [
+          {
+            serverId: "srv",
+            workspaceAgentActivity: new Map(),
+            workspaces: new Map([
+              [
+                "one",
+                workspace({
+                  id: "one",
+                  name: "one",
+                  projectId: "project",
+                  projectDisplayName: "project",
+                  status: "running",
+                  waitingOn: oneWaitingOn,
+                }),
+              ],
+              ["two", two],
+            ]),
+          },
+        ],
+        previousEntries,
+      });
+
+    const before = build(1);
+    const after = build(2, before);
+
+    expect(after.get("srv:one")).not.toBe(before.get("srv:one"));
+    expect(after.get("srv:one")?.waitingOn).toBe(2);
+    expect(after.get("srv:two")).toBe(before.get("srv:two"));
+  });
+
+  it("reads the heartbeat count from the descriptor without moving a done row", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:beating", "srv:old"] })],
+    });
+    const entries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [
+        {
+          serverId: "srv",
+          workspaceAgentActivity: new Map(),
+          workspaces: new Map([
+            [
+              "beating",
+              workspace({
+                id: "beating",
+                name: "beating",
+                projectId: "project",
+                projectDisplayName: "project",
+                heartbeatCount: 2,
+              }),
+            ],
+            [
+              "old",
+              workspace({
+                id: "old",
+                name: "old",
+                projectId: "project",
+                projectDisplayName: "project",
+              }),
+            ],
+          ]),
+        },
+      ],
+    });
+
+    expect(entries.get("srv:beating")).toMatchObject({
+      statusBucket: "done",
+      waitingOn: 0,
+      heartbeatCount: 2,
+    });
+    expect(entries.get("srv:old")).toMatchObject({ heartbeatCount: 0 });
+  });
+
+  it("gives a row a new identity when its heartbeat count changes and keeps its neighbours'", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:one", "srv:two"] })],
+    });
+    const two = workspace({
+      id: "two",
+      name: "two",
+      projectId: "project",
+      projectDisplayName: "project",
+      heartbeatCount: 1,
+    });
+    const build = (
+      oneHeartbeats: number,
+      previousEntries?: ReturnType<typeof buildSidebarWorkspaceEntries>,
+    ) =>
+      buildSidebarWorkspaceEntries({
+        placements: model.workspaces,
+        sessions: [
+          {
+            serverId: "srv",
+            workspaceAgentActivity: new Map(),
+            workspaces: new Map([
+              [
+                "one",
+                workspace({
+                  id: "one",
+                  name: "one",
+                  projectId: "project",
+                  projectDisplayName: "project",
+                  heartbeatCount: oneHeartbeats,
+                }),
+              ],
+              ["two", two],
+            ]),
+          },
+        ],
+        previousEntries,
+      });
+
+    const before = build(1);
+    const after = build(2, before);
+
+    expect(after.get("srv:one")).not.toBe(before.get("srv:one"));
+    expect(after.get("srv:one")).toMatchObject({ statusBucket: "done", heartbeatCount: 2 });
+    expect(after.get("srv:two")).toBe(before.get("srv:two"));
+  });
+
+  it("keeps the collection when a running agent's update leaves its workspace running", () => {
+    const model = buildSidebarWorkspacePlacementModel({
+      projects: [project({ projectKey: "project", workspaceKeys: ["srv:ws"] })],
+    });
+    const workspaces = new Map([
+      [
+        "ws",
+        workspace({ id: "ws", name: "ws", projectId: "project", projectDisplayName: "project" }),
+      ],
+    ]);
+    const first = agent({ id: "first", workspaceId: "ws", status: "running" });
+    const second = agent({
+      id: "second",
+      workspaceId: "ws",
+      status: "running",
+      updatedAt: new Date(2_000),
+    });
+    const activity = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [first.id, first],
+        [second.id, second],
+      ]),
+    );
+    const previousEntries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: activity }],
+    });
+
+    // A usage update moves the first agent's updatedAt past the second's.
+    const nextActivity = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [first.id, { ...first, updatedAt: new Date(3_000) }],
+        [second.id, second],
+      ]),
+      activity,
+    );
+    const nextEntries = buildSidebarWorkspaceEntries({
+      placements: model.workspaces,
+      sessions: [{ serverId: "srv", workspaces, workspaceAgentActivity: nextActivity }],
+      previousEntries,
+    });
+
+    expect(nextEntries).toBe(previousEntries);
   });
 
   it("keeps a structurally disambiguated project key in status entries", () => {

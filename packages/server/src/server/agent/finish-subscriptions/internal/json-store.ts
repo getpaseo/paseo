@@ -12,6 +12,7 @@ const recordsSchema = z.array(
     serverId: z.string().min(1).optional(),
     requireParentOwnership: z.boolean().optional(),
     followingSince: z.iso.datetime().optional(),
+    messageId: z.string().min(1).optional(),
   }),
 );
 

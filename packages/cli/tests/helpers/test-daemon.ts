@@ -231,7 +231,10 @@ export async function startTestDaemon(options?: {
   port?: number;
   paseoHome?: string;
   workDir?: string;
+  cwd?: string;
   timeout?: number;
+  /** Environment to inherit before applying test defaults and explicit overrides. */
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<TestDaemonContext> {
   // Let the listening process allocate its port, without a reserve/release race.
@@ -248,9 +251,12 @@ export async function startTestDaemon(options?: {
 
   // Start daemon process using tsx to run TypeScript directly
   const daemonProcess = spawn(process.execPath, [TSX_ENTRY, cliSrcPath, "daemon", "run"], {
+    cwd: options?.cwd,
     env: {
       ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+        Object.entries(options?.baseEnv ?? process.env).filter(
+          ([key]) => !key.startsWith("PASEO_"),
+        ),
       ),
       ...TEST_DAEMON_ENV_DEFAULTS,
       PASEO_HOME: paseoHome,
@@ -352,6 +358,10 @@ export async function runPaseoCli(
     env?: NodeJS.ProcessEnv;
     /** Close the reading end of the CLI's stdout, as a launcher that discards output does. */
     closedStdout?: boolean;
+    /** Observe captured stdout when a streaming command reports readiness. */
+    onStdout?: (output: string) => void;
+    /** Observe captured stderr when a streaming command reports readiness. */
+    onStderr?: (output: string) => void;
   },
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const timeout = options?.timeout ?? 60000;
@@ -386,10 +396,12 @@ export async function runPaseoCli(
 
     proc.stdout?.on("data", (data) => {
       appendOutputCapture(stdout, data);
+      options?.onStdout?.(formatOutputCapture(stdout));
     });
 
     proc.stderr?.on("data", (data) => {
       appendOutputCapture(stderr, data);
+      options?.onStderr?.(formatOutputCapture(stderr));
     });
 
     const timeoutId = setTimeout(() => {
@@ -423,6 +435,7 @@ export async function runPaseoCli(
  */
 export async function createE2ETestContext(options?: {
   timeout?: number;
+  baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
 }): Promise<
   TestDaemonContext & {
@@ -437,7 +450,7 @@ export async function createE2ETestContext(options?: {
     }>;
   }
 > {
-  const ctx = await startTestDaemon({ timeout: options?.timeout, env: options?.env });
+  const ctx = await startTestDaemon(options);
 
   const paseo = (
     args: string[],

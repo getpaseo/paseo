@@ -21,7 +21,7 @@ describe("resolveWorkspaceRecoveryModel", () => {
             branch: "feature",
           },
         },
-        restore: { pending: false, error: null },
+        unarchive: { pending: false, error: null },
       }),
     ).toEqual({
       kind: "unsupportedAction",

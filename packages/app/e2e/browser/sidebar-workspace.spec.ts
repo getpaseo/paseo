@@ -2,6 +2,8 @@ import path from "node:path";
 import type { Page, TestInfo } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { addConnectedHostsAndReload } from "../support/helpers/hosts";
+import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
 import {
   closeMobileAgentSidebar,
   expectMobileAgentSidebarHidden,
@@ -141,6 +143,7 @@ async function withPaseoOwnedWorktree(
 async function readCachedRowIds(
   page: Page,
   rowKind: "workspace" | "checkpoint",
+  hostServerId = getServerId(),
 ): Promise<string[]> {
   return page.evaluate(
     async ({ serverId, kind }) => {
@@ -169,7 +172,7 @@ async function readCachedRowIds(
         database.close();
       }
     },
-    { serverId: getServerId(), kind: rowKind },
+    { serverId: hostServerId, kind: rowKind },
   );
 }
 
@@ -210,14 +213,14 @@ async function simulateDamagedLegacyDirectoryCache(
               return;
             }
             const stored = JSON.parse(checkpoint.payload);
-            // Read the cursors from whichever version wrote them, then store them as version 1:
-            // the format whose writer could keep a checkpoint after evicting the rows it describes.
+            // Read the cursors from whichever version wrote them, then store them as version 2:
+            // the format whose writer could keep a checkpoint after another tab evicted its rows.
             const cursors = typeof stored.version === "number" ? stored.cursors : stored;
             if (!cursors?.workspaces?.generation) {
               transaction.abort();
               return;
             }
-            store.put({ ...checkpoint, payload: JSON.stringify({ version: 1, cursors }) });
+            store.put({ ...checkpoint, payload: JSON.stringify({ version: 2, cursors }) });
             for (const row of rows) {
               if (
                 row.serverId === serverId &&
@@ -317,7 +320,60 @@ async function expectRecoveredWorkspacesAfterReload(
   });
 }
 
+async function expectTimeSortingAvailable(page: Page): Promise<void> {
+  await page.getByLabel("Display preferences", { exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Sort/ }).click();
+  await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Created", exact: true }).click();
+  await page.getByLabel("Display preferences", { exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Created");
+  await page.keyboard.press("Escape");
+}
+
+async function cacheSecondaryHostWorkspace(page: Page, serverId: string, workspaceId: string) {
+  await expect(page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`)).toBeVisible();
+  await expect.poll(() => readCachedRowIds(page, "workspace", serverId)).toContain(workspaceId);
+}
+
 test.describe("Sidebar workspace list", () => {
+  test("keeps time sorting when a host's cached workspaces load offline", async ({ page }) => {
+    test.setTimeout(120_000);
+    const laptop = await startIsolatedHostDaemon("sidebar-sort-laptop");
+    try {
+      const other = await startIsolatedHostDaemon("sidebar-sort-other");
+      try {
+        const workspace = await seedWorkspace({
+          repoPrefix: "sidebar-sort-laptop-",
+          port: laptop.port,
+        });
+        try {
+          await gotoAppShell(page);
+          const hosts = [
+            { ...laptop, label: "Laptop" },
+            { ...other, label: "Other host" },
+          ];
+          await test.step("cache the laptop workspace while its host is online", async () => {
+            await addConnectedHostsAndReload(page, hosts);
+            await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
+            await expectTimeSortingAvailable(page);
+          });
+          await test.step("reopen the sidebar with the laptop offline", async () => {
+            await laptop.close();
+            await addConnectedHostsAndReload(page, hosts);
+            await cacheSecondaryHostWorkspace(page, laptop.serverId, workspace.workspaceId);
+            await expectTimeSortingAvailable(page);
+          });
+        } finally {
+          await workspace.cleanup();
+        }
+      } finally {
+        await other.close();
+      }
+    } finally {
+      await laptop.close();
+    }
+  });
   test("recovers missing workspaces from a damaged legacy cache after reload", async ({
     page,
   }, testInfo) => {
@@ -340,30 +396,6 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
-  test("project with GitHub remote shows its selected folder name in sidebar", async ({ page }) => {
-    const workspace = await seedWorkspace({
-      repoPrefix: "sidebar-remote-",
-      repo: { withRemote: true, originUrl: GITHUB_REMOTE_URL },
-    });
-
-    try {
-      const projectName = path.basename(workspace.repoPath);
-      await gotoAppShell(page);
-      await waitForSidebarProject(page, projectName);
-      await waitForSidebarWorkspace(page, workspace.workspaceId);
-
-      const projectRow = page
-        .locator('[data-testid^="sidebar-project-row-"]')
-        .filter({ hasText: projectName })
-        .first();
-
-      await expect(projectRow).toBeVisible({ timeout: 30_000 });
-      await expect(projectRow).not.toContainText("test-owner/test-repo");
-    } finally {
-      await workspace.cleanup();
-    }
-  });
-
   test("non-git project shows directory name", async ({ page }) => {
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-directory-", git: false });
 
@@ -378,24 +410,28 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
-  test("workspace header uses the selected folder name instead of its GitHub remote", async ({
-    page,
-  }) => {
+  test("shows the selected folder name in the sidebar and workspace header", async ({ page }) => {
     const workspace = await seedWorkspace({
-      repoPrefix: "sidebar-header-",
+      repoPrefix: "sidebar-remote-",
       repo: { withRemote: true, originUrl: GITHUB_REMOTE_URL },
     });
 
     try {
       const projectName = path.basename(workspace.repoPath);
       await gotoAppShell(page);
-      await waitForSidebarProject(page, projectName);
-      await waitForSidebarWorkspace(page, workspace.workspaceId);
-      await openWorkspaceFromSidebar(page, workspace.workspaceId);
 
-      await expectWorkspaceHeader(page, {
-        title: workspace.workspaceName,
-        subtitle: projectName,
+      await test.step("find the GitHub project by its folder name in the sidebar", async () => {
+        const projectRow = await waitForSidebarProject(page, projectName);
+        await waitForSidebarWorkspace(page, workspace.workspaceId);
+        await expect(projectRow).not.toContainText("test-owner/test-repo");
+      });
+
+      await test.step("open the workspace and check the folder name in its header", async () => {
+        await openWorkspaceFromSidebar(page, workspace.workspaceId);
+        await expectWorkspaceHeader(page, {
+          title: workspace.workspaceName,
+          subtitle: projectName,
+        });
       });
     } finally {
       await workspace.cleanup();
@@ -537,6 +573,50 @@ test.describe("Sidebar workspace list", () => {
     }
   });
 
+  test("workspace hover card closes while dragging a pinned row and reopens on hover after drop", async ({
+    page,
+  }) => {
+    const first = await seedWorkspace({ repoPrefix: "sidebar-hover-drag-1-", title: "Drag row 1" });
+    try {
+      const second = await seedWorkspace({
+        repoPrefix: "sidebar-hover-drag-2-",
+        title: "Drag row 2",
+      });
+      try {
+        await first.client.setWorkspacePinned(first.workspaceId, true);
+        await second.client.setWorkspacePinned(second.workspaceId, true);
+        await gotoAppShell(page);
+        const firstRow = await waitForSidebarWorkspace(page, first.workspaceId);
+        const secondRow = await waitForSidebarWorkspace(page, second.workspaceId);
+
+        await firstRow.hover();
+        await expectOnlyWorkspaceHoverCardFor(page, first.workspaceName);
+
+        const firstBox = await firstRow.boundingBox();
+        const secondBox = await secondRow.boundingBox();
+        if (!firstBox || !secondBox) throw new Error("Expected visible pinned workspace rows");
+
+        await page.mouse.down();
+        await page.mouse.move(
+          secondBox.x + secondBox.width / 2,
+          secondBox.y + secondBox.height / 2,
+          { steps: 6 },
+        );
+        await expectWorkspaceHoverCardClosed(page);
+        await page.mouse.up();
+
+        await movePointerAwayFromWorkspaceHoverCard(page);
+        await expectWorkspaceHoverCardClosed(page);
+        await firstRow.hover();
+        await expectOnlyWorkspaceHoverCardFor(page, first.workspaceName);
+      } finally {
+        await second.cleanup();
+      }
+    } finally {
+      await first.cleanup();
+    }
+  });
+
   test("marks a finished workspace unread until it is opened again", async ({ page }) => {
     const workspace = await seedMockAgentWorkspace({
       repoPrefix: "sidebar-mark-unread-",
@@ -586,15 +666,16 @@ test.describe("Mobile sidebar panelState transition", () => {
     await expectMobileAgentSidebarHidden(page);
   });
 
-  test("places the close button beside the first nav row instead of over it", async ({ page }) => {
+  test("places the close button beside the phone logo instead of over it", async ({ page }) => {
     await gotoAppShell(page);
     await openMobileAgentSidebar(page);
     await expectMobileAgentSidebarVisible(page);
 
-    const firstRow = await page.getByTestId("sidebar-global-new-workspace").boundingBox();
+    // The Paseo logo leads the phone list on the close button's line.
+    const logo = await page.locator('[data-testid="sidebar-phone-logo"]:visible').boundingBox();
     const closeButton = await page.getByTestId("sidebar-close").boundingBox();
-    if (!firstRow || !closeButton) throw new Error("first nav row and close button must render");
-    expect(closeButton.x).toBeGreaterThanOrEqual(firstRow.x + firstRow.width);
+    if (!logo || !closeButton) throw new Error("phone logo and close button must render");
+    expect(closeButton.x).toBeGreaterThanOrEqual(logo.x + logo.width);
   });
 
   test("keeps a pinned workspace rendered while the retained sidebar is closed", async ({
@@ -744,6 +825,39 @@ test.describe("Half-screen desktop layout", () => {
       );
       await expect(explorerToggle).toHaveAccessibleName("Open Explorer sidebar");
       await expect(page.getByTestId("sidebar-global-new-workspace")).toBeVisible();
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+});
+
+test.describe("Wide touch layout", () => {
+  test.use({ viewport: { width: 1400, height: 900 }, hasTouch: true, isMobile: true });
+
+  test("tapping a sidebar row opens its workspace without a hover card and shows the row menu", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "sidebar-touch-tap-" });
+
+    try {
+      const created = await workspace.client.createWorkspace({
+        source: { kind: "directory", path: workspace.repoPath, projectId: workspace.projectId },
+        title: "Tapped workspace",
+      });
+      if (!created.workspace) throw new Error(created.error ?? "Failed to create a second row");
+      const tappedId = created.workspace.id;
+
+      await gotoAppShell(page);
+      const row = await waitForSidebarWorkspace(page, tappedId);
+      await expect(
+        page.getByTestId(`sidebar-workspace-kebab-${getServerId()}:${tappedId}`),
+      ).toBeVisible();
+
+      await row.tap();
+      await expect(page).toHaveURL(new RegExp(`/workspace/${escapeRegex(tappedId)}`), {
+        timeout: 30_000,
+      });
+      await expectWorkspaceHoverCardClosed(page);
     } finally {
       await workspace.cleanup();
     }

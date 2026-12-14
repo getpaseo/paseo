@@ -6,21 +6,27 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useHorizontalScrollOptional } from "@/contexts/horizontal-scroll-context";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
+import { useLeadingRegionLayout } from "@/shell-layout/provider";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { usePanelStore } from "@/stores/panel-store";
 import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model";
-import { useMobilePanelsRuntime } from "./provider";
+import { useMobilePanelGestureRefs, useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
 
-/** A horizontal surface takes the current touch before either panel opens. */
+/**
+ * A horizontal scroller keeps the touches that start on it: no mobile panel opens or closes under
+ * it, and once it scrolls a parent pan such as a sheet's cannot take the touch.
+ */
 export function usePanelAwareHorizontalScrollGesture() {
-  const { leftOpenGestureRef, rightOpenGestureRef } = useMobilePanelsRuntime();
-  return useMemo(
-    () =>
-      Gesture.Native()
-        .blocksExternalGesture(leftOpenGestureRef, rightOpenGestureRef)
-        .disallowInterruption(true),
-    [leftOpenGestureRef, rightOpenGestureRef],
-  );
+  const panelGestures = useMobilePanelGestureRefs();
+  const explorerCloseGesture = useFileExplorerCloseGestureRef();
+  return useMemo(() => {
+    const blocked = explorerCloseGesture ? [...panelGestures, explorerCloseGesture] : panelGestures;
+    return Gesture.Native()
+      .blocksExternalGesture(...blocked)
+      .disallowInterruption(true)
+      .shouldCancelWhenOutside(false);
+  }, [explorerCloseGesture, panelGestures]);
 }
 
 function isCurrentSelection(startedRevision: number): boolean {
@@ -60,13 +66,13 @@ export function useOpenAgentListGesture(enabled: boolean) {
     beginGesture,
     finishGesture,
     leftOpenGestureRef,
-    leftPanelWidth: width,
     motionState,
     openGesturesBlocked,
     position,
     updateGesture,
-    windowWidth,
   } = useMobilePanelsRuntime();
+  const { width } = useLeadingRegionLayout();
+  const { width: windowWidth } = useViewportSnapshot();
   const { touchScreen: hasTouchScreen } = usePointerCapabilities();
   // Phone web keeps interior swipes for the page's horizontal scrollers; the wide overlay opens
   // from anywhere in the workspace.
@@ -167,15 +173,9 @@ export function useOpenAgentListGesture(enabled: boolean) {
 }
 
 export function useCloseAgentListGesture(enabled = true) {
-  const {
-    beginGesture,
-    finishGesture,
-    leftCloseGestureRef,
-    leftPanelWidth: width,
-    motionState,
-    position,
-    updateGesture,
-  } = useMobilePanelsRuntime();
+  const { beginGesture, finishGesture, leftCloseGestureRef, motionState, position, updateGesture } =
+    useMobilePanelsRuntime();
+  const { width } = useLeadingRegionLayout();
   const { touchScreen: hasTouchScreen } = usePointerCapabilities();
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);
@@ -284,8 +284,8 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
     position,
     rightOpenGestureRef,
     updateGesture,
-    windowWidth,
   } = useMobilePanelsRuntime();
+  const { width: windowWidth } = useViewportSnapshot();
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const commit = useRevisionCommit(onOpen);
 
@@ -378,8 +378,9 @@ export const FileExplorerCloseGestureContext = createContext<RefObject<
 
 export function useCloseFileExplorerGesture(enabled = true) {
   const rightCloseGestureRef = useRef<GestureType | undefined>(undefined);
-  const { beginGesture, finishGesture, motionState, position, updateGesture, windowWidth } =
+  const { beginGesture, finishGesture, motionState, position, updateGesture } =
     useMobilePanelsRuntime();
+  const { width: windowWidth } = useViewportSnapshot();
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const horizontalScroll = useHorizontalScrollOptional();
   const showMobileAgent = usePanelStore((state) => state.showMobileAgent);

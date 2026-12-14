@@ -11,6 +11,18 @@ export type {
   LinkRecognition,
 } from './types/MarkdownTextProps';
 export { default as EnrichedMarkdownText } from './native/EnrichedMarkdownText';
+export function isMarkdownParserReady(): boolean {
+  return true;
+}
+export function preloadMarkdownParser(): Promise<void> {
+  return Promise.resolve();
+}
+export function getLoadedKaTeX(): null {
+  return null;
+}
+export function registerKaTeXStyleLoader(
+  _loader: () => Promise<void> | void
+): void {}
 export type {
   EnrichedMarkdownTextProps,
   StreamingConfig,

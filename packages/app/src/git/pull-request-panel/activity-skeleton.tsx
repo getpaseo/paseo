@@ -36,7 +36,7 @@ const styles = StyleSheet.create((theme) => ({
     width: 20,
     height: 20,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   lines: {
     flex: 1,
@@ -46,12 +46,12 @@ const styles = StyleSheet.create((theme) => ({
     width: "70%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   lineNarrow: {
     width: "45%",
     height: 10,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
 }));

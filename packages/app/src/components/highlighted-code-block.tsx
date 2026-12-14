@@ -4,8 +4,8 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { HighlightToken } from "@getpaseo/highlight";
 import { BlockCopyButton } from "@/components/markdown/block-copy-button";
-import { isNative, isWeb } from "@/constants/platform";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { highlightToKeyedLines, type KeyedLine } from "@/utils/highlight-cache";
@@ -39,9 +39,18 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   markdown: "md",
   elixir: "ex",
   terraform: "tf",
+  shell: "sh",
+  ruby: "rb",
+  kotlin: "kt",
+  powershell: "ps1",
+  pwsh: "ps1",
+  protobuf: "proto",
+  perl: "pl",
+  latex: "tex",
+  stex: "tex",
 };
 
-function fenceLanguageToExtension(info: string | null | undefined): string | null {
+export function fenceLanguageToExtension(info: string | null | undefined): string | null {
   if (!info) return null;
   const first = info.trim().split(/\s+/)[0]?.toLowerCase();
   if (!first) return null;
@@ -78,11 +87,11 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
   );
 
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
+  const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
-  const controlsVisible = isHovered || isNative || isCompact;
+  const controlsVisible = isHovered || revealsWithoutHover;
   // Copy the code without its trailing blank lines. A fence body ends in a newline,
   // and ends in more than one when the author left a blank line before the closing
   // fence; pasting any of them into a terminal runs the last line.

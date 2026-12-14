@@ -10,25 +10,31 @@ nav: MCP 参考
 
 ## 配置 {#configuration}
 
-| 设置                          | 默认值  | 用途                                     |
-| ----------------------------- | ------- | ---------------------------------------- |
-| `daemon.mcp.enabled`          | `true`  | 运行 MCP 服务器。                        |
-| `daemon.mcp.injectIntoAgents` | `false` | 让 Paseo 启动的 Agent 可以使用它的工具。 |
+| 设置                                 | 默认值  | 用途                                        |
+| ------------------------------------ | ------- | ------------------------------------------- |
+| `daemon.tools.enabled`               | `true`  | 让 Paseo 启动的 Agent 可以使用它的工具。    |
+| `daemon.tools.groups.orchestration`  | `true`  | 主机、工作区、Agent、Provider、脚本和终端。 |
+| `daemon.tools.groups.schedules`      | `true`  | 计划任务和心跳。                            |
+| `daemon.tools.groups.changeRequests` | `true`  | 监控 Pull Request 和 Merge Request。        |
+| `daemon.tools.groups.browser`        | `false` | [浏览器自动化](/docs/browser)。             |
 
-根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改注入设置后，请启动新的 Agent 或重新加载已有的 Agent。
+在应用中，打开 **设置 → 主机 → 工具与提示词**。开启 **启用工具**，然后展开它来开关各个工具组。插件提供的工具同样受 **启用工具** 控制。
+
+根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
+
+如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
 
 ## 按 Provider 限制 Paseo 工具 {#limit-paseo-tools-by-provider}
 
-当不同的 Agent 配置应获得不同的 Paseo 工具时，请使用 Provider 策略。先全局启用工具注入，然后在你启动所用的确切 Provider ID 上添加 `paseoTools`：
+当不同的 Agent 配置应获得不同的 Paseo 工具时，请使用 Provider 策略。保持 `daemon.tools.enabled` 开启，然后在你启动所用的确切 Provider ID 上添加 `paseoTools`：
 
 ```json
 {
   "$schema": "https://paseo.sh/schemas/paseo.config.v1.json",
   "version": 1,
   "daemon": {
-    "mcp": {
-      "enabled": true,
-      "injectIntoAgents": true
+    "tools": {
+      "enabled": true
     }
   },
   "agents": {
@@ -60,7 +66,7 @@ nav: MCP 参考
 
 省略 `paseoTools` 会启用完整的工具目录。把 `enabled` 设为 `false` 会移除整个目录，在 `disabledTools` 中列出确切的工具 ID 则只移除所选的工具。自定义配置不会从 `extends` 继承这一策略；请为每个自定义 Provider ID 分别配置。
 
-浏览器工具仍然需要启用浏览器工具并连接一个浏览器主机。仅用于语音的 `speak` 工具不受此策略控制。
+浏览器工具仍然需要开启 `browser` 工具组并连接一个浏览器主机。仅用于语音的 `speak` 工具不受此策略控制。
 
 这项设置限制的是呈现给 Agent 的工具目录。对于可以通过 shell 访问主机的 Agent，它不是安全边界。
 
@@ -79,31 +85,35 @@ MCP 不提供解除 Agent 父子关系的工具。解除关系是用户在应用
 
 ### Agent {#agents}
 
-| 工具                 | 功能                                                                                                                                                                                                                             |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `create_agent`       | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；你仍会收到它的完成通知。省略时继承你自己的设置。 |
-| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                    |
-| `get_agent_status`   | 返回 Agent 的最新快照。                                                                                                                                                                                                          |
-| `list_agents`        | 以精简元数据列出最近的 Agent；`includeBackground: true` 会包含后台工作。                                                                                                                                                         |
-| `cancel_agent`       | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                          |
-| `archive_agent`      | 软删除 Agent，并把它从活动列表中移除。                                                                                                                                                                                           |
-| `kill_agent`         | 永久终止 Agent 会话。                                                                                                                                                                                                            |
-| `update_agent`       | 更新 Agent 的名称、标签或运行时设置，例如模式、模型、思考选项和功能。                                                                                                                                                            |
-| `get_agent_activity` | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                      |
-| `set_agent_mode`     | 切换 Agent 的会话模式。                                                                                                                                                                                                          |
+| 工具                 | 功能                                                                                                                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_agent`       | 创建 Agent，可用 `workspaceId` 把它放到已有的工作区。用 `initialPrompt` 开始工作；不等待完成就返回。`background: true` 会把它从标签页、默认列表、你的子 Agent 列表和通知中隐藏；你仍会收到它的完成通知。省略时继承你自己的设置。                                            |
+| `send_agent_prompt`  | 用 `agentId` 和 `prompt` 发送提示词；不等待完成就返回。由 Agent 发送时，除非 `activeTurnBehavior` 是 `steer` 或 `interrupt`，提示词会等到正在进行的轮次结束。                                                                                                               |
+| `get_agent_status`   | 返回 Agent 的最新快照。                                                                                                                                                                                                                                                     |
+| `list_agents`        | 以紧凑行形式跨主机列出 Agent（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`workspaceId`、`cwd`、`statuses`、`labels`、`includeArchived` 或 `includeBackground: true` 过滤。省略 `cwd` 时搜索整台主机，且已移除 `sinceHours`。 |
+| `cancel_agent`       | 中止 Agent 当前的运行，但保留该 Agent。                                                                                                                                                                                                                                     |
+| `archive_agent`      | 软删除 Agent，并把它从活动列表中移除。                                                                                                                                                                                                                                      |
+| `kill_agent`         | 永久终止 Agent 会话。                                                                                                                                                                                                                                                       |
+| `update_agent`       | 更新 Agent 的名称、标签或运行时设置，例如模式、模型、思考选项和功能。                                                                                                                                                                                                       |
+| `get_agent_activity` | 以整理后的摘要返回 Agent 最近的时间线条目。                                                                                                                                                                                                                                 |
+| `set_agent_mode`     | 切换 Agent 的会话模式。                                                                                                                                                                                                                                                     |
 
 Paseo Agent 默认会收到完成、错误和权限通知；设置 `notifyOnFinish: false` 可以关闭它们。外部 MCP 客户端使用 `get_agent_status` 和 `get_agent_activity` 查看结果。
 
 ### 工作区 {#workspaces}
 
-| 工具                | 功能                                                                                                                                                                                                                                             |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `create_workspace`  | 创建本地工作区或使用 worktree 隔离的工作区。worktree 可以从某个分支分出、检出一个分支或一个 PR。`background: true` 会把它从默认列表和侧边栏中隐藏，同时保留历史记录和按 ID 访问。省略时继承调用方 Agent 工作区的设置；没有调用方时默认为 false。 |
-| `list_workspaces`   | 列出活动的工作区及其目录和隔离方式。使用 `includeBackground: true` 可以包含后台工作区。                                                                                                                                                          |
-| `rename_workspace`  | 修改当前或指定工作区在界面上显示的名称。                                                                                                                                                                                                         |
-| `archive_workspace` | 归档工作区及其拥有的会话。                                                                                                                                                                                                                       |
+| 工具                | 功能                                                                                                                                                                                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_workspace`  | 创建本地工作区或使用 worktree 隔离的工作区，可选附带初始 `metadata`。worktree 可以从某个分支分出、检出一个分支或一个 PR。`background: true` 会把它从默认列表和侧边栏中隐藏，同时保留历史记录和按 ID 访问。省略时继承调用方 Agent 工作区的设置；没有调用方时默认为 false。 |
+| `list_workspaces`   | 以紧凑行形式列出活动工作区，不包含内联 `metadata`（受 `limit` 限制，默认 `20`，最大 `100`，返回 `totalCount` 和 `hasMore`）。支持按 `query`、`projectId`、`cwd` 或 `includeBackground: true` 过滤。                                                                       |
+| `inspect_workspace` | 返回单个工作区的完整详情，包括 `metadata`、分支、标签、状态和时间戳。在本地主机上省略 `workspaceId` 可查看当前工作区。                                                                                                                                                    |
+| `update_workspace`  | 更新当前或指定工作区的 `title`（传 `null` 清除）和/或结构化 `metadata`（顶层键替换，传 `null` 删除该键）。                                                                                                                                                                |
+| `rename_workspace`  | 修改当前或指定工作区在界面上显示的名称。                                                                                                                                                                                                                                  |
+| `archive_workspace` | 归档工作区及其拥有的会话。                                                                                                                                                                                                                                                |
 
 对于 worktree 隔离，`create_workspace` 接受与应用中相同的常用选择：从某个基础分支分出、检出一个已有分支，或检出一个 Pull Request。worktree 仍然是工作区生命周期的实现细节。
+
+工作区的 `metadata` 在字符串键下存储任意 JSON 值，并在 daemon 重启后保留。常见键包括 `issues`（issue URL 或引用数组）以及 `body`、`summary` 或 `notes`，也可以添加工作流所需的任意自定义键。在 `update_workspace` 中将某个键设为 `null` 即可移除它。
 
 ### 工作区脚本 {#workspace-scripts}
 
@@ -164,7 +174,8 @@ MCP heartbeat 是临时的：只能创建或删除。要修改一个 heartbeat�
 | `provider` 和可选的 `model` | `provider`，格式为 `provider/model`，使用保存的或发现的模型 ID |
 | `modeId`                    | `settings.modeId`                                              |
 | `thinkingOptionId`          | `settings.thinkingOptionId`                                    |
-| `featureValues`             | `settings.features`                                            |
+| `systemPrompt`              | `settings.systemPrompt`                                        |
+| `options`                   | `settings.features`                                            |
 | `notes`                     | 供编排者选择时参考；任务放在 `initialPrompt` 中                |
 
 省略不存在的可选设置。如果没有合适的配置，请用 Provider 发现来选择可用的设置。

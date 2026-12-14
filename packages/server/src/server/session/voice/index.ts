@@ -38,12 +38,6 @@ export class VoiceSessions {
     return [...this.sources.values()].some((source) => !source.closing);
   }
 
-  isActiveForAgent(agentId: string): boolean {
-    return [...this.sources.values()].some(
-      (source) => !source.closing && source.voice.isActiveForAgent(agentId),
-    );
-  }
-
   handleMessage(message: VoiceMessage): Promise<void> {
     const source = this.delivery.currentSource;
     if (!source) throw new Error("Voice request has no source");

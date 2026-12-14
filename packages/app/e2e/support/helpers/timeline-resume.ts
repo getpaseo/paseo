@@ -175,6 +175,22 @@ export async function reopenWithFreshnessCheckUnanswered(
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
 }
 
+/** Reopens display-only history with the tail held until the app shows the outstanding update. */
+export async function reopenWithTimelineTailUnanswered({
+  page,
+  gate,
+  agentId,
+}: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  agentId: string;
+}): Promise<void> {
+  gate.holdTimelineResponses(agentId);
+  await page.reload();
+  await gate.waitForHeldTimelineResponse();
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toBeVisible();
+}
+
 export async function answerFreshnessCheck(page: Page, gate: DaemonWebSocketGate): Promise<void> {
   gate.releaseHeldClientRequest();
   await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
@@ -322,6 +338,121 @@ export async function stopStreamingReply(agent: StreamingReplyAgent): Promise<st
   const reply = (await readDaemonReply(agent)).trim();
   expect(reply).toMatch(/^word0 word1 word2 .* word10 /);
   return reply;
+}
+
+interface LoadingSurfaceRecord {
+  loaderText: string[];
+  spinnerYsByTestId: Record<string, number[]>;
+}
+
+declare global {
+  interface Window {
+    __loadingSurfaceRecord?: LoadingSurfaceRecord;
+  }
+}
+
+function recordLoadingSurfaces(): void {
+  const record: LoadingSurfaceRecord = {
+    loaderText: [],
+    spinnerYsByTestId: {},
+  };
+  window.__loadingSurfaceRecord = record;
+
+  const isVisible = (el: Element | null): el is HTMLElement => {
+    if (!(el instanceof HTMLElement)) return false;
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+      return false;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const sample = () => {
+    if (!document.body) return;
+    for (const testId of [
+      "workspace-loading",
+      "agent-loading",
+      "agent-history-overlay",
+      "agent-initial-fill",
+    ]) {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (!isVisible(el)) continue;
+      const text = (el.textContent ?? "").trim();
+      if (text.length > 0 && !record.loaderText.includes(text)) {
+        record.loaderText.push(text);
+      }
+      const spinner = el.querySelector('[role="progressbar"]');
+      if (spinner) {
+        const y = Math.round(spinner.getBoundingClientRect().y);
+        const list = record.spinnerYsByTestId[testId] ?? [];
+        if (!list.includes(y)) list.push(y);
+        record.spinnerYsByTestId[testId] = list;
+      }
+    }
+  };
+
+  const start = () => {
+    const observer = new MutationObserver(sample);
+    observer.observe(document.documentElement ?? document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      characterData: true,
+    });
+    sample();
+  };
+
+  if (document.documentElement) start();
+  else document.addEventListener("DOMContentLoaded", start, { once: true });
+}
+
+/** Records loading text, spinner Y positions, and any Updating messages toast from first paint. */
+export async function watchColdAndReloadLoadingSurfaces(page: Page): Promise<void> {
+  await page.addInitScript(recordLoadingSurfaces);
+  await page.addInitScript(recordUpdatingToastTiming);
+}
+
+/** Checks loading geometry and verifies the toast waits for a slow daemon reply. */
+export async function expectCleanLoadingSurfaces(
+  page: Page,
+  gate: DaemonWebSocketGate,
+  before: TimelineRequestCounts,
+): Promise<void> {
+  await gate.waitForServerMessage(TIMELINE_RESPONSE, before.fetches + 1);
+  await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);
+  await expectToastWaitedForTheDaemon(page);
+  const record = await page.evaluate(() => window.__loadingSurfaceRecord as LoadingSurfaceRecord);
+  expect(record.loaderText, "loading states must not render visible text").toEqual([]);
+  for (const [testId, ys] of Object.entries(record.spinnerYsByTestId)) {
+    expect(
+      ys.length,
+      `${testId} spinner shifted vertically (${ys.join(", ")})`,
+    ).toBeLessThanOrEqual(1);
+  }
+  expect(
+    gate.getTimelineRequestCount("after", before.agentId) - before.after,
+    "initial tail load must not trigger a redundant after catch-up",
+  ).toBe(0);
+}
+
+/** Waits until the persisted replica cache drops coverage to a display-only snapshot. */
+export async function waitForDisplayOnlyTimelineCache(
+  page: Page,
+  agent: LongTimelineAgent,
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const cache = await readReplicaCache(page);
+        const timeline = cache?.hosts
+          ?.flatMap((host) => host.timelines)
+          .find((entry) => entry.agentId === agent.agentId);
+        return timeline?.items ? { items: timeline.items.length, range: timeline.range } : null;
+      },
+      { timeout: 15_000 },
+    )
+    .toMatchObject({ range: null });
 }
 
 export async function expectPromptAndWholeReply(

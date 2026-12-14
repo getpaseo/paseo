@@ -6,19 +6,40 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
+import { usePanelTab } from "@/panels/panel-instance-attributes";
 import { useHosts } from "@/runtime/host-runtime";
 import { usePluginHostNavigation } from "@/plugins/host-navigation";
 import { resolvePluginPlatform } from "@/plugins/platform";
 import { toPluginTheme } from "@/plugins/theme";
 import type { Theme } from "@/styles/theme";
-import type { FilePanel } from "./panels";
+import type { BuiltinFilePanelProps, FilePanel } from "./panels";
+import type { RenderingFilePanel, SourceFilePanel } from "./catalog";
 import { BuiltinFilePanelView } from "./builtin";
 import { PluginFilePanelHost } from "./plugin-host";
 
-type Props = Pick<PluginFilePanelProps, "file" | "tab" | "params" | "revision"> & {
+type Props = Pick<PluginFilePanelProps, "file" | "params" | "revision"> & {
   panel: FilePanel;
+  suspendPendingSave?: () => () => void;
 };
-function FilePanelHost({ panel, theme, ...input }: Props & { theme: PluginTheme }) {
+
+function BuiltinFilePanelHost({
+  panel,
+  suspendPendingSave,
+  ...props
+}: Omit<BuiltinFilePanelProps, "tab"> & {
+  panel: RenderingFilePanel | SourceFilePanel;
+  suspendPendingSave?: () => () => void;
+}) {
+  const tab = usePanelTab({ suspendPendingSave });
+  return <BuiltinFilePanelView {...props} tab={tab} panel={panel} />;
+}
+
+function FilePanelHost({
+  panel,
+  suspendPendingSave,
+  theme,
+  ...input
+}: Props & { theme: PluginTheme }) {
   const { workspaceId, serverId } = usePaneContext();
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
@@ -27,14 +48,21 @@ function FilePanelHost({ panel, theme, ...input }: Props & { theme: PluginTheme 
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const stateSource = useMemo(() => createPluginClientStateSource(serverId), [serverId]);
   const navigation = usePluginHostNavigation(serverId);
-  const props: PluginFilePanelProps = { ...input, workspaceId, theme, host, layout, navigation };
+  const props: Omit<BuiltinFilePanelProps, "tab"> = {
+    ...input,
+    workspaceId,
+    theme,
+    host,
+    layout,
+    navigation,
+  };
   if (panel.builtin)
     return (
       <PluginClientStateProvider source={stateSource}>
-        <BuiltinFilePanelView {...props} panel={panel} />
+        <BuiltinFilePanelHost {...props} panel={panel} suspendPendingSave={suspendPendingSave} />
       </PluginClientStateProvider>
     );
-  return <PluginFilePanelHost {...props} panel={panel} />;
+  return <PluginFilePanelHost {...props} panel={panel} suspendPendingSave={suspendPendingSave} />;
 }
 const ThemedHost = withUnistyles(FilePanelHost);
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });

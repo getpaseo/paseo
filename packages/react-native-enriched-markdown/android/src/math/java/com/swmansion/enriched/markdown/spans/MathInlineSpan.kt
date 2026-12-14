@@ -31,6 +31,7 @@ class MathInlineSpan(
     if (renderFailed) return
 
     try {
+      RaTeXFontLoader.ensureLoaded(context)
       val displayList = RaTeXEngine.parseBlocking(latex, displayMode = false, color = textColor)
       val renderer = RaTeXRenderer(displayList, fontSize) { RaTeXFontLoader.getTypeface(it) }
 
@@ -47,7 +48,7 @@ class MathInlineSpan(
 
       renderer.draw(Canvas(bitmap))
       cachedBitmap = bitmap
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       renderFailed = true
       fallbackText = "\$" + latex + "\$"
       onLatexError?.report(latex, e.message, false)

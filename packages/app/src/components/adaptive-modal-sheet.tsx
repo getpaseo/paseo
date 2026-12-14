@@ -1,10 +1,11 @@
+import { ActionScope } from "@/actions";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Keyboard, Text, View } from "react-native";
-import type { DimensionValue, StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { DimensionValue, StyleProp, TextInputProps, ViewProps, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getOverlayRoot, OverlayLayerProvider, useGlobalOverlayLayer } from "../lib/overlay-root";
@@ -15,7 +16,10 @@ import {
 } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated from "react-native-reanimated";
-import { ArrowLeft, Search, X, type LucideIcon } from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   SheetVisibleFrame,
@@ -23,10 +27,11 @@ import {
   useBottomSheetSafeAreaPaddingStyle,
   useIsolatedBottomSheetVisibility,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { isWeb } from "@/constants/platform";
-import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
-import { AdaptiveTextInput } from "@/components/adaptive-text-input";
+import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
+import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
@@ -37,7 +42,6 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
-export { AdaptiveTextInput, type AdaptiveTextInputProps } from "@/components/adaptive-text-input";
 
 // Horizontal indent token shared by the sheet header (title, back arrow,
 // leading icon, search input icon) and any row primitive rendered inside the
@@ -55,9 +59,18 @@ export interface SheetHeaderSearch {
   resetKey?: string | number;
   placeholder?: string;
   autoFocus?: boolean;
+  inputRef?: React.RefObject<EditingTextInputHandle | null>;
+  role?: TextInputProps["role"];
+  ariaControls?: string;
+  ariaExpanded?: boolean;
+  ariaActiveDescendant?: string;
   testID?: string;
 }
 
+/**
+ * One step back inside the sheet, such as from a page to the one before it. Android Back takes
+ * this step too, and closes the sheet only when the header has no back.
+ */
 export interface SheetHeaderBack {
   onPress: () => void;
   label?: string;
@@ -105,11 +118,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
-    borderColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
   },
   headerContainer: {
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.surface2,
+    borderBottomColor: theme.colors.border,
   },
   // One height for every sheet header whatever its buttons; a hung 44pt touch frame fits inside it.
   headerRow: {
@@ -199,6 +212,8 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+    outlineWidth: 0,
+    outlineColor: "transparent",
   },
   desktopScrollContainer: {
     // Grows only when the card has an explicit `desktopHeight`; a content-sized
@@ -238,7 +253,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     paddingVertical: theme.spacing[3],
     borderTopWidth: 1,
-    borderTopColor: theme.colors.surface2,
+    borderTopColor: theme.colors.border,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
@@ -330,17 +345,8 @@ export function SheetDragArea({ children }: { children: ReactNode }) {
  * navigation inset: it pads it once and tells its content none is left, so content that pads the
  * inset itself, like the composer dock, sits the same in a sheet as in a tab.
  */
-export function SheetBottomInset({ style, children, ...props }: ViewProps) {
-  const insets = useSafeAreaInsets();
-  const contentInsets = useMemo(() => ({ ...insets, bottom: 0 }), [insets]);
-  const insetStyle = useMemo(() => [style, { paddingBottom: insets.bottom }], [style, insets]);
-  return (
-    <View {...props} style={insetStyle}>
-      <SafeAreaInsetsContext.Provider value={contentInsets}>
-        {children}
-      </SafeAreaInsetsContext.Provider>
-    </View>
-  );
+export function SheetBottomInset(props: ViewProps) {
+  return <BottomSafeAreaInset {...props} />;
 }
 
 /**
@@ -406,6 +412,29 @@ export function SheetHeaderIconButton({
       ) : (
         <ThemedHeaderGlyph icon={icon} size={glyphSize} uniProps={mutedIconColorMapping} />
       )}
+    </ToolbarButton>
+  );
+}
+
+/** The header's overflow trigger. Place it inside the `DropdownMenu` that holds its rows. */
+export function SheetHeaderMenuButton({
+  icon,
+  label,
+  testID,
+}: {
+  icon: LucideIcon;
+  /** The accessible name, also shown as the desktop tooltip. */
+  label: string;
+  testID?: string;
+}) {
+  const compact = useIsCompactFormFactor();
+  return (
+    <ToolbarButton kind="menu" label={label} compact={compact} testID={testID}>
+      <ThemedHeaderGlyph
+        icon={icon}
+        size={iconButtonChromeGlyphSize("large", compact)}
+        uniProps={mutedIconColorMapping}
+      />
     </ToolbarButton>
   );
 }
@@ -488,9 +517,9 @@ export function SheetHeaderView({
       {search ? (
         <View style={styles.searchRow}>
           <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+          <EditingTextInput
+            ref={search.inputRef}
+            style={styles.searchInput}
             placeholder={search.placeholder ?? t("common.actions.search")}
             resetKey={search.resetKey}
             onChangeText={handleSearchChange}
@@ -529,9 +558,9 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
       {header.search ? (
         <View style={styles.inlineSearchRow}>
           <Search size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+          <EditingTextInput
+            ref={header.search.inputRef}
+            style={styles.searchInput}
             placeholder={header.search.placeholder ?? t("common.actions.search")}
             resetKey={header.search.resetKey}
             onChangeText={header.search.onChange}
@@ -540,6 +569,10 @@ export function InlineHeaderView({ header }: { header: SheetHeader }) {
             autoCapitalize="none"
             autoCorrect={false}
             autoFocus={header.search.autoFocus}
+            role={header.search.role}
+            aria-controls={header.search.ariaControls}
+            aria-expanded={header.search.ariaExpanded}
+            aria-activedescendant={header.search.ariaActiveDescendant}
             testID={header.search.testID}
           />
         </View>
@@ -562,7 +595,7 @@ export function SheetFooter({
   return <View style={[styles.footer, style]}>{children}</View>;
 }
 
-export interface AdaptiveModalSheetProps {
+interface AdaptiveModalSheetBaseProps {
   /**
    * The title row with the close button. Leave it out when the body draws its own chrome, such as
    * a full-height side rail: the desktop card then floats the close button over its top-right
@@ -585,10 +618,6 @@ export interface AdaptiveModalSheetProps {
   testID?: string;
   /** Override the max width of the desktop card. */
   desktopMaxWidth?: number;
-  /** Bound an author-owned list without changing content-sized first-party dialogs. */
-  desktopHeight?: DimensionValue;
-  /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
-  scrollable?: boolean;
   presentation?: "push" | "replace";
   /** Full body viewport below the header, including space beyond the content. */
   bodyStyle?: StyleProp<ViewStyle>;
@@ -597,11 +626,36 @@ export interface AdaptiveModalSheetProps {
   /** Re-establishes caller-owned contexts inside the native or compact sheet portal. */
   contextBridge?: ContextBridge | null;
   /**
-   * Keys the body handles while the sheet is the top overlay, such as list navigation. Escape
-   * always closes the sheet. Return true from `onKeyDown` to claim the key.
+   * Keys the body handles while the sheet is the top overlay, such as list navigation. Return true
+   * from `onKeyDown` to claim the key. Escape closes the sheet unless the body lists it and claims it.
    */
   keyboard?: SheetKeyboard;
 }
+
+type AdaptiveModalSheetScrollProps =
+  | {
+      /** Whether the host supplies the scroll container. Caller-owned lists still share sheet gestures. */
+      scrollable?: true;
+      /** Bound an author-owned list without changing content-sized first-party dialogs. */
+      desktopHeight?: DimensionValue;
+    }
+  | {
+      scrollable: false;
+      /**
+       * Required when `scrollable={false}`: pass a definite height (e.g. `"80%"`, `"50%"`, `560`)
+       * whenever the body uses `flex: 1` (lists, scrollers, filling inputs) so native Yoga does
+       * not collapse it to `0pt` on wide tablets. Pass `"auto"` only for intrinsically-sized
+       * content.
+       */
+      desktopHeight: DimensionValue;
+    }
+  | {
+      /** Dynamic toggle (e.g. virtualized list vs content-sized fallback). Caller owns desktopHeight. */
+      scrollable: boolean;
+      desktopHeight: DimensionValue | undefined;
+    };
+
+export type AdaptiveModalSheetProps = AdaptiveModalSheetBaseProps & AdaptiveModalSheetScrollProps;
 
 export interface SheetKeyboard {
   keys: readonly string[];
@@ -673,7 +727,58 @@ function CompactSheetBody({
   );
 }
 
-export function AdaptiveModalSheet({
+export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
+  const panelActive = useRetainedPanelActive();
+  const { visible, onClose, onDismiss } = props;
+  const canRenderPresentation = !isWeb || panelActive;
+  const [mounted, setMounted] = useState(canRenderPresentation && visible);
+  const dismissalPending = useRef(false);
+
+  if (canRenderPresentation && visible && !mounted) {
+    setMounted(true);
+  }
+  if (!canRenderPresentation && mounted) {
+    setMounted(false);
+  }
+
+  const finishDismissal = useCallback(() => {
+    setMounted(false);
+    if (!dismissalPending.current) return;
+    dismissalPending.current = false;
+    onDismiss?.();
+  }, [onDismiss]);
+
+  const handleNativeDismiss = useCallback(() => {
+    setMounted(false);
+    onDismiss?.();
+  }, [onDismiss]);
+
+  useLayoutEffect(() => {
+    if (!isWeb) return;
+    if (visible) dismissalPending.current = true;
+    if (panelActive) return;
+
+    // Complete dismissal when the inactive commit removes the portal, including when
+    // a close animation was already running. Compact portal cleanup can also report dismissal.
+    if (visible) onClose();
+    finishDismissal();
+  }, [panelActive, visible, onClose, finishDismissal]);
+
+  // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
+  // so a chat that freezes on the next commit cannot strand the overlay above another screen.
+  return canRenderPresentation && (mounted || visible) ? (
+    <AdaptiveModalSheetPresentation
+      {...props}
+      onDismiss={isWeb ? finishDismissal : handleNativeDismiss}
+    />
+  ) : null;
+}
+
+function isFixedDesktopHeight(desktopHeight: DimensionValue | undefined): boolean {
+  return desktopHeight != null && desktopHeight !== "auto";
+}
+
+function AdaptiveModalSheetPresentation({
   header,
   showCloseButton = true,
   visible,
@@ -711,27 +816,36 @@ export function AdaptiveModalSheet({
     }
   }, [visible]);
 
+  const headerBack = header?.back?.onPress;
+  const handleBack = useCallback(() => {
+    if (!headerBack) return false;
+    headerBack();
+    return true;
+  }, [headerBack]);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     isEnabled: isSheet,
     onClose,
+    onBack: handleBack,
   });
   const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
   const [isWebClosing, setIsWebClosing] = useState(false);
+  const wasDesktopWebRef = useRef(isWeb && !isMobile);
   const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
     onDismiss?.();
   }, [handleSheetDismiss, onDismiss]);
 
+  const hasFixedDesktopHeight = isFixedDesktopHeight(desktopHeight);
   const desktopCardStyle = useMemo(
     () => [
       styles.desktopCard,
-      desktopHeight != null && { height: desktopHeight },
+      hasFixedDesktopHeight && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
       isWeb && WEB_ENTER_STYLE,
     ],
-    [desktopMaxWidth, desktopHeight],
+    [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight],
   );
   const desktopOverlayStyle = useMemo(
     () => [
@@ -756,13 +870,20 @@ export function AdaptiveModalSheet({
       }
       event.preventDefault();
       event.stopPropagation();
+      // A body that lists Escape among its keys undoes its own step first, such as a page that
+      // returns to the one before it; Escape closes the sheet when the body has nothing to undo.
+      if (keyboard?.keys.includes("Escape") && keyboard.onKeyDown(event)) return true;
       onClose();
       return true;
     },
     [keyboard, onClose],
   );
-  const overlayKeys = useMemo(() => ["Escape", ...(keyboard?.keys ?? [])], [keyboard?.keys]);
-  const setOverlayScope = useOverlayRegistration({
+  const overlayKeys = useMemo(
+    () => ["Escape", ...(keyboard?.keys ?? []).filter((key) => key !== "Escape")],
+    [keyboard?.keys],
+  );
+  const overlayHandle = useOverlayRegistration({
+    name: "paseo/dialog",
     keys: overlayKeys,
     active: visible,
     layer: modalLayer,
@@ -770,7 +891,17 @@ export function AdaptiveModalSheet({
   });
 
   useEffect(() => {
-    if (!isWeb || isMobile) return;
+    if (!isWeb) return;
+    const wasDesktop = wasDesktopWebRef.current;
+    wasDesktopWebRef.current = !isMobile;
+    if (isMobile) {
+      if (wasDesktop && !visible && shouldRenderWeb) {
+        setShouldRenderWeb(false);
+        setIsWebClosing(false);
+        onDismiss?.();
+      }
+      return;
+    }
     if (visible) {
       setShouldRenderWeb(true);
       setIsWebClosing(false);
@@ -806,25 +937,28 @@ export function AdaptiveModalSheet({
         presentation={presentation}
       >
         <OverlayLayerProvider layer={modalLayer}>
-          <CompactSheetBody
-            header={header}
-            showCloseButton={showCloseButton}
-            onClose={onClose}
-            testID={testID}
-            footer={footerView}
-            scrollable={scrollable}
-            bodyStyle={bodyStyle}
-            contentStyle={contentStyle}
-          >
-            {children}
-          </CompactSheetBody>
+          <ActionScope activation={overlayHandle.actionScope}>
+            <CompactSheetBody
+              header={header}
+              showCloseButton={showCloseButton}
+              onClose={onClose}
+              testID={testID}
+              footer={footerView}
+              scrollable={scrollable}
+              bodyStyle={bodyStyle}
+              contentStyle={contentStyle}
+            >
+              {children}
+            </CompactSheetBody>
+          </ActionScope>
         </OverlayLayerProvider>
       </IsolatedBottomSheetModal>
     );
   }
 
-  const desktopStaticStyle =
-    desktopHeight == null ? styles.desktopStaticContent : styles.compactStaticContent;
+  const desktopStaticStyle = hasFixedDesktopHeight
+    ? styles.compactStaticContent
+    : styles.desktopStaticContent;
   const cardInner = (
     <OverlayLayerProvider layer={modalLayer}>
       {header ? (
@@ -858,8 +992,8 @@ export function AdaptiveModalSheet({
   const desktopContent = (
     <View style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <View ref={setOverlayScope} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
-        {cardInner}
+      <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
+        <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
       </View>
     </View>
   );

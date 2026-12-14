@@ -3,7 +3,7 @@ title: Scheduled triggers
 description: Run Hub agents on a recurring calendar schedule in your timezone.
 nav: Schedules
 order: 69
-category: Hub
+category: Triggers
 ---
 
 # Scheduled triggers

@@ -20,6 +20,7 @@ import {
 } from "../agent/providers/omp/agent.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createRealProviderClients, getRealProviderConfig } from "./real-provider-test-config.js";
 
 const execFileAsync = promisify(execFile);
@@ -33,7 +34,7 @@ interface Harness {
   client: DaemonClient;
   cwd: string;
   paseoHomeRoot: string;
-  staticDir: string;
+  workDir: string;
 }
 
 async function preflight(): Promise<void> {
@@ -96,8 +97,8 @@ function createOfflineOmpHome(
 async function createHarness(options: { ompHome?: string } = {}): Promise<Harness> {
   const cwd = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-"));
   const paseoHomeRoot = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-home-"));
-  const staticDir = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-static-"));
-  for (const root of [cwd, paseoHomeRoot, staticDir]) roots.add(root);
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-real-omp-static-"));
+  for (const root of [cwd, paseoHomeRoot, workDir]) roots.add(root);
   const logger = pino({ level: process.env.OMP_E2E_LOG_LEVEL ?? "silent" });
   const daemon = await createTestPaseoDaemon({
     agentClients: options.ompHome
@@ -113,7 +114,7 @@ async function createHarness(options: { ompHome?: string } = {}): Promise<Harnes
     providerOverrides: { omp: { enabled: true } },
     logger,
     paseoHomeRoot,
-    staticDir,
+    workDir,
     cleanup: false,
   });
   const client = new DaemonClient({
@@ -124,7 +125,7 @@ async function createHarness(options: { ompHome?: string } = {}): Promise<Harnes
   await client.fetchAgents({
     subscribe: {},
   });
-  return { daemon, client, cwd, paseoHomeRoot, staticDir };
+  return { daemon, client, cwd, paseoHomeRoot, workDir };
 }
 
 async function installedOmpVersion(): Promise<string | null> {
@@ -159,17 +160,25 @@ function sseChunk(delta: Record<string, unknown>, finishReason: string | null): 
  * An OpenAI-compatible model that calls OMP's `ask` tool once with `html`, then
  * replies with the tool's result so the test can read what OMP received.
  */
-async function startScriptedAskModel(html: string): Promise<ScriptedModel> {
+async function startScriptedModel(options: {
+  askHtml?: string;
+  onSystemPrompt?: (text: string) => void;
+}): Promise<ScriptedModel> {
   const server: Server = createServer((request, response) => {
     void readBody(request).then((body) => {
       const payload = JSON.parse(body || "{}") as {
         tools?: Array<{ function?: { name?: string } }>;
         messages?: Array<{ role?: string; content?: unknown }>;
       };
+      const systemPrompt = payload.messages
+        ?.filter((message) => message.role === "system")
+        .map((message) => message.content)
+        .join("\n");
+      options.onSystemPrompt?.(systemPrompt ?? "");
       const toolMessage = payload.messages?.find((message) => message.role === "tool");
       const offersAsk = payload.tools?.some((tool) => tool.function?.name === "ask") ?? false;
       response.writeHead(200, { "content-type": "text/event-stream" });
-      if (!toolMessage && offersAsk) {
+      if (options.askHtml !== undefined && !toolMessage && offersAsk) {
         response.write(
           sseChunk(
             {
@@ -179,7 +188,7 @@ async function startScriptedAskModel(html: string): Promise<ScriptedModel> {
                   index: 0,
                   id: "call_ask_1",
                   type: "function",
-                  function: { name: "ask", arguments: JSON.stringify({ html }) },
+                  function: { name: "ask", arguments: JSON.stringify({ html: options.askHtml }) },
                 },
               ],
             },
@@ -234,7 +243,7 @@ async function askWithForm(harness: Harness) {
 async function closeHarness(harness: Harness): Promise<void> {
   await harness.client.close().catch(() => undefined);
   await harness.daemon.close().catch(() => undefined);
-  for (const root of [harness.cwd, harness.paseoHomeRoot, harness.staticDir]) {
+  for (const root of [harness.cwd, harness.paseoHomeRoot, harness.workDir]) {
     rmSync(root, { recursive: true, force: true });
     roots.delete(root);
   }
@@ -383,6 +392,41 @@ async function contextWindowUsedTokens(client: DaemonClient, agentId: string) {
 
 describe("daemon E2E (real OMP)", () => {
   test(
+    "appends Paseo instructions to the discovered OMP workspace prompt",
+    async () => {
+      const prompts: string[] = [];
+      const model = await startScriptedModel({ onSystemPrompt: (text) => prompts.push(text) });
+      try {
+        const harness = await createHarness({
+          ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl }),
+        });
+        try {
+          const configDir = path.join(harness.cwd, ".omp");
+          mkdirSync(configDir);
+          writeFileSync(path.join(configDir, "APPEND_SYSTEM.md"), "OMP_WORKSPACE_PROMPT");
+          const agent = await harness.client.createAgent({
+            cwd: harness.cwd,
+            title: "system prompts",
+            provider: "omp",
+            model: "offline/offline-1",
+            systemPrompt: "PASEO_APPEND_PROMPT",
+          });
+          await harness.client.sendMessage(agent.id, "Say hi.");
+          const finish = await harness.client.waitForFinish(agent.id, TIMEOUT_MS);
+          expect(finish.status).toBe("idle");
+          expect(prompts).toEqual([expect.stringContaining("PASEO_APPEND_PROMPT")]);
+          expect(prompts[0]?.includes("OMP_WORKSPACE_PROMPT")).toBe(true);
+        } finally {
+          await closeHarness(harness);
+        }
+      } finally {
+        await model.close();
+      }
+    },
+    TIMEOUT_MS,
+  );
+
+  test(
     "an idle out-of-band follow-up starts a turn",
     async () => {
       const harness = await createHarness();
@@ -409,11 +453,13 @@ describe("daemon E2E (real OMP)", () => {
       try {
         const parent = await createAgent(harness, "follow-up-parent");
         const child = await createAgent(harness, "follow-up-child");
+        const token = readLocalCredential(harness.daemon.paseoHome)!;
         await mcp.connect(
           new StreamableHTTPClientTransport(
             new URL(
               `http://127.0.0.1:${harness.daemon.port}/mcp/agents?callerAgentId=${parent.id}`,
             ),
+            { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
           ),
         );
         const response = await mcp.callTool({
@@ -436,8 +482,10 @@ describe("daemon E2E (real OMP)", () => {
               for (const item of items) {
                 if (
                   item.type === "tool_call" &&
-                  item.agentMessage?.sender.id === child.id &&
-                  item.agentMessage.event === "finished"
+                  item.name === "agent_finished" &&
+                  item.callId.startsWith("paseo-agent-message:") &&
+                  item.detail.type === "plain_text" &&
+                  item.detail.text?.includes(child.id)
                 )
                   notifications++;
               }
@@ -550,7 +598,7 @@ describe("daemon E2E (real OMP)", () => {
     "an OMP 19.1+ HTML ask form is answered from the question card",
     async (context) => {
       await skipUnlessOmpSendsForms(context);
-      const model = await startScriptedAskModel(COLOR_FORM);
+      const model = await startScriptedModel({ askHtml: COLOR_FORM });
       const harness = await createHarness({
         ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl }),
       });
@@ -590,7 +638,7 @@ describe("daemon E2E (real OMP)", () => {
     "an OMP 19.1+ HTML ask that times out in OMP closes its question card",
     async (context) => {
       await skipUnlessOmpSendsForms(context);
-      const model = await startScriptedAskModel(COLOR_FORM);
+      const model = await startScriptedModel({ askHtml: COLOR_FORM });
       const harness = await createHarness({
         ompHome: createOfflineOmpHome({ baseUrl: model.baseUrl, askTimeoutSeconds: 2 }),
       });
@@ -871,7 +919,7 @@ describe("daemon E2E (real OMP)", () => {
           providerOverrides: { omp: { enabled: true } },
           logger: pino({ level: "silent" }),
           paseoHomeRoot: harness.paseoHomeRoot,
-          staticDir: harness.staticDir,
+          workDir: harness.workDir,
           cleanup: false,
         });
         restartedClient = new DaemonClient({ url: `ws://127.0.0.1:${restarted.port}/ws` });

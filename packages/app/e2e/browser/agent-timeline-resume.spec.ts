@@ -14,6 +14,7 @@ import {
   answerFreshnessCheck,
   commitTimelineTurnsWhileDisconnected,
   disconnectViewedTimeline,
+  expectCleanLoadingSurfaces,
   expectEmptyChatSynced,
   expectPromptAndWholeReply,
   expectResumeAnsweredWithoutFetch,
@@ -26,11 +27,14 @@ import {
   restoreViewedTimelineWithHeldResponse,
   restoreViewedTimelineWithLiveRowsFirst,
   reopenWithFreshnessCheckUnanswered,
+  reopenWithTimelineTailUnanswered,
   seedStreamingReplyAgent,
   sendPromptWhileDisconnected,
   stopStreamingReply,
+  waitForDisplayOnlyTimelineCache,
   waitForResumeAnswer,
   reopenAppWatchingForUpdatingToast,
+  watchColdAndReloadLoadingSurfaces,
   watchForUpdatingToast,
 } from "../support/helpers/timeline-resume";
 
@@ -171,6 +175,38 @@ test.describe("Agent timeline resume", () => {
 
       await page.reload();
       await expectPromptAndWholeReply(page, agent, reply);
+    } finally {
+      gate.restore();
+      await agent.cleanup();
+    }
+  });
+
+  test("cold opens and display-only cache reloads keep loading steady and reserve Updating messages for slow replies", async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const agent = await seedLongMockAgentTimeline({ turns: 30 });
+    try {
+      await watchColdAndReloadLoadingSurfaces(page);
+
+      await test.step("cold open fetches one tail without showing a premature toast", async () => {
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await openAgentTimeline(page, agent);
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
+
+      await test.step("display-only cached reload shows Updating messages until the overdue tail arrives", async () => {
+        await scrollTimelineUntilOlderHistoryIsReachable(page, agent.firstOlderPagePrompt);
+        await waitForDisplayOnlyTimelineCache(page, agent);
+
+        const requests = rememberTimelineRequestCounts(gate, agent.agentId);
+        await reopenWithTimelineTailUnanswered({ page, gate, agentId: agent.agentId });
+        await expectTimelinePromptVisible(page, agent.newestPrompt);
+        gate.releaseHeldTimelineResponses();
+        await expectCleanLoadingSurfaces(page, gate, requests);
+      });
     } finally {
       gate.restore();
       await agent.cleanup();

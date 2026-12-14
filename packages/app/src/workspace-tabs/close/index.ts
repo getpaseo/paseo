@@ -1,0 +1,67 @@
+import { useEffect } from "react";
+import { useStore } from "zustand";
+import type { ToastApi } from "@/components/toast-host";
+import { useToast } from "@/contexts/toast-api-context";
+import { queryClient } from "@/data/query-client";
+import { getHostRuntimeStore, isHostRuntimeConnected } from "@/runtime/host-runtime";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { showAgentArchivedToast } from "./internal/agent-archived-toast";
+import { createWorkspaceTabClose, type BulkCloseScope } from "./internal/command";
+
+export type { BulkCloseScope };
+
+const NO_CLOSING_TAB_IDS: ReadonlySet<string> = new Set();
+let appToast: ToastApi | null = null;
+
+const workspaceTabClose = createWorkspaceTabClose({
+  confirm: confirmDialog,
+  reportError: (message) => {
+    if (appToast) appToast.error(message);
+    else console.warn("[workspaceTabClose]", message);
+  },
+  reportWarning: (message) => {
+    if (appToast) appToast.show(message, { variant: "warning" });
+    else console.warn("[workspaceTabClose]", message);
+  },
+  getClient: (serverId) => getHostRuntimeStore().getClient(serverId),
+  isConnected: (serverId) => isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(serverId)),
+  showAgentArchivedToast: (input) =>
+    appToast ? showAgentArchivedToast(appToast, input) : () => {},
+  queryClient,
+});
+
+/**
+ * Closing a workspace tab the way its close button does: the unsaved-work and destructive
+ * prompts, then the teardown of what the tab owns. Callable from anywhere in the app.
+ */
+export const closeWorkspaceTab = workspaceTabClose.closeTab;
+export const closeWorkspaceTabs = workspaceTabClose.closeTabs;
+export const closeWorkspacePane = workspaceTabClose.closePane;
+export const reopenClosedWorkspaceTab = workspaceTabClose.reopenClosedTab;
+
+/** Tabs whose close is waiting on the user or the daemon. */
+export function useClosingWorkspaceTabIds(workspaceKey: string | null): ReadonlySet<string> {
+  return useStore(
+    workspaceTabClose.closing,
+    (state) => (workspaceKey ? state[workspaceKey] : undefined) ?? NO_CLOSING_TAB_IDS,
+  );
+}
+
+/** Whether this workspace has at least one closed tab on its reopen stack. */
+export function useCanReopenClosedWorkspaceTab(workspaceKey: string | null): boolean {
+  return useStore(workspaceTabClose.closedTabs, (state) =>
+    Boolean(workspaceKey && (state[workspaceKey]?.length ?? 0) > 0),
+  );
+}
+
+/** Shows close failures and undo prompts as app toasts. Mounted once, under the app's toast provider. */
+export function WorkspaceTabCloseErrorToasts(): null {
+  const toast = useToast();
+  useEffect(() => {
+    appToast = toast;
+    return () => {
+      appToast = null;
+    };
+  }, [toast]);
+  return null;
+}

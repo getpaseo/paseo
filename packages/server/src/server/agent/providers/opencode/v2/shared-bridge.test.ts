@@ -21,6 +21,10 @@ interface TestTool {
 interface ToolDefinition {
   name: string;
   description: string;
+  execute(
+    input: unknown,
+    call: { sessionID: string; agent: string; messageID: string; id: string },
+  ): Promise<unknown>;
 }
 interface McpTestTool {
   name: string;
@@ -44,7 +48,7 @@ test("a shared plugin binds Paseo sessions without involving unrelated sessions"
   const tool = { name: "echo", description: "echo", inputSchema: { value: z.string() } };
   const tools = new Map([[tool.name, tool]]);
   // Session-only tools must survive plugin reload without a global definition.
-  bridge.setManifestCatalog({ tools: new Map() });
+  bridge.setManifestCatalogFactory(() => ({ tools: new Map() }));
   await bridge.start();
   const unbind = bridge.bindSession({
     sessionId: "paseo",
@@ -115,8 +119,8 @@ test("a shared plugin binds Paseo sessions without involving unrelated sessions"
         context: async () =>
           structured ? [{ type: "user", metadata: { paseoOutputSchema: { type: "string" } } }] : [],
         get: async () => ({ parentID: "" }),
-        hook: async (_name: string, fn: (input: TestContext) => Promise<void>) => {
-          hooks.push(fn);
+        hook: async (name: string, fn: (input: TestContext) => Promise<void>) => {
+          if (name === "context") hooks.push(fn);
           return { dispose: async () => {} };
         },
       },
@@ -165,7 +169,7 @@ test("a shared plugin binds Paseo sessions without involving unrelated sessions"
       logger: createTestLogger(),
       port: Number(new URL(plugin.options.baseUrl).port),
     });
-    restarted.setManifestCatalog({ tools });
+    restarted.setManifestCatalogFactory(() => ({ tools }));
     await restarted.start();
     const releaseRestarted = restarted.bindSession({ sessionId: "paseo", env: {} });
     try {
@@ -193,7 +197,7 @@ test("a shared plugin rebinds a session after the previous bridge stops listenin
   await new Promise<void>((resolve) => previous.listen(0, "127.0.0.1", resolve));
   const previousPort = (previous.address() as AddressInfo).port;
   const current = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
-  current.setManifestCatalog({ tools: new Map() });
+  current.setManifestCatalogFactory(() => ({ tools: new Map() }));
   let rpc: Record<string, (input: Binding) => Promise<unknown>> = {};
   let dispose: (() => Promise<void>) | undefined;
   let releaseCurrent: (() => void) | undefined;
@@ -270,7 +274,11 @@ function addSession(
   });
 }
 
-async function registerAtLocation(bridge: OpenCodeBridge, home: string) {
+async function registerAtLocation(
+  bridge: OpenCodeBridge,
+  home: string,
+  permission?: { assert(request: unknown): Promise<void> },
+) {
   const pluginPath = fileURLToPath(await bridge.materializeV2Plugin());
   const plugin = await import(pathToFileURL(path.join(pluginPath, "server.js")).href);
   const tools: Record<string, ToolDefinition> = {};
@@ -279,6 +287,7 @@ async function registerAtLocation(bridge: OpenCodeBridge, home: string) {
   const dispose = await plugin.default.setup({
     options: {},
     location: { directory: home },
+    ...(permission ? { permission } : {}),
     rpc: {
       register: async (_definition: unknown, handlers: typeof rpc) => {
         rpc = handlers;
@@ -318,6 +327,8 @@ async function registerAtLocation(bridge: OpenCodeBridge, home: string) {
       for (const hook of hooks) await hook(context);
       return context.tools;
     },
+    execute: (name: string, input: unknown, sessionID: string) =>
+      tools[name]!.execute(input, { sessionID, agent: "build", messageID: "message", id: "call" }),
     dispose,
   };
 }
@@ -392,7 +403,7 @@ test("binding another session at the same location preserves the first session's
 test("a shared plugin gives each session its own MCP tools behind OpenCode's permission check", async () => {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-bridge-mcp-"));
   const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
-  bridge.setManifestCatalog({ tools: new Map() });
+  bridge.setManifestCatalogFactory(() => ({ tools: new Map() }));
   await bridge.start();
   const adopted: string[] = [];
   const sessionMcp = (marker: string) => ({
@@ -484,8 +495,8 @@ test("a shared plugin gives each session its own MCP tools behind OpenCode's per
         get: async ({ sessionID }: { sessionID: string }) => ({
           parentID: parents[sessionID] ?? "",
         }),
-        hook: async (_name: string, fn: (input: TestContext) => Promise<void>) => {
-          hooks.push(fn);
+        hook: async (name: string, fn: (input: TestContext) => Promise<void>) => {
+          if (name === "context") hooks.push(fn);
           return { dispose: async () => {} };
         },
       },
@@ -558,6 +569,61 @@ test("a shared plugin gives each session its own MCP tools behind OpenCode's per
   } finally {
     await dispose?.();
     for (const release of releases) release();
+    await bridge.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("a Paseo tool runs only after OpenCode's permission check allows it", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "paseo-shared-bridge-permission-"));
+  const bridge = new OpenCodeBridge({ paseoHome: home, logger: createTestLogger() });
+  const executed: unknown[] = [];
+  const tool = { name: "echo", description: "echo", inputSchema: { value: z.string() } };
+  const tools = new Map([[tool.name, tool]]);
+  let location: Awaited<ReturnType<typeof registerAtLocation>> | undefined;
+  try {
+    await bridge.start();
+    bridge.bindSession({
+      sessionId: "paseo",
+      env: {},
+      tools: {
+        tools,
+        getTool: (name) => tools.get(name),
+        executeTool: async (_name, input) => {
+          executed.push(input);
+          return { content: [] };
+        },
+      },
+    });
+    const asserted: unknown[] = [];
+    let decision: "allow" | "deny" = "deny";
+    location = await registerAtLocation(bridge, home, {
+      assert: async (request) => {
+        asserted.push(request);
+        if (decision === "deny") throw new Error("Permission denied");
+      },
+    });
+    await location.bind(bridge, "paseo");
+
+    await expect(location.execute("paseo_echo", { value: "no" }, "paseo")).rejects.toThrow(
+      "Permission denied",
+    );
+    expect(executed).toEqual([]);
+
+    decision = "allow";
+    await location.execute("paseo_echo", { value: "yes" }, "paseo");
+    expect(executed).toEqual([{ value: "yes" }]);
+    expect(asserted.at(-1)).toEqual({
+      sessionID: "paseo",
+      agent: "build",
+      action: "paseo_echo",
+      resources: ["*"],
+      save: ["*"],
+      metadata: { input: { value: "yes" } },
+      source: { type: "tool", messageID: "message", id: "call" },
+    });
+  } finally {
+    await location?.dispose();
     await bridge.close();
     await rm(home, { recursive: true, force: true });
   }

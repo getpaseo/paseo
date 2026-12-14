@@ -180,9 +180,7 @@ public final class PaseoHardwareKeyboardWindow: UIWindow {
   }
   public override var keyCommands: [UIKeyCommand]? {
     var commands = super.keyCommands ?? []
-    if isHardwareSubmitEnabled && !isPlainReturnClaimed && !isComposingText()
-      && UIDevice.current.userInterfaceIdiom == .pad
-    {
+    if isHardwareSubmitEnabled && !isPlainReturnClaimed && !isComposingText() {
       commands.append(makeSubmitCommand())
     }
     if !isComposingText() {

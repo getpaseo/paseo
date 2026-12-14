@@ -2,9 +2,11 @@ import { useCallback, useMemo } from "react";
 import { Pressable, Text, View, type GestureResponderEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, MessageSquarePlus } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
 import { Button } from "@/components/ui/button";
-import { openExternalUrl } from "@/utils/open-external-url";
+import { openForgeUrl } from "@/git/open-forge-url";
 import { ICON_SIZE } from "@/styles/theme";
 import { classifyCheck, type CheckPresentation } from "@/git/check-presentation";
 import { CheckPresentationIcon } from "@/git/check-presentation.view";
@@ -181,7 +183,7 @@ function CheckRow({
 }) {
   const { t } = useTranslation();
   const handlePress = useCallback(() => {
-    void openExternalUrl(check.url);
+    void openForgeUrl(check.url);
   }, [check.url]);
   const handleAddLogsToChat = useCallback(
     (event: GestureResponderEvent) => {

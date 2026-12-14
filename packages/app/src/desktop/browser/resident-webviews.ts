@@ -3,7 +3,8 @@ import {
   type DesktopAttachedBrowserRegistration,
   type DesktopBrowserBridge,
 } from "@/desktop/host";
-import type { BrowserViewport } from "@/desktop/browser/store";
+import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
+import { i18n } from "@/i18n/i18next";
 import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
@@ -15,6 +16,8 @@ const RESIDENT_VIEWPORT_HEIGHT = 800;
 const residentWebviewsByBrowserId = new Map<string, HTMLElement>();
 const residentSurfacesByBrowserId = new Map<string, HTMLElement>();
 const residentWebviewSizesByBrowserId = new Map<string, { width: number; height: number }>();
+const presentedSurfaces = new WeakSet<HTMLElement>();
+const pointerSuspensions = new Set<symbol>();
 
 interface BrowserWebviewElement extends HTMLElement {
   src: string;
@@ -22,24 +25,21 @@ interface BrowserWebviewElement extends HTMLElement {
 }
 
 interface BrowserWebviewIdentity {
+  partition: string;
   browserId: string;
+  serverId: string;
   workspaceId: string;
 }
 
 export interface BrowserWebviewProfileHost {
-  profilePartition: string;
+  readonly profilePartition?: string;
   registerAttachedBrowser(input: DesktopAttachedBrowserRegistration): Promise<void>;
 }
 
 function isAttachedBrowserBridge(
   browser: DesktopBrowserBridge | undefined,
 ): browser is BrowserWebviewProfileHost {
-  return (
-    browser !== undefined &&
-    typeof browser.profilePartition === "string" &&
-    browser.profilePartition.startsWith("persist:") &&
-    typeof browser.registerAttachedBrowser === "function"
-  );
+  return browser !== undefined && typeof browser.registerAttachedBrowser === "function";
 }
 
 function getBrowserBridge(override?: BrowserWebviewProfileHost): BrowserWebviewProfileHost {
@@ -60,17 +60,47 @@ function registerBrowserWhenAttached(
 ): void {
   // Reparenting a webview can replace its guest WebContents without replacing
   // this DOM element, so every attachment needs a fresh main-process registration.
+  let attachment = 0;
   webview.addEventListener("did-attach", () => {
-    const webContentsId = webview.getWebContentsId();
-    void browser
-      .registerAttachedBrowser({
-        browserId: identity.browserId,
-        workspaceId: identity.workspaceId,
-        webContentsId,
-      })
-      .catch((error) => {
-        console.error("[browser-webview] attached registration failed", error);
+    const current = ++attachment;
+    const isCurrent = () => webview.isConnected && current === attachment;
+    delete webview.dataset.registeredPartition;
+    const register = async () => {
+      // Electron dispatches did-attach before publishing the guest ID on the renderer element.
+      // A slow first document need never become ready for the guest to be usable by ID.
+      const deadline = Date.now() + 5000;
+      while (isCurrent()) {
+        let webContentsId: number;
+        try {
+          webContentsId = webview.getWebContentsId();
+          if (!Number.isInteger(webContentsId) || webContentsId <= 0)
+            throw new Error("Missing attached guest ID");
+        } catch (error) {
+          if (Date.now() >= deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 16));
+          continue;
+        }
+        await browser.registerAttachedBrowser({
+          partition: identity.partition,
+          browserId: identity.browserId,
+          serverId: identity.serverId,
+          workspaceId: identity.workspaceId,
+          webContentsId,
+        });
+        if (isCurrent()) {
+          webview.dataset.registeredPartition = identity.partition;
+          webview.dispatchEvent(new Event("paseo-profile-registered"));
+        }
+        return;
+      }
+    };
+    void register().catch((error) => {
+      if (!isCurrent()) return;
+      useBrowserStore.getState().updateBrowser(identity.browserId, {
+        lastError: i18n.t("workspace.browser.profiles.attachFailed"),
       });
+      console.error("[browser-webview] attached registration failed", error);
+    });
   });
 }
 
@@ -105,8 +135,35 @@ function applyResidentHostParkingStyle(host: HTMLElement): void {
   host.style.transform = "";
 }
 
+function applySurfacePointerEvents(surface: HTMLElement): void {
+  surface.style.pointerEvents =
+    presentedSurfaces.has(surface) && pointerSuspensions.size === 0 ? "auto" : "none";
+}
+
+function applyAllSurfacePointerEvents(): void {
+  for (const surface of residentSurfacesByBrowserId.values()) {
+    applySurfacePointerEvents(surface);
+  }
+}
+
+/**
+ * A browser page runs out of process and takes the pointer events over it. An app drag that
+ * crosses browser surfaces holds them off until it calls the returned release.
+ */
+export function suspendBrowserSurfacePointerEvents(): () => void {
+  const suspension = Symbol();
+  pointerSuspensions.add(suspension);
+  applyAllSurfacePointerEvents();
+  return () => {
+    pointerSuspensions.delete(suspension);
+    applyAllSurfacePointerEvents();
+  };
+}
+
 function applyParkedBrowserSurfaceStyle(surface: HTMLElement): void {
   surface.setAttribute("aria-hidden", "true");
+  surface.setAttribute("inert", "");
+  surface.setAttribute("tabindex", "-1");
   surface.style.position = "fixed";
   surface.style.left = "0";
   surface.style.top = "0";
@@ -114,7 +171,8 @@ function applyParkedBrowserSurfaceStyle(surface: HTMLElement): void {
   surface.style.height = "1px";
   surface.style.overflow = "hidden";
   surface.style.opacity = "1";
-  surface.style.pointerEvents = "none";
+  presentedSurfaces.delete(surface);
+  applySurfacePointerEvents(surface);
   surface.style.display = "block";
   surface.style.visibility = "visible";
   surface.style.transform = "";
@@ -271,6 +329,8 @@ export function presentBrowserWebview(
   const surfaceBottom = Math.floor(bottom);
   const hasVisibleArea = surfaceRight > surfaceLeft && surfaceBottom > surfaceTop;
   surface.setAttribute("aria-hidden", "false");
+  surface.removeAttribute("inert");
+  surface.removeAttribute("tabindex");
   surface.style.position = "fixed";
   surface.style.left = `${surfaceLeft}px`;
   surface.style.top = `${surfaceTop}px`;
@@ -278,7 +338,12 @@ export function presentBrowserWebview(
   surface.style.height = `${Math.max(0, surfaceBottom - surfaceTop)}px`;
   surface.style.overflow = "hidden";
   surface.style.opacity = "1";
-  surface.style.pointerEvents = hasVisibleArea ? "auto" : "none";
+  if (hasVisibleArea) {
+    presentedSurfaces.add(surface);
+  } else {
+    presentedSurfaces.delete(surface);
+  }
+  applySurfacePointerEvents(surface);
   surface.style.display = "flex";
   surface.style.visibility = "visible";
   clearResidentWebviewParkingStyle(webview);
@@ -297,27 +362,51 @@ export function prepareBrowserWebview(
   webview: HTMLElement,
   input: {
     browserId: string;
+    serverId: string;
     workspaceId: string;
     initialUrl?: string | null;
+    partition?: string;
     profileHost?: BrowserWebviewProfileHost;
   },
 ): void {
   const browser = getBrowserBridge(input.profileHost);
+  const targetPartition = input.partition ?? browser.profilePartition ?? "persist:paseo-browser";
   webview.setAttribute(BROWSER_ID_ATTRIBUTE, input.browserId);
-  webview.setAttribute("partition", browser.profilePartition);
+  webview.setAttribute("partition", targetPartition);
   webview.setAttribute("allowpopups", "true");
   webview.setAttribute("spellcheck", "false");
   webview.setAttribute("autosize", "on");
+  // Electron appends app-identifying tokens that some sites reject. Set this before
+  // navigation; internal webviews (such as login) do not use this browser helper.
+  webview.setAttribute(
+    "useragent",
+    navigator.userAgent.replace(/\s+(?:Paseo|Electron)\/[\d.]+/g, ""),
+  );
   if (input.initialUrl) {
     (webview as BrowserWebviewElement).src = input.initialUrl;
   }
-  registerBrowserWhenAttached(webview as BrowserWebviewElement, input, browser);
+  registerBrowserWhenAttached(
+    webview as BrowserWebviewElement,
+    {
+      partition: targetPartition,
+      browserId: input.browserId,
+      serverId: input.serverId,
+      workspaceId: input.workspaceId,
+    },
+    browser,
+  );
+}
+
+export function getResidentBrowserWebviewPartition(webview: HTMLElement): string | null {
+  return trimNonEmpty(webview.getAttribute("partition"));
 }
 
 export function ensureResidentBrowserWebview(input: {
   browserId: string;
+  serverId: string;
   workspaceId: string;
   url: string;
+  partition?: string;
   profileHost?: BrowserWebviewProfileHost;
 }): HTMLElement | null {
   const browserId = trimNonEmpty(input.browserId);
@@ -329,26 +418,37 @@ export function ensureResidentBrowserWebview(input: {
     return null;
   }
 
+  const browser = getBrowserBridge(input.profileHost);
+  const desiredPartition = input.partition ?? browser.profilePartition ?? "persist:paseo-browser";
+
   const resident = residentWebviewsByBrowserId.get(browserId) ?? null;
   if (resident?.isConnected) {
-    releaseResidentBrowserWebview(browserId, resident);
-    return resident;
+    if (getResidentBrowserWebviewPartition(resident) === desiredPartition) {
+      releaseResidentBrowserWebview(browserId, resident);
+      return resident;
+    }
+    removeResidentBrowserWebview(browserId);
   }
 
   const existing = findBrowserWebview(browserId, ownerDocument);
   if (existing) {
-    if (existing.parentElement?.id === RESIDENT_BROWSER_HOST_ID) {
-      releaseResidentBrowserWebview(browserId, existing);
+    if (getResidentBrowserWebviewPartition(existing) === desiredPartition) {
+      if (existing.parentElement?.id === RESIDENT_BROWSER_HOST_ID) {
+        releaseResidentBrowserWebview(browserId, existing);
+      }
+      return existing;
     }
-    return existing;
+    existing.remove();
   }
 
   const webview = ownerDocument.createElement("webview") as BrowserWebviewElement;
   prepareBrowserWebview(webview, {
     browserId,
+    serverId: input.serverId,
     workspaceId: input.workspaceId,
     initialUrl: input.url,
-    profileHost: input.profileHost,
+    partition: desiredPartition,
+    profileHost: browser,
   });
   releaseResidentBrowserWebview(browserId, webview);
   return webview;

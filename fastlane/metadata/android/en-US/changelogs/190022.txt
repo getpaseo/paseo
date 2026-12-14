@@ -1,0 +1,6 @@
+Fixed
+- Fixed OpenCode v2 skills picked inline, with attachments, or while a turn is running being sent as literal /skill text instead of loading the skill
+- Fixed Codex skills picked inline, with attachments, or while a turn is running not loading
+- Fixed Desktop image attachments disappearing across multiple windows, tab switches, and queued follow-up sends
+
+Full notes: https://paseo.sh/changelog

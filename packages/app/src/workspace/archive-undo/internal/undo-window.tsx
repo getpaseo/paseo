@@ -6,25 +6,27 @@ import {
   isWorkspaceListed,
   undoWorkspaceArchiveOptimistically,
   type WorkspaceArchiveTarget,
+  type WorkspaceArchiveClient,
 } from "@/workspace/workspace-archive";
 import { WorkspaceArchivedToast } from "./workspace-archived-toast";
 
 /** How long the archived toast, and with it the chance to undo, stays up. */
 export const WORKSPACE_ARCHIVE_UNDO_WINDOW_MS = 6000;
 
-export interface UndoableWorkspaceArchiveClient {
-  archiveWorkspace: (workspaceId: string) => Promise<{ error: string | null; canceled?: boolean }>;
+export interface UndoableWorkspaceArchiveClient extends WorkspaceArchiveClient {
   undoWorkspaceArchive: (workspaceId: string) => Promise<void>;
 }
 
 export interface UndoableWorkspaceArchiveEntryInput {
   client: UndoableWorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
   onArchiveCommitted: () => void;
 }
 
 interface UndoWindowEntry extends UndoableWorkspaceArchiveEntryInput {
   hidden: WorkspaceDescriptor | null;
+  archivedAgentIds: ReadonlySet<string>;
   archived: boolean;
   failed: boolean;
   committed: boolean;
@@ -181,6 +183,7 @@ export async function archiveWorkspacesWithUndo(input: {
     const windowEntry: UndoWindowEntry = {
       ...entry,
       hidden: archive.hidden,
+      archivedAgentIds: archive.archivedAgentIds,
       archived: false,
       failed: false,
       committed: false,
@@ -227,6 +230,7 @@ export async function archiveWorkspacesWithUndo(input: {
 export async function archiveWorkspaceWithUndo(input: {
   client: UndoableWorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
+  force?: boolean;
   toast: ToastApi;
   onArchiveCommitted: () => void;
 }): Promise<void> {
@@ -235,6 +239,7 @@ export async function archiveWorkspaceWithUndo(input: {
       {
         client: input.client,
         workspace: input.workspace,
+        force: input.force,
         onArchiveCommitted: input.onArchiveCommitted,
       },
     ],

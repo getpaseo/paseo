@@ -15,6 +15,7 @@ import {
   openSettingsHost,
   openSettingsHostSection,
 } from "../support/helpers/settings";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 
 const CUSTOM_PROVIDER = {
@@ -202,6 +203,7 @@ test.describe("provider removal", () => {
         await client.installDirectoryPlugin(plugin.directory);
 
         await gotoAppShell(page);
+        await approveClientPluginsInUi(page, [PLUGIN_PROVIDER.pluginId]);
         await openSettings(page);
         await openSettingsHost(page, getServerId());
         await openSettingsHostSection(page, getServerId(), "providers");

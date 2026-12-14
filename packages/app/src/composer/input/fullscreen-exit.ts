@@ -23,5 +23,5 @@ export function useComposerFullscreenExit(
       onExit();
       return true;
     },
-  });
+  }).ref;
 }

@@ -4,11 +4,13 @@ import {
   computeCanStartDictation,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
+  resolveComposerSubmitBehavior,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
+  resolveShouldSubmitOnEnter,
   resolveAlternateSendAction,
   runAlternateSendAction,
   runDefaultSendAction,
@@ -196,9 +198,16 @@ describe("dictation transcript behavior", () => {
 
 describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
-    expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
-    expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, true)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("queue", false, true)).toBe("queue");
+    expect(resolveActiveSendBehavior("steer", true, true)).toBe("steer");
+  });
+
+  it("steers instead of queueing on a host without a message queue, keeping the turn", () => {
+    expect(resolveActiveSendBehavior("queue", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("queue", true, false)).toBe("interrupt");
+    expect(resolveActiveSendBehavior("steer", false, false)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", false, false)).toBe("interrupt");
   });
 
   function actions() {
@@ -612,5 +621,63 @@ describe("fullscreen glyph rail", () => {
     const inkInset =
       (geometry.controlSize - geometry.glyphIconSize) / 2 + (geometry.glyphIconSize * 2) / 24;
     expect(offset + inkInset).toBeCloseTo(0);
+  });
+});
+
+describe("resolveComposerSubmitBehavior", () => {
+  it("sets submitBehavior to submit only on non-web desktop when Enter sends", () => {
+    expect(resolveComposerSubmitBehavior(true, "enter", false)).toBe("submit");
+    expect(resolveComposerSubmitBehavior(true, "enter", true)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(true, "mod-enter", false)).toBeUndefined();
+    expect(resolveComposerSubmitBehavior(false, "enter", false)).toBeUndefined();
+  });
+});
+
+describe("resolveShouldSubmitOnEnter", () => {
+  it("enables Enter-to-send for desktop web and GPUI when a hardware keyboard is present", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: true,
+        isElectron: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("enables Enter-to-send for Electron even when pointer/hardware presence reports false", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: false,
+        isElectron: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps Enter as newline on touch-only web without a hardware keyboard", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: false,
+        isElectron: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("disables configurable Enter-to-send on native iOS/Android regardless of width or keyboard", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: false,
+        hasHardwareKeyboard: true,
+        isElectron: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: false,
+        hasHardwareKeyboard: false,
+        isElectron: false,
+      }),
+    ).toBe(false);
   });
 });

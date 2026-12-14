@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  normalizeNotificationPreferences,
+  type NotificationPreferences,
+} from "./notification-preferences.js";
+import {
   AgentTimelineItemPayloadSchema,
   SendAgentMessageRequestSchema,
   FileExplorerRequestSchema,
+  FileExplorerResponseSchema,
   PaseoWorktreeArchiveRequestSchema,
   parseServerInfoStatusPayload,
   SessionInboundMessageSchema,
@@ -430,11 +436,55 @@ describe("file explorer request compatibility", () => {
         mode: "file",
         requestId: "req-new",
         acceptBinary: true,
+        ifRevision: "1:2:3:4",
       }),
     ).toMatchObject({
       type: "file_explorer_request",
       requestId: "req-new",
       acceptBinary: true,
+      ifRevision: "1:2:3:4",
+    });
+  });
+
+  test("file_explorer_response conditional metadata is optional for old daemons and accepted for new daemons", () => {
+    const legacy = FileExplorerResponseSchema.parse({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/repo/app",
+        path: "image.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-legacy",
+      },
+    });
+    expect(legacy.payload.notModified).toBeUndefined();
+
+    const conditional = FileExplorerResponseSchema.parse({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/repo/app",
+        path: "image.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-cond",
+        notModified: true,
+        revision: "1:2:3:4",
+        modifiedAt: "2026-12-10T00:00:00.000Z",
+        size: 123,
+        mimeType: "image/png",
+        kind: "image",
+      },
+    });
+    expect(conditional.payload).toMatchObject({
+      notModified: true,
+      revision: "1:2:3:4",
+      size: 123,
+      mimeType: "image/png",
+      kind: "image",
     });
   });
 });
@@ -629,5 +679,85 @@ describe("terminal collection protocol compatibility", () => {
         },
       }),
     ).toMatchObject({ payload: { terminals: [{ isScript: true, createdAt: null }] } });
+  });
+});
+
+describe("push notification preferences protocol compatibility", () => {
+  test("accepts register_push_token with or without notification preferences", () => {
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "register_push_token",
+        token: "ExponentPushToken[legacy]",
+      }),
+    ).toEqual({
+      type: "register_push_token",
+      token: "ExponentPushToken[legacy]",
+    });
+
+    const preferences: NotificationPreferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      events: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+        agentFinished: true,
+      },
+      plugins: {
+        enabled: true,
+        muted: ["review-bot"],
+      },
+    };
+
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "register_push_token",
+        token: "ExponentPushToken[modern]",
+        preferences,
+      }),
+    ).toEqual({
+      type: "register_push_token",
+      token: "ExponentPushToken[modern]",
+      preferences,
+    });
+
+    const partialParsed = SessionInboundMessageSchema.parse({
+      type: "register_push_token",
+      token: "ExponentPushToken[partial]",
+      preferences: {
+        events: { agentFinished: true },
+        plugins: { muted: ["zeta-plugin", "alpha-plugin"] },
+      },
+    });
+    expect(partialParsed).toEqual({
+      type: "register_push_token",
+      token: "ExponentPushToken[partial]",
+      preferences: {
+        events: { agentFinished: true },
+        plugins: { muted: ["zeta-plugin", "alpha-plugin"] },
+      },
+    });
+    if (partialParsed.type !== "register_push_token") {
+      throw new Error("Expected register_push_token message");
+    }
+    expect(normalizeNotificationPreferences(partialParsed.preferences)).toEqual({
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      events: {
+        ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+        agentFinished: true,
+      },
+      plugins: {
+        enabled: true,
+        muted: ["alpha-plugin", "zeta-plugin"],
+      },
+    });
+  });
+
+  test("parses pushNotificationPreferences feature flag on server_info", () => {
+    const parsed = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-1",
+      features: {
+        pushNotificationPreferences: true,
+      },
+    });
+    expect(parsed.features?.pushNotificationPreferences).toBe(true);
   });
 });

@@ -1,5 +1,9 @@
 import type { z } from "zod";
+import type { BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/messages";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+
+export type PaseoToolGroup = BuiltInToolGroup | "voice" | "plugin";
+export type PaseoToolScope = "agent" | "top-level" | "both";
 
 export class PaseoToolInputError extends Error {
   readonly status = 400;
@@ -16,6 +20,8 @@ export class PaseoToolInputError extends Error {
 export interface PaseoToolExecutionContext {
   signal?: AbortSignal;
   sendUpdate?: (update: PaseoToolResult) => void;
+  /** Tells the caller the tool is still working. Absent when the caller did not ask for progress. */
+  notifyProgress?: () => void;
 }
 
 export interface PaseoToolResult {
@@ -34,6 +40,9 @@ export interface PaseoToolConfig {
 export interface PaseoToolDefinition extends PaseoToolConfig {
   name: string;
   description: string;
+  group: PaseoToolGroup;
+  scope: PaseoToolScope;
+  permission: DaemonPermission;
   handler: (input: unknown, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>;
 }
 

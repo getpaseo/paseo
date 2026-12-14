@@ -1,7 +1,6 @@
 import { useCallback, useMemo, type ReactElement } from "react";
-import { View } from "react-native";
-import { HostStatusDot } from "@/components/host-status-dot";
 import { MenuItem } from "@/components/ui/menu";
+import { HostStatusIcon } from "@/hosts/host-status-icon";
 
 interface HostMenuItemProps {
   serverId: string;
@@ -14,7 +13,7 @@ interface HostMenuItemProps {
   statusTestID?: string;
 }
 
-/** A host as a menu option: its live status dot leads, and the chosen host carries the check. */
+/** A host as a menu option: its resolved icon with live status dot leads, and the chosen host carries the check. */
 export function HostMenuItem({
   serverId,
   label,
@@ -27,9 +26,12 @@ export function HostMenuItem({
   const handleSelect = useCallback(() => onSelect(serverId), [onSelect, serverId]);
   const leading = useMemo(
     () => (
-      <View testID={statusTestID}>
-        <HostStatusDot serverId={serverId} />
-      </View>
+      <HostStatusIcon
+        serverId={serverId}
+        size="sm"
+        backdrop="surface1"
+        statusTestID={statusTestID}
+      />
     ),
     [serverId, statusTestID],
   );

@@ -4,15 +4,22 @@ import { expect, test } from "../support/fixtures";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { gotoAppShell } from "../support/helpers/app";
 import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
+import {
   BOTS_PLUGIN_ID,
   COMPACT,
   LEGACY_PLUGIN_ID,
   SHOWCASE_PLUGIN_ID,
   WIDE,
+  approveSidebarPluginsInUi,
   closeScreen,
   expectRowActive,
   footerItem,
   headerRow,
+  installExtraHeaderPlugin,
   installSidebarPlugins,
   popoverBox,
   runCommand,
@@ -22,9 +29,22 @@ import {
   leaveSettings,
   openSidebarNavSettings,
   seedSidebarFooterPreferences,
+  seedSidebarNavPreferences,
   setFooterItemVisible,
 } from "../support/helpers/sidebar-nav-settings";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import {
+  expectPhoneListOrder,
+  expectPhonePluginsFolded,
+  openPhoneMoreSheet,
+  togglePhonePlugins,
+} from "../support/helpers/phone-sidebar";
+import {
+  closeMobileAgentSidebar,
+  openMobileAgentSidebar,
+  pinWorkspaceFromSidebar,
+  selectSidebarGrouping,
+} from "../support/helpers/sidebar";
 import { getServerId } from "../support/helpers/server-id";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
 import { claudeAndCodexReports } from "../support/helpers/usage-sidebar-item";
@@ -109,9 +129,13 @@ function trackReleasedSubscriptions(page: Page): Set<string> {
 }
 
 function collectRelease(released: Set<string>, payload: string | Buffer) {
-  if (typeof payload !== "string") return;
-  const frame = JSON.parse(payload);
-  if (frame.message?.type === "subscription.release.response")
+  const frame = parseWsJsonFrame<{
+    message?: { type?: unknown; payload?: { subscriptionId?: string } };
+  }>(payload);
+  if (
+    frame?.message?.type === "subscription.release.response" &&
+    typeof frame.message.payload?.subscriptionId === "string"
+  )
     released.add(frame.message.payload.subscriptionId);
 }
 
@@ -135,10 +159,14 @@ function sidebarFooter(page: Page): Locator {
   return visibleTestId(page, "sidebar-add-project").locator("xpath=..");
 }
 
-function isPluginCatalogResponse(message: string | Buffer): boolean {
-  if (typeof message !== "string") return false;
-  const frame = JSON.parse(message);
-  return frame.type === "session" && frame.message?.type === "plugin.catalog.get.response";
+function isPluginCatalogResponse(text: string | null): boolean {
+  if (text === null) return false;
+  try {
+    const frame = JSON.parse(text) as { type?: unknown; message?: { type?: unknown } };
+    return frame.type === "session" && frame.message?.type === "plugin.catalog.get.response";
+  } catch {
+    return false;
+  }
 }
 
 async function holdNextPluginCatalogResponse(page: Page) {
@@ -146,14 +174,17 @@ async function holdNextPluginCatalogResponse(page: Page) {
   let holdCatalog = true;
   await page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
     const server = socket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     socket.onMessage((message) => server.send(message));
-    server.onMessage((message) => {
-      if (holdCatalog && isPluginCatalogResponse(message)) {
+    server.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      if (holdCatalog && isPluginCatalogResponse(assembled.text)) {
         holdCatalog = false;
-        response.resolve(() => socket.send(message));
+        response.resolve(() => sendWsFrames(socket, assembled.frames));
         return;
       }
-      socket.send(message);
+      sendWsFrames(socket, assembled.frames);
     });
   });
   return { response: response.promise };
@@ -177,69 +208,135 @@ test.describe("Plugin sidebar items", () => {
     await cleanup();
   });
 
-  test("a short compact sidebar keeps workspaces usable while navigation scrolls", async ({
+  test("a phone's list reads Plugins, Pinned, then Workspaces, and Plugins folds", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 390, height: 600 });
     await gotoAppShell(page);
-    await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-    await expect(botRow(page, "status")).toBeAttached();
-    const workspace = visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
-    await expect(workspace).toBeInViewport({ ratio: 1 });
+    await approveSidebarPluginsInUi(page);
+    await pinWorkspaceFromSidebar(page, workspaceId);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMobileAgentSidebar(page);
 
-    await test.step("scrolling navigation reaches its last row without moving workspaces", async () => {
-      const before = await boxOf(workspace);
-      await visibleTestId(page, "sidebar-global-new-workspace").hover();
-      await page.mouse.wheel(0, 800);
-      await expect(botRow(page, "status")).toBeInViewport({ ratio: 1 });
-      await expect(workspace).toBeInViewport({ ratio: 1 });
-      expect((await boxOf(workspace)).y).toBe(before.y);
-      await botRow(page, "status").click();
-      await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Close bot status", exact: true }).click();
+    await expectPhoneListOrder(page, [
+      "sidebar-plugins-header",
+      "sidebar-plugins",
+      "sidebar-pinned-section-header",
+      "sidebar-workspaces-section-header",
+    ]);
+
+    await test.step("folding Plugins hides its rows and keeps the sections below in order", async () => {
+      await togglePhonePlugins(page);
+      await expectPhonePluginsFolded(page, true);
+      await expectPhoneListOrder(page, [
+        "sidebar-plugins-header",
+        "sidebar-pinned-section-header",
+        "sidebar-workspaces-section-header",
+      ]);
     });
 
-    await test.step("the workspace still opens and closes the sidebar", async () => {
-      await workspace.click();
-      await expect(
-        page.getByRole("button", { name: "Open menu", exact: true }).first(),
-      ).toBeVisible();
+    await test.step("the fold holds when the sidebar opens again", async () => {
+      await closeMobileAgentSidebar(page);
+      await openMobileAgentSidebar(page);
+      await expectPhonePluginsFolded(page, true);
+    });
+
+    await test.step("unfolding shows the rows again", async () => {
+      await togglePhonePlugins(page);
+      await expectPhonePluginsFolded(page, false);
+      await expect(botRow(page, "status")).toBeVisible();
+    });
+  });
+
+  test("on a phone the nav rows scroll with the workspace list", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 420 });
+    await gotoAppShell(page);
+    await approveSidebarPluginsInUi(page);
+    await openMobileAgentSidebar(page);
+    await expect(botRow(page, "status")).toBeAttached();
+    const workspace = visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
+    // Plugins leads the phone list; New workspace floats over it.
+    const firstNavRow = visibleTestId(page, "sidebar-plugins-header");
+
+    async function scrollFromNavRowsToWorkspaces() {
+      await expect(firstNavRow).toBeInViewport({ ratio: 1 });
+      // The nav rows take no cap of their own, so they push the workspaces below this short phone.
       await expect(workspace).not.toBeInViewport();
+      await firstNavRow.hover();
+      await page.mouse.wheel(0, 5000);
+      await expect(workspace).toBeInViewport({ ratio: 1 });
+      await expect(firstNavRow).not.toBeInViewport();
+    }
+
+    await test.step("one scroll reaches the workspaces and takes the nav rows along", async () => {
+      await scrollFromNavRowsToWorkspaces();
+    });
+
+    await test.step("the list keeps its place while the sidebar is closed", async () => {
+      await workspace.click();
+      await expect(workspace).not.toBeInViewport();
+      await openMobileAgentSidebar(page);
+      await expect(workspace).toBeInViewport({ ratio: 1 });
+      await expect(firstNavRow).not.toBeInViewport();
+    });
+
+    await test.step("status grouping scrolls the nav rows the same way", async () => {
+      await selectSidebarGrouping(page, "status");
+      await scrollFromNavRowsToWorkspaces();
+    });
+
+    await test.step("a nav row still works from inside the list", async () => {
+      await botRow(page, "status").scrollIntoViewIfNeeded();
+      await botRow(page, "status").click();
+      await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
     });
   });
 
   test("a short desktop sidebar keeps workspaces usable while navigation scrolls", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1280, height: 480 });
-    await gotoAppShell(page);
-    await expect(botRow(page, "status")).toBeAttached();
-    const workspace = visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
-    await expect(workspace).toBeInViewport({ ratio: 1 });
-    await expect(botRow(page, "status")).not.toBeInViewport();
-
-    await test.step("navigation stays within half the sidebar", async () => {
-      const nav = await boxOf(visibleTestId(page, "sidebar-nav-scroll"));
-      expect(nav.height).toBeLessThanOrEqual(480 / 2 + 1);
-    });
-
-    await test.step("scrolling navigation reaches its last row without moving workspaces", async () => {
-      const before = await boxOf(workspace);
-      await visibleTestId(page, "sidebar-global-new-workspace").hover();
-      await page.mouse.wheel(0, 800);
-      await expect(botRow(page, "status")).toBeInViewport({ ratio: 1 });
+    const extraPlugin = await installExtraHeaderPlugin();
+    try {
+      await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
+      await seedSidebarNavPreferences(page, [
+        { key: `plugin:${extraPlugin.id}:extra`, visible: true },
+      ]);
+      await page.setViewportSize({ width: 1280, height: 480 });
+      await gotoAppShell(page);
+      await approveSidebarPluginsInUi(page, [extraPlugin.id]);
+      await expect(botRow(page, "status")).toBeAttached();
+      const workspace = visibleTestId(
+        page,
+        `sidebar-workspace-row-${getServerId()}:${workspaceId}`,
+      );
       await expect(workspace).toBeInViewport({ ratio: 1 });
-      expect((await boxOf(workspace)).y).toBe(before.y);
-      await qaScreenshot(page, "desktop-short-sidebar-nav-scrolled");
-      await botRow(page, "status").click();
-      await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Close bot status", exact: true }).click();
-    });
+      await expect(botRow(page, "status")).not.toBeInViewport();
+
+      await test.step("navigation stays within half the sidebar", async () => {
+        const nav = await boxOf(visibleTestId(page, "sidebar-nav-scroll"));
+        expect(nav.height).toBeLessThanOrEqual(480 / 2 + 1);
+      });
+
+      await test.step("scrolling navigation reaches its last row without moving workspaces", async () => {
+        const before = await boxOf(workspace);
+        await visibleTestId(page, "sidebar-nav-scroll").hover();
+        await page.mouse.wheel(0, 800);
+        await expect(botRow(page, "status")).toBeInViewport({ ratio: 1 });
+        await expect(workspace).toBeInViewport({ ratio: 1 });
+        expect((await boxOf(workspace)).y).toBe(before.y);
+        await qaScreenshot(page, "desktop-short-sidebar-nav-scrolled");
+        await botRow(page, "status").click();
+        await expect(page.getByText("Bot status details", { exact: true })).toBeVisible();
+        await page.getByRole("button", { name: "Close bot status", exact: true }).click();
+      });
+    } finally {
+      await extraPlugin.cleanup();
+    }
   });
 
   test("a restored plugin screen waits for its catalog before rendering", async ({ page }) => {
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     const row = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
     await expect(row).toBeVisible({ timeout: 30_000 });
     await row.click();
@@ -278,6 +375,7 @@ test.describe("Plugin sidebar items", () => {
     await seedSidebarFooterPreferences(page, [{ key: "usage", visible: true }]);
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     const row = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
     const sync = footerItem(page, SHOWCASE_PLUGIN_ID, "sync");
     await expect(row).toBeVisible({ timeout: 30_000 });
@@ -340,18 +438,17 @@ test.describe("Plugin sidebar items", () => {
       await closeScreen(page);
     });
 
-    await test.step("on a compact layout the popover is a bottom sheet", async () => {
+    await test.step("on a phone the footer item is a More row whose popover is a bottom sheet", async () => {
       await page.setViewportSize(COMPACT);
       await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
-      const compactSync = footerItem(page, SHOWCASE_PLUGIN_ID, "sync");
-      await expect(compactSync).toBeInViewport();
-      await expectFooterRow(page, compactSync);
-      // The compact nav block is capped at half the sidebar and scrolls past it.
       const compactDeploys = headerRow(page, SHOWCASE_PLUGIN_ID, "deploys");
       await compactDeploys.scrollIntoViewIfNeeded();
       await expect(compactDeploys).toBeInViewport();
       await qaScreenshot(page, "phase2-compact-sidebar");
-      await qaScreenshot(page, "phase5-compact-footer", sidebarFooter(page));
+      await openPhoneMoreSheet(page);
+      const compactSync = footerItem(page, SHOWCASE_PLUGIN_ID, "sync");
+      await expect(compactSync).toBeInViewport();
+      await qaScreenshot(page, "phase5-compact-more");
       await compactSync.click();
       await expect(page.getByText("Presentation: compact", { exact: true })).toBeVisible();
       const sheet = await popoverBox(page);
@@ -365,6 +462,7 @@ test.describe("Plugin sidebar items", () => {
   test("a plugin screen reads workspaces through the state hooks", async ({ page }) => {
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     await expect(headerRow(page, SHOWCASE_PLUGIN_ID, "deploys")).toBeVisible({ timeout: 30_000 });
     await runCommand(page, "Open plugin workspaces");
     await expect(screenTitle(page)).toHaveText("Workspaces");
@@ -375,6 +473,7 @@ test.describe("Plugin sidebar items", () => {
   test("a plugin screen keeps the sidebar toggle before its title", async ({ page }) => {
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     await expect(headerRow(page, SHOWCASE_PLUGIN_ID, "deploys")).toBeVisible({ timeout: 30_000 });
     await runCommand(page, "Open plugin workspaces");
     await expect(screenTitle(page)).toHaveText("Workspaces");
@@ -391,16 +490,19 @@ test.describe("Plugin sidebar items", () => {
     await expect(page.getByTestId("sidebar-global-new-workspace")).toBeVisible();
   });
 
-  test("a header row's shortcut hint presses the row", async ({ page }) => {
+  test("the top bar New workspace button advertises its shortcut and opens New workspace", async ({
+    page,
+  }) => {
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     const newWorkspace = visibleTestId(page, "sidebar-global-new-workspace");
     await expect(newWorkspace).toBeVisible({ timeout: 30_000 });
     await newWorkspace.hover();
-    const hint = page.getByText("Ctrl+N", { exact: true }).locator("visible=true");
-    await expect(hint).toBeVisible();
+    const tooltip = page.getByTestId("sidebar-global-new-workspace-tooltip");
+    await expect(tooltip.getByText("Ctrl+N", { exact: true })).toBeVisible();
     await qaScreenshot(page, "phase7-header-row-hint", newWorkspace.locator("xpath=../.."));
-    await hint.click();
+    await newWorkspace.click();
     await expect(page).toHaveURL(/\/new(\?|$)/);
   });
 
@@ -419,21 +521,27 @@ test.describe("Plugin sidebar items", () => {
     );
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     const entry = headerRow(page, LEGACY_PLUGIN_ID, "entry");
     await expect(entry).toBeVisible({ timeout: 30_000 });
+    // The entry is the row's press target, which lies under its content, so the icon is a
+    // sibling of it inside the row.
+    const entryIconLocator = entry.locator("xpath=..").locator("svg");
     let entryIcon = "";
 
     await test.step("the saved order and visibility still apply", async () => {
       await expect(entry).toHaveAccessibleName("Legacy entry");
-      await expect(entry.locator("svg")).toHaveCount(1);
-      entryIcon = await entry.locator("svg").innerHTML();
+      await expect(entryIconLocator).toHaveCount(1);
+      entryIcon = await entryIconLocator.innerHTML();
       await expect(headerRow(page, LEGACY_PLUGIN_ID, "hidden")).toHaveCount(0);
       const entryBox = (await entry.boundingBox())!;
+      const deploysBox = (await headerRow(page, SHOWCASE_PLUGIN_ID, "deploys").boundingBox())!;
       const newWorkspaceBox = (await visibleTestId(
         page,
         "sidebar-global-new-workspace",
       ).boundingBox())!;
-      expect(entryBox.y).toBeLessThan(newWorkspaceBox.y);
+      expect(newWorkspaceBox.y).toBeLessThan(entryBox.y);
+      expect(entryBox.y).toBeLessThan(deploysBox.y);
     });
 
     await test.step("the row opens its surface on its own sidebar route and highlights", async () => {
@@ -492,8 +600,14 @@ test.describe("Plugin sidebar items", () => {
         "phase5-settings-sidebar-footer",
         page.getByTestId("sidebar-nav-section-footer"),
       );
+      // On a phone the page lists the phone's places: the footer item is in the More menu.
       await page.setViewportSize(COMPACT);
-      await expect(page.getByTestId("sidebar-nav-section-footer").first()).toBeAttached();
+      await expect(page.getByTestId("sidebar-nav-section-footer")).toHaveCount(0);
+      await expect(
+        page
+          .getByTestId("sidebar-nav-section-more")
+          .getByTestId(`sidebar-nav-item-plugin:${SHOWCASE_PLUGIN_ID}:sync`),
+      ).toBeVisible();
       await qaScreenshot(page, "phase2-compact-settings-sidebar");
     });
   });
@@ -503,6 +617,7 @@ test.describe("Plugin sidebar items", () => {
     test.setTimeout(180_000);
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     const bot1 = botRow(page, "bot-1");
     const bot2 = botRow(page, "bot-2");
     const status = botRow(page, "status");
@@ -587,6 +702,7 @@ test.describe("Plugin sidebar items", () => {
     test.setTimeout(120_000);
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     await expect(botRow(page, "bot-1")).toBeVisible({ timeout: 30_000 });
     const alerts = footerItem(page, BOTS_PLUGIN_ID, "alerts");
     await expect(alerts).toHaveCount(0);
@@ -606,6 +722,7 @@ test.describe("Plugin sidebar items", () => {
     const alerts = footerItem(page, BOTS_PLUGIN_ID, "alerts");
     await page.setViewportSize(WIDE);
     await gotoWorkspace(page, workspaceId);
+    await approveSidebarPluginsInUi(page);
     await expect(botRow(page, "bot-1")).toBeVisible({ timeout: 30_000 });
 
     await runCommand(page, "Add bot alerts");

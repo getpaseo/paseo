@@ -70,6 +70,29 @@ afterEach(async () => {
   await ctx.cleanup();
 }, 60000);
 
+test("preserves the non-git directory error in legacy checkout diff subscriptions", async () => {
+  const cwd = tmpCwd();
+  const subscription = ctx.client.observeCheckoutDiff(cwd, { mode: "uncommitted" });
+
+  try {
+    expect(
+      await ctx.client.readDiff({
+        cwd,
+        base: { kind: "rev", rev: "HEAD" },
+        head: { kind: "worktree" },
+      }),
+    ).toMatchObject({ phase: "error", error: { code: "NOT_GIT_REPO" } });
+
+    expect(await subscription.ready).toMatchObject({
+      files: [],
+      error: { code: "NOT_GIT_REPO" },
+    });
+  } finally {
+    await subscription.release();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test("pushes file-level checkout diff updates with deterministic path order", async () => {
   const cwd = tmpCwd();
 

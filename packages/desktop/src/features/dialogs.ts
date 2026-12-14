@@ -1,4 +1,8 @@
 import { dialog, ipcMain, BrowserWindow } from "electron";
+import type {
+  ExternalProtocolPromptRequest,
+  ExternalProtocolPromptResult,
+} from "./external-protocol-policy.js";
 
 interface AskOptions {
   title?: string;
@@ -25,6 +29,37 @@ function resolveDialogType(kind: AskOptions["kind"]): "warning" | "error" | "que
   if (kind === "warning") return "warning";
   if (kind === "error") return "error";
   return "question";
+}
+
+export async function showExternalProtocolPrompt({
+  protocol,
+  url,
+  parentWindow,
+}: ExternalProtocolPromptRequest): Promise<ExternalProtocolPromptResult> {
+  const win =
+    parentWindow && !parentWindow.isDestroyed()
+      ? parentWindow
+      : (BrowserWindow.getFocusedWindow() ??
+        BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed()) ??
+        null);
+  const options: Electron.MessageBoxOptions = {
+    type: "question",
+    title: "Open External Link",
+    message: `Open "${protocol}" link in an external application?`,
+    detail: url,
+    buttons: ["Cancel", "Open"],
+    defaultId: 0,
+    cancelId: 0,
+    checkboxLabel: `Always allow ${protocol} links`,
+    checkboxChecked: false,
+  };
+  const result = win
+    ? await dialog.showMessageBox(win, options)
+    : await dialog.showMessageBox(options);
+  return {
+    allowed: result.response === 1,
+    alwaysAllow: result.response === 1 && result.checkboxChecked,
+  };
 }
 
 export function registerDialogHandlers(): void {

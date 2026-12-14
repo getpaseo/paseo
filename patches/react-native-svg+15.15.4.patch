@@ -186,3 +186,359 @@ new file mode 100644
 +    }
 +  }
 +}
+diff --git a/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
+new file mode 100644
+--- /dev/null
++++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgLengthTest.java
+@@ -0,0 +1,109 @@
++package com.horcrux.svg;
++
++import static org.junit.Assert.assertEquals;
++
++import android.graphics.Bitmap;
++import android.graphics.Canvas;
++import android.graphics.Color;
++import android.view.View;
++import androidx.test.ext.junit.runners.AndroidJUnit4;
++import androidx.test.platform.app.InstrumentationRegistry;
++import com.facebook.react.bridge.BridgeReactContext;
++import com.facebook.react.bridge.DynamicFromObject;
++import com.facebook.react.bridge.JavaOnlyMap;
++import com.facebook.react.soloader.OpenSourceMergedSoMapping;
++import com.facebook.react.uimanager.DisplayMetricsHolder;
++import com.facebook.soloader.SoLoader;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++@RunWith(AndroidJUnit4.class)
++public class SvgLengthTest {
++  // Untrusted SVG (a repository's own logo.svg) reaches these setters on the Android UI thread,
++  // where an uncaught exception takes the whole app down. Inkscape writes `-inf` and `inf` into
++  // filter regions, and Double.valueOf rejects both.
++  @Test
++  public void filterRegionIgnoresLengthsThatAreNotNumbers() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = reactContext();
++      FilterView filter = new FilterView(context);
++      filter.setX(new DynamicFromObject("-inf"));
++      filter.setY(new DynamicFromObject("-0.2"));
++      filter.setWidth(new DynamicFromObject("inf"));
++      filter.setHeight(new DynamicFromObject("NaN"));
++    });
++  }
++
++  @Test
++  public void shapeLengthsIgnoreValuesThatAreNotNumbers() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = reactContext();
++      RectView rectangle = new RectView(context);
++      rectangle.setWidth(new DynamicFromObject("inf"));
++      rectangle.setHeight(new DynamicFromObject("12abc%"));
++      rectangle.setX(new DynamicFromObject("-inf%"));
++    });
++  }
++
++  // A shape whose length is not a number draws nothing, and the valid shape beside it still draws.
++  @Test
++  public void validShapeStillDrawsBesideShapeWithInvalidLength() {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      BridgeReactContext context = new DrawingContext(appContext());
++      SvgView svg = new SvgView(context);
++      RectView invalid = filledRectangle(context, 30, "inf");
++      RectView valid = filledRectangle(context, 0, "20");
++      svg.addView(invalid);
++      svg.addView(valid);
++
++      svg.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
++          View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.EXACTLY));
++      svg.layout(0, 0, 400, 200);
++      Bitmap image = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888);
++      svg.draw(new Canvas(image));
++      try {
++        float scale = valid.mScale;
++        assertEquals("valid rectangle is painted", Color.RED,
++            image.getPixel((int) (10 * scale), (int) (10 * scale)));
++        assertEquals("rectangle with a length that is not a number paints nothing",
++            Color.TRANSPARENT, image.getPixel((int) (35 * scale), (int) (10 * scale)));
++      } finally {
++        image.recycle();
++      }
++    });
++  }
++
++  private static RectView filledRectangle(BridgeReactContext context, double x, String width) {
++    RectView rectangle = new RectView(context);
++    rectangle.setX(new DynamicFromObject(x));
++    rectangle.setY(new DynamicFromObject(0.0));
++    rectangle.setWidth(new DynamicFromObject(width));
++    rectangle.setHeight(new DynamicFromObject(20.0));
++    rectangle.setFill(JavaOnlyMap.of("type", 0, "payload", Color.RED));
++    return rectangle;
++  }
++
++  // Pixel rendering needs a React context but does not send layout events to JavaScript.
++  private static final class DrawingContext extends BridgeReactContext
++      implements com.facebook.react.uimanager.events.EventDispatcherProvider {
++    DrawingContext(android.content.Context context) { super(context); }
++
++    @Override
++    public com.facebook.react.uimanager.events.EventDispatcher getEventDispatcher() { return null; }
++  }
++
++  private static BridgeReactContext reactContext() {
++    return new BridgeReactContext(appContext());
++  }
++
++  private static android.content.Context appContext() {
++    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
++    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
++    try {
++      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
++    } catch (java.io.IOException exception) {
++      throw new RuntimeException(exception);
++    }
++    return app;
++  }
++}
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/SVGLength.java
+@@ -97,14 +97,24 @@ class SVGLength {
+       case Number:
+         return new SVGLength(dynamic.asDouble());
+       case String:
+-        return new SVGLength(dynamic.asString());
++        return from(dynamic.asString());
+       default:
+         return new SVGLength();
+     }
+   }
+ 
+   static SVGLength from(String string) {
+-    return string != null ? new SVGLength(string) : new SVGLength();
++    if (string == null) {
++      return new SVGLength();
++    }
++    try {
++      return new SVGLength(string);
++    } catch (NumberFormatException e) {
++      // SVG from a repository is untrusted, and exporters write values such as `inf` that
++      // Double.valueOf rejects. Treat a length that is not a number as no length, like "normal",
++      // instead of throwing on the UI thread.
++      return new SVGLength();
++    }
+   }
+ 
+   static SVGLength from(Double value) {
+@@ -148,7 +158,7 @@ class SVGLength {
+           String[] strings = stringValue.split(" ");
+           ArrayList<SVGLength> list = new ArrayList<>(strings.length);
+           for (String length : strings) {
+-            list.add(new SVGLength(length));
++            list.add(from(length));
+           }
+           return list;
+         }
+diff --git a/b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java
+new file mode 100644
+--- /dev/null
++++ b/node_modules/react-native-svg/android/src/androidTest/java/com/horcrux/svg/SvgPathTest.java
+@@ -0,0 +1,121 @@
++package com.horcrux.svg;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import android.graphics.RectF;
++import androidx.test.ext.junit.runners.AndroidJUnit4;
++import androidx.test.platform.app.InstrumentationRegistry;
++import com.facebook.react.bridge.BridgeReactContext;
++import com.facebook.react.soloader.OpenSourceMergedSoMapping;
++import com.facebook.react.uimanager.DisplayMetricsHolder;
++import com.facebook.soloader.SoLoader;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++@RunWith(AndroidJUnit4.class)
++public class SvgPathTest {
++  // Untrusted SVG (a repository's own logo.svg, a provider icon) reaches PathView.setD on the
++  // Android UI thread during view preallocation, where an uncaught exception takes the whole app
++  // down. A malformed path must keep the segments before the bad token and drop the rest.
++  private static final String LEADING_SEGMENTS = "M0 0 L10 10 ";
++
++  @Test
++  public void validPathDrawsEverySegment() {
++    assertPathReaches("M0 0 L10 10 c 1 2 3 4 5 6", 15, 16);
++  }
++
++  @Test
++  public void truncatedRelativeCurveKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "c 1 2 3 4 5", 10, 10);
++  }
++
++  @Test
++  public void nonNumericSixthNumberOfRelativeCurveKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "c 1 2 3 4 5 x", 10, 10);
++  }
++
++  @Test
++  public void nonNumericCoordinateKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "L 5 abc", 10, 10);
++  }
++
++  @Test
++  public void signWithoutDigitsKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "L 5 -", 10, 10);
++  }
++
++  @Test
++  public void unfinishedExponentKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "L 5 1e", 10, 10);
++  }
++
++  @Test
++  public void infiniteNumberKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "L 5 1e999", 10, 10);
++  }
++
++  @Test
++  public void badArcFlagKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "a 1 1 0 2 2 5 5", 10, 10);
++  }
++
++  @Test
++  public void truncatedArcFlagKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "a 1 1 0", 10, 10);
++  }
++
++  @Test
++  public void unknownCommandKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "K 5 5", 10, 10);
++  }
++
++  @Test
++  public void numberAfterClosePathKeepsLeadingSegments() {
++    assertPathReaches(LEADING_SEGMENTS + "z 5 5", 10, 10);
++  }
++
++  @Test
++  public void pathThatDoesNotStartWithMoveToIsEmpty() {
++    assertEmptyPath("L10 10");
++  }
++
++  @Test
++  public void garbageAndEmptyPathsAreEmpty() {
++    assertEmptyPath("");
++    assertEmptyPath("   ");
++    assertEmptyPath("garbage");
++    assertEmptyPath("M");
++    assertEmptyPath("M 0");
++    assertEmptyPath("-");
++  }
++
++  private static void assertPathReaches(String d, float right, float bottom) {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      PathView view = pathView(d);
++      RectF bounds = new RectF();
++      view.getPath(null, null).computeBounds(bounds, true);
++      assertEquals("right edge of " + d, right * view.mScale, bounds.right, 0.01f);
++      assertEquals("bottom edge of " + d, bottom * view.mScale, bounds.bottom, 0.01f);
++    });
++  }
++
++  private static void assertEmptyPath(String d) {
++    InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
++      assertTrue("path of '" + d + "' is empty", pathView(d).getPath(null, null).isEmpty());
++    });
++  }
++
++  private static PathView pathView(String d) {
++    android.content.Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
++    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(app);
++    try {
++      SoLoader.init(app, OpenSourceMergedSoMapping.INSTANCE);
++    } catch (java.io.IOException exception) {
++      throw new RuntimeException(exception);
++    }
++    PathView view = new PathView(new BridgeReactContext(app));
++    view.setD(d);
++    return view;
++  }
++}
+diff --git a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
+--- a/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
++++ b/node_modules/react-native-svg/android/src/main/java/com/horcrux/svg/PathParser.java
+@@ -2,6 +2,7 @@ package com.horcrux.svg;
+ 
+ import android.graphics.Path;
+ import android.graphics.RectF;
++import android.util.Log;
+ import java.util.ArrayList;
+ 
+ class PathElement {
+@@ -37,7 +38,6 @@ class PathParser {
+     if (d == null) {
+       return mPath;
+     }
+-    char prev_cmd = ' ';
+     l = d.length();
+     s = d;
+     i = 0;
+@@ -50,6 +50,20 @@ class PathParser {
+     mPenDownY = 0f;
+     mPenDown = false;
+ 
++    try {
++      parseSegments();
++    } catch (RuntimeException e) {
++      // SVG path data from a repository or provider is untrusted, and the segments below throw on
++      // the first malformed token. An uncaught exception here runs on the Android UI thread
++      // (PathView.setD during view preallocation) and closes the app. Like the SVG spec's error
++      // handling for path data, draw what was parsed before the error and ignore the rest.
++      Log.w("PathParser", "Ignoring malformed path data: " + e.getMessage());
++    }
++    return mPath;
++  }
++
++  private static void parseSegments() {
++    char prev_cmd = ' ';
+     while (i < l) {
+       skip_spaces();
+ 
+@@ -244,8 +258,6 @@ class PathParser {
+         prev_cmd = cmd;
+       }
+     }
+-
+-    return mPath;
+   }
+ 
+   private static void move(float x, float y) {
+@@ -584,7 +596,8 @@ class PathParser {
+           break;
+         }
+       default:
+-        throw new Error(String.format("Unexpected flag '%c' (i=%d, s=%s)", c, i, s));
++        throw new IllegalArgumentException(
++            String.format("Unexpected flag '%c' (i=%d, s=%s)", c, i, s));
+     }
+ 
+     return c == '1';
+@@ -592,7 +605,7 @@ class PathParser {
+ 
+   private static float parse_list_number() {
+     if (i == l) {
+-      throw new Error(String.format("Unexpected end (s=%s)", s));
++      throw new IllegalArgumentException(String.format("Unexpected end (s=%s)", s));
+     }
+ 
+     float n = parse_number();
+@@ -607,7 +620,7 @@ class PathParser {
+     skip_spaces();
+ 
+     if (i == l) {
+-      throw new Error(String.format("Unexpected end (s=%s)", s));
++      throw new IllegalArgumentException(String.format("Unexpected end (s=%s)", s));
+     }
+ 
+     int start = i;

@@ -1,4 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { createDaemonFileSession } from "./daemon-session";
 import { FileHandle, type FileHandleSnapshot, type FileTarget } from "./handle";
@@ -11,7 +12,7 @@ export function useFileHandle(input: {
   observing: boolean;
 }): FileHandle | null {
   const { serverId, target, absolutePath, observing } = input;
-  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const client = useHostRuntimeClient(serverId);
   // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
   const workspaceFileEditing = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceFileEditing === true,
@@ -30,11 +31,15 @@ export function useFileHandle(input: {
       setHandle(null);
       return;
     }
-    const session = createDaemonFileSession(client, { workspaceFileEditing, fileByteWrites });
+    const session = createDaemonFileSession(
+      client,
+      { workspaceFileEditing, fileByteWrites },
+      { serverId },
+    );
     const next = new FileHandle(session, { cwd, path }, absolutePath);
     setHandle({ key: `${cwd}:${path}`, handle: next });
     return () => next.dispose();
-  }, [absolutePath, client, cwd, fileByteWrites, path, workspaceFileEditing]);
+  }, [absolutePath, client, cwd, fileByteWrites, path, serverId, workspaceFileEditing]);
 
   const current = handle?.key === key ? handle.handle : null;
   useEffect(() => {

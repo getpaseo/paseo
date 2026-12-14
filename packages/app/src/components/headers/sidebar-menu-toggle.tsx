@@ -2,12 +2,14 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { PanelLeft } from "lucide-react-native";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import { WINDOW_NO_DRAG_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
+import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
 import {
   extraMutedIconColorMapping,
   iconButtonChromeGlyphSize,
@@ -50,10 +52,12 @@ function SidebarMenuToggleButton({
   tooltipSide = "right",
   testID = "menu-button",
   nativeID = "menu-button",
+  dataSet,
 }: Omit<SidebarMenuToggleProps, "style"> & {
   isMobile: boolean;
   extraMutedIdleIcon?: boolean;
   resolvedStyle: StyleProp<ViewStyle>;
+  dataSet?: Record<string, string>;
 }) {
   const { t } = useTranslation();
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
@@ -77,6 +81,7 @@ function SidebarMenuToggleButton({
       tooltipSide={tooltipSide}
       testID={testID}
       nativeID={nativeID}
+      dataSet={dataSet}
       style={resolvedStyle}
       accessible
       accessibilityRole="button"
@@ -88,7 +93,6 @@ function SidebarMenuToggleButton({
       ) : (
         <ThemedPanelLeft
           size={iconButtonChromeGlyphSize("large")}
-          strokeWidth={1.5}
           uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
         />
       )}
@@ -100,7 +104,12 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
   const isMobile = useIsCompactFormFactor();
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const leftSidebarPresentation = useLeadingPresentation();
+  const isOverlayOpen = useEffectiveOverlay() === "leading";
+  const resolvedStyle = useMemo(
+    () => [isMobile ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [isMobile, style],
+  );
   const placeholderStyle = useMemo(
     () => [headerIconSlotStyle.slot, resolvedStyle],
     [resolvedStyle],
@@ -110,7 +119,15 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     return null;
   }
 
-  if (!isMobile && hasTopLeftWindowControls) {
+  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
+  if (!isMobile && !hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
+    return null;
+  }
+
+  if (
+    !isMobile &&
+    (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen))
+  ) {
     return (
       <View pointerEvents="none" style={placeholderStyle}>
         <View style={styles.desktopMenuIconSpace} />
@@ -122,23 +139,24 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
-  const resolvedStyle = useMemo(() => [styles.leadingToggle, style], [style]);
+  const resolvedStyle = useMemo(() => [styles.leadingToggleWide, style], [style]);
   return (
     <SidebarMenuToggleButton
       {...props}
       isMobile={false}
       extraMutedIdleIcon
+      dataSet={WINDOW_NO_DRAG_DATASET}
       resolvedStyle={resolvedStyle}
     />
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  leadingToggle: {
-    marginLeft: {
-      xs: 0,
-      md: -theme.spacing[2],
-    },
+  leadingToggleCompact: {
+    marginLeft: 0,
+  },
+  leadingToggleWide: {
+    marginLeft: -theme.spacing[2],
   },
   mobileMenuIcon: {
     width: MOBILE_MENU_LINE_WIDTH,

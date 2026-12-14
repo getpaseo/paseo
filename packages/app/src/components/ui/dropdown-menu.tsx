@@ -35,7 +35,10 @@ export type {
   MenuItemProps as DropdownMenuItemProps,
 } from "@/components/ui/menu";
 export type { MenuPageDefinition } from "@/components/ui/menu";
-export { MenuSubTrigger as DropdownMenuSubTrigger } from "@/components/ui/menu";
+export {
+  MenuSubTrigger as DropdownMenuSubTrigger,
+  useMenuSubTrigger as useDropdownMenuSubTrigger,
+} from "@/components/ui/menu";
 
 export function DropdownMenuContent(props: MenuSurfaceProps): ReactElement | null {
   return <MenuSurface {...props} />;

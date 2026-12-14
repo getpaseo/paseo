@@ -155,11 +155,45 @@ export function createIndexedDbAttachmentStore(): AttachmentStore {
       };
     },
 
+    async find(input): Promise<AttachmentMetadata | null> {
+      const db = await openAttachmentDb();
+      try {
+        const key = input.storageKey || input.id;
+        const record = await runTx<StoredBlobRecord | undefined>(db, "readonly", (store) =>
+          store.get(key),
+        );
+        if (!record?.blob) {
+          return null;
+        }
+        return {
+          id: input.id,
+          mimeType: normalizeMimeType(input.mimeType ?? record.blob.type),
+          storageType: "web-indexeddb",
+          storageKey: key,
+          fileName: record.fileName ?? input.fileName ?? null,
+          byteSize: record.blob.size,
+          createdAt: record.createdAt,
+        };
+      } finally {
+        db.close();
+      }
+    },
+
     async encodeBase64({ attachment }): Promise<string> {
       const db = await openAttachmentDb();
       try {
         const blob = await loadBlob(db, attachment.storageKey);
         return await blobToBase64(blob);
+      } finally {
+        db.close();
+      }
+    },
+
+    async readBytes({ attachment }): Promise<Uint8Array> {
+      const db = await openAttachmentDb();
+      try {
+        const blob = await loadBlob(db, attachment.storageKey);
+        return new Uint8Array(await blob.arrayBuffer());
       } finally {
         db.close();
       }

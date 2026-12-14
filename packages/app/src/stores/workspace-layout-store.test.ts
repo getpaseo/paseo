@@ -827,6 +827,43 @@ describe("workspace-layout-store tree transforms", () => {
 });
 
 describe("workspace-layout-store actions", () => {
+  // The main canvas draws a group's panes evenly unless the group has explicit sizes.
+  it("gives a split pane the share asked for, out of the target's space only", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.showExplorerSidebar(workspaceKey);
+    const explicitSizes = () =>
+      Object.values(workspaceLayoutStore.getState().splitSizesByWorkspace[workspaceKey] ?? {});
+
+    const right = store.splitPaneEmpty(workspaceKey, {
+      targetPaneId: "main",
+      position: "right",
+      newPaneShare: 0.4,
+    })!;
+
+    expect(explicitSizes()).toEqual([[expect.closeTo(0.6), expect.closeTo(0.4)]]);
+
+    store.splitPaneEmpty(workspaceKey, {
+      targetPaneId: right,
+      position: "right",
+      newPaneShare: 0.5,
+    });
+
+    expect(explicitSizes()).toEqual([
+      [expect.closeTo(0.6), expect.closeTo(0.2), expect.closeTo(0.2)],
+    ]);
+  });
+
+  it("leaves a split with no share to be drawn evenly", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.showExplorerSidebar(workspaceKey);
+
+    store.splitPaneEmpty(workspaceKey, { targetPaneId: "main", position: "right" });
+
+    expect(workspaceLayoutStore.getState().splitSizesByWorkspace[workspaceKey]).toBeUndefined();
+  });
+
   it("creates duplicate Changes instances while reveal keeps the first instance", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
@@ -1913,6 +1950,24 @@ describe("workspace-layout-store actions", () => {
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
     expect(findPaneContainingTab(layout.root, "agent_agent-2")?.id).toBe("main");
     expect(layout.focusedPaneId).toBe("main");
+  });
+
+  it("opens auto-opened agent tabs in the order the snapshot lists them", () => {
+    const workspaceKey = createWorkspaceKey();
+
+    workspaceLayoutStore.getState().reconcileTabs(workspaceKey, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["agent-z", "agent-a", "agent-m"],
+      autoOpenAgentIds: ["agent-z", "agent-a", "agent-m"],
+      standaloneTerminalIds: [],
+    });
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const agentTabIds = collectAllTabs(layout.root)
+      .filter((tab) => tab.target.kind === "agent")
+      .map((tab) => tab.tabId);
+    expect(agentTabIds).toEqual(["agent_agent-z", "agent_agent-a", "agent_agent-m"]);
   });
 
   it("opens an Explorer-supported tab there when Explorer is the only pane", () => {

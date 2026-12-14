@@ -1,15 +1,19 @@
 import React from "react";
+import { View } from "react-native";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import { ArrowUp } from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { afterEach, expect, it } from "vitest";
 import { PressHighlight } from "./press-highlight.native";
 import { PressHighlight as AndroidPressHighlight } from "./press-highlight.android";
 import { PressHighlight as WebPressHighlight } from "./press-highlight";
+import { PressRow } from "./press-row";
 import { FloatingActionButton } from "./floating-action-button";
 
 const rowStyle = { backgroundColor: "rgb(255, 255, 255)", borderRadius: 8 };
 const highlightStyle = { backgroundColor: "rgb(20, 30, 40)" };
+const defaultPressRowContentStyle = { flex: 1, minWidth: 0 };
+const columnPressRowContentStyle = { flex: 1, flexDirection: "column" as const };
 
 afterEach(cleanup);
 
@@ -192,4 +196,34 @@ it("keeps a press's fill and report together when the fill goes away mid-press",
   await waitFor(() => expect(midPress.calls).toEqual(["in", "out"]));
   expect(getComputedStyle(row).backgroundColor).toBe("rgb(255, 255, 255)");
   expect(midPress.highlights.calls).toEqual([true, false]);
+});
+
+it("defaults PressRow content container to flexDirection row and allows column overrides", () => {
+  const { getByTestId } = render(
+    <>
+      <PressRow
+        testID="default-press-row"
+        highlightStyle={highlightStyle}
+        contentStyle={defaultPressRowContentStyle}
+        onPress={onPress}
+      >
+        <View testID="default-child" />
+      </PressRow>
+      <PressRow
+        testID="column-press-row"
+        highlightStyle={highlightStyle}
+        contentStyle={columnPressRowContentStyle}
+        onPress={onPress}
+      >
+        <View testID="column-child" />
+      </PressRow>
+    </>,
+  );
+
+  const defaultContent = getByTestId("default-child").parentElement;
+  const columnContent = getByTestId("column-child").parentElement;
+  expect(defaultContent).not.toBeNull();
+  expect(columnContent).not.toBeNull();
+  expect(getComputedStyle(defaultContent!).flexDirection).toBe("row");
+  expect(getComputedStyle(columnContent!).flexDirection).toBe("column");
 });

@@ -3,7 +3,7 @@ title: Build a provider plugin
 description: Add a coding agent to Paseo directly or adapt an ACP agent.
 nav: Provider plugins
 order: 46
-category: Plugins
+category: Guides
 ---
 
 # Build a provider plugin
@@ -157,6 +157,14 @@ if (input.type === "catalog") {
 Return an empty array for a category the agent does not expose. The selected `model`, `mode`, and
 `thinkingOption` arrive in the session configuration.
 
+Each `ProviderMode` also accepts optional `permissionTier` (`"planning" | "safe" | "moderate" | "dangerous"`)
+for MCP mode-ceiling checks and `isUnattended` (`boolean`) for modes that execute tools without
+prompting. Set both fields explicitly whenever a mode uses a custom hex `colorTier` or when its
+display color differs from its security rank or unattended warning state. When either field is
+omitted, Paseo falls back to `colorTier` for compatibility with older plugins and daemons (a named
+tier for ceiling rank, or `"dangerous"` for the compact mode picker warning); omitting
+`permissionTier` on a hex-colored mode leaves it unclassified.
+
 The catalog describes choices available before a session exists. Session-specific controls come
 later through `session.config`.
 
@@ -206,6 +214,11 @@ A cancel can arrive after the request finished. Ignore a `requestId` you no long
 `session.open` contains the complete launch configuration: working directory, environment, system
 prompt, MCP servers, tool policy, model, mode, `providerOptions`, and persistence
 preference.
+
+`config.toolPolicy` lists MCP tools to approve without prompting. Paseo sends it only to a
+connection that supports `permission.tool_policy`. Add that capability if your agent blocks tools
+without asking. Otherwise leave it out: Paseo answers your permission requests from the policy
+itself. Set `mcp` on a permission request for an MCP tool so the policy can match it.
 
 For persisted host-scoped plugin settings, use the handle returned by `server.registerSettings()`.
 Read it in catalog and session callbacks, and subscribe when the provider keeps in-memory
@@ -774,6 +787,31 @@ Return `metadata` to add fields to the session request's `_meta`.
 If your plugin previously saved a different persistence format, return its native `sessionId`.
 Paseo gives its own saved session ID precedence and writes the ACP persistence format after opening.
 
+Use `turnEnd` when an agent reports a failure as ordinary reply text and still returns a successful
+stop reason. It receives the ACP `stopReason` and `lastAssistantMessage`, the text of the assistant
+message that ended the reply. `lastAssistantMessage` is absent when a tool call, tool call update,
+thought, or plan came after the last message.
+
+```ts
+import type { AcpTransformer } from "@getpaseo/plugin/server/acp";
+
+export const vendorFailures: AcpTransformer = {
+  turnEnd({ stopReason, lastAssistantMessage }) {
+    if (stopReason !== "end_turn") return null;
+    const match = /^vendor fatal: (.+)$/.exec(lastAssistantMessage ?? "");
+    return match ? { state: "failed", error: { message: match[1] } } : null;
+  },
+};
+```
+
+Return `{ state: "failed", error }` to fail the turn instead of completing it. `error` takes
+`message`, and optionally `code` and `diagnostic`. Paseo calls `turnEnd` for every reply that was not
+canceled, including replies to follow-up prompts, so it can run more than once in a turn. When a
+follow-up fails while later ones are still queued, Paseo shows the failure as a notice, sends the
+queued prompts, and lets the last reply decide the turn. The
+[Antigravity transformer](https://github.com/getpaseo/paseo/blob/main/plugins/antigravity-provider/server/provider.ts)
+uses this for executor errors.
+
 A `configure` transformer can inspect the agent's current choices with `catalog()` and pass a
 translated change to `apply(change)`. Applying a change this way uses the shared ACP configuration
 mapping and skips the transformers for that change.
@@ -787,6 +825,12 @@ Set `acpOptions.autoAcceptMode` to offer an unattended mode backed by a specific
 The adapter selects an unambiguous ACP `allow_once` action without opening a Paseo approval.
 Set `default: true` to make this the default for new sessions. The adapter requires an idle
 session without pending approvals before it switches to or from this mode.
+
+Set `acpOptions.includeToolCall` for an agent that sends tool calls on the session's stream that
+are not the session's own, such as a subagent's calls relayed to ask for approval. Paseo asks the
+predicate once per call, on its first update. An excluded call still gets its approval prompt, with
+the input from its earlier updates, but adds no timeline row, does not split the streamed reply,
+and does not keep the turn open.
 
 Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level` choices only for
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options

@@ -1,17 +1,28 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, ScriptOnce, useLocation } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { type DocsNavNode } from "~/docs";
 import { splitLocalePath, useLocalizePath } from "~/i18n";
 
-interface DocsNavProps {
+interface NavTreeProps {
   nodes: DocsNavNode[];
-  mobile?: boolean;
   onNavigate?: () => void;
 }
 
 const ACTIVE_OPTIONS_EXACT = { exact: true };
+
+/** Rows are dense for a pointer and tall enough for a finger. */
+const ROW_CLASS =
+  "flex h-[30px] w-full shrink-0 items-center justify-between gap-2 rounded-md pr-2 pl-2.5 text-left text-sm transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-text max-lg:h-10 max-lg:text-[15px] pointer-coarse:h-10";
 
 function nodeContainsHref(node: DocsNavNode, href: string): boolean {
   if (node.type === "page") return node.href === href;
@@ -23,17 +34,59 @@ function clsx(...classes: (string | false | null | undefined)[]): string {
   return classes.filter(Boolean).join(" ");
 }
 
+/** A section's name in the page language; sections are named in the English docs' frontmatter. */
+export function useSectionLabel(): (node: DocsNavNode) => string {
+  const { t } = useTranslation();
+  return useCallback(
+    (node: DocsNavNode) =>
+      node.type === "category"
+        ? t(`docs.categories.${node.label}`, { defaultValue: node.label })
+        : node.label,
+    [t],
+  );
+}
+
+const SCROLLER = "[data-docs-nav-scroller]";
+const ACTIVE_ROW = "[data-docs-nav-active]";
+
+/** A row this far inside the list's edges is comfortably readable where it is. */
+const EDGE_ROOM = 32;
+
+// Runs while the server's HTML is parsed, so the first paint already shows the current page.
+const CENTER_BEFORE_PAINT = `(function(){var s=document.currentScript.previousElementSibling;var a=s.querySelector('${ACTIVE_ROW}');if(a)s.scrollTop+=a.getBoundingClientRect().top-s.getBoundingClientRect().top-(s.clientHeight-a.offsetHeight)/2})()`;
+
+/**
+ * Centers a row in the sidebar's own scroller; `scrollIntoView` would move the page too. A list
+ * that is already on screen only moves when the row is out of comfortable view, so clicking a row
+ * does not slide it out from under the pointer.
+ */
+function centerRow(row: HTMLElement, listOnScreen: boolean) {
+  const scroller = row.closest<HTMLElement>(SCROLLER);
+  if (!scroller) return;
+  const rowBox = row.getBoundingClientRect();
+  const box = scroller.getBoundingClientRect();
+  const readable = rowBox.top >= box.top + EDGE_ROOM && rowBox.bottom <= box.bottom - EDGE_ROOM;
+  if (listOnScreen && readable) return;
+  const smooth = listOnScreen && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  scroller.scrollTo({
+    top: scroller.scrollTop + rowBox.top - box.top - (box.height - rowBox.height) / 2,
+    behavior: smooth ? "smooth" : "instant",
+  });
+}
+
 /**
  * The sidebar scrolls independently of the page, so the active entry has to
  * bring itself into view. The entry owns this rather than the layout, because
  * a link inside a collapsed group only mounts once that group opens, and
  * anything watching from above would have to query before that happens.
  */
-function useScrollIntoViewWhenActive(isActive: boolean) {
+function useCenterWhenActive(isActive: boolean) {
   const ref = useRef<HTMLAnchorElement>(null);
+  const mounted = useRef(false);
 
-  useEffect(() => {
-    if (isActive) ref.current?.scrollIntoView({ block: "nearest" });
+  useLayoutEffect(() => {
+    if (isActive && ref.current) centerRow(ref.current, mounted.current);
+    mounted.current = true;
   }, [isActive]);
 
   return ref;
@@ -41,17 +94,15 @@ function useScrollIntoViewWhenActive(isActive: boolean) {
 
 function PageLink({
   node,
-  mobile,
   onNavigate,
 }: {
   node: Extract<DocsNavNode, { type: "page" }>;
-  mobile?: boolean;
   onNavigate?: () => void;
 }) {
   const location = useLocation();
   const href = useLocalizePath()(node.href);
   const isActive = location.pathname === href;
-  const ref = useScrollIntoViewWhenActive(isActive);
+  const ref = useCenterWhenActive(isActive);
 
   return (
     <Link
@@ -60,26 +111,18 @@ function PageLink({
       activeOptions={ACTIVE_OPTIONS_EXACT}
       onClick={onNavigate}
       data-docs-nav-active={isActive ? "" : undefined}
-      className={clsx(
-        "block px-3 py-2 text-sm rounded-md transition-colors",
-        mobile
-          ? "text-muted-foreground hover:text-foreground"
-          : "text-muted-foreground hover:text-foreground hover:bg-muted",
-        isActive && (mobile ? "text-foreground" : "bg-muted text-foreground"),
-      )}
+      className={clsx(ROW_CLASS, isActive ? "bg-muted text-foreground" : "text-muted-foreground")}
     >
-      {node.label}
+      <span className="truncate">{node.label}</span>
     </Link>
   );
 }
 
 function GroupNode({
   node,
-  mobile,
   onNavigate,
 }: {
   node: Extract<DocsNavNode, { type: "group" }>;
-  mobile?: boolean;
   onNavigate?: () => void;
 }) {
   const location = useLocation();
@@ -87,7 +130,7 @@ function GroupNode({
   const currentHref = splitLocalePath(location.pathname).path;
   const containsActive = useMemo(() => nodeContainsHref(node, currentHref), [node, currentHref]);
   const isActive = node.href === currentHref;
-  const ref = useScrollIntoViewWhenActive(isActive);
+  const ref = useCenterWhenActive(isActive);
   const [isOpen, setIsOpen] = useState(containsActive);
   const toggle = useCallback(() => setIsOpen((open) => !open), []);
 
@@ -113,22 +156,24 @@ function GroupNode({
   );
 
   const hasChildren = node.children.length > 0;
-  const chevron = isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />;
+  const Chevron = isOpen ? ChevronDown : ChevronRight;
+  const content = (
+    <>
+      <span className="truncate">{node.label}</span>
+      {hasChildren && <Chevron aria-hidden="true" className="size-3.5 shrink-0 opacity-60" />}
+    </>
+  );
   const rowClassName = clsx(
-    "w-full flex items-center justify-between gap-2 px-3 py-2 text-sm rounded-md transition-colors text-left",
-    mobile
-      ? "text-muted-foreground hover:text-foreground"
-      : "text-muted-foreground hover:text-foreground hover:bg-muted",
-    containsActive && "text-foreground",
-    isActive && !mobile && "bg-muted",
+    ROW_CLASS,
+    containsActive ? "text-foreground" : "text-muted-foreground",
+    isActive && "bg-muted",
   );
 
   return (
     <div>
       {node.href === undefined ? (
         <button type="button" onClick={toggle} aria-expanded={isOpen} className={rowClassName}>
-          <span>{node.label}</span>
-          {hasChildren && chevron}
+          {content}
         </button>
       ) : (
         <Link
@@ -140,13 +185,13 @@ function GroupNode({
           data-docs-nav-active={isActive ? "" : undefined}
           className={rowClassName}
         >
-          <span>{node.label}</span>
-          {hasChildren && chevron}
+          {content}
         </Link>
       )}
+      {/* The rail drops from where the parent's text starts. */}
       {isOpen && hasChildren && (
-        <div className="ml-3 pl-3 border-l border-border space-y-0.5">
-          <NavTree nodes={node.children} mobile={mobile} onNavigate={onNavigate} />
+        <div className="mt-0.5 mb-1 ml-2.5 border-l border-border pl-1.5">
+          <NavTree nodes={node.children} onNavigate={onNavigate} />
         </div>
       )}
     </div>
@@ -155,60 +200,53 @@ function GroupNode({
 
 function CategoryNode({
   node,
-  mobile,
   onNavigate,
 }: {
   node: Extract<DocsNavNode, { type: "category" }>;
-  mobile?: boolean;
   onNavigate?: () => void;
 }) {
-  const { t } = useTranslation();
-  // Categories are named in the English docs' frontmatter; the page language translates the name.
-  const label = t(`docs.categories.${node.label}`, { defaultValue: node.label });
+  const sectionLabel = useSectionLabel();
   return (
-    <div className={mobile ? "space-y-1" : "space-y-1 mt-6 first:mt-0"}>
-      <div className="px-3 py-2 text-xs font-medium text-foreground">{label}</div>
-      <NavTree nodes={node.children} mobile={mobile} onNavigate={onNavigate} />
+    <div className="not-first:mt-4">
+      <div className="flex h-7 items-center pl-2.5 text-xs font-medium text-foreground max-lg:h-8">
+        {sectionLabel(node)}
+      </div>
+      <NavTree nodes={node.children} onNavigate={onNavigate} />
     </div>
   );
 }
 
-function NavTree({ nodes, mobile, onNavigate }: DocsNavProps) {
+function NavTree({ nodes, onNavigate }: NavTreeProps) {
   return (
-    <div className="space-y-0.5">
+    <div>
       {nodes.map((node) => {
         if (node.type === "category") {
           return (
-            <CategoryNode
-              key={`category-${node.label}`}
-              node={node}
-              mobile={mobile}
-              onNavigate={onNavigate}
-            />
+            <CategoryNode key={`category-${node.label}`} node={node} onNavigate={onNavigate} />
           );
         }
         if (node.type === "group") {
-          return (
-            <GroupNode
-              key={`group-${node.segment}`}
-              node={node}
-              mobile={mobile}
-              onNavigate={onNavigate}
-            />
-          );
+          return <GroupNode key={`group-${node.segment}`} node={node} onNavigate={onNavigate} />;
         }
-        return (
-          <PageLink key={`page-${node.href}`} node={node} mobile={mobile} onNavigate={onNavigate} />
-        );
+        return <PageLink key={`page-${node.href}`} node={node} onNavigate={onNavigate} />;
       })}
     </div>
   );
 }
 
-export function DocsNav({ nodes, mobile, onNavigate }: DocsNavProps) {
+/** One product's pages in a list that scrolls by itself and keeps the current page in view. */
+export function DocsNav({ nodes, className, onNavigate }: NavTreeProps & { className: string }) {
+  const { t } = useTranslation();
   return (
-    <div className={mobile ? undefined : "-ml-3"}>
-      <NavTree nodes={nodes} mobile={mobile} onNavigate={onNavigate} />
-    </div>
+    <>
+      <nav
+        aria-label={t("nav.docs")}
+        data-docs-nav-scroller=""
+        className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 ${className}`}
+      >
+        <NavTree nodes={nodes} onNavigate={onNavigate} />
+      </nav>
+      <ScriptOnce>{CENTER_BEFORE_PAINT}</ScriptOnce>
+    </>
   );
 }

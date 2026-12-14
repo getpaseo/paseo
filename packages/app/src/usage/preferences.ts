@@ -5,11 +5,23 @@ import type { UsageReportEntry } from "./types";
 /** Whether percentages read as the share used or the share left. */
 export type UsageDisplayAs = "used" | "remaining";
 
-/** A window the user pinned to the sidebar Usage item. It matches every account of the source. */
-export interface UsagePin {
+/** A window the user pinned to the sidebar Usage item. */
+export interface UsageWindowPin {
   sourceId: string;
   windowId: string;
 }
+
+/** A balance the user pinned to the sidebar Usage item. */
+export interface UsageBalancePin {
+  sourceId: string;
+  balanceId: string;
+}
+
+/**
+ * What the user pinned to the sidebar Usage item. It matches every account of the source. A window
+ * and a balance can share an id, so the field name says which one is pinned.
+ */
+export type UsagePin = UsageWindowPin | UsageBalancePin;
 
 /** Device-local. `pins` is in selection order. */
 export interface UsagePreferences {
@@ -32,7 +44,12 @@ export const DEFAULT_USAGE_PREFERENCES: UsagePreferences = {
   cardVisibility: {},
 };
 
-const pinsSchema = z.array(z.object({ sourceId: z.string(), windowId: z.string() }));
+const pinsSchema = z.array(
+  z.union([
+    z.object({ sourceId: z.string(), windowId: z.string() }),
+    z.object({ sourceId: z.string(), balanceId: z.string() }),
+  ]),
+);
 const reportIdsSchema = z.array(z.string()).optional().catch(undefined);
 const cardVisibilitySchema = z.record(z.string(), z.boolean()).optional().catch(undefined);
 
@@ -75,8 +92,14 @@ export const UsagePreferencesSchema = z
   )
   .catch(DEFAULT_USAGE_PREFERENCES);
 
-function samePin(a: UsagePin, b: UsagePin): boolean {
-  return a.sourceId === b.sourceId && a.windowId === b.windowId;
+function isWindowPin(pin: UsagePin): pin is UsageWindowPin {
+  return "windowId" in pin;
+}
+
+export function sameUsagePin(a: UsagePin, b: UsagePin): boolean {
+  if (a.sourceId !== b.sourceId) return false;
+  if (isWindowPin(a)) return isWindowPin(b) && a.windowId === b.windowId;
+  return !isWindowPin(b) && a.balanceId === b.balanceId;
 }
 
 /** The only owner of default and customized pin selection, shared by every usage surface. */
@@ -95,7 +118,7 @@ export function effectiveUsagePins(
     const marked = withPercent.filter((window) => window.summary);
     for (const window of marked.length > 0 ? marked : withPercent.slice(0, 1)) {
       const pin = { sourceId: entry.sourceId, windowId: window.id };
-      if (!pins.some((existing) => samePin(existing, pin))) pins.push(pin);
+      if (!pins.some((existing) => sameUsagePin(existing, pin))) pins.push(pin);
     }
   }
   return pins;
@@ -106,7 +129,7 @@ export function isUsagePinned(
   pin: UsagePin,
   reports: readonly UsageReportEntry[],
 ): boolean {
-  return effectiveUsagePins(preferences, reports).some((pinned) => samePin(pinned, pin));
+  return effectiveUsagePins(preferences, reports).some((pinned) => sameUsagePin(pinned, pin));
 }
 
 /** The first edit snapshots the displayed defaults before toggling one window. */
@@ -120,9 +143,9 @@ export function toggleUsagePin({
   reports: readonly UsageReportEntry[];
 }): UsagePreferences {
   const selected = effectiveUsagePins(preferences, reports);
-  const pins = selected.some((existing) => samePin(existing, pin))
-    ? selected.filter((existing) => !samePin(existing, pin))
-    : [...selected, { sourceId: pin.sourceId, windowId: pin.windowId }];
+  const pins = selected.some((existing) => sameUsagePin(existing, pin))
+    ? selected.filter((existing) => !sameUsagePin(existing, pin))
+    : [...selected, pin];
   return { ...preferences, pins };
 }
 

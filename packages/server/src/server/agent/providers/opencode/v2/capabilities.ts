@@ -5,9 +5,10 @@ export const V2_CAPABILITIES: AgentCapabilityFlags = {
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
+  supportsAppendSystemPrompt: true,
   supportsReasoningStream: true,
   supportsToolInvocations: true,
   supportsRewindBoth: true,
-  supportsRewindConversation: false,
+  supportsRewindConversation: true,
   supportsRewindFiles: false,
 };

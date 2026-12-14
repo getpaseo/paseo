@@ -61,18 +61,24 @@ async function readRows(input: {
   storeName: string;
 }): Promise<ReplicaRowRecord[]> {
   const database = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(input.databaseName, 1);
+    // The app owns the database version; open whatever version it created.
+    const request = indexedDB.open(input.databaseName);
     request.addEventListener("success", () => resolve(request.result));
     request.addEventListener("error", () => reject(request.error));
   });
-  return new Promise((resolve, reject) => {
-    const request = database
-      .transaction(input.storeName, "readonly")
-      .objectStore(input.storeName)
-      .getAll();
-    request.addEventListener("success", () => resolve(request.result));
-    request.addEventListener("error", () => reject(request.error));
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = database
+        .transaction(input.storeName, "readonly")
+        .objectStore(input.storeName)
+        .getAll();
+      request.addEventListener("success", () => resolve(request.result));
+      request.addEventListener("error", () => reject(request.error));
+    });
+  } finally {
+    // An open connection would block the app from upgrading the database.
+    database.close();
+  }
 }
 
 function assembleCache(rows: ReplicaRowRecord[]): ReplicaCacheRecord {
@@ -185,19 +191,27 @@ export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): 
   await page.evaluate(
     async ({ databaseName, storeName, nextRows }) => {
       const database = await new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(databaseName, 1);
+        const request = indexedDB.open(databaseName);
         request.addEventListener("success", () => resolve(request.result));
         request.addEventListener("error", () => reject(request.error));
       });
-      await new Promise<void>((resolve, reject) => {
-        const transaction = database.transaction(storeName, "readwrite");
-        const store = transaction.objectStore(storeName);
-        store.clear();
-        for (const row of nextRows) store.put(row);
-        transaction.addEventListener("complete", () => resolve());
-        transaction.addEventListener("error", () => reject(transaction.error));
-        transaction.addEventListener("abort", () => reject(transaction.error));
-      });
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const transaction = database.transaction(storeName, "readwrite");
+          const store = transaction.objectStore(storeName);
+          store.clear();
+          // The app budgets the cache on each row's recorded UTF-8 payload size.
+          const encoder = new TextEncoder();
+          for (const row of nextRows) {
+            store.put({ ...row, payloadBytes: encoder.encode(row.payload).length });
+          }
+          transaction.addEventListener("complete", () => resolve());
+          transaction.addEventListener("error", () => reject(transaction.error));
+          transaction.addEventListener("abort", () => reject(transaction.error));
+        });
+      } finally {
+        database.close();
+      }
     },
     { databaseName: DATABASE_NAME, storeName: STORE_NAME, nextRows: rows },
   );

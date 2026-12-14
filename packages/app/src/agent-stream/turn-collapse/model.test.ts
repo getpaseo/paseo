@@ -54,6 +54,7 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
     tail,
     isLatestTurnOpen: false,
     expandedHostIds: new Set(),
+    unfoldedHostIds: new Set(),
     getGroupedCalls: () => undefined,
     previousSummaryRowsByHostId: new Map(),
     ...options,
@@ -139,7 +140,7 @@ describe("collapseTurns", () => {
   it("stands at its host's timeline position, taking a new row when that position lands", () => {
     const live = collapse([user("u1"), shell("c1"), reply("r1")]);
     expect(live.summaryRowsByHostId.get("u1")).not.toHaveProperty("timelineCursor");
-    const cursor = { epoch: "epoch-1", seq: 7 };
+    const cursor = { epoch: "epoch-1", seq: 7, anchorSeq: 7 };
     const placed = [{ ...user("u1"), timelineCursor: cursor }, shell("c1"), reply("r1")];
     const canonical = collapse(placed, { previousSummaryRowsByHostId: live.summaryRowsByHostId });
     expect(canonical.summaryRowsByHostId.get("u1")).not.toBe(live.summaryRowsByHostId.get("u1"));
@@ -162,11 +163,12 @@ describe("collapseTurns", () => {
     create.payload.data.detail = { type: "unknown", input: { title: "Side fix" }, output: null };
     const finished = shell("finished");
     if (finished.payload.source !== "agent") throw new Error("Expected agent tool");
-    finished.payload.data.name = "agent_notification";
-    finished.payload.data.agentMessage = {
-      event: "finished",
-      sender: { id: "worker", title: "PR helper" },
+    finished.payload.data.name = "agent_finished";
+    finished.payload.data.detail = {
+      type: "plain_text",
+      label: "PR helper",
       text: "Finished",
+      icon: "bot",
     };
     const items: StreamItem[] = [
       user("u1"),
@@ -299,5 +301,40 @@ describe("collapseTurns", () => {
     });
 
     expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 3 });
+  });
+
+  it("reports the running turn and the calls inside it, and does not fold it", () => {
+    const grouped = shell("g1");
+    const result = collapse(
+      [user("u1"), shell("c1"), reply("r1"), user("u2"), grouped, shell("g2")],
+      {
+        isLatestTurnOpen: true,
+        getGroupedCalls: (id) => (id === "g1" ? [grouped, shell("g2")] : undefined),
+      },
+    );
+
+    expect(result.liveTurn).toEqual({ hostId: "u2", callIds: ["g1", "g2"] });
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "g1", "g2"]);
+    expect(collapse([user("u1"), shell("c1"), reply("r1")]).liveTurn).toBeNull();
+  });
+
+  it("keeps a steered running turn flat, in order", () => {
+    // A steered message keeps its turn's id, so it is not a turn boundary.
+    const tail = [user("u1"), shell("c1"), reply("a1"), user("u2"), shell("c2")];
+    for (const item of tail) item.turnId = "turn-1";
+
+    const result = collapse(tail, { isLatestTurnOpen: true });
+
+    expect(result.tail).toEqual(tail);
+    expect(result.nestedItemIds.size).toBe(0);
+  });
+
+  it("leaves a finished turn as it ran when it is listed as unfolded", () => {
+    const tail = [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")];
+
+    const result = collapse(tail, { unfoldedHostIds: new Set(["u2"]) });
+
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "c2", "r2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
   });
 });

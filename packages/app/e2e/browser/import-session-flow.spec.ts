@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestInfo } from "@playwright/test";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
+import { loadProtocolSchemas } from "../support/helpers/daemon-client-loader";
 import { expect, test, type Page } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { addConnectedHostAndReload } from "../support/helpers/hosts";
@@ -135,6 +136,77 @@ test.afterAll(async () => {
   await rm(claudeConfigDirectory, { recursive: true, force: true });
 });
 
+test("a new search starts at page one without requesting the previous larger page", async ({
+  page,
+}) => {
+  const requests = await recordClaudeListRequests(page);
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 800 });
+  await flow.openGlobally();
+  requests.length = 0;
+  await flow.search("INVOICE");
+  expect(requests.map(({ query, limit }) => ({ query, limit }))).toEqual([
+    { query: "INVOICE", limit: 15 },
+  ]);
+  await flow.resetSearch();
+  await flow.loadMore();
+  requests.length = 0;
+  await flow.search("invoice");
+  expect(requests.map(({ query, limit }) => ({ query, limit }))).toEqual([
+    { query: "invoice", limit: 15 },
+  ]);
+});
+
+test("Show all starts at page one after loading a larger workspace page", async ({ page }) => {
+  const directory = path.join(
+    claudeConfigDirectory,
+    "projects",
+    scenario.projectRoot.replace(/[^a-zA-Z0-9]/g, "-"),
+  );
+  const fixturePaths: string[] = [];
+  try {
+    for (let index = 0; index < 20; index++) {
+      const id = `fixture-pagination-${index}`;
+      const file = path.join(directory, `${id}.jsonl`);
+      fixturePaths.push(file);
+      const record = {
+        type: "user",
+        uuid: `${id}-user`,
+        sessionId: id,
+        cwd: scenario.projectRoot,
+        message: { role: "user", content: `Pagination fixture ${index}` },
+      };
+      await writeFile(file, `${JSON.stringify(record)}\n`);
+    }
+    const requests = await recordClaudeListRequests(page);
+    const flow = new ImportSessionFlow(page);
+    await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 800 });
+    await flow.openFromWorkspaceHeader();
+    requests.length = 0;
+    await flow.showAll();
+    const rows = page.locator('[data-testid^="import-session-session-claude-"]');
+    await expect(rows.first()).toBeVisible();
+    await expect(page.getByTestId("import-session-load-more")).toBeVisible();
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    expect(requests.map(({ cwd, limit }) => ({ cwd, limit }))).toEqual([
+      { cwd: undefined, limit: 15 },
+    ]);
+    await flow.close();
+    await flow.openFromWorkspaceHeader();
+    await page.getByTestId("import-session-load-more").click();
+    await expect(page.getByTestId("import-session-load-more")).toHaveCount(0);
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    requests.length = 0;
+    await flow.showAll();
+    await expect(rows.first()).toBeVisible();
+    await expect(page.getByTestId("import-session-load-more")).toBeVisible();
+    await expect(page.getByRole("progressbar")).toHaveCount(0);
+    expect(requests).toEqual([]);
+  } finally {
+    await Promise.all(fixturePaths.map((file) => rm(file, { force: true })));
+  }
+});
+
 test("an open Import Session row keeps its age current", async ({ page }) => {
   await page.clock.install({ time: scenario.importSessionTimestamp + 60_000 });
   const flow = new ImportSessionFlow(page);
@@ -199,6 +271,39 @@ test("shows listing failure details beside healthy sessions and retries the fail
   }
 });
 
+test("keeps a request timeout visible while retrying the provider", async ({ page }) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+  await page.clock.install();
+
+  await test.step("the first listings time out before any response reaches the sheet", async () => {
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", true);
+    await flow.openFromWorkspaceHeader();
+    await expect
+      .poll(() => gate.getClientRequestCount("fetch_recent_provider_sessions_request"))
+      .toBeGreaterThanOrEqual(2);
+    await page.clock.fastForward(101_000);
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.setServerMessageSuppressed("fetch_recent_provider_sessions_response", false);
+  });
+
+  await test.step("Retry keeps the timeout visible until Claude replies", async () => {
+    gate.holdNextClientRequest("fetch_recent_provider_sessions_request");
+    await flow.startProviderRetry("claude");
+    await gate.waitForHeldClientRequest();
+    await flow.expectProviderRetryPending("claude");
+    await flow.expectProviderError("Claude");
+    await flow.expectProviderRequestTimeout();
+    gate.releaseHeldClientRequest();
+
+    await flow.expectProviderRecovered("Claude");
+    await flow.expectRows({ first: [scenario.importSessionId] });
+    await flow.expectProviderError("Broken ACP");
+  });
+});
+
 test("Import Session keeps listings tied to their host during a switch and a pending import", async ({
   page,
 }) => {
@@ -259,6 +364,22 @@ test("Import Session keeps listings tied to their host during a switch and a pen
   } finally {
     await secondaryHost.close();
   }
+});
+
+test("New workspace imports a session into a new workspace beside the one open at its directory", async ({
+  page,
+}, testInfo) => {
+  const flow = new ImportSessionFlow(page);
+  await flow.openWorkspace(scenario.project.workspaceId, { width: 1280, height: 844 });
+
+  await flow.openGlobally();
+  await flow.importSession("fixture-root-07");
+
+  await flow.expectImportedIntoNewWorkspace({
+    existingWorkspaceId: scenario.project.workspaceId,
+    userText: "Review fixture item 7",
+  });
+  await page.screenshot({ path: testInfo.outputPath("new-workspace-import.png") });
 });
 
 test("captures the compact import-session journey", async ({ page }, testInfo) => {
@@ -354,6 +475,27 @@ test("captures the desktop import sheet and command-center entry", async ({ page
   });
 });
 
+async function recordClaudeListRequests(
+  page: Page,
+): Promise<FetchRecentProviderSessionsRequestMessage[]> {
+  const { WSSessionInboundSchema } = await loadProtocolSchemas();
+  const requests: FetchRecentProviderSessionsRequestMessage[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const frame = WSSessionInboundSchema.safeParse(JSON.parse(payload));
+      if (!frame.success) return;
+      const message = frame.data.message;
+      if (
+        message.type === "fetch_recent_provider_sessions_request" &&
+        message.providers?.includes("claude")
+      ) {
+        requests.push(message);
+      }
+    });
+  });
+  return requests;
+}
 test("large import lists keep mounted rows bounded and remain scrollable", async ({
   page,
 }, testInfo) => {

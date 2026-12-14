@@ -215,4 +215,21 @@ describe("execCommand", () => {
       PASEO_SUPERVISED: null,
     });
   });
+
+  test.runIf(process.platform === "win32")(
+    "sets NoDefaultCurrentDirectoryInExePath=1 on spawned child processes unless explicitly provided",
+    async () => {
+      const script =
+        "console.log(JSON.stringify({ value: process.env.NoDefaultCurrentDirectoryInExePath ?? null }))";
+      const defaulted = await execCommand(process.execPath, ["-e", script], {
+        env: { PATH: process.env.PATH },
+      });
+      expect(JSON.parse(defaulted.stdout.trim())).toEqual({ value: "1" });
+
+      const overridden = await execCommand(process.execPath, ["-e", script], {
+        env: { PATH: process.env.PATH, NoDefaultCurrentDirectoryInExePath: "0" },
+      });
+      expect(JSON.parse(overridden.stdout.trim())).toEqual({ value: "0" });
+    },
+  );
 });

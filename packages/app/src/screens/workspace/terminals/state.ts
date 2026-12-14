@@ -7,12 +7,21 @@ export type ListTerminalsPayload = ListTerminalsResponse["payload"];
 type TerminalEntry = ListTerminalsPayload["terminals"][number];
 type CreatedTerminal = NonNullable<CreateTerminalResponse["payload"]["terminal"]>;
 
+/** Matches every terminal list cached for a host. */
+export function buildHostTerminalsQueryKey(serverId: string) {
+  return ["terminals", serverId] as const;
+}
+
 export function buildTerminalsQueryKey(
   serverId: string,
   workspaceDirectory: string | null,
   workspaceId?: string | null,
 ) {
-  return ["terminals", serverId, workspaceDirectory, workspaceId ?? null] as const;
+  return [
+    ...buildHostTerminalsQueryKey(serverId),
+    workspaceDirectory,
+    workspaceId ?? null,
+  ] as const;
 }
 
 export function canCreateWorkspaceTerminal(input: {

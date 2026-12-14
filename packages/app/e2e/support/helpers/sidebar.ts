@@ -290,6 +290,38 @@ export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
   await page.getByTestId("sidebar-grouping-status").click();
 }
 
+export type SidebarGrouping = "project" | "status" | "none";
+export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "status" | "statusChange";
+
+export async function selectSidebarGrouping(page: Page, grouping: SidebarGrouping): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-grouping");
+  await page.getByTestId(`sidebar-grouping-${grouping}`).click();
+}
+
+export async function selectSidebarSort(page: Page, sort: SidebarSortChoice): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  await page.getByTestId(`sidebar-sort-${sort}`).click();
+}
+
+/** The sorts the Sort page offers, in the order it lists them. */
+export async function listOfferedSidebarSorts(page: Page): Promise<string[]> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  const ids = await page
+    .locator('[data-testid^="sidebar-sort-"]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+  await closeSidebarDisplayPreferences(page);
+  return ids.map((id) => (id ?? "").replace("sidebar-sort-", ""));
+}
+
+/** What the Sort row on the menu's first page currently reads, or null when there is no row. */
+export async function readSidebarSortValue(page: Page): Promise<string | null> {
+  await page.getByTestId("sidebar-display-preferences-menu").click();
+  const row = page.getByTestId("sidebar-display-sort");
+  const text = (await row.count()) === 0 ? null : await row.innerText();
+  await closeSidebarDisplayPreferences(page);
+  return text;
+}
+
 export async function openMobileAgentSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu" }).click();
 }
@@ -303,11 +335,16 @@ export async function closeMobileAgentSidebar(page: Page): Promise<void> {
 // The mobile sidebar panel animates via translateX. Waiting for its header to be fully visible
 // prevents a close click from targeting a button while the panel is still moving.
 export async function expectMobileAgentSidebarVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1, timeout: 5_000 });
 }
 
+/**
+ * Closed, not closing: the overlay hides once the panel has slid all the way out. A control near
+ * the panel's leading edge leaves the viewport early in the slide, while the panel still holds the
+ * screen's gestures.
+ */
 export async function expectMobileAgentSidebarHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport({ timeout: 5_000 });
+  await expect(page.getByTestId("sidebar-search")).toBeHidden({ timeout: 5_000 });
 }
 
 /** Opens navigation without moving focus to the header, including over a fullscreen editor. */

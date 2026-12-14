@@ -21,9 +21,9 @@ export function PluginsNotFound({ kind }: { kind: PluginsNotFoundKind }) {
       <h1 className="text-3xl font-medium tracking-tight mb-4">
         {t(`plugins.notFound.${kind}Title`)}
       </h1>
-      <p className="text-lg text-white/70 leading-relaxed max-w-2xl">
+      <p className="text-lg text-muted-foreground leading-relaxed max-w-2xl">
         {t(`plugins.notFound.${kind}Body`)}{" "}
-        <Link to={localize("/plugins")} className="underline hover:text-white">
+        <Link to={localize("/plugins")} className="underline hover:text-foreground">
           {t("plugins.notFound.browseAll")}
         </Link>
       </p>

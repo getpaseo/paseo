@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseHostTarget } from "./host-target.js";
+import { isLocalHostTarget, localListenOfHostTarget, parseHostTarget } from "./host-target.js";
 
 test.each([
   ["127.0.0.1:6767", "tcp://127.0.0.1:6767"],
@@ -73,4 +73,53 @@ test("pairing offers cannot publish a credential-bearing or malformed relay auth
     const url = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`;
     expect(() => parseHostTarget(url)).toThrow("Invalid host connection");
   }
+});
+
+test.each([
+  ["127.0.0.1:6767", "127.0.0.1:6767"],
+  ["4321", "127.0.0.1:4321"],
+  ["tcp://[::1]:4321?password=secret", "[::1]:4321"],
+  ["tcp://example.com:6767?ssl=true", "example.com:6767"],
+  ["ws://localhost:6767/ws", "localhost:6767"],
+  ["wss://example.com/ws", "example.com:443"],
+  ["unix:///tmp/paseo.sock", "unix:///tmp/paseo.sock"],
+  ["/tmp/paseo.sock", "unix:///tmp/paseo.sock"],
+  ["~/paseo.sock", "unix://~/paseo.sock"],
+  ["pipe://\\\\.\\pipe\\paseo", "pipe://\\\\.\\pipe\\paseo"],
+  ["\\\\.\\pipe\\paseo", "pipe://\\\\.\\pipe\\paseo"],
+])("a daemon on this machine serving %s records listen address %s", (connection, listen) => {
+  expect(localListenOfHostTarget(parseHostTarget(connection))).toBe(listen);
+});
+
+test.each(["ssh://box?daemonPort=7000", "relay://relay.example.test:443/srv_test?key=public-key"])(
+  "%s does not dial a listen address directly",
+  (connection) => {
+    expect(localListenOfHostTarget(parseHostTarget(connection))).toBeNull();
+  },
+);
+
+test("only targets whose bytes never leave this machine are local", () => {
+  const local = (input: string) => isLocalHostTarget(parseHostTarget(input));
+  expect(local("127.0.0.1:6767")).toBe(true);
+  expect(local("6767")).toBe(true);
+  expect(local("localhost:6767")).toBe(true);
+  expect(local("ws://[::1]:6767/ws")).toBe(true);
+  expect(local("unix:///tmp/paseo.sock")).toBe(true);
+  expect(local("pipe://paseo")).toBe(true);
+  expect(local("192.168.1.12:6767")).toBe(false);
+  expect(local("wss://devbox.example.com/ws")).toBe(false);
+  // The SSH tunnel endpoint is loopback, but the bytes cross the SSH connection.
+  expect(local("ssh://devbox.example.com")).toBe(false);
+  // A relay on this machine still forwards to a daemon that may be anywhere.
+  const offer = {
+    v: 2,
+    serverId: "srv_local_relay",
+    daemonPublicKeyB64: "a".repeat(44),
+    relay: { endpoint: "127.0.0.1:8787" },
+  };
+  expect(
+    local(
+      `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`,
+    ),
+  ).toBe(false);
 });

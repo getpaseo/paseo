@@ -1,6 +1,9 @@
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { openFileFromExplorer } from "../support/helpers/file-explorer";
+import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { openSettingsSection, clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { expect, test } from "../support/fixtures";
 import {
@@ -9,6 +12,7 @@ import {
   expectTabTitleFits,
 } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   ensureExplorerSidebar,
   openFilesPanel,
@@ -433,13 +437,12 @@ test("retains populated Explorer chat and terminal attachments through appearanc
   const attaches: string[] = [];
   page.on("websocket", (socket) =>
     socket.on("framesent", (frame) => {
-      if (typeof frame.payload !== "string") return;
-      try {
-        const message = JSON.parse(frame.payload).message;
-        if (message?.type === "subscribe_terminal_request") attaches.push(message.terminalId);
-      } catch {
-        /* Binary terminal traffic is not a JSON request. */
-      }
+      const parsed = parseWsJsonFrame<{
+        message?: { type?: unknown; terminalId?: string };
+      }>(frame.payload);
+      const message = parsed?.message;
+      if (message?.type === "subscribe_terminal_request" && typeof message.terminalId === "string")
+        attaches.push(message.terminalId);
     }),
   );
   try {
@@ -546,4 +549,65 @@ test("keeps the comment shortcut in the editor beside an Explorer agent", async 
   } finally {
     await workspace.cleanup();
   }
+});
+
+async function restoreHostConnection(gate: Awaited<ReturnType<typeof installDaemonWebSocketGate>>) {
+  gate.holdNextServerMessage("status");
+  gate.restore();
+  await gate.waitForHeldServerMessage("status");
+  gate.releaseHeldServerMessage("status");
+}
+
+test("loads Files and file filter automatically once the host connects after launch or disconnect", async ({
+  page,
+  withWorkspace,
+}) => {
+  const gate = await installDaemonWebSocketGate(page);
+  const workspace = await withWorkspace();
+  await writeFile(path.join(workspace.repoPath, "startup-repro.txt"), "hello\n", "utf8");
+
+  await test.step("open Files on the workspace before reloading", async () => {
+    await workspace.navigateTo();
+    const explorer = await ensureExplorerSidebar(page);
+    await openFilesPanel(page);
+    await expect(
+      explorer
+        .getByTestId("file-explorer-tree-scroll")
+        .getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await waitForWorkspaceInReplicaCache(page, workspace.workspaceId);
+  });
+
+  await test.step("reload while the host is unreachable and recover automatically on connect", async () => {
+    await gate.drop();
+    await page.reload();
+    await gate.waitForBlockedConnection();
+
+    const explorer = explorerSidebar(page);
+    await expect(explorer).toBeVisible();
+
+    await restoreHostConnection(gate);
+
+    await expect(
+      explorer
+        .getByTestId("file-explorer-tree-scroll")
+        .getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await expect(explorer.getByText("Host is not connected", { exact: true })).toHaveCount(0);
+  });
+
+  await test.step("filter Files while disconnected and recover automatically on reconnect", async () => {
+    const explorer = explorerSidebar(page);
+    await gate.drop();
+    await gate.waitForBlockedConnection();
+
+    await explorer.getByPlaceholder("Search files").fill("startup-repro");
+
+    await restoreHostConnection(gate);
+
+    await expect(
+      explorer.getByTestId("file-filter-results").getByText("startup-repro.txt", { exact: true }),
+    ).toBeVisible();
+    await expect(explorer.getByText("Host is not connected", { exact: true })).toHaveCount(0);
+  });
 });

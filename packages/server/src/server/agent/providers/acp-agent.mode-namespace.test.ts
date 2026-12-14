@@ -67,7 +67,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       break;
     case "session/set_config_option":
       appendFileSync(process.argv[3], JSON.stringify(request) + "\n");
-      configOptions = configOptions.map(option => option.id === request.params.configId
+      configOptions = scenario.modeWriteConfigOptions ?? configOptions.map(option => option.id === request.params.configId
         ? {...option, currentValue: request.params.value} : option);
       reply({configOptions});
       break;
@@ -101,6 +101,7 @@ async function fixture(
     updates?: SessionUpdate[];
     rejectedMode?: string;
     startupMode?: string;
+    modeWriteConfigOptions?: SessionConfigOption[];
     copilot?: boolean;
   } = {},
 ) {
@@ -120,6 +121,7 @@ async function fixture(
         { sessionUpdate: "config_option_update", configOptions: editOptions() },
       ],
       rejectedMode: options.rejectedMode,
+      modeWriteConfigOptions: options.modeWriteConfigOptions,
     }),
   );
   const command: [string, ...string[]] = [process.execPath, script, scenario, calls];
@@ -202,6 +204,32 @@ describe("ACP mode and config-value namespaces over stdio", () => {
     await expect(peer.session.setMode("dont_ask")).rejects.toThrow("mode denied");
     expect(await peer.session.getCurrentMode()).toBe("accept_edits");
     expect(await peer.calls()).toEqual([modeCall("dont_ask")]);
+  });
+
+  test("publishes a thinking level changed by the live mode response", async () => {
+    const effort = (currentValue: string): SessionConfigOption => ({
+      type: "select",
+      id: "effort",
+      category: "thought_level",
+      name: "Effort",
+      currentValue,
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+      ],
+    });
+    const peer = await fixture({
+      state: { configOptions: [...editOptions(), effort("low")] },
+      updates: [],
+      modeWriteConfigOptions: [...editOptions("session"), effort("high")],
+    });
+    const levels: Array<string | null> = [];
+    peer.session.subscribe((event) => {
+      if (event.type === "thinking_option_changed") levels.push(event.thinkingOptionId);
+    });
+    await peer.session.setMode("session");
+    expect((await peer.session.getRuntimeInfo()).thinkingOptionId).toBe("high");
+    expect(levels).toEqual(["high"]);
   });
 
   test("selects a config-only mode through its owning config option", async () => {

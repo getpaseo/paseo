@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSettingsPresentation } from "./model";
+import { createSettingsPresentation, selectSettingsSidebarWorkspace } from "./model";
 
 describe("Settings host selection", () => {
   it("keeps picker choices across sections, replacement and Back", () => {
@@ -131,38 +131,59 @@ describe("Settings sidebar presentation", () => {
   });
 });
 
-describe("Settings sidebar return", () => {
-  it("retains the origin through nested Settings and consumes it on return", () => {
+describe("Settings sidebar visit", () => {
+  it("slides out once on content presentation and keeps the originating workspace across Settings routes", () => {
     const settings = createSettingsPresentation();
     const origin = { serverId: "host", workspaceId: "workspace" };
+
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(selectSettingsSidebarWorkspace(settings.store.getState())).toBeNull();
+
+    settings.beginSidebarVisit(origin);
+    const openingSelection = settings.getSidebarWorkspace();
+    expect(openingSelection).toEqual(origin);
+
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    expect(settings.presentContent()).toBe(true);
+    expect(settings.presentContent()).toBe(false);
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.enterRoute({ key: "appearance", pathname: "/settings/appearance" }, "host");
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
+    expect(settings.getSidebarWorkspace()).toBe(openingSelection);
+
+    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(selectSettingsSidebarWorkspace(settings.store.getState())).toBeNull();
+  });
+
+  it("supports opening Settings from a non-workspace route without a workspace highlight", () => {
+    const settings = createSettingsPresentation();
+    settings.beginSidebarVisit(null);
+    settings.enterRoute({ key: "root", pathname: "/settings" }, null);
+
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(settings.presentContent()).toBe(true);
+    expect(settings.presentContent()).toBe(false);
+  });
+
+  it("clears pending presentation and origin when leaving Settings before presentation or explicitly", () => {
+    const settings = createSettingsPresentation();
+    const origin = { serverId: "host", workspaceId: "workspace" };
+
     settings.beginSidebarVisit(origin);
     settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
-    settings.enterRoute({ key: "appearance", pathname: "/settings/appearance" }, "host");
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "opening" });
-    settings.presentContent();
-    expect(settings.store.getState().sidebarReturn).toEqual({ ...origin, phase: "covered" });
-    expect(
-      settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host"),
-    ).toBe(false);
-    expect(settings.store.getState().sidebarReturn).toBeNull();
-  });
+    settings.enterRoute({ key: "workspace", pathname: "/h/host/workspace/workspace" }, "host");
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(settings.presentContent()).toBe(false);
 
-  it("discards the sidebar when returning to a different workspace", () => {
-    const settings = createSettingsPresentation();
-    settings.beginSidebarVisit({ serverId: "host", workspaceId: "workspace" });
-    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
-    expect(settings.enterRoute({ key: "other", pathname: "/h/host/workspace/other" }, "host")).toBe(
-      true,
-    );
-    expect(settings.store.getState().sidebarReturn).toBeNull();
-  });
-
-  it("does not carry sidebar returns into another visit or a wide layout", () => {
-    const settings = createSettingsPresentation();
-    settings.beginSidebarVisit({ serverId: "host", workspaceId: "workspace" });
-    settings.clearSidebarReturn();
-    settings.enterRoute({ key: "root", pathname: "/settings" }, "host");
-    expect(settings.store.getState().sidebarReturn).toBeNull();
-    expect(createSettingsPresentation().store.getState().sidebarReturn).toBeNull();
+    settings.beginSidebarVisit(origin);
+    settings.clearSidebarVisit();
+    expect(settings.getSidebarWorkspace()).toBeNull();
+    expect(settings.presentContent()).toBe(false);
   });
 });

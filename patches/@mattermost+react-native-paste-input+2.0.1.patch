@@ -50,6 +50,117 @@ index 1794b53..eca5e57 100644
 +    return InputConnectionCompat.createWrapper(ic, outAttrs, callback)
    }
  }
+diff --git a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m b/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
+index c1e1867..98d84e5 100644
+--- a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
++++ b/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
+@@ -8,50 +8,78 @@
+ 
+ #import "NSData+MimeType.h"
+ 
++typedef NS_ENUM(NSUInteger, PaseoMimeTypeMatch) {
++  PaseoMimeTypeMatchNone = 0,
++  PaseoMimeTypeMatchJPEG,
++  PaseoMimeTypeMatchPNG,
++  PaseoMimeTypeMatchGIF,
++  PaseoMimeTypeMatchTIFF,
++};
++
++static PaseoMimeTypeMatch matchMimeType(NSData *data) {
++  NSUInteger length = data.length;
++  if (length < 3) return PaseoMimeTypeMatchNone;
++
++  uint8_t bytes[8] = {0};
++  [data getBytes:bytes length:MIN(length, sizeof(bytes))];
++
++  // JPEG starts with SOI + marker prefix (FF D8 FF).
++  if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
++    return PaseoMimeTypeMatchJPEG;
++  }
++
++  // TIFF and BigTIFF use magic 42 and 43 in the indicated byte order.
++  if (length >= 4 &&
++      ((bytes[0] == 'I' && bytes[1] == 'I' && (bytes[2] == 42 || bytes[2] == 43) && bytes[3] == 0) ||
++       (bytes[0] == 'M' && bytes[1] == 'M' && bytes[2] == 0 && (bytes[3] == 42 || bytes[3] == 43)))) {
++    return PaseoMimeTypeMatchTIFF;
++  }
++
++  // GIF uses GIF87a or GIF89a.
++  if (length >= 6 &&
++      bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' &&
++      (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a') {
++    return PaseoMimeTypeMatchGIF;
++  }
++
++  // PNG uses the 8-byte signature 89 50 4E 47 0D 0A 1A 0A.
++  if (length >= 8 &&
++      bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
++      bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
++    return PaseoMimeTypeMatchPNG;
++  }
++
++  return PaseoMimeTypeMatchNone;
++}
++
+ @implementation NSData (MimeType)
+ 
+ -(NSString *)mimeType {
+-  uint8_t c;
+-  [self getBytes:&c length:1];
+-  
+-  switch (c) {
+-    case 0xFF:
++  switch (matchMimeType(self)) {
++    case PaseoMimeTypeMatchJPEG:
+       return @"image/jpeg";
+-      break;
+-    case 0x89:
++    case PaseoMimeTypeMatchPNG:
+       return @"image/png";
+-      break;
+-    case 0x47:
++    case PaseoMimeTypeMatchGIF:
+       return @"image/gif";
+-      break;
+-    case 0x49:
+-    case 0x4D:
++    case PaseoMimeTypeMatchTIFF:
+       return @"image/tiff";
+-      break;
+-    default:
++    case PaseoMimeTypeMatchNone:
+       return @"";
+   }
+ }
+ 
+ -(NSString *)extension {
+-  uint8_t c;
+-  [self getBytes:&c length:1];
+-  
+-  switch (c) {
+-    case 0xFF:
++  switch (matchMimeType(self)) {
++    case PaseoMimeTypeMatchJPEG:
+       return @"jpg";
+-      break;
+-    case 0x89:
++    case PaseoMimeTypeMatchPNG:
+       return @"png";
+-      break;
+-    case 0x47:
++    case PaseoMimeTypeMatchGIF:
+       return @"gif";
+-      break;
+-    case 0x49:
+-    case 0x4D:
++    case PaseoMimeTypeMatchTIFF:
+       return @"tiff";
+-      break;
+-    default:
++    case PaseoMimeTypeMatchNone:
+       return @"";
+   }
+ }
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js b/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js
 index 51b9dfa..501badf 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js

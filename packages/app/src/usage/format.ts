@@ -120,6 +120,24 @@ export function formatResetLabel(
   return t("providerUsage.timing.resetsIn", { duration: formatRelativeDuration(rel, t) });
 }
 
+/** How long until a failed report is retried; nothing once that time has come. */
+export function formatRetryLabel(iso: string, now: number, t: TFunction = i18n.t): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.retryingIn", { duration: formatRelativeDuration(rel, t) });
+}
+
+/** Muted inline notice shown after an explicit Refresh hits a transient deferred cooldown. */
+export function formatDeferredRetryLabel(
+  iso: string,
+  now: number,
+  t: TFunction = i18n.t,
+): string | null {
+  const rel = relativeDuration(iso, now);
+  if (rel?.kind !== "remaining") return null;
+  return t("providerUsage.timing.deferredRetry", { duration: formatRelativeDuration(rel, t) });
+}
+
 /**
  * A clock time today, a weekday for the next six calendar days, and a weekday plus date after that.
  * Names follow the app language. The clock uses the device's 12/24h preference.
@@ -186,10 +204,19 @@ export function formatAgo(
 }
 
 /** A balance amount as the app's language writes it: "$1,234.50", "12,345". */
-export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: string): string {
+export function formatAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
   switch (unit) {
     case "usd":
-      return new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }).format(value);
+      return new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: "USD",
+        // A spend under a dollar keeps the cents rounding would erase: "$0.0123".
+        maximumFractionDigits: value !== 0 && Math.abs(value) < 1 ? 4 : 2,
+      }).format(value);
     case "tokens":
       return new Intl.NumberFormat(locale, {
         notation: "compact",
@@ -198,4 +225,30 @@ export function formatAmount(value: number, unit: UsageBalanceUnit, locale?: str
     default:
       return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
   }
+}
+
+/**
+ * A balance amount in a few characters, for the sidebar: "$14", "$12.50", "$1.2K", "420", "12K".
+ * Thousands are abbreviated, and whole dollars drop their cents.
+ */
+export function formatShortAmount(
+  value: number,
+  unit: UsageBalanceUnit,
+  locale: string | undefined = i18n.resolvedLanguage,
+): string {
+  const currency: Intl.NumberFormatOptions =
+    unit === "usd" ? { style: "currency", currency: "USD" } : {};
+  if (unit === "tokens" || Math.abs(value) >= 1000) {
+    return new Intl.NumberFormat(locale, {
+      ...currency,
+      notation: "compact",
+      maximumFractionDigits: 1,
+    }).format(value);
+  }
+  const fractionDigits = Number.isInteger(value) ? 0 : 2;
+  return new Intl.NumberFormat(locale, {
+    ...currency,
+    minimumFractionDigits: unit === "usd" ? fractionDigits : 0,
+    maximumFractionDigits: fractionDigits,
+  }).format(value);
 }

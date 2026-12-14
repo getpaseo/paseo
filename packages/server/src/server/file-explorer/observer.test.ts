@@ -35,8 +35,16 @@ class ObservationControls implements FileObserverDependencies {
     this.interval = null;
   }
 
-  async fileChanged(filename: string): Promise<void> {
+  signalFileChange(filename: string): void {
     this.change?.(filename);
+  }
+
+  async fileChanged(filename: string): Promise<void> {
+    this.signalFileChange(filename);
+    await this.flushPendingChange();
+  }
+
+  async flushPendingChange(): Promise<void> {
     const timeout = this.timeout;
     this.timeout = null;
     await timeout?.();
@@ -80,6 +88,30 @@ describe("FileObserver", () => {
     expect(controls.closes).toBe(0);
     second.unsubscribe();
     expect(controls.closes).toBe(1);
+  });
+
+  test("reports a pending edit to existing listeners when another listener joins", async () => {
+    const root = await workspace();
+    const controls = new ObservationControls();
+    const observer = new FileObserver(controls);
+    const input = { cwd: root, path: "file.txt" };
+    const updates: string[] = [];
+    const first = await observer.subscribe(input, (version) => updates.push(version.status));
+
+    await unlink(path.join(root, input.path));
+    controls.signalFileChange(input.path);
+    const newListenerUpdates: string[] = [];
+    const second = await observer.subscribe(input, (version) =>
+      newListenerUpdates.push(version.status),
+    );
+    expect(second.initial.status).toBe("missing");
+
+    await controls.flushPendingChange();
+    expect(updates).toEqual(["missing"]);
+    expect(newListenerUpdates).toEqual([]);
+
+    first.unsubscribe();
+    second.unsubscribe();
   });
 
   test("coalesces concurrent subscriptions onto one watcher", async () => {

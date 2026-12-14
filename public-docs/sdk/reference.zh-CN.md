@@ -72,7 +72,29 @@ nav: API 参考
 | `options`          | JSON 对象                 | Provider 原生设置，严格校验。见 [Provider 选项](/docs/sdk/provider-options)。 |
 | `systemPrompt`     | `string`                  | 额外的系统或开发者指令。                                                      |
 | `mcpServers`       | MCP 服务器映射            | 作用于会话的 MCP 服务器。                                                     |
-| `toolPolicy`       | MCP 工具策略              | MCP 工具的精确预批准规则。                                                    |
+| `toolPolicy`       | 工具策略                  | 无需询问即可回应权限请求。见[工具策略](#tool-policy)。                        |
+
+### 工具策略 {#tool-policy}
+
+```ts
+toolPolicy: {
+  preapproved: [
+    { kind: "mcp", server: "github", tool: "get_issue" },
+    { kind: "tool", name: "Bash" },
+  ],
+  unmatched: "deny",
+}
+```
+
+| 字段          | 含义                                                                      |
+| ------------- | ------------------------------------------------------------------------- |
+| `preapproved` | 直接批准的请求。`mcp` 指定服务器和工具；`tool` 是 Provider 自己的工具名。 |
+| `unmatched`   | `"ask"`（默认）等待人工处理。`"deny"` 拒绝其他所有工具和提问。            |
+| `denyMessage` | 拒绝时告诉 Agent 的内容。                                                 |
+
+该策略叠加在 `modeId` 和 `options` 之上，适用于所有 Provider。它只回应 Provider 发出的询问：Provider 自行放行或拦截的工具不会经过该策略。无人值守的 Agent 应使用 `unmatched: "deny"`。这类 Agent 的子 Agent 同样会拒绝，但不继承其批准项。
+
+`tool` 的名称因 Provider 而异（Claude Code 中是 `Bash`，OpenCode 中是 `shell`）。它从不匹配 MCP 工具。
 
 ### Agent 句柄 {#agent-handle}
 
@@ -116,7 +138,7 @@ nav: API 参考
 
 `agent.timeline.refetch(options?)` 获取一页时间线。选项有 `direction`、`cursor`、`limit`、`projection`、`wholeTurns` 和 `requestId`。`wholeTurns: true` 会把 `tail` 或 `before` 页向前扩展到它所触及的最早一轮的开头，因此 `{ direction: "tail", limit: 1, wholeTurns: true }` 返回最近一轮。它需要 `features.wholeTurnTimeline`；旧版主机会忽略它，返回 `limit` 条记录。
 
-`agent.timeline.subscribe(handler)` 为该 Agent 建立网络订阅需求，并在重连后恢复它。它返回的取消订阅函数会释放这项需求；开始工作之前，请 await `unsubscribe.ready` 以等待 daemon 的初始确认。投递只包含实时内容。重连时会发出一个本地的 `subscription_restored` 事件；错过的历史请用 `refetch()` 显式请求。实时的替换会使之前的 epoch 失效。回调的形状、分页和失败行为见[时间线事件](./events.md#follow-timeline-events)。
+`agent.timeline.subscribe(handler)` 为该 Agent 建立网络订阅需求，并在重连后恢复它。它返回的取消订阅函数会释放这项需求；开始工作之前，请 await `unsubscribe.ready` 以等待 daemon 的初始确认。投递只包含实时内容。重连时会发出一个本地的 `subscription_restored` 事件；错过的历史请用 `refetch()` 显式请求。实时的替换会使之前的 epoch 失效；实时的回退会移除一段条目并保持 epoch 不变。回调的形状、分页和失败行为见[时间线事件](./events.md#follow-timeline-events)。
 
 ## `client.projects` {#clientprojects}
 

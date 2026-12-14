@@ -1,5 +1,6 @@
 import path from "node:path";
 import { readFileSync } from "node:fs";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
 import { connectDaemonClient } from "./daemon-client-loader";
 import { withProjectOwnership } from "./project-ownership";
@@ -32,6 +33,12 @@ export interface SeedDaemonClient {
     config: import("@getpaseo/protocol/messages").MutableDaemonConfigPatch,
   ): Promise<{ config: import("@getpaseo/protocol/messages").MutableDaemonConfig }>;
   getDaemonConfig(): Promise<{ config: import("@getpaseo/protocol/messages").MutableDaemonConfig }>;
+  installDirectoryPlugin(
+    directoryPath: string,
+    id?: string,
+  ): Promise<import("@getpaseo/protocol/messages").PluginListItem>;
+  removePlugin(pluginId: string): Promise<void>;
+  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
   connect(): Promise<void>;
   close(): Promise<void>;
   addProject(cwd: string): Promise<{
@@ -76,7 +83,13 @@ export interface SeedDaemonClient {
     workspace: SeedWorkspaceDescriptor | null;
     error: string | null;
   }>;
-  archiveWorkspace(workspaceId: string): Promise<{ error: string | null }>;
+  archiveWorkspace(
+    workspaceId: string,
+  ): Promise<{ archivedAt: string | null; error: string | null }>;
+  listArchivedWorkspaces(options: {
+    limit: number;
+    includeBackground?: boolean;
+  }): Promise<{ workspaces: { projectId: string }[] }>;
   /**
    * Force the daemon to recompute its git snapshot and diff for a checkout,
    * mirroring the UI's manual refresh. Tests use this to make an out-of-band
@@ -88,7 +101,13 @@ export interface SeedDaemonClient {
     cwd: string,
     name?: string,
     requestId?: string,
-    options?: { agentId?: string; command?: string; args?: string[]; workspaceId?: string },
+    options?: {
+      agentId?: string;
+      command?: string;
+      args?: string[];
+      workspaceId?: string;
+      defaultColors?: TerminalDefaultColors;
+    },
   ): Promise<{
     terminal: { id: string; name: string; cwd: string; activity?: TerminalActivity | null } | null;
     error: string | null;
@@ -155,6 +174,11 @@ export interface SeedDaemonClient {
     timeout?: number,
   ): Promise<{ status: string }>;
   cancelAgent(agentId: string): Promise<void>;
+  respondToPermission(
+    agentId: string,
+    requestId: string,
+    response: { behavior: "allow" },
+  ): Promise<void>;
   sendAgentMessage(
     agentId: string,
     text: string,
@@ -163,15 +187,27 @@ export interface SeedDaemonClient {
   listAgentBackgroundWork(
     agentId: string,
   ): Promise<import("@getpaseo/client").PaseoAgentBackgroundWorkItem[]>;
+  scheduleCreate(options: {
+    prompt: string;
+    name?: string | null;
+    cadence: { type: "cron"; expression: string; timezone?: string };
+    target: { type: "agent"; agentId: string };
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  scheduleDelete(options: { id: string }): Promise<unknown>;
   waitForFinish(
     agentId: string,
     timeout?: number,
   ): Promise<{ status: string; final?: { lastError?: string | null } | null }>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   refreshAgent(agentId: string): Promise<unknown>;
-  fetchAgent(options: {
-    agentId: string;
-  }): Promise<{ agent: { id: string; archivedAt?: string | null } } | null>;
+  fetchAgent(options: { agentId: string }): Promise<{
+    agent: {
+      id: string;
+      status: string;
+      archivedAt?: string | null;
+      pendingPermissions: Array<{ id: string }>;
+    };
+  } | null>;
   getLastServerInfoMessage(): {
     features?: {
       projectAdd?: boolean;
@@ -199,6 +235,16 @@ export interface SeedDaemonClient {
     handler: (event: { terminalId: string; type: string; data?: Uint8Array }) => void,
   ): () => void;
   killTerminal(terminalId: string): Promise<{ error: string | null }>;
+  scheduleCreate(input: {
+    name?: string;
+    prompt: string;
+    cadence: { type: "cron"; expression: string };
+    target: { type: "agent"; agentId: string };
+    runOnCreate?: boolean;
+  }): Promise<{ schedule: { id: string } | null; error: string | null }>;
+  schedulePause(input: { id: string }): Promise<unknown>;
+  scheduleResume(input: { id: string }): Promise<unknown>;
+  scheduleDelete(input: { id: string }): Promise<unknown>;
 }
 
 export async function connectSeedClient(options?: {

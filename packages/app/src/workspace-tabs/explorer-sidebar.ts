@@ -4,6 +4,7 @@ import {
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { AppOverlays } from "@/workspace-tabs/navigation";
 
 export type ExplorerSidebarView = "changes" | "files" | "pr";
 export type ExplorerSidebarPresentation = "overlay" | "dock";
@@ -17,6 +18,11 @@ const VIEW_TARGETS: Record<ExplorerSidebarView, WorkspaceTabTarget> = {
 export interface ExplorerSidebarQuery {
   isCompact: boolean;
   workspaceKey: string | null;
+}
+
+export interface ExplorerSidebarCommand extends ExplorerSidebarQuery {
+  /** A phone's Explorer is an app overlay. Defaults to `follow`. */
+  overlays?: AppOverlays;
 }
 
 export function resolveExplorerSidebarPresentation(
@@ -43,8 +49,8 @@ export function openExplorerSidebarView(
   });
 }
 
-export function showExplorerSidebar(input: ExplorerSidebarQuery): string | null {
-  if (input.isCompact) {
+export function showExplorerSidebar(input: ExplorerSidebarCommand): string | null {
+  if (input.isCompact && input.overlays !== "keep") {
     usePanelStore.getState().showMobileFileExplorer();
   }
   if (input.workspaceKey) {
@@ -56,9 +62,9 @@ export function showExplorerSidebar(input: ExplorerSidebarQuery): string | null 
   return null;
 }
 
-export function hideExplorerSidebar(input: ExplorerSidebarQuery): void {
+export function hideExplorerSidebar(input: ExplorerSidebarCommand): void {
   if (input.isCompact) {
-    usePanelStore.getState().showMobileAgent();
+    if (input.overlays !== "keep") usePanelStore.getState().showMobileAgent();
     return;
   }
   if (input.workspaceKey) {
@@ -66,7 +72,7 @@ export function hideExplorerSidebar(input: ExplorerSidebarQuery): void {
   }
 }
 
-export function toggleExplorerSidebar(input: ExplorerSidebarQuery): void {
+export function toggleExplorerSidebar(input: ExplorerSidebarCommand): void {
   if (input.isCompact) {
     if (isExplorerSidebarOpen(input)) hideExplorerSidebar(input);
     else showExplorerSidebar(input);
