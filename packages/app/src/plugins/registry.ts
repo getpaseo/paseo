@@ -252,6 +252,16 @@ export class PluginRegistry {
           pluginId: entry.id,
           lifetime: lifetime.signal,
         }),
+        invokeOnHost: async (targetServerId, method, input) => {
+          if (lifetime.signal.aborted) throw new Error("Plugin has stopped");
+          if (!this.channels.get(targetServerId)?.isOnline()) {
+            throw new Error(`Paseo host is disconnected: ${targetServerId}`);
+          }
+          const target = this.byHost.get(targetServerId)?.find((plugin) => plugin.id === entry.id);
+          if (!target)
+            throw new Error(`Plugin ${entry.id} is unavailable on host ${targetServerId}`);
+          return target.invoke(method, input);
+        },
         subscribe: createPluginSubscribe({
           channel,
           pluginId: entry.id,

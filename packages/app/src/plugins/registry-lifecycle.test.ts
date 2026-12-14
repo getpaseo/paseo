@@ -7,6 +7,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PaseoApi } from "@getpaseo/client";
 import { expect, test } from "vitest";
 import { PluginRegistry } from "./registry";
+import { createMutableServerChannel } from "./server-channel";
 
 const audio = { play: async () => 0 };
 
@@ -103,6 +104,36 @@ test("setup and every surface share the installation's one Paseo client", () => 
   const [installation] = h.plugins.getSnapshot();
   expect(h.setupClients.get("deploys")).toBe(installation.paseo);
   expect(h.open).toEqual(new Set(["deploys"]));
+});
+
+test("explicit RPC targets use the same plugin on the requested online host", async () => {
+  const h = registry();
+  const remote = observingClient("remote");
+  h.plugins.installCatalog("selected", [catalog("deploys")], { client: h.client, audio });
+  h.plugins.installCatalog("target", [catalog("deploys")], { client: remote.client, audio });
+  const origin = h.plugins.getSnapshot().find((plugin) => plugin.serverId === "selected")!;
+  const input = { agentId: "shared-id" };
+  await expect(origin.invokeOnHost!("target", "tasks.title", input)).resolves.toEqual({
+    from: "remote",
+    method: "tasks.title",
+    input,
+  });
+  h.plugins.installCatalog("target", [catalog("deploys")], {
+    channel: createMutableServerChannel("target"),
+    audio,
+  });
+  await expect(origin.invokeOnHost!("target", "tasks.title", input)).rejects.toThrow(
+    "disconnected",
+  );
+  h.plugins.installCatalog("target", [], { client: remote.client, audio });
+  await expect(origin.invokeOnHost!("target", "tasks.title", input)).rejects.toThrow(
+    "Plugin deploys is unavailable",
+  );
+  h.plugins.removeHost("selected");
+  await expect(origin.invokeOnHost!("target", "tasks.title", input)).rejects.toThrow(
+    "Plugin has stopped",
+  );
+  h.plugins.removeHost("target");
 });
 
 test("teardown ends every subscription the plugin still holds", async () => {
