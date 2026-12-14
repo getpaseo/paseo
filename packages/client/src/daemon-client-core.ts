@@ -6315,7 +6315,9 @@ export class DaemonClientCore {
       throw new Error("Configure background on the workspace, not its initial agent.");
     if (input.metadata !== undefined || input.agent?.metadata !== undefined)
       this.requireEntityMetadata();
-    let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
+    let agentConfig = input.agent
+      ? resolveAgentConfig(input.agent, firstAgentCwdSource(input.source))
+      : undefined;
     this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
@@ -9384,7 +9386,20 @@ export class DaemonClientCore {
   }
 }
 
-function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionConfig {
+/**
+ * Where the agent runs. A `managed_directory` workspace's directory does not exist until the host
+ * creates it, so its first agent goes without a cwd and the host starts it in that directory.
+ */
+type AgentCwdSource = "caller" | "host";
+
+function firstAgentCwdSource(source: CreateWorkspaceRequestOptions["source"]): AgentCwdSource {
+  return source.kind === "managed_directory" ? "host" : "caller";
+}
+
+function resolveAgentConfig(
+  options: CreateAgentRequestOptions,
+  cwdSource: AgentCwdSource = "caller",
+): AgentSessionConfig {
   const {
     config,
     provider,
@@ -9419,14 +9434,14 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
 
   const merged = config ? { ...baseConfig, ...config } : baseConfig;
 
-  if (!merged.provider || !merged.cwd) {
+  if (!merged.provider || (cwdSource === "caller" && !merged.cwd)) {
     throw new Error("createAgent requires provider and cwd");
   }
 
   return {
     ...merged,
     provider: merged.provider,
-    cwd: merged.cwd,
+    cwd: merged.cwd ?? "",
   };
 }
 

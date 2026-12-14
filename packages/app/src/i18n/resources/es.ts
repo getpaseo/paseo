@@ -1442,6 +1442,7 @@ export const es: TranslationResources = {
     },
     noProject: {
       title: "Sin proyecto",
+      createWorkspace: "Crear un espacio de trabajo nuevo sin proyecto",
     },
     plugins: {
       title: "Plugins",
@@ -1605,6 +1606,7 @@ export const es: TranslationResources = {
       branch: "Rama",
       baseNotApplicable: "No aplicable",
       host: "Host",
+      noProject: "Sin proyecto",
     },
     titlePlaceholder: "Título (opcional)",
     errors: {
@@ -1616,6 +1618,7 @@ export const es: TranslationResources = {
         "{{branch}} está activa en el directorio del proyecto. Elige Directorio del proyecto para trabajar en ella, o crea una rama a partir de ella.",
       branchInWorktree:
         "{{branch}} está activa en {{path}}. Elige ese worktree en Worktree existente, o crea una rama a partir de ella.",
+      noProjectUnsupported: "Actualiza el host para empezar un espacio de trabajo sin proyecto.",
     },
     tooltips: {
       project: "Choose the project",

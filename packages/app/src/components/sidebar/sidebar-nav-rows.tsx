@@ -61,7 +61,11 @@ export function resolveOpenNewWorkspaceRoute(
   }
 
   const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
-  // A workspace with no project has no project to start the next one in.
+  // The next workspace starts where the active one is: with no project when it has none.
+  if (activeWorkspace?.projectId === null) {
+    const noProject = selectHostFeature(sessionState, serverId, "projectlessWorkspaces");
+    return buildNewWorkspaceRoute({ serverId, noProject });
+  }
   if (!activeWorkspace?.projectId || !activeWorkspace.projectRootPath) {
     return buildNewWorkspaceRoute({ serverId });
   }
@@ -83,7 +87,10 @@ export function resolveOpenNewWorkspaceRoute(
   });
 }
 
-/** Opens New workspace, in the active workspace's project when its host can make another one. */
+/**
+ * Opens New workspace in the active workspace's project when its host can make another one, or
+ * with no project when the active workspace has none.
+ */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
   const activeWorkspaceSelection = useActiveWorkspaceSelection();
   const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;

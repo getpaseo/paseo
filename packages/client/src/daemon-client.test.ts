@@ -12675,3 +12675,38 @@ test("gates managed_directory creation on features.projectlessWorkspaces and kee
     },
   });
 });
+
+test("starts the first agent of a managed_directory workspace in the directory the host allocates", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_managed_agent",
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({
+    preserveSent: true,
+    features: { projectlessWorkspaces: true, creationLifecycle: true },
+  });
+  await connecting;
+
+  const sentBeforeCreate = mock.sent.length;
+  void client
+    .createWorkspace({
+      requestId: "req-managed-agent",
+      source: { kind: "managed_directory" },
+      agent: { config: { provider: "mock", cwd: "" }, initialPrompt: "Sketch a parser" },
+    })
+    .catch(() => undefined);
+
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeCreate));
+  expect(parseSentFrame(mock.sent[sentBeforeCreate])).toMatchObject({
+    type: "workspace.create.request",
+    source: { kind: "managed_directory" },
+    agent: { config: { provider: "mock", cwd: "" }, initialPrompt: "Sketch a parser" },
+  });
+});

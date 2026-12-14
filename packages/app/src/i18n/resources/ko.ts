@@ -1413,6 +1413,7 @@ export const ko: TranslationResources = {
     },
     noProject: {
       title: "프로젝트 없음",
+      createWorkspace: "프로젝트 없이 새 워크스페이스 생성",
     },
     plugins: {
       title: "플러그인",
@@ -1576,6 +1577,7 @@ export const ko: TranslationResources = {
       branch: "브랜치",
       baseNotApplicable: "해당 없음",
       host: "호스트",
+      noProject: "프로젝트 없음",
     },
     titlePlaceholder: "제목(선택 사항)",
     errors: {
@@ -1587,6 +1589,7 @@ export const ko: TranslationResources = {
         "{{branch}} 브랜치는 프로젝트 디렉터리에 체크아웃되어 있습니다. 거기서 작업하려면 프로젝트 디렉터리를 선택하거나, 새 브랜치를 만드세요.",
       branchInWorktree:
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
+      noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
     },
     tooltips: {
       project: "프로젝트 선택",

@@ -119,6 +119,7 @@ interface SidebarHostFixture {
   serverId: string;
   label: string;
   workspaces: WorkspaceDescriptor[];
+  supportsNoProject?: boolean;
 }
 
 const DEFAULT_HOSTS: SidebarHostFixture[] = [
@@ -161,6 +162,7 @@ function seedSidebarSession(hosts: SidebarHostFixture[] = DEFAULT_HOSTS): void {
         features: {
           workspaceMultiplicity: true,
           projectRemove: true,
+          ...(host.supportsNoProject ? { projectlessWorkspaces: true } : {}),
         },
       });
       seedRuntimeWorkspaces(
@@ -444,8 +446,9 @@ describe("No project group", () => {
     ]);
     expect(group.textContent).toContain("Laptop");
     expect(group.textContent).toContain("Devbox");
-    // Not a project: no menu, no new-workspace action.
+    // Not a project: no menu. No host here can start a workspace with no project, so no '+'.
     expect(group.querySelector('[data-testid^="sidebar-project-new-worktree-"]')).toBeNull();
+    expect(byTestId(container, "sidebar-no-project-new-workspace")).toBeNull();
     expect(group.querySelector('[data-testid^="sidebar-project-kebab-"]')).toBeNull();
 
     const projectRow = byTestId(container, `sidebar-project-row-${PROJECT_ID}`)!;
@@ -453,6 +456,19 @@ describe("No project group", () => {
     expect(group.compareDocumentPosition(projectRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(
       0,
     );
+  });
+
+  it("offers a new workspace with no project when a host in the group can start one", async () => {
+    const [laptop, devbox] = hostsWithScratchWorkspaces();
+    const container = await mountSidebarList(
+      true,
+      [laptop!, { ...devbox!, supportsNoProject: true }],
+      "sidebar-no-project-new-workspace",
+    );
+
+    const button = byTestId(container, "sidebar-no-project-new-workspace")!;
+    expect(button.getAttribute("aria-label")).toBe("Create a new workspace with no project");
+    expect(byTestId(container, "sidebar-no-project-group")!.contains(button)).toBe(true);
   });
 
   it("folds under its own collapse key", async () => {
