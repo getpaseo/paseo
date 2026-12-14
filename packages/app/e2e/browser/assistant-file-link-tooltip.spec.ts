@@ -32,6 +32,12 @@ async function tabToLink(page: Page, linkName: string): Promise<void> {
   await expect(link).toBeFocused();
 }
 
+// The previous link's tooltip stays on screen for a moment while the next link's tooltip opens.
+async function expectOnlyTooltip(page: Page, text: string): Promise<void> {
+  await expect(page.getByRole("tooltip").filter({ hasText: text })).toHaveCount(1);
+  await expect(page.getByRole("tooltip")).toHaveCount(1);
+}
+
 async function leaveFileLink(page: Page): Promise<void> {
   await page.mouse.move(5, 5);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
@@ -196,11 +202,11 @@ test("chat Markdown links show destination and title tooltips on hover and keybo
 
     await test.step("keyboard Tab focus opens and closes destination tooltips", async () => {
       await tabToLink(page, "Paseo Docs");
-      await expect(page.getByRole("tooltip")).toContainText("https://paseo.sh/docs");
+      await expectOnlyTooltip(page, "https://paseo.sh/docs");
 
       await page.keyboard.press("Tab");
       await expect(page.getByRole("link", { name: "API", exact: true })).toBeFocused();
-      await expect(page.getByRole("tooltip")).toContainText("API Reference");
+      await expectOnlyTooltip(page, "API Reference");
       await expect(page.getByRole("tooltip")).toContainText("https://paseo.sh/api");
 
       await page.getByRole("textbox", { name: "Message agent..." }).first().click();

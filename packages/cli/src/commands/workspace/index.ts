@@ -21,7 +21,10 @@ export function createWorkspaceCommand(): Command {
     workspace
       .command("create")
       .description("Create a workspace")
-      .requiredOption("--isolation <local|worktree>", "Workspace isolation")
+      .option(
+        "--isolation <local|worktree|managed>",
+        "Workspace isolation (defaults to managed when --path, --project, and worktree options are omitted)",
+      )
       .option("--path <path>", "Local directory or source checkout (default: current)")
       .option("--project <id>", "Existing project id")
       .option("--title <title>", "Workspace title")

@@ -24,7 +24,7 @@ async function createAgentAs(
   callerAgentId: string,
   args: Record<string, unknown>,
 ) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
   const token = readLocalCredential(paseoHome)!;
   const mcp = await experimental_createMCPClient({
@@ -84,7 +84,7 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         workspace: { kind: "current" },
         provider: "claude/haiku",
         title: "Background child",
-        notifyOnFinish: true,
+        subscribe: true,
         settings: { modeId: "bypassPermissions" },
         initialPrompt: [
           "Use the Bash tool with run_in_background: true to run exactly: sleep 20",

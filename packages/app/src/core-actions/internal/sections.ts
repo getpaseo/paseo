@@ -30,6 +30,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       },
       { actionId: "paseo/command-center.files", labelKey: "settings.shortcuts.help.searchFiles" },
       {
+        actionId: "paseo/command-center.archived",
+        labelKey: "settings.shortcuts.help.showArchived",
+      },
+      {
         actionId: "paseo/shortcuts-dialog.toggle",
         labelKey: "settings.shortcuts.help.showKeyboardShortcuts",
         noteKey: "settings.shortcuts.helpNotes.showKeyboardShortcuts",
@@ -85,6 +89,10 @@ const SHORTCUT_SECTIONS: readonly ShortcutSectionDefinition[] = [
       {
         actionId: "paseo/workspace.tab.close-current",
         labelKey: "settings.shortcuts.help.closeCurrentTab",
+      },
+      {
+        actionId: "paseo/workspace.tab.reopen-closed",
+        labelKey: "settings.shortcuts.help.reopenClosedTab",
       },
       {
         actionId: "paseo/workspace.tab.navigate.index",

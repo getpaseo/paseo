@@ -42,6 +42,15 @@ jobs:
       - name: Install package smoke dependencies
         run: sudo apt-get update && sudo apt-get install -y xvfb xauth rpm
 
+      - name: Restore Metro transform cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: /tmp/metro-cache
+          key: metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          restore-keys: |
+            metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-desktop-${{ runner.os }}-
+
       - name: Build Linux desktop artifacts
         # Smoke package contents and installation without spending minutes on release compression.
         run: |
