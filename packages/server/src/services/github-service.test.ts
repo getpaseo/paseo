@@ -5388,10 +5388,11 @@ describe("exact GitHub pull request observations", () => {
     }
   });
 
-  it("reports a removal from the merge queue as new activity", async () => {
+  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
     vi.useFakeTimers();
     const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
     const removal = { id: "RFMQE_1", reason: "failed_checks" };
+    const merge = { id: "RFMQE_2", reason: "merged" };
     const runner = createRunner([
       JSON.stringify({
         data: {
@@ -5409,7 +5410,7 @@ describe("exact GitHub pull request observations", () => {
               comments: empty,
               reviews: empty,
               reviewThreads: empty,
-              timelineItems: { nodes: [removal] },
+              timelineItems: { nodes: [removal, merge] },
             },
           },
         },

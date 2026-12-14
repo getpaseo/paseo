@@ -243,12 +243,15 @@ export async function readGitHubChangeRequests(
           checksState: checkState(pr.statusCheckRollup?.state ?? null),
           checks: [],
           reviewDecision: pr.reviewDecision,
-          activity: pr.timelineItems.nodes.map(({ id, reason }) => ({
-            id,
-            url,
-            kind: "merge queue removal",
-            message: `Removed from the merge queue${reason ? ` (${reason})` : ""}.`,
-          })),
+          activity: pr.timelineItems.nodes
+            // The queue also records a removal when it merges the PR; the state change reports that.
+            .filter(({ reason }) => reason !== "merged")
+            .map(({ id, reason }) => ({
+              id,
+              url,
+              kind: "merge queue removal",
+              message: `Removed from the merge queue${reason ? ` (${reason})` : ""}.`,
+            })),
         };
         snapshots.set(url, snapshot);
         if (pr.statusCheckRollup) {
