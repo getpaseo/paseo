@@ -485,6 +485,10 @@ describe("ReplicaCache", () => {
       "before the eviction fix",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
     ],
+    [
+      "before the app received workspaces with no project",
+      (checkpoint: DirectoryCheckpoint): unknown => ({ version: 3, cursors: checkpoint }),
+    ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
     async (_era, legacyPayload) => {
@@ -628,6 +632,23 @@ describe("ReplicaCache", () => {
 
     expect(restored.agents.get("helper")?.background).toBe(true);
     expect(restored.agents.get("visible")?.background).toBe(false);
+  });
+
+  it("tells an agent with no project from one whose project is not known yet across cache reopen", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const projectless = { ...agent("projectless"), projectPlacement: null };
+    const unplaced = { ...agent("unplaced"), projectPlacement: undefined };
+    writer.commitDirectoryMutations(SERVER_ID, [
+      { kind: "agent", type: "upsert", id: projectless.id, value: projectless },
+      { kind: "agent", type: "upsert", id: unplaced.id, value: unplaced },
+    ]);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+
+    expect(restored.agents.get("projectless")?.projectPlacement).toBeNull();
+    expect(restored.agents.get("unplaced")?.projectPlacement).toBeUndefined();
   });
 
   it("round-trips identified and anonymous open turns without changing protocol status", async () => {

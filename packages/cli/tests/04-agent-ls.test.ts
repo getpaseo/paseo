@@ -222,7 +222,10 @@ try {
   {
     console.log("Test 12: conflicting explicit --host selectors are rejected");
     const firstHost = `localhost:${port}`;
-    const lastHost = `localhost:${await getAvailablePort()}`;
+    // Guarantee a distinct second selector: `port` is unbound, so a second getAvailablePort()
+    // call can hand back the same port and turn this into a non-conflicting duplicate.
+    const conflictingPort = port === 65535 ? port - 1 : port + 1;
+    const lastHost = `localhost:${conflictingPort}`;
     const result = await runLocalPaseo(["--host", firstHost, "ls", "--host", lastHost]);
     const output = result.stdout + result.stderr;
     assert.notStrictEqual(result.exitCode, 0, "should reject conflicting explicit selectors");

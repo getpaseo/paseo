@@ -10,6 +10,12 @@ import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { readLocalCredential } from "../local-credential.js";
+import {
+  agentSubscriptionsSchema,
+  createSqliteAgentSubscriptionStore,
+} from "../agent/agent-subscriptions/index.js";
+import { openDaemonDatabase } from "../database/index.js";
+import { existsSync } from "node:fs";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
@@ -20,6 +26,19 @@ import {
 } from "@getpaseo/protocol/network-tunnel";
 
 const cleanup: (() => Promise<unknown>)[] = [];
+
+function readSavedSubscriptions(home: string) {
+  const dbPath = join(home, "paseo.db");
+  if (!existsSync(dbPath)) return Promise.resolve([]);
+  const db = openDaemonDatabase({
+    path: dbPath,
+    modules: [agentSubscriptionsSchema],
+    logger: pino({ level: "silent" }),
+  });
+  return createSqliteAgentSubscriptionStore(db)
+    .list()
+    .finally(() => db.close());
+}
 
 function mcpTransport(
   host: Pick<TestPaseoDaemon, "port" | "paseoHome">,
@@ -56,8 +75,8 @@ function completionLogger() {
           record.context !== "Failed to dispatch queued agent message" &&
           ![
             "Agent message batch dispatch failed",
-            "Retrying finish subscription",
-            "Finish subscription failed",
+            "Retrying agent subscription step",
+            "Agent subscription failed",
           ].includes(record.msg)
         )
           return;
@@ -1408,7 +1427,6 @@ test("channel output accounts for escaped text, awaits physical drain, and prese
   expect(wss.clients.size).toBe(1);
 });
 
-import { existsSync } from "node:fs";
 test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
   "real SSH shares one tunnel across scopes and owns fresh attempts after recovery",
   async () => {
@@ -1708,7 +1726,12 @@ test(
         prompt: "REMOTE_FOLLOWUP_MARKER",
         sessionMode: "full-access",
       }),
-    ).toMatchObject({ success: true, serverId, guidance: expect.stringContaining("notified") });
+    ).toMatchObject({
+      success: true,
+      serverId,
+      subscribed: true,
+      guidance: expect.stringContaining("notified"),
+    });
     await bApi.client.waitForFinish(String(remote.agentId), 10000);
     expect(await call("get_agent_activity", { serverId, agentId: remote.agentId })).toMatchObject({
       serverId,
@@ -1914,6 +1937,11 @@ test(
     };
     const parentMcp = await caller(a, parent.id);
     const childMcp = await caller(b, child.id);
+    const subscribed = await parentMcp.callTool({
+      name: "subscribe_agent",
+      arguments: { serverId: bId, agentId: child.id },
+    });
+    expect(subscribed.isError).not.toBe(true);
     const task = await parentMcp.callTool({
       name: "send_agent_prompt",
       arguments: { serverId: bId, agentId: child.id, prompt: "Do the delegated task" },
@@ -1939,7 +1967,6 @@ test(
         serverId: aId,
         agentId: parent.id,
         prompt: "REMOTE_REPORT <ready>",
-        notifyOnFinish: false,
       },
     });
     expect(report.isError).not.toBe(true);
@@ -2172,8 +2199,7 @@ test(
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
     expect((await destination.client.fetchAgent(childId))?.agent.status).toBe("running");
-    const records = async (home: string) =>
-      JSON.parse(await readFile(join(home, "finish-subscriptions.json"), "utf8"));
+    const records = (home: string) => readSavedSubscriptions(home);
     expect(await records(a.paseoHome)).toHaveLength(1);
     // An unavailable saved route must retain intent, including through a restart.
     await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
@@ -2200,7 +2226,12 @@ test(
     expect(parentPrompts[0]).toContain(`Agent ${childId}`);
     expect(parentPrompts[0]).toContain(`Server: ${remoteId}`);
     expect(parentPrompts[0]).toContain('event="finished"');
-    await expect.poll(() => records(restarted.paseoHome), { timeout: 5000 }).toEqual([]);
+    // Durable subscription survives completion with lastNotifiedTurnId recorded.
+    await expect
+      .poll(async () => (await records(restarted.paseoHome))[0]?.lastNotifiedTurnId, {
+        timeout: 5000,
+      })
+      .toBeTruthy();
   },
 );
 
@@ -2368,9 +2399,7 @@ test(
     expect(parentPrompts[0]).toContain("respond_to_permission");
     const child = (await destination.client.fetchAgent(childId))!.agent;
     expect(child.pendingPermissions).toHaveLength(1);
-    expect(
-      JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-    ).toHaveLength(1);
+    expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
     await destination.client.respondToPermission(childId, child.pendingPermissions[0]!.id, {
       behavior: "allow",
     });
@@ -2380,16 +2409,10 @@ test(
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(2);
     expect(parentPrompts[1]).toContain('event="finished"');
     await expect
-      // Provider start precedes dispatch acknowledgment and the durable removal commit.
-      .poll(
-        async () =>
-          JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-        {
-          timeout: 10000,
-          message: "Parent accepted completion; waiting for durable intent removal",
-        },
-      )
-      .toEqual([]);
+      .poll(async () => (await readSavedSubscriptions(a.paseoHome))[0]?.lastNotifiedTurnId, {
+        timeout: 10000,
+      })
+      .toBeTruthy();
   },
 );
 
@@ -2436,14 +2459,7 @@ test(
       arguments: { serverId, agentId: child.id, prompt: "Never sent" },
     });
     expect(response.isError).toBe(true);
-    const records = async () => {
-      try {
-        return JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8"));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw error;
-      }
-    };
+    const records = () => readSavedSubscriptions(a.paseoHome);
     expect(await records()).toEqual([]);
     await origin.paseo.hosts.update(saved.registrationId, { enabled: true });
     await online(origin.paseo);
@@ -2454,7 +2470,7 @@ test(
 );
 
 test.each(["removed", "disabled"] as const)(
-  "%s remote destination reports unknown child status and consumes its finish subscription",
+  "%s remote destination handles durable subscription appropriately (removed cleans up, disabled retries until back online)",
   { timeout: 30000 },
   async (availability) => {
     const parentPrompts: string[] = [];
@@ -2504,36 +2520,37 @@ test.each(["removed", "disabled"] as const)(
     });
     expect(response.isError).not.toBe(true);
     const childId = (response.structuredContent as { agentId: string }).agentId;
-    if (availability === "removed") await origin.paseo.hosts.remove(saved.registrationId);
-    else await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
-    await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
-    expect(parentPrompts[0]).toContain(`Status of child agent ${childId}`);
-    expect(parentPrompts[0]).toContain(`Server: ${serverId}`);
-    expect(parentPrompts[0]).toContain(
-      availability === "removed"
-        ? `Host ${serverId} was removed or is unavailable.`
-        : `Could not observe child agent ${childId} on host ${serverId} after three failed attempts.`,
-    );
-    expect(parentPrompts[0]).toContain("is unknown.");
-    expect(parentPrompts[0]).not.toContain("finished.");
-    await expect
-      .poll(
-        async () =>
-          JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-        { timeout: 10000 },
-      )
-      .toEqual([]);
-    if (availability === "removed")
+    if (availability === "removed") {
+      await origin.paseo.hosts.remove(saved.registrationId);
+      await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+      expect(parentPrompts[0]).toContain(`Status of agent ${childId}`);
+      expect(parentPrompts[0]).toContain(`Server: ${serverId}`);
+      expect(parentPrompts[0]).toContain(`Host ${serverId} was removed.`);
+      expect(parentPrompts[0]).toContain("is unknown.");
+      expect(parentPrompts[0]).not.toContain("finished.");
+      await expect.poll(() => readSavedSubscriptions(a.paseoHome), { timeout: 10000 }).toEqual([]);
       await origin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
-    else await origin.paseo.hosts.update(saved.registrationId, { enabled: true });
-    await online(origin.paseo);
-    finish.resolve();
-    const completed = await destination.client.waitForFinish(childId, 5000);
-    expect(completed.final?.status).toBe("idle");
-    expect(parentPrompts).toHaveLength(1);
-    expect(
-      JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-    ).toEqual([]);
+      await online(origin.paseo);
+      finish.resolve();
+      const completed = await destination.client.waitForFinish(childId, 5000);
+      expect(completed.final?.status).toBe("idle");
+      expect(parentPrompts).toHaveLength(1);
+      expect(await readSavedSubscriptions(a.paseoHome)).toEqual([]);
+    } else {
+      // Transiently disabled host: durable subscription retries with backoff instead of dying!
+      await origin.paseo.hosts.update(saved.registrationId, { enabled: false });
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(parentPrompts).toEqual([]);
+      expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
+      await origin.paseo.hosts.update(saved.registrationId, { enabled: true });
+      await online(origin.paseo);
+      finish.resolve();
+      const completed = await destination.client.waitForFinish(childId, 5000);
+      expect(completed.final?.status).toBe("idle");
+      await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(1);
+      expect(parentPrompts[0]).toContain('event="finished"');
+      expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
+    }
   },
 );
 
@@ -2825,8 +2842,17 @@ test.each([false, true])(
       arguments: { serverId: remoteId, agentId: child.id, prompt: "Finish the new task" },
     });
     expect(result.isError).not.toBe(true);
-    expect(result.structuredContent).toMatchObject({ deliveryStatus: "queued", status: "closed" });
+    expect(result.structuredContent).toMatchObject({
+      deliveryStatus: "queued",
+      status: "closed",
+      subscribed: false,
+    });
     await started.promise;
+    const subRes = await mcp.callTool({
+      name: "subscribe_agent",
+      arguments: { serverId: remoteId, agentId: child.id },
+    });
+    expect(subRes.isError).not.toBe(true);
     expect(parentPrompts).toEqual([]);
     finish.resolve();
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
@@ -2836,11 +2862,7 @@ test.each([false, true])(
       status: "idle",
       archivedAt: null,
     });
-    await expect
-      .poll(async () =>
-        JSON.parse(await readFile(join(a.paseoHome, "finish-subscriptions.json"), "utf8")),
-      )
-      .toEqual([]);
+    expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
   },
 );
 
@@ -3085,6 +3107,15 @@ test(
     expect(status.structuredContent).toMatchObject({
       serverId,
       snapshot: { id: child.id, title: "ShortId remote child" },
+    });
+
+    const subscribed = await mcp.callTool({
+      name: "subscribe_agent",
+      arguments: { serverId, agentId: shortId },
+    });
+    expect(subscribed.isError, JSON.stringify(subscribed)).not.toBe(true);
+    expect(subscribed.structuredContent).toMatchObject({
+      subscription: { agentId: child.id, serverId },
     });
 
     const prompted = await mcp.callTool({

@@ -2,12 +2,9 @@ import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_ROW_PADDING,
-  SIDEBAR_TRAILING_CONTROL_GAP,
-  TRAILING_GLYPH_INSET,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
   Text,
@@ -49,11 +46,15 @@ import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Settings from "lucide-react-native/icons/settings";
-import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import Plus from "lucide-react-native/icons/plus";
+import {
+  useHosts,
+  useHostRuntimeConnectionStatus,
+  useHostRuntimeConnectionStatuses,
+} from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -64,7 +65,7 @@ import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { showsSidebarServiceStatus } from "@/constants/presentation";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
-import { useProjectIcons } from "@/projects/icons";
+import { projectIconForViewKey, useProjectIcons } from "@/projects/icons";
 import { buildNewWorkspaceRoute, buildProjectSettingsRoute } from "@/utils/host-routes";
 import {
   shouldShowSidebarHostLabels,
@@ -74,7 +75,11 @@ import {
   type SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+import {
+  hasActiveSidebarLabelFilter,
+  useSidebarViewStore,
+  type SidebarGroupMode,
+} from "@/stores/sidebar-view-store";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -84,8 +89,11 @@ import {
   useContextMenu,
 } from "@/components/ui/context-menu";
 import { ProjectLeadingVisual } from "@/components/sidebar/project-leading-visual";
+import { NoProjectGroupHeader } from "@/components/sidebar/no-project-group-header";
+import { NO_PROJECT_GROUP_KEY } from "@/components/sidebar/sidebar-projection";
 import {
   SidebarGroupChevron,
+  SidebarGroupNewWorkspaceButton,
   SidebarInlineChevron,
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
@@ -145,7 +153,6 @@ import {
   useSidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/keyboard";
@@ -153,6 +160,7 @@ import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
+  resolveNoProjectNewWorkspaceServerId,
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
@@ -161,11 +169,7 @@ import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-ar
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useRemoveProject } from "@/projects/use-remove-project";
-import {
-  isWeb as platformIsWeb,
-  isNative as platformIsNative,
-  getIsElectron,
-} from "@/constants/platform";
+import { isNative as platformIsNative, getIsElectron } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -173,7 +177,7 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
 
@@ -181,8 +185,6 @@ const projectViewKeyExtractor = (project: SidebarProjectEntry) => project.viewKe
 
 const WORKSPACE_STATUS_DOT_WIDTH = 14;
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
 
@@ -238,6 +240,8 @@ interface SidebarWorkspaceListProps {
   projectIconTargets: SidebarProjectIconTarget[];
   pinnedGroups: PinnedSidebarGroups;
   projects: SidebarProjectEntry[];
+  /** Workspaces that belong to no project, after filters, pinned ones included. */
+  unownedWorkspaces: SidebarWorkspacePlacement[];
   hasProjectsBeforeFilter: boolean;
   /** Whether a project filter is actually being applied — the resolved list, not the stored one. */
   hasActiveProjectFilter: boolean;
@@ -431,16 +435,19 @@ function ProjectRowTrailingActions({
   chevron: "expand" | "collapse" | null;
   onBeginWorkspaceSetup: () => void;
 }) {
+  const { t } = useTranslation();
   const revealsWithoutHover = useRevealsWithoutHover();
   const actionsVisible = isHovered || revealsWithoutHover;
   if (isTouchSizing && !worktreeTarget) {
     return null;
   }
   return (
-    <View style={styles.projectTrailingActions}>
+    <View style={sidebarGroupStyles.trailingActions}>
       {worktreeTarget ? (
-        <NewWorktreeButton
-          displayName={displayName}
+        <SidebarGroupNewWorkspaceButton
+          accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
+            projectName: displayName,
+          })}
           onPress={onBeginWorkspaceSetup}
           visible={actionsVisible}
           testID={`sidebar-project-new-worktree-${projectViewKey}`}
@@ -651,83 +658,6 @@ function WorkspaceRowRightGroup({
         </SidebarWorkspaceTrailingActionSlot>
       ) : null}
     </>
-  );
-}
-
-function NewWorktreeButton({
-  displayName,
-  onPress,
-  visible,
-  loading = false,
-  testID,
-}: {
-  displayName: string;
-  onPress: () => void;
-  visible: boolean;
-  loading?: boolean;
-  testID: string;
-}) {
-  const { t } = useTranslation();
-
-  const pressableStyle = useCallback(
-    () => [styles.projectIconActionButton, !visible && styles.projectIconActionButtonHidden],
-    [visible],
-  );
-
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      onPress();
-    },
-    [onPress],
-  );
-
-  return (
-    <View style={styles.projectTrailingControlSlot} pointerEvents={visible ? "auto" : "none"}>
-      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild disabled={!visible}>
-          <Pressable
-            style={pressableStyle}
-            onPress={handlePress}
-            disabled={loading}
-            accessibilityRole={platformIsWeb ? undefined : "button"}
-            accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
-              projectName: displayName,
-            })}
-            testID={testID}
-          >
-            {({ hovered, pressed }) => (
-              <View
-                style={[
-                  styles.projectIconActionVisual,
-                  (Boolean(hovered) || pressed) &&
-                    !loading &&
-                    styles.projectIconActionButtonHovered,
-                ]}
-              >
-                {loading ? (
-                  <ThemedLoadingSpinner size={14} uniProps={foregroundMutedColorMapping} />
-                ) : (
-                  <ThemedPlus
-                    size={15}
-                    uniProps={
-                      hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping
-                    }
-                  />
-                )}
-              </View>
-            )}
-          </Pressable>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" align="center" offset={8}>
-          <View style={styles.projectActionTooltipRow}>
-            <Text style={styles.projectActionTooltipText}>
-              {t("sidebar.workspace.actions.newWorkspace")}
-            </Text>
-          </View>
-        </TooltipContent>
-      </Tooltip>
-    </View>
   );
 }
 
@@ -1175,7 +1105,6 @@ function WorkspaceRowWithMenu({
   drag,
   isDragging,
   dragHandleProps,
-  canCopyBranchName,
   canPin,
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
@@ -1192,7 +1121,6 @@ function WorkspaceRowWithMenu({
   drag?: () => void;
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
-  canCopyBranchName: boolean;
   canPin: boolean;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
@@ -1292,7 +1220,7 @@ function WorkspaceRowWithMenu({
         archivePendingLabel={t("sidebar.workspace.actions.archiving")}
         onSelectWorkspace={handleSelectWorkspace}
         onArchive={handleArchive}
-        onCopyBranchName={canCopyBranchName ? handleCopyBranchName : undefined}
+        onCopyBranchName={workspace.currentBranch ? handleCopyBranchName : undefined}
         onCopyPath={handleCopyPath}
         onRename={rename.begin}
         titleEditor={rename.titleEditor}
@@ -1316,7 +1244,6 @@ interface WorkspaceRowItemProps {
   leadingProjectIconDataUri?: string | null;
   shortcutNumber: number | null;
   showShortcutBadge: boolean;
-  canCopyBranchName: boolean;
   canPin: boolean;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
@@ -1337,7 +1264,6 @@ function WorkspaceRowItem({
   leadingProjectIconDataUri,
   shortcutNumber,
   showShortcutBadge,
-  canCopyBranchName,
   canPin,
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
@@ -1363,7 +1289,6 @@ function WorkspaceRowItem({
       leadingProjectIconDataUri={leadingProjectIconDataUri}
       shortcutNumber={shortcutNumber}
       showShortcutBadge={showShortcutBadge}
-      canCopyBranchName={canCopyBranchName}
       canPin={canPin}
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
@@ -1405,7 +1330,6 @@ function areRowItemSharedPropsEqual(
     previous.leadingProjectIconDataUri === next.leadingProjectIconDataUri &&
     (!next.showShortcutBadge || previous.shortcutNumber === next.shortcutNumber) &&
     previous.showShortcutBadge === next.showShortcutBadge &&
-    previous.canCopyBranchName === next.canCopyBranchName &&
     previous.canPin === next.canPin &&
     previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
     previous.reserveIdleStatusIndicatorSpace === next.reserveIdleStatusIndicatorSpace &&
@@ -1523,7 +1447,6 @@ function WorkspaceRow({
   drag,
   isDragging,
   dragHandleProps,
-  canCopyBranchName,
   canPin,
   onToggleWorkspacePin,
   reserveIdleStatusIndicatorSpace = true,
@@ -1540,7 +1463,6 @@ function WorkspaceRow({
   drag?: () => void;
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
-  canCopyBranchName: boolean;
   canPin: boolean;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
@@ -1564,7 +1486,6 @@ function WorkspaceRow({
       drag={drag}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
-      canCopyBranchName={canCopyBranchName}
       canPin={canPin}
       onToggleWorkspacePin={onToggleWorkspacePin}
       reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
@@ -1687,7 +1608,6 @@ function ProjectBlock({
           hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
           shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
           showShortcutBadge={showShortcutBadges}
-          canCopyBranchName={project.projectKind === "git"}
           canPin={supportsPinningByServerId.get(item.serverId) === true}
           onToggleWorkspacePin={onToggleWorkspacePin}
           isCreating={creatingWorkspaceIds.has(item.workspaceId)}
@@ -1701,7 +1621,6 @@ function ProjectBlock({
       );
     },
     [
-      project.projectKind,
       onToggleWorkspacePin,
       supportsPinningByServerId,
       activeWorkspaceSelection,
@@ -1852,6 +1771,145 @@ function ProjectBlock({
   );
 }
 
+/**
+ * The workspaces that belong to no project, as one group above the projects. Built from the same
+ * pieces as a project's block, with the same '+' to start a workspace, and without what only a
+ * project has: its own icon, a menu and a drag handle.
+ */
+function NoProjectBlock({
+  workspaces,
+  entriesStore,
+  collapsed,
+  workspacesExpanded,
+  onToggleWorkspacesExpanded,
+  selectionEnabled,
+  showShortcutBadges,
+  shortcutIndexByWorkspaceKey,
+  onWorkspacePress,
+  activeWorkspaceSelection,
+  hostBadgeByServerId,
+  supportsPinningByServerId,
+  onToggleWorkspacePin,
+}: {
+  workspaces: SidebarWorkspacePlacement[];
+  entriesStore: SidebarEntriesStore;
+  collapsed: boolean;
+  workspacesExpanded: boolean;
+  onToggleWorkspacesExpanded: () => void;
+  selectionEnabled: boolean;
+  showShortcutBadges: boolean;
+  shortcutIndexByWorkspaceKey: Map<string, number>;
+  onWorkspacePress?: () => void;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
+  supportsPinningByServerId: ReadonlyMap<string, boolean>;
+  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
+}) {
+  const { t } = useTranslation();
+  const workspaceEntriesByKey = useSidebarProjectEntries(workspaces, entriesStore);
+  const groupReveal = useSidebarGroupReveal();
+  const toggleWorkspaceGroupCollapsed = useSidebarCollapsedSectionsStore(
+    (state) => state.toggleWorkspaceGroupCollapsed,
+  );
+  const visibilityPolicy = useMemo(
+    () => createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(workspaceEntriesByKey),
+    [workspaceEntriesByKey],
+  );
+  const {
+    leadingItem: leadingWorkspace,
+    visibleItems: visibleWorkspaces,
+    canToggle: canToggleWorkspaces,
+    hiddenCount: hiddenWorkspaceCount,
+  } = useLimitedSidebarGroup({
+    items: workspaces,
+    selection: selectionEnabled ? activeWorkspaceSelection : null,
+    expanded: workspacesExpanded,
+    collapsed,
+    policy: visibilityPolicy,
+  });
+
+  const handleToggleCollapsed = useCallback(() => {
+    if (collapsed) groupReveal.expanding();
+    toggleWorkspaceGroupCollapsed(NO_PROJECT_GROUP_KEY);
+  }, [collapsed, groupReveal, toggleWorkspaceGroupCollapsed]);
+
+  const hosts = useHosts();
+  const groupServerIds = useMemo(
+    () => [...new Set(workspaces.map((workspace) => workspace.serverId))],
+    [workspaces],
+  );
+  const serverIds = useMemo(
+    () => [...new Set([...groupServerIds, ...hosts.map((host) => host.serverId)])],
+    [groupServerIds, hosts],
+  );
+  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
+  const supportsNoProjectByServerId = useHostFeatureMap(serverIds, "projectlessWorkspaces");
+  const newWorkspaceServerId = resolveNoProjectNewWorkspaceServerId({
+    activeServerId: activeWorkspaceSelection?.serverId ?? null,
+    groupServerIds,
+    serverIds,
+    connectionStatusByServerId,
+    supportsNoProjectByServerId,
+  });
+  const handleCreateWorkspace = useCallback(() => {
+    if (!newWorkspaceServerId) return;
+    onWorkspacePress?.();
+    router.navigate(
+      buildNewWorkspaceRoute({ serverId: newWorkspaceServerId, noProject: true }) as Href,
+    );
+  }, [newWorkspaceServerId, onWorkspacePress]);
+
+  const renderWorkspaceRow = (item: SidebarWorkspacePlacement) => (
+    <MemoWorkspaceRowItem
+      key={item.workspaceKey}
+      workspace={item}
+      workspaceEntry={workspaceEntriesByKey.get(item.workspaceKey) ?? null}
+      hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
+      shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
+      showShortcutBadge={showShortcutBadges}
+      canPin={supportsPinningByServerId.get(item.serverId) === true}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+      selectionEnabled={selectionEnabled}
+      activeWorkspaceSelection={activeWorkspaceSelection}
+      onWorkspacePress={onWorkspacePress}
+    />
+  );
+
+  return (
+    <View
+      ref={groupReveal.ref}
+      onLayout={groupReveal.onLayout}
+      collapsable={false}
+      role="group"
+      accessibilityLabel={t("sidebar.noProject.title")}
+      style={sidebarGroupStyles.block}
+      testID="sidebar-no-project-group"
+    >
+      <NoProjectGroupHeader
+        collapsed={collapsed}
+        onToggleCollapsed={handleToggleCollapsed}
+        onCreateWorkspace={newWorkspaceServerId ? handleCreateWorkspace : null}
+      />
+      {leadingWorkspace || visibleWorkspaces.length > 0 ? (
+        <View testID="sidebar-workspace-list-no-project" style={styles.workspaceListContainer}>
+          {leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null}
+          {visibleWorkspaces.map((item) => renderWorkspaceRow(item))}
+        </View>
+      ) : null}
+      {canToggleWorkspaces ? (
+        <SidebarShowMoreLink
+          expanded={workspacesExpanded}
+          hiddenCount={hiddenWorkspaceCount}
+          onPress={onToggleWorkspacesExpanded}
+          testID="sidebar-no-project-show-more"
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const MemoNoProjectBlock = memo(NoProjectBlock);
+
 type ProjectBlockProps = Parameters<typeof ProjectBlock>[0];
 
 // oxlint-disable-next-line complexity
@@ -1934,6 +1992,7 @@ export function SidebarWorkspaceList({
   projectIconTargets,
   pinnedGroups,
   projects,
+  unownedWorkspaces,
   hasProjectsBeforeFilter,
   hasActiveProjectFilter,
   entriesStore,
@@ -1961,7 +2020,7 @@ export function SidebarWorkspaceList({
   // nothing", and each host's own `badgeDisplay` decides name vs icon vs hidden. Turning the
   // item off here removes the badge everywhere; leaving it on defers to the per-host setting.
   const hostBadgeByServerId = useHostBadges({
-    enabled: rowItems.host && shouldShowSidebarHostLabels(projects),
+    enabled: rowItems.host && shouldShowSidebarHostLabels({ projects, unownedWorkspaces }),
   });
   const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const supportsMultiplicityByServerId = useHostFeatureMap(serverIds, "workspaceMultiplicity");
@@ -2003,7 +2062,8 @@ export function SidebarWorkspaceList({
   // Background visibility can also hide the last project. Keep the header mounted
   // whenever a local filter empties an otherwise populated directory, so users can
   // reach the display menu to reveal their work again.
-  const sidebarFilterEmpty = hasProjectsBeforeFilter && projects.length === 0;
+  const sidebarFilterEmpty =
+    hasProjectsBeforeFilter && projects.length === 0 && unownedWorkspaces.length === 0;
 
   // Project mode is the one that keeps its project headers; every other grouping mode is a flat
   // list of grouped rows, so a new mode lands in the grouped branch rather than silently in this
@@ -2131,27 +2191,28 @@ function SidebarGroupedModeList({
   );
 }
 
+/**
+ * A group is a project, or the No project group. With no projects, the section offers to add one
+ * whenever no group is left outside Pinned, so pinning every workspace with no project leaves the
+ * header and those rows in place instead of an empty No project group.
+ */
 function resolveWorkspacesSectionLayout({
   projectCount,
-  unpinnedProjectCount,
-  hasActiveHostFilter,
-  hasActiveProjectFilter,
+  unpinnedGroupCount,
+  hasActiveFilter,
   sidebarFilterEmpty,
 }: {
   projectCount: number;
-  unpinnedProjectCount: number;
-  hasActiveHostFilter: boolean;
-  hasActiveProjectFilter: boolean;
+  unpinnedGroupCount: number;
+  hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
-}): { showHeader: boolean; firstItem: "row" | "groupHeader" } {
+}): { showHeader: boolean; showsProjectEmptyState: boolean; firstItem: "row" | "groupHeader" } {
+  const showsProjectEmptyState = projectCount === 0 && unpinnedGroupCount === 0;
   return {
     showHeader:
-      projectCount === 0 ||
-      unpinnedProjectCount > 0 ||
-      hasActiveHostFilter ||
-      hasActiveProjectFilter ||
-      sidebarFilterEmpty,
-    firstItem: sidebarFilterEmpty || projectCount === 0 ? "row" : "groupHeader",
+      showsProjectEmptyState || unpinnedGroupCount > 0 || hasActiveFilter || sidebarFilterEmpty,
+    showsProjectEmptyState,
+    firstItem: sidebarFilterEmpty || showsProjectEmptyState ? "row" : "groupHeader",
   };
 }
 
@@ -2186,6 +2247,7 @@ function ProjectModeList({
   | "hasProjectsBeforeFilter"
   | "isRefreshing"
   | "onRefresh"
+  | "unownedWorkspaces"
 > & {
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty: boolean;
@@ -2199,6 +2261,9 @@ function ProjectModeList({
 }) {
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
+  const hasActiveLabelFilter = useSidebarViewStore((state) =>
+    hasActiveSidebarLabelFilter(state.labelFilter),
+  );
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
@@ -2220,7 +2285,15 @@ function ProjectModeList({
 
   const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
   const activeWorkspaceSelection = useSidebarSelectedWorkspace();
-  const { pinnedChats, unpinnedProjects } = pinnedGroups;
+  const { pinnedChats, unpinnedProjects, unpinnedUnownedWorkspaces } = pinnedGroups;
+  const noProjectCollapsed = useSidebarCollapsedSectionsStore((state) =>
+    state.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
+  );
+  const [noProjectWorkspacesExpanded, setNoProjectWorkspacesExpanded] = useState(false);
+  const toggleNoProjectWorkspacesExpanded = useCallback(
+    () => setNoProjectWorkspacesExpanded((current) => !current),
+    [],
+  );
   const [pinnedChatsExpanded, setPinnedChatsExpanded] = useState(false);
   const togglePinnedChatsExpanded = useCallback(
     () => setPinnedChatsExpanded((current) => !current),
@@ -2251,11 +2324,20 @@ function ProjectModeList({
     () =>
       workspacesCollapsed
         ? selectCollapsedRow(
-            unpinnedProjects.flatMap((project) => project.workspaces),
+            [
+              ...unpinnedUnownedWorkspaces,
+              ...unpinnedProjects.flatMap((project) => project.workspaces),
+            ],
             selectionEnabled ? activeWorkspaceSelection : null,
           )
         : null,
-    [activeWorkspaceSelection, selectionEnabled, unpinnedProjects, workspacesCollapsed],
+    [
+      activeWorkspaceSelection,
+      selectionEnabled,
+      unpinnedProjects,
+      unpinnedUnownedWorkspaces,
+      workspacesCollapsed,
+    ],
   );
 
   const visibleOrderInputRef = useRef({
@@ -2263,6 +2345,9 @@ function ProjectModeList({
     workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
+    unpinnedUnownedWorkspaces,
+    noProjectCollapsed,
+    noProjectWorkspacesExpanded,
     unpinnedProjects,
     collapsedProjectKeys,
     expandedProjectKeys,
@@ -2275,6 +2360,9 @@ function ProjectModeList({
     workspacesPeek,
     leadingPinnedChat,
     visiblePinnedChats,
+    unpinnedUnownedWorkspaces,
+    noProjectCollapsed,
+    noProjectWorkspacesExpanded,
     unpinnedProjects,
     collapsedProjectKeys,
     expandedProjectKeys,
@@ -2300,12 +2388,22 @@ function ProjectModeList({
         current.entriesStore.getSnapshot(),
       );
       const selection = current.selectionEnabled ? current.activeWorkspaceSelection : null;
-      for (const project of current.unpinnedProjects) {
-        const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
+      const groups = [
+        {
+          items: current.unpinnedUnownedWorkspaces,
+          expanded: current.noProjectWorkspacesExpanded,
+          collapsed: current.noProjectCollapsed,
+        },
+        ...current.unpinnedProjects.map((project) => ({
           items: project.workspaces,
-          selection,
           expanded: current.expandedProjectKeys.has(project.viewKey),
           collapsed: current.collapsedProjectKeys.has(project.viewKey),
+        })),
+      ];
+      for (const group of groups) {
+        const { leadingItem, visibleItems } = selectSidebarGroupVisibility({
+          ...group,
+          selection,
           policy,
         });
         if (leadingItem) keys.push(leadingItem.workspaceKey);
@@ -2524,12 +2622,12 @@ function ProjectModeList({
         entriesStore={entriesStore}
         hostBadge={hostBadgeByServerId.get(workspace.serverId) ?? null}
         leadingProjectName={workspace.projectName}
-        leadingProjectIconDataUri={
-          projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null
-        }
+        leadingProjectIconDataUri={projectIconForViewKey(
+          projectIconByProjectViewKey,
+          workspace.projectViewKey,
+        )}
         shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
         showShortcutBadge={showShortcutBadges}
-        canCopyBranchName={workspace.projectKind === "git"}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
         isCreating={creatingWorkspaceIds.has(workspace.workspaceId)}
@@ -2572,10 +2670,44 @@ function ProjectModeList({
     [renderLabelledRow],
   );
 
-  const projectBody =
-    projects.length === 0 ? (
-      <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
-    ) : (
+  // The header carries the display menu, which is the only way back out of a filter, and it
+  // grounds the zero-project action rows right where projects will appear. It is absent only when
+  // projects exist and every group has been hoisted into Pinned with no active filters. Every
+  // filter that can empty this branch counts: a project filter pinned to a project whose chats are
+  // all pinned, or a label filter that matches only pinned workspaces, leaves no unpinned group,
+  // and without the filter the header would go with it, taking the only route back to the filter.
+  const {
+    showHeader: showWorkspacesHeader,
+    showsProjectEmptyState,
+    firstItem: workspacesFirstItem,
+  } = resolveWorkspacesSectionLayout({
+    projectCount: projects.length,
+    unpinnedGroupCount: unpinnedProjects.length + (unpinnedUnownedWorkspaces.length > 0 ? 1 : 0),
+    hasActiveFilter: hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter,
+    sidebarFilterEmpty,
+  });
+  const projectBody = showsProjectEmptyState ? (
+    <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
+  ) : (
+    <>
+      {/* Above the projects and outside their drag list: it is not a project to reorder. */}
+      {unpinnedUnownedWorkspaces.length > 0 ? (
+        <MemoNoProjectBlock
+          workspaces={unpinnedUnownedWorkspaces}
+          entriesStore={entriesStore}
+          collapsed={noProjectCollapsed}
+          workspacesExpanded={noProjectWorkspacesExpanded}
+          onToggleWorkspacesExpanded={toggleNoProjectWorkspacesExpanded}
+          selectionEnabled={selectionEnabled}
+          showShortcutBadges={showShortcutBadges}
+          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+          onWorkspacePress={onWorkspacePress}
+          activeWorkspaceSelection={activeWorkspaceSelection}
+          hostBadgeByServerId={hostBadgeByServerId}
+          supportsPinningByServerId={supportsPinningByServerId}
+          onToggleWorkspacePin={onToggleWorkspacePin}
+        />
+      ) : null}
       <DraggableList
         testID="sidebar-project-list"
         data={unpinnedProjects}
@@ -2590,22 +2722,9 @@ function ProjectModeList({
         gestureHostPresented={dragGestureHostActive}
         containerStyle={styles.projectListContainer}
       />
-    );
+    </>
+  );
 
-  // The header carries the display menu, which is the only way back out of a filter, and it
-  // grounds the zero-project action rows right where projects will appear. It is absent only when
-  // projects exist and every project has been hoisted into Pinned with no active filters. Every
-  // filter that can empty this branch needs a term here: a project filter pinned to a project
-  // whose chats are all pinned leaves `unpinnedProjects` empty, and without its term the header
-  // would go with it, taking the only route back to the filter page.
-  const { showHeader: showWorkspacesHeader, firstItem: workspacesFirstItem } =
-    resolveWorkspacesSectionLayout({
-      projectCount: projects.length,
-      unpinnedProjectCount: unpinnedProjects.length,
-      hasActiveHostFilter,
-      hasActiveProjectFilter,
-      sidebarFilterEmpty,
-    });
   const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
   const workspacesPeekBody = workspacesPeek ? (
     <SidebarSectionBody first="row" last="row">
@@ -2736,49 +2855,6 @@ const styles = StyleSheet.create((theme) => ({
   projectActionButtonText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-  },
-  projectIconActionButton: {
-    width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    height: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  projectIconActionVisual: {
-    width: bySizing({ touch: 28, pointer: 24 }),
-    height: bySizing({ touch: 28, pointer: 24 }),
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  projectIconActionButtonHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  projectIconActionButtonHidden: {
-    opacity: 0,
-  },
-  projectTrailingActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: SIDEBAR_TRAILING_CONTROL_GAP,
-    flexShrink: 0,
-  },
-  projectTrailingControlSlot: {
-    width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    height: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    marginRight: bySizing({ touch: TRAILING_GLYPH_INSET - TOUCH_TARGET / 2, pointer: 0 }),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  projectActionTooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  projectActionTooltipText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
   },
   projectShortcutBadgeOverlay: {
     position: "absolute",

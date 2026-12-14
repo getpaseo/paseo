@@ -256,7 +256,7 @@ export async function findWorktreeWorkspaceForProject(
   return {
     id: workspace.id,
     name: workspace.name,
-    projectRootPath: workspace.projectRootPath,
+    projectRootPath: workspace.projectRootPath ?? "",
     workspaceDirectory: workspace.workspaceDirectory,
   };
 }
@@ -275,7 +275,10 @@ export async function fetchWorkspaceById(
   if (!workspace) {
     throw new Error(`Workspace not found: ${workspaceId}`);
   }
-  return workspace;
+  return {
+    ...workspace,
+    projectRootPath: workspace.projectRootPath ?? "",
+  };
 }
 
 export async function navigateToWorkspaceViaSidebar(

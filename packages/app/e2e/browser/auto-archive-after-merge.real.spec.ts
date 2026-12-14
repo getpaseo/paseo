@@ -93,7 +93,10 @@ async function createMergedPullRequestScenario(): Promise<MergedPullRequestScena
     }
 
     const workspace = created.workspace;
-    cleanups.push(() => workspaceClient.removeProject(workspace.projectId));
+    const removedProjectId = workspace.projectId;
+    if (removedProjectId) {
+      cleanups.push(() => workspaceClient.removeProject(removedProjectId));
+    }
     cleanups.push(() => archiveWorkspaceFromDaemon(workspaceClient, workspace.workspaceDirectory));
     const agentTitle = `Auto-archive latch ${Date.now()}`;
     const agent = await agentClient.createAgent({

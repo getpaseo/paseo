@@ -236,7 +236,7 @@ async function createChildAgent(args?: Partial<StructuredContent>): Promise<stri
     title: "Parity child",
     provider: "claude/claude-test-model",
     initialPrompt: "say done and stop",
-    notifyOnFinish: false,
+    subscribe: false,
     ...args,
   });
   return str(payload.agentId);
@@ -382,7 +382,7 @@ describe("Suite A: Core Fixes", () => {
           provider: "codex/gpt-5.4",
           title: "Notification child",
           initialPrompt: "Hold notification child",
-          notifyOnFinish: true,
+          subscribe: true,
           settings: { modeId: "full-access" },
         });
         const childId = str(created.agentId);
@@ -502,7 +502,7 @@ describe("Suite A: Core Fixes", () => {
           title: "Watched child",
           provider: "codex/gpt-5.4",
           initialPrompt: "Hold this child turn",
-          notifyOnFinish: true,
+          subscribe: true,
           settings: { modeId: "full-access" },
         });
         const childId = str(created.agentId);
@@ -573,10 +573,12 @@ describe("Suite A: Core Fixes", () => {
           check: () =>
             daemonHandle.daemon.agentManager.getAgent(childId)?.lifecycle === "idle" ? true : null,
         });
+        await callToolStructured(agentScopedClient, "subscribe_agent", {
+          agentId: childId,
+        });
         await callToolStructured(agentScopedClient, "send_agent_prompt", {
           agentId: childId,
           prompt,
-          notifyOnFinish: true,
         });
         const notifications = await waitFor({
           timeoutMs: 10000,
@@ -1477,7 +1479,7 @@ describe("Suite E: Workspace Tools", () => {
         title: "Inherited child",
         provider: "claude/claude-test-model",
         initialPrompt: "Say done.",
-        notifyOnFinish: false,
+        subscribe: false,
       });
       expect(background(str(inheritedChild.agentId))).toBe(true);
       const visibleChild = await callToolStructured(scoped, "create_agent", {
@@ -1486,7 +1488,7 @@ describe("Suite E: Workspace Tools", () => {
         title: "Visible child",
         provider: "claude/claude-test-model",
         initialPrompt: "Say done.",
-        notifyOnFinish: false,
+        subscribe: false,
         background: false,
       });
       expect(background(str(visibleChild.agentId))).toBe(false);
@@ -1536,7 +1538,7 @@ describe("Suite E: Workspace Tools", () => {
         provider: "codex/gpt-5.4",
         title: "Background child",
         initialPrompt: "say done and stop",
-        notifyOnFinish: true,
+        subscribe: true,
         background: true,
         settings: { modeId: "full-access" },
       });

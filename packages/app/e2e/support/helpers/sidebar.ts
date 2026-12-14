@@ -240,6 +240,24 @@ export async function pinWorkspaceFromSidebar(page: Page, workspaceId: string): 
   await pinItem.click();
 }
 
+/** Copies the workspace's branch name from its sidebar row menu and checks the clipboard holds it. */
+export async function copyBranchNameFromSidebar(
+  page: Page,
+  workspaceId: string,
+  expectedBranch: string,
+): Promise<void> {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const serverId = await openWorkspaceSidebarKebab(page, workspaceId);
+  const copyItem = page.getByTestId(
+    `sidebar-workspace-menu-copy-branch-name-${serverId}:${workspaceId}`,
+  );
+  await expect(copyItem).toBeVisible({ timeout: 10_000 });
+  await copyItem.click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 })
+    .toBe(expectedBranch);
+}
+
 export async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<void> {
   // A clean workspace archives with no prompt. Managed worktree backing may raise
   // a browser confirm for unsynced work, so accept it when present.
@@ -278,6 +296,18 @@ export async function toggleProjectFilter(page: Page, projectViewKey: string): P
 
 export async function selectAllProjectsFilter(page: Page): Promise<void> {
   await page.getByTestId("sidebar-project-filter-all").click();
+}
+
+export async function filterSidebarByLabel(page: Page, label: string): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId(`sidebar-label-filter-option-${label}`).click();
+  await closeSidebarDisplayPreferences(page);
+}
+
+export async function clearSidebarLabelFilter(page: Page): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId("sidebar-label-filter-clear").click();
+  await closeSidebarDisplayPreferences(page);
 }
 
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {

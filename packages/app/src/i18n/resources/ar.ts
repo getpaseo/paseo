@@ -107,10 +107,13 @@ export const ar: TranslationResources = {
       workspaces: "مساحات العمل",
       recentWorkspaces: "مساحات العمل الأخيرة",
       archivedWorkspaces: "مساحات العمل المؤرشفة",
+      moreArchivedAgents: "المزيد من الوكلاء المؤرشفين",
+      moreArchivedWorkspaces: "المزيد من مساحات العمل المؤرشفة",
+      recentlyArchived: "المؤرشفة مؤخرًا",
+      showAllArchived: "عرض كل المؤرشفة",
+      showAllArchivedAgents: "عرض كل الوكلاء المؤرشفين",
       archivedPlaceholder: "ابحث في المؤرشفة...",
       noArchivedWorkspaces: "لا توجد مساحات عمل مؤرشفة",
-      archivedCut: "يظهر أحدث {{count}}. اكتب للبحث في الكل.",
-      archivedMatchesCut: "يظهر أحدث {{count}} نتيجة. اكتب المزيد للتضييق.",
       tabs: {
         all: "الكل",
         workspaces: "مساحات العمل",
@@ -804,6 +807,7 @@ export const ar: TranslationResources = {
         preparingTerminal: "إعداد علامة التبويب المحطة الطرفية",
         preparingTerminalTooltip: "جارٍ تحضير المحطة...",
         newBrowser: "متصفح جديد",
+        reopenClosedTab: "إعادة فتح علامة التبويب المغلقة",
         maximizePane: "تكبير الجزء",
         restorePane: "استعادة الجزء",
         closePane: "إغلاق الجزء",
@@ -836,6 +840,9 @@ export const ar: TranslationResources = {
           "تمت إعادة تحميل الوكيل، لكن سجل المزوّد لا يطابق هذه المحادثة، لذا لم تتم مزامنته",
         failedToReloadAgent: "فشل في إعادة تحميل الوكيل",
         failedToCloseAgent: "فشل في إغلاق الوكيل",
+        agentArchived: "تمت أرشفة الوكيل",
+        agentsArchivedCount: "تمت أرشفة {{count}} وكلاء",
+        undoArchive: "تراجع",
       },
       confirmations: {
         unsavedTitle: "تغييرات غير محفوظة",
@@ -1408,6 +1415,10 @@ export const ar: TranslationResources = {
     pinned: {
       title: "المثبتة",
     },
+    noProject: {
+      title: "بلا مشروع",
+      createWorkspace: "إنشاء مساحة عمل جديدة بلا مشروع",
+    },
     plugins: {
       title: "الإضافات",
     },
@@ -1582,6 +1593,7 @@ export const ar: TranslationResources = {
       branch: "الفرع",
       baseNotApplicable: "غير قابل للتطبيق",
       host: "المضيف",
+      noProject: "بلا مشروع",
     },
     titlePlaceholder: "العنوان (اختياري)",
     errors: {
@@ -1593,6 +1605,7 @@ export const ar: TranslationResources = {
         "الفرع {{branch}} مفعّل في مجلد المشروع. اختر مجلد المشروع للعمل عليه، أو أنشئ فرعًا جديدًا منه.",
       branchInWorktree:
         "الفرع {{branch}} مفعّل في {{path}}. اختر شجرة العمل هذه من شجرة عمل موجودة، أو أنشئ فرعًا جديدًا منه.",
+      noProjectUnsupported: "حدّث المضيف لبدء مساحة عمل بلا مشروع.",
     },
     tooltips: {
       project: "Choose the project",
@@ -2557,7 +2570,6 @@ export const ar: TranslationResources = {
   },
   turnSummary: {
     details: "عرض تفاصيل الجولة",
-    working: "قيد التنفيذ",
     sentBy: "أرسلها {{name}}",
     showMore: "عرض المزيد",
     showLess: "عرض أقل",
@@ -3127,9 +3139,17 @@ export const ar: TranslationResources = {
       versionDiffers: "الإصدار يختلف عن هذا الجهاز",
       releaseChannel: {
         label: "الافراج عن القناة",
-        description: "قم بالتبديل إلى Beta للحصول على التحديثات عاجلاً والمساعدة في تشكيلها",
+        description: "تتوفر إصدارات Nightly في الأيام التي يتغير فيها main",
+        nightlyDescription: "يُبنى من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء.",
+        leavingNightly: "يبقى إصدار Nightly هذا مثبتًا حتى يلحق به Stable",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "الإبلاغ عن مشكلة",
+        viewChanges: "عرض التغييرات",
+        confirmTitle: "التبديل إلى Nightly؟",
+        confirmMessage:
+          "يُبنى إصدار Nightly جديد من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء. اختر Stable إذا كنت تعتمد على Paseo في عملك اليومي.",
+        confirmLabel: "استخدام Nightly",
       },
       autoUpdate: {
         label: "التحديثات التلقائية",
@@ -3285,6 +3305,7 @@ export const ar: TranslationResources = {
         archiveWorkspace: "أرشفة مساحة العمل",
         newTab: "علامة تبويب جديدة",
         closeCurrentTab: "إغلاق علامة التبويب الحالية",
+        reopenClosedTab: "إعادة فتح علامة التبويب المغلقة",
         jumpToWorkspace: "انتقل إلى مساحة العمل",
         switchRecentWorkspace: "التبديل إلى مساحة عمل حديثة",
         switchRecentWorkspaceReverse: "التبديل إلى مساحة عمل حديثة (عكسي)",
@@ -3307,6 +3328,7 @@ export const ar: TranslationResources = {
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",
         toggleCommandCenter: "تبديل مركز القيادة",
+        showArchived: "عرض المؤرشفة",
         showKeyboardShortcuts: "إظهار اختصارات لوحة المفاتيح",
         toggleLeftSidebar: "تبديل الشريط الجانبي الأيسر",
         toggleRightSidebar: "تبديل اللوحة الجانبية",

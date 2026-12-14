@@ -105,10 +105,13 @@ export const en = {
       workspaces: "Workspaces",
       recentWorkspaces: "Recent workspaces",
       archivedWorkspaces: "Archived workspaces",
+      moreArchivedAgents: "More archived agents",
+      moreArchivedWorkspaces: "More archived workspaces",
+      recentlyArchived: "Recently archived",
+      showAllArchived: "Show all archived",
+      showAllArchivedAgents: "Show all archived agents",
       archivedPlaceholder: "Search archived...",
       noArchivedWorkspaces: "No archived workspaces",
-      archivedCut: "Latest {{count}} shown. Type to search all.",
-      archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
       tabs: {
         all: "All",
         workspaces: "Workspaces",
@@ -803,6 +806,7 @@ export const en = {
         preparingTerminal: "Preparing terminal tab",
         preparingTerminalTooltip: "Preparing terminal...",
         newBrowser: "New browser",
+        reopenClosedTab: "Reopen closed tab",
         maximizePane: "Maximize pane",
         restorePane: "Restore pane",
         closePane: "Close pane",
@@ -835,6 +839,9 @@ export const en = {
           "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
+        agentArchived: "Agent archived",
+        agentsArchivedCount: "{{count}} agents archived",
+        undoArchive: "Undo",
       },
       confirmations: {
         close: "Close",
@@ -1415,6 +1422,10 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    noProject: {
+      title: "No project",
+      createWorkspace: "Create a new workspace with no project",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1577,6 +1588,7 @@ export const en = {
       branch: "Branch",
       baseNotApplicable: "Not applicable",
       host: "Host",
+      noProject: "No project",
     },
     titlePlaceholder: "Title (optional)",
     errors: {
@@ -1588,6 +1600,7 @@ export const en = {
         "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
       branchInWorktree:
         "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
+      noProjectUnsupported: "Update the host to start a workspace with no project.",
     },
     tooltips: {
       project: "Choose the project",
@@ -2573,7 +2586,6 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
-    working: "Working",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",
@@ -3236,9 +3248,17 @@ export const en = {
       versionDiffers: "Version differs from this device",
       releaseChannel: {
         label: "Release channel",
-        description: "Switch to Beta to get updates sooner and help shape them",
+        description: "Nightly builds are available on days when main changes",
+        nightlyDescription: "Built from main on days it changes. Things may break.",
+        leavingNightly: "This Nightly stays installed until Stable catches up",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Report an issue",
+        viewChanges: "View changes",
+        confirmTitle: "Switch to Nightly?",
+        confirmMessage:
+          "A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.",
+        confirmLabel: "Use Nightly",
       },
       autoUpdate: {
         label: "Automatic updates",
@@ -3393,6 +3413,7 @@ export const en = {
         archiveWorkspace: "Archive workspace",
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
+        reopenClosedTab: "Reopen closed tab",
         jumpToWorkspace: "Jump to workspace",
         switchRecentWorkspace: "Switch recent workspace",
         switchRecentWorkspaceReverse: "Switch recent workspace (reverse)",
@@ -3415,6 +3436,7 @@ export const en = {
         newTerminal: "New terminal",
         searchFiles: "Search files",
         toggleCommandCenter: "Toggle command center",
+        showArchived: "Show archived",
         showKeyboardShortcuts: "Show keyboard shortcuts",
         toggleLeftSidebar: "Toggle left sidebar",
         toggleRightSidebar: "Toggle Explorer sidebar",
