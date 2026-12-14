@@ -671,11 +671,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       turnId: string | undefined,
       snapshot: AgentSnapshotPayload | null,
     ): string | undefined {
+      if (watch.record.targetServerId !== null) {
+        if (snapshot?.updatedAt) return `remote:${snapshot.updatedAt}`;
+        return turnId ?? watch.latestTurnId;
+      }
       if (turnId) return turnId;
       if (watch.latestTurnId) return watch.latestTurnId;
-      if (watch.record.targetServerId !== null && snapshot?.updatedAt) {
-        return `remote:${snapshot.updatedAt}`;
-      }
       return undefined;
     }
 
@@ -1041,16 +1042,27 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return false;
     }
 
+    let retryEvent: SubscriptionObservationEvent | "recheck" | undefined;
+
     async function runStep(): Promise<boolean> {
-      const event = await nextEvent();
+      const event = retryEvent ?? (await nextEvent());
       if (!event) return false;
+      retryEvent = event;
       const hadPendingHandoff =
         watch.pendingHandoff &&
         (event === "recheck" || event.kind === "outcome" || event.kind === "state_change");
       try {
-        return await processEvent(event);
+        const done = await processEvent(event);
+        retryEvent = undefined;
+        retries = 0;
+        warned = false;
+        return done;
       } finally {
-        if (hadPendingHandoff && watch.pendingHandoff) {
+        if (
+          hadPendingHandoff &&
+          watch.pendingHandoff &&
+          (retryEvent === undefined || signal.aborted)
+        ) {
           watch.pendingHandoff = false;
           refreshAwaitedCounts([watch.record.subscriberAgentId]);
         }
@@ -1162,7 +1174,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         ensureEventHooks();
         const targetServerId = normalizeServerId(input.targetServerId);
         const initiallyActive = input.initiallyActive ?? false;
-        const boundToParent = input.boundToParent ?? false;
+        const existing =
+          input.boundToParent === undefined
+            ? await deps.store.get(input.subscriberAgentId, input.targetAgentId, targetServerId)
+            : null;
+        const boundToParent = input.boundToParent ?? existing?.boundToParent ?? false;
         const record = await deps.store.upsert({
           subscriberAgentId: input.subscriberAgentId,
           targetAgentId: input.targetAgentId,

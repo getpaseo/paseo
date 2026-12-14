@@ -113,6 +113,7 @@ function createHarness(options?: {
   serverId?: string;
   retryDelayMs?: number;
   openHook?: (record: AgentSubscription, attempt: number) => FakeObservationStream | Error;
+  beforeEnqueue?: () => void;
 }) {
   const store = createMemoryAgentSubscriptionStore();
   const logger = createTestLogger();
@@ -134,6 +135,7 @@ function createHarness(options?: {
 
   const messages: SubscriptionMessages = {
     async enqueue(message) {
+      options?.beforeEnqueue?.();
       const id = message.messageId ?? `msg-${delivered.length + 1}`;
       delivered.push({
         recipientId: message.recipientId,
@@ -903,5 +905,110 @@ describe("AgentSubscriptions durable lifecycle", () => {
         targetServerId: "srv_remote",
       }),
     ).toBe(true);
+  });
+
+  test("idempotent subscribe without boundToParent preserves an existing parent-bound subscription across detach", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    const created = await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      boundToParent: true,
+      initiallyActive: true,
+    });
+    expect(created.boundToParent).toBe(true);
+
+    // Re-subscribing explicitly (as subscribe_agent does, omitting boundToParent) must not clear boundToParent.
+    const resubscribed = await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      initiallyActive: true,
+    });
+    expect(resubscribed.boundToParent).toBe(true);
+
+    await subs.onAgentDetached("child");
+    expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(false);
+  });
+
+  test("remote finish uses consistent updatedAt token across live completion and restart without replaying", async () => {
+    const h = createHarness();
+    const first = h.makeSubscriptions();
+    activeInstances.push(first);
+    await first.start();
+
+    await first.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    const settledAt = "2026-12-14T11:00:00.000Z";
+    h.streamFor("parent", "remote-child", "srv_remote").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
+      lastMessage: "Remote Turn 1 done",
+      error: null,
+      turnId: "provider-turn-1",
+    });
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    await first.close();
+    activeInstances.pop();
+
+    // Restart: recovered initial snapshot has no provider turnId, only updatedAt -> must NOT replay!
+    const second = h.makeSubscriptions();
+    activeInstances.push(second);
+    await second.start();
+    await vi.waitFor(() => h.streamFor("parent", "remote-child", "srv_remote"));
+    h.streamFor("parent", "remote-child", "srv_remote").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-child", { status: "idle", waitingOn: 0, updatedAt: settledAt }),
+      lastMessage: "Remote Turn 1 done",
+      error: null,
+      fromInitial: true,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(h.delivered).toHaveLength(1);
+  });
+
+  test("retries the same event when notification delivery throws transiently instead of dropping it", async () => {
+    let attempts = 0;
+    const h = createHarness({
+      retryDelayMs: 5,
+      beforeEnqueue() {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Subscriber queue temporarily full");
+      },
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    h.setRootWork("child", true);
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      boundToParent: true,
+      initiallyActive: true,
+    });
+    await vi.waitFor(() => h.streamFor("parent", "child"));
+    h.setRootWork("child", false);
+    h.streamFor("parent", "child").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("child", "parent", { status: "idle" }),
+      lastMessage: "Retried final result",
+      error: null,
+      turnId: "t-retry",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1), { timeout: 3000 });
+    expect(attempts).toBe(2);
+    expect(h.delivered[0]?.text).toContain("Retried final result");
   });
 });

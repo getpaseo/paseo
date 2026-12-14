@@ -109,6 +109,20 @@ describe("notificationOnly tracking", () => {
     expect(runs.wasTurnTriggeredOnlyByNotificationFrom("b", "synthetic-turn-1", "a")).toBe(true);
     expect(runs.wasTurnTriggeredOnlyByNotificationFrom("b", "synthetic-turn-1", "c")).toBe(false);
   });
+
+  test("does not treat a turn coalescing notifications from multiple agents as triggered solely by one of them", () => {
+    const runs = new AgentRunState();
+    const run = runs.createPendingRun("t", {
+      notificationOnly: true,
+      notificationOnlySources: ["s", "x"],
+    });
+
+    runs.settleForegroundStart(run, { status: "started", turnId: "turn-multi" });
+    runs.settleTerminalRun("t", "turn-multi");
+
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("t", "turn-multi", "s")).toBe(false);
+    expect(runs.wasTurnTriggeredOnlyByNotificationFrom("t", "turn-multi", "x")).toBe(false);
+  });
 });
 
 describe("ForegroundPromptStart", () => {

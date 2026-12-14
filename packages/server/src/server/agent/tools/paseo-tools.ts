@@ -2688,7 +2688,6 @@ function createToolCatalog(
         subscriberAgentId: callerAgentId,
         targetAgentId: target.resolvedAgentId,
         targetServerId: isRemote ? serverId! : null,
-        boundToParent: false,
         initiallyActive: target.initiallyActive,
         awaitingInitialRun: false,
         ...(target.initialSettledTurnId !== undefined

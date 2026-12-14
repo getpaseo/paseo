@@ -666,6 +666,25 @@ function workspaceSummary(workspace: FetchWorkspacesEntry) {
   };
 }
 
+function shouldForwardRemoteUpsert(
+  prev: AgentSnapshotPayload | null,
+  snapshot: AgentSnapshotPayload,
+): boolean {
+  const parentLabelsChanged =
+    prev !== null &&
+    (prev.labels["paseo.parent-agent-id"] !== snapshot.labels["paseo.parent-agent-id"] ||
+      prev.labels["paseo.parent-server-id"] !== snapshot.labels["paseo.parent-server-id"]);
+  return Boolean(
+    snapshot.archivedAt ||
+    parentLabelsChanged ||
+    snapshot.status === "running" ||
+    snapshot.status === "initializing" ||
+    snapshot.status === "error" ||
+    (snapshot.waitingOn ?? 0) > 0 ||
+    snapshot.pendingPermissions.length > 0,
+  );
+}
+
 function remoteObservation(client: DaemonClient): HostObservation {
   return {
     async observe(agentId, handler, signal, onError) {
@@ -716,14 +735,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
           const snapshot = message.payload.agent;
           const prev = lastAgentSnapshot;
           lastAgentSnapshot = snapshot;
-          if (
-            snapshot.archivedAt ||
-            snapshot.status === "running" ||
-            snapshot.status === "initializing" ||
-            snapshot.status === "error" ||
-            (snapshot.waitingOn ?? 0) > 0 ||
-            snapshot.pendingPermissions.length > 0
-          ) {
+          if (shouldForwardRemoteUpsert(prev, snapshot)) {
             updates = updates.then(() => handler(snapshot, undefined, null)).catch(onError);
             return;
           }

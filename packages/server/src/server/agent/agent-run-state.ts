@@ -116,14 +116,14 @@ export class AgentRunState {
     return this.notificationOnlyTurnSources.get(agentId)?.has(turnId) ?? false;
   }
 
-  /** True when `turnId` was triggered solely by notifications including one from `subscriberAgentId`. */
+  /** True when `turnId` was triggered solely by agent-notifications from `subscriberAgentId`. */
   wasTurnTriggeredOnlyByNotificationFrom(
     agentId: string,
     turnId: string,
     subscriberAgentId: string,
   ): boolean {
     const sources = this.notificationOnlyTurnSources.get(agentId)?.get(turnId);
-    return sources !== undefined && sources.has(subscriberAgentId);
+    return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
   }
 
   discardAgentHistory(agentId: string): void {
