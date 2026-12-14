@@ -599,6 +599,40 @@ Paseo 通过 Agent 工具传输提供附加的工具，按 Provider 的支持情
 如果自动重新打开失败，触发它的提示词会返回该错误。参阅
 [完整 agent-tools 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools)。
 
+### 将工具限定于定时任务运行 {#guard-a-tool-to-a-schedule-run}
+
+`paseo.schedule-id` 等定时任务标签只是普通的 Agent 标签：任何客户端都可以设置。如果某个工具只能为定时任务启动的 Agent 执行，请在 `execute` 中询问 daemon：
+
+```ts
+import { defineAgentTool } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+// From trusted plugin configuration, never from tool input.
+const SCHEDULE_ID = "3f9a1c2b";
+
+export const openWorkItem = defineAgentTool({
+  name: "open_work_item",
+  description: "Open the work item for this scheduled run.",
+  input: z.object({ title: z.string().min(1) }),
+  async execute({ title }, { agent, paseo }) {
+    const scheduled = await paseo.schedules.isRunningAgent({
+      scheduleId: SCHEDULE_ID,
+      agentId: agent.id,
+    });
+    if (!scheduled) throw new Error("Caller is not part of a live schedule run");
+    return { text: `Opened ${title}` };
+  },
+});
+```
+
+用工具上下文中的 `agent.id` 与你信任的定时任务 ID 比较。请在 `execute` 中检查，而不是在 `agent.open.before` 中：定时任务 Agent 的首次打开发生在 daemon 将它绑定到本次运行之前，因此在那里检查会返回 `false`。完整约定见 [`client.schedules`](/docs/sdk/reference#clientschedules)。
+
+这项检查能证明的内容有限：
+
+- **只有 Agent 调用方的 `agent.id` 由 daemon 解析。** Agent 使用自己的令牌调用工具时，`agent.id` 由 daemon 提供。持有所有者凭据（daemon 密码或本地凭据文件）的调用方可以指定任意 Agent ID，因为本地所有者是受信任的。
+- **它证明来源，而不是内容。** `true` 表示 daemon 为该定时任务正在进行的运行启动了这个 Agent，但不说明提示词：任何有权编辑定时任务的人都可以替换提示词并保留定时任务 ID。
+- **被证明的轮次可以被引导。** 拥有 `workspace.write` 的客户端可以向运行中的 Agent 发送消息，即使它没有检查本身所需的 `automation.manage` 权限。
+
 ## agent.close.after {#agentcloseafter}
 
 运行中的 Agent 实例关闭后触发，收到 `{ agent }`。

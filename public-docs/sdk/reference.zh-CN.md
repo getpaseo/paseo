@@ -225,6 +225,16 @@ capture 接受可选的 `start`、`end`、`stripAnsi` 和 `requestId`。行范�
 
 `config.patch(patch, requestId?)` 会校验、持久化并返回更新后的配置。这个管理接口用于主机配置，而不是针对单个 Agent 的选择。一次 patch 会影响使用该 daemon 的每个客户端和之后的每个 Agent。
 
+## `client.schedules` {#clientschedules}
+
+只有当所选主机仍保有该定时任务、拥有其正在进行的运行，并且为这次运行启动了 `agentId` 时，`schedules.isRunningAgent({ scheduleId, agentId })` 才会解析为 `true`。主机在创建 Agent 之后、发送定时任务提示词之前，将 Agent 绑定到这次运行。
+
+对于不存在的定时任务、其他 Agent、尚未绑定 Agent 的运行以及已结束的运行（包括 daemon 重启之后），它解析为 `false`。删除定时任务后，即使 Agent 仍在运行，结果也是 `false`。暂停则不会：已经开始的运行或通过**立即运行**手动触发的运行仍然算数。
+
+只有新建 Agent 的定时任务会返回 `true`。heartbeat 唤醒的是已有 Agent，不能证明是定时任务创建了它。`paseo.schedule-id` 等 Agent 标签不参与判断。
+
+结果只在查询时成立。请在受保护的操作执行时再次检查，不要缓存结果。格式错误的定时任务 ID、缺少 `automation.manage` 权限或主机不可达都会被拒绝。不支持此功能的主机会以要求更新主机的错误拒绝。每次返回 `false` 时，主机都会记录定时任务 ID、请求中的 Agent ID 和原因；不会记录工具输入和提示词。插件工具的保护方式及其局限见[将工具限定于定时任务运行](/docs/plugins/hooks#guard-a-tool-to-a-schedule-run)。
+
 ## `client.hosts` {#clienthosts}
 
 管理连接到所选 daemon 的主机。管理连接的 daemon 和目标主机都必须支持已连接主机功能。

@@ -645,6 +645,50 @@ If an automatic reopen fails, the triggering prompt fails with that error. The s
 running with the tools it had, and each later idle prompt tries the reopen again. See the
 [complete agent-tools example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-tools).
 
+### Guard a tool to a schedule run
+
+Schedule labels such as `paseo.schedule-id` are ordinary agent labels: any client can set them. When a
+tool must act only for the agent a schedule launched, ask the daemon inside `execute`:
+
+```ts
+import { defineAgentTool } from "@getpaseo/plugin/server";
+import { z } from "zod";
+
+// From trusted plugin configuration, never from tool input.
+const SCHEDULE_ID = "3f9a1c2b";
+
+export const openWorkItem = defineAgentTool({
+  name: "open_work_item",
+  description: "Open the work item for this scheduled run.",
+  input: z.object({ title: z.string().min(1) }),
+  async execute({ title }, { agent, paseo }) {
+    const scheduled = await paseo.schedules.isRunningAgent({
+      scheduleId: SCHEDULE_ID,
+      agentId: agent.id,
+    });
+    if (!scheduled) throw new Error("Caller is not part of a live schedule run");
+    return { text: `Opened ${title}` };
+  },
+});
+```
+
+Compare `agent.id` from the tool context with a schedule ID you trust. Check in `execute`, not in
+`agent.open.before`: the first open of a scheduled agent runs before the daemon binds it to the
+run, so the check answers `false` there. See
+[`client.schedules`](/docs/sdk/reference#clientschedules) for the full contract.
+
+The check proves less than it may seem:
+
+- **`agent.id` is daemon-resolved only for agent callers.** When an agent calls the tool with its
+  own token, the daemon supplies `agent.id`. A caller holding the owner credential (the daemon
+  password or the local credential file) can name any agent ID, because the local owner is
+  trusted.
+- **It attests origin, not content.** `true` means the daemon launched this agent for the
+  schedule's live run. It says nothing about the prompt: anyone allowed to edit schedules can
+  replace the prompt and keep the schedule ID.
+- **The attested turn can be steered.** A client with `workspace.write` can send messages to the
+  running agent, even without the `automation.manage` permission the check itself needs.
+
 ## agent.close.after
 
 A live agent runtime closes. Receives `{ agent }`.

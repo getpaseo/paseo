@@ -1,6 +1,7 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import pino from "pino";
 import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { AgentManager } from "../agent/agent-manager.js";
@@ -4143,5 +4144,371 @@ describe("ScheduleService", () => {
     now = new Date("2026-01-01T00:01:00.000Z");
     expect(await service.completeForAgent(agentId)).toBe(1);
     expect(await service.completeForAgent(agentId)).toBe(0);
+  });
+});
+
+describe("ScheduleService.isRunningAgent", () => {
+  let tempDir: string;
+  let agentStorage: AgentStorage;
+  let now: Date;
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), "schedule-running-agent-test-"));
+    await mkdir(join(tempDir, "agents"), { recursive: true });
+    agentStorage = new AgentStorage(join(tempDir, "agents"), createTestLogger());
+    await agentStorage.initialize();
+    now = new Date("2026-01-01T00:00:00.000Z");
+  });
+
+  afterEach(async () => {
+    await agentStorage.flush();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  interface DispatchContext {
+    scheduler: ScheduleService;
+    manager: AgentManager;
+    scheduleId: string;
+    agentId: string;
+    runId: string;
+  }
+
+  // Runs real new-agent schedules through AgentManager with fake providers. `onCreated` sees the
+  // agent before the scheduler binds it to the run; `onDispatch` runs while the prompt dispatches.
+  function createHarness(hooks: {
+    onCreated?: (context: DispatchContext) => Promise<void>;
+    onDispatch?: (context: DispatchContext) => Promise<void>;
+    logger?: ScheduleServiceOptions["logger"];
+  }) {
+    const logger = hooks.logger ?? createTestLogger();
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const runIds = new Map<string, { scheduleId: string; runId: string }>();
+    const service: ScheduleService = createScheduleService({
+      paseoHome: tempDir,
+      logger,
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      createAgent: async (input) => {
+        const created = await createAgentCommand(
+          {
+            agentManager: manager,
+            agentStorage,
+            logger: createTestLogger(),
+            providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY as ProviderSnapshotManager,
+          },
+          input,
+        );
+        const scheduleId = input.labels?.["paseo.schedule-id"] ?? "";
+        const runId = input.labels?.["paseo.schedule-run"] ?? "";
+        runIds.set(created.snapshot.id, { scheduleId, runId });
+        await hooks.onCreated?.({
+          scheduler: service,
+          manager,
+          scheduleId,
+          runId,
+          agentId: created.snapshot.id,
+        });
+        return created;
+      },
+    });
+    const runAgent = manager.runAgent.bind(manager);
+    vi.spyOn(manager, "runAgent").mockImplementation(async (agentId, prompt, options) => {
+      const run = runIds.get(agentId);
+      if (run) {
+        await hooks.onDispatch?.({ scheduler: service, manager, agentId, ...run });
+      }
+      return runAgent(agentId, prompt, options);
+    });
+    return { service, manager };
+  }
+
+  function createNewAgentSchedule(service: ScheduleService) {
+    return service.create({
+      prompt: "Respond with exactly hello",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      runOnCreate: false,
+    });
+  }
+
+  test("is true only between binding and the end of a successful run", async () => {
+    const observed: Record<string, boolean> = {};
+    let launchedAgentId = "";
+    const { service } = createHarness({
+      onCreated: async ({ scheduler, scheduleId, agentId }) => {
+        observed.beforeBinding = await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+      onDispatch: async ({ scheduler, scheduleId, agentId }) => {
+        launchedAgentId = agentId;
+        observed.during = await scheduler.isRunningAgent({ scheduleId, agentId });
+        observed.otherAgent = await scheduler.isRunningAgent({
+          scheduleId,
+          agentId: "22222222-2222-4222-8222-222222222222",
+        });
+      },
+    });
+    const created = await createNewAgentSchedule(service);
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    expect(observed).toEqual({ beforeBinding: false, during: true, otherAgent: false });
+    expect((await service.inspect(created.id)).runs[0]?.status).toBe("succeeded");
+    expect(await service.isRunningAgent({ scheduleId: created.id, agentId: launchedAgentId })).toBe(
+      false,
+    );
+  });
+
+  test("is false after a failed run", async () => {
+    let launchedAgentId = "";
+    let during = false;
+    const { service } = createHarness({
+      onDispatch: async ({ scheduler, scheduleId, agentId }) => {
+        launchedAgentId = agentId;
+        during = await scheduler.isRunningAgent({ scheduleId, agentId });
+        throw new Error("synthetic dispatch failure");
+      },
+    });
+    const created = await createNewAgentSchedule(service);
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    expect(during).toBe(true);
+    expect((await service.inspect(created.id)).runs[0]?.status).toBe("failed");
+    expect(await service.isRunningAgent({ scheduleId: created.id, agentId: launchedAgentId })).toBe(
+      false,
+    );
+  });
+
+  test("ignores an agent that carries forged schedule labels", async () => {
+    const observed: Record<string, boolean> = {};
+    const { service } = createHarness({
+      onDispatch: async ({ scheduler, manager, scheduleId, agentId, runId }) => {
+        const forged = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+          labels: { "paseo.schedule-id": scheduleId, "paseo.schedule-run": runId },
+        });
+        observed.forged = await scheduler.isRunningAgent({ scheduleId, agentId: forged.id });
+        observed.launched = await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+    });
+    await createNewAgentSchedule(service);
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    expect(observed).toEqual({ forged: false, launched: true });
+  });
+
+  test("is false once the schedule is deleted, even while its agent keeps running", async () => {
+    const observed: Record<string, boolean> = {};
+    const { service } = createHarness({
+      onDispatch: async ({ scheduler, scheduleId, agentId }) => {
+        observed.beforeDelete = await scheduler.isRunningAgent({ scheduleId, agentId });
+        await scheduler.delete(scheduleId);
+        observed.afterDelete = await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+    });
+    await createNewAgentSchedule(service);
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    expect(observed).toEqual({ beforeDelete: true, afterDelete: false });
+  });
+
+  test("a later run answers only for its own agent", async () => {
+    const launched: string[] = [];
+    const observed: boolean[][] = [];
+    const { service } = createHarness({
+      onDispatch: async ({ scheduler, scheduleId, agentId }) => {
+        launched.push(agentId);
+        const answers: boolean[] = [];
+        for (const id of launched) {
+          answers.push(await scheduler.isRunningAgent({ scheduleId, agentId: id }));
+        }
+        observed.push(answers);
+      },
+    });
+    await createNewAgentSchedule(service);
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await service.tick();
+
+    expect(launched).toHaveLength(2);
+    expect(launched[0]).not.toBe(launched[1]);
+    expect(observed).toEqual([[true], [false, true]]);
+  });
+
+  test("a manual run of a paused schedule counts as running", async () => {
+    let during = false;
+    const { service } = createHarness({
+      onDispatch: async ({ scheduler, scheduleId, agentId }) => {
+        during = await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+    });
+    const created = await createNewAgentSchedule(service);
+    await service.start();
+    try {
+      await service.pause(created.id);
+      const after = await service.runOnce(created.id);
+      expect(after.status).toBe("paused");
+      expect(during).toBe(true);
+    } finally {
+      await service.stop();
+    }
+  });
+
+  test("agent-target and heartbeat runs never answer true", async () => {
+    const agentId = "33333333-3333-4333-8333-333333333333";
+    let during = true;
+    let service!: ScheduleService;
+    service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async (schedule, runId) => {
+        // Bind the row the way a new-agent run would, so only the target type can deny it.
+        const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+        const current = await store.get(schedule.id);
+        const runs = [...current!.runs];
+        const index = runs.findIndex((run) => run.id === runId);
+        runs[index] = { ...runs[index]!, agentId };
+        await store.update(schedule.id, (latest) => ({ ...latest, runs }));
+        during = await service.isRunningAgent({ scheduleId: schedule.id, agentId });
+        return { agentId, output: "ok" };
+      },
+    });
+    await agentStorage.upsert(
+      buildAgentRecord({ id: agentId, cwd: tempDir, iso: now.toISOString() }),
+    );
+    const created = await service.create({
+      prompt: "heartbeat",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "agent", agentId },
+      runOnCreate: false,
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    expect((await service.inspect(created.id)).runs[0]?.status).toBe("succeeded");
+    expect(during).toBe(false);
+  });
+
+  test("a running row left by a previous daemon is not a live run", async () => {
+    const agentId = "44444444-4444-4444-8444-444444444444";
+    const service1 = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+    const created = await createNewAgentSchedule(service1);
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(created.id, (schedule) => ({
+      ...schedule,
+      runs: [
+        {
+          id: "run-left-running",
+          scheduledFor: now.toISOString(),
+          startedAt: now.toISOString(),
+          endedAt: null,
+          status: "running",
+          agentId,
+          output: null,
+          error: null,
+        },
+      ],
+    }));
+
+    const service2 = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+    });
+
+    expect(await service2.isRunningAgent({ scheduleId: created.id, agentId })).toBe(false);
+    await service2.start();
+    try {
+      expect(await service2.isRunningAgent({ scheduleId: created.id, agentId })).toBe(false);
+    } finally {
+      await service2.stop();
+    }
+  });
+
+  test("a missing schedule is false and a malformed id is an error", async () => {
+    const { service } = createHarness({});
+    const agentId = "55555555-5555-4555-8555-555555555555";
+
+    expect(await service.isRunningAgent({ scheduleId: "deadbeef", agentId })).toBe(false);
+    await expect(service.isRunningAgent({ scheduleId: "../agents", agentId })).rejects.toThrow(
+      "Invalid schedule id",
+    );
+  });
+
+  async function markRunSucceeded(scheduleId: string, runId: string) {
+    const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
+    await store.update(scheduleId, (latest) => ({
+      ...latest,
+      runs: latest.runs.map((run) =>
+        run.id === runId ? { ...run, status: "succeeded" as const } : run,
+      ),
+    }));
+  }
+
+  test("logs each denial with schedule, agent id, and a precise reason but no prompt", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const logger = pino(
+      { level: "info" },
+      { write: (line: string) => lines.push(JSON.parse(line) as Record<string, unknown>) },
+    );
+    const otherAgentId = "66666666-6666-4666-8666-666666666666";
+    const { service } = createHarness({
+      logger,
+      onCreated: async ({ scheduler, scheduleId, agentId }) => {
+        await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+      onDispatch: async ({ scheduler, scheduleId, agentId, runId }) => {
+        await scheduler.isRunningAgent({ scheduleId, agentId: otherAgentId });
+        // Mark the live run's row finished before the reservation clears.
+        await markRunSucceeded(scheduleId, runId);
+        await scheduler.isRunningAgent({ scheduleId, agentId });
+      },
+    });
+    const created = await createNewAgentSchedule(service);
+    await service.isRunningAgent({ scheduleId: "deadbeef", agentId: otherAgentId });
+    await service.isRunningAgent({ scheduleId: created.id, agentId: otherAgentId });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const denials = lines.filter((line) => line.msg === "Denied schedule run agent check");
+    expect(denials.map(({ scheduleId, reason }) => ({ scheduleId, reason }))).toEqual([
+      { scheduleId: "deadbeef", reason: "schedule_not_found" },
+      { scheduleId: created.id, reason: "no_live_run" },
+      { scheduleId: created.id, reason: "run_not_bound" },
+      { scheduleId: created.id, reason: "agent_mismatch" },
+      { scheduleId: created.id, reason: "run_finished" },
+    ]);
+    expect(denials[3]).toMatchObject({ agentId: otherAgentId });
+    expect(denials[0]).not.toHaveProperty("callerAgentId");
+    expect(JSON.stringify(denials)).not.toContain("Respond with exactly hello");
   });
 });

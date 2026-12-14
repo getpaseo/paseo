@@ -77,6 +77,14 @@ export const ScheduleRunOnceRequestSchema = z.object({
   scheduleId: z.string(),
 });
 
+// Answers whether `agentId` is the agent the daemon launched for the schedule's live run.
+export const ScheduleRunIsRunningAgentRequestSchema = z.object({
+  type: z.literal("schedule.run.is_running_agent.request"),
+  requestId: z.string(),
+  scheduleId: z.string().max(128),
+  agentId: z.string().max(128),
+});
+
 const ScheduleUpdateNewAgentConfigSchema = z.object({
   provider: z.string().trim().min(1).optional(),
   model: z.string().trim().min(1).nullable().optional(),
@@ -176,6 +184,15 @@ export const ScheduleUpdateResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     schedule: StoredScheduleSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ScheduleRunIsRunningAgentResponseSchema = z.object({
+  type: z.literal("schedule.run.is_running_agent.response"),
+  payload: z.object({
+    requestId: z.string(),
+    running: z.boolean(),
     error: z.string().nullable(),
   }),
 });

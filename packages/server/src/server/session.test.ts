@@ -5568,6 +5568,15 @@ describe("schedule dispatch routing", () => {
       msg: { type: "schedule/update", requestId: "rt-sched-update", scheduleId: "s1", name: "new" },
       code: "schedule_request_failed",
     },
+    {
+      msg: {
+        type: "schedule.run.is_running_agent.request",
+        requestId: "rt-sched-is-running-agent",
+        scheduleId: "s1",
+        agentId: "a1",
+      },
+      code: "schedule_request_failed",
+    },
   ];
 
   test.each(routingCases)("routes $msg.type to its domain handler", async ({ msg, code }) => {

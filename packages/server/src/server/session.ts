@@ -4135,6 +4135,8 @@ export class Session {
         return this.scheduleSession.handleScheduleRunOnceRequest(msg);
       case "schedule/update":
         return this.scheduleSession.handleScheduleUpdateRequest(msg);
+      case "schedule.run.is_running_agent.request":
+        return this.scheduleSession.handleScheduleRunIsRunningAgentRequest(msg);
       default:
         return undefined;
     }

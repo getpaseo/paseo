@@ -2296,3 +2296,73 @@ export default function contribute(server) {
     await rm(directory, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("a scheduled agent's plugin tool sees its live run through paseo.schedules", async () => {
+  const source = `
+import { z } from "zod";
+import { defineAgentTool } from "@getpaseo/plugin/server";
+const tool = defineAgentTool({
+  name: "schedule_run_check", description: "Reports whether the caller is the schedule's live agent",
+  input: z.object({ scheduleId: z.string() }),
+  async execute({ scheduleId }, { agent, paseo }) {
+    const running = await paseo.schedules.isRunningAgent({ scheduleId, agentId: agent.id });
+    return { text: JSON.stringify({ agentId: agent.id, running }) };
+  },
+});
+export default function contribute(server) {
+  server.addHook("agent.open.before", async ({ request }) => {
+    if (!request.labels["paseo.schedule-id"]) return;
+    return { ...request, tools: [...request.tools, tool] };
+  });
+  return () => {};
+}
+`;
+  let scheduleId = "";
+  let checkDuringRun: Promise<{ agentId: string; running: boolean }> | null = null;
+  let callTool: (() => Promise<{ agentId: string; running: boolean }>) | null = null;
+  const h = await setup(false, source, undefined, {
+    beforeTurnComplete: async () => {
+      const mcp = await h.mcp();
+      callTool = async () => {
+        const result = await mcp.callTool({
+          name: "schedule_run_check",
+          arguments: { scheduleId },
+        });
+        expect(result.isError).not.toBe(true);
+        return JSON.parse((result.content as { text: string }[])[0].text);
+      };
+      checkDuringRun = callTool();
+      await checkDuringRun;
+    },
+  });
+  try {
+    const created = await h.client.scheduleCreate({
+      prompt: "Check the schedule run",
+      cadence: { type: "cron", expression: "0 0 1 1 *" },
+      target: {
+        type: "new-agent",
+        config: { provider: "codex", cwd: h.directory, archiveOnFinish: false },
+      },
+      runOnCreate: true,
+    });
+    scheduleId = created.schedule!.id;
+
+    let runs: { status: string; agentId: string | null }[] = [];
+    await expect
+      .poll(
+        async () => {
+          runs = (await h.client.scheduleInspect({ id: scheduleId })).schedule?.runs ?? [];
+          return runs[0]?.status;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe("succeeded");
+
+    expect(checkDuringRun).not.toBeNull();
+    const during = await checkDuringRun!;
+    expect(during).toEqual({ agentId: runs[0]!.agentId, running: true });
+    expect(await callTool!()).toEqual({ agentId: runs[0]!.agentId, running: false });
+  } finally {
+    await h.close();
+  }
+}, 60_000);

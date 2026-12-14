@@ -46,7 +46,8 @@ export class ScheduleSession {
           | "schedule/resume"
           | "schedule/delete"
           | "schedule/run-once"
-          | "schedule/update";
+          | "schedule/update"
+          | "schedule.run.is_running_agent.request";
       }
     >,
     error: unknown,
@@ -240,6 +241,23 @@ export class ScheduleSession {
           schedule,
           error: null,
         },
+      });
+    } catch (error) {
+      this.emitScheduleRpcError(request, error);
+    }
+  }
+
+  async handleScheduleRunIsRunningAgentRequest(
+    request: Extract<SessionInboundMessage, { type: "schedule.run.is_running_agent.request" }>,
+  ): Promise<void> {
+    try {
+      const running = await this.scheduleService.isRunningAgent({
+        scheduleId: request.scheduleId,
+        agentId: request.agentId,
+      });
+      this.host.emit({
+        type: "schedule.run.is_running_agent.response",
+        payload: { requestId: request.requestId, running, error: null },
       });
     } catch (error) {
       this.emitScheduleRpcError(request, error);

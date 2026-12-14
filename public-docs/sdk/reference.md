@@ -236,6 +236,16 @@ Use `workspace.terminals.create(options?)` and `workspace.terminals.list(options
 
 `config.patch(patch, requestId?)` validates, persists, and returns an updated configuration. Use this administrative surface for host configuration, not per-agent choices. A patch affects every client and future agent using that daemon.
 
+## `client.schedules`
+
+`schedules.isRunningAgent({ scheduleId, agentId })` resolves `true` only when the selected host still has the schedule, owns its live run, and launched `agentId` for that run. The host binds the agent to the run after creating it and before sending the schedule prompt.
+
+It resolves `false` for a missing schedule, another agent, a run that has not bound its agent yet, and a finished run, including after a daemon restart. Deleting the schedule makes it `false` even while the agent keeps running. Pausing does not: a run that already started, or a manual **Run now**, still counts.
+
+Only new-agent schedules answer `true`. A heartbeat wakes an existing agent, so it does not prove the schedule created that agent. Agent labels such as `paseo.schedule-id` play no part.
+
+The answer holds at lookup time. Check again where the guarded work runs, and never cache it. A malformed schedule ID, missing `automation.manage` permission, or an unreachable host rejects. A host without this capability rejects with an update-host error. Each `false` answer is logged on the host with the schedule ID, the agent ID from the request, and a reason; tool input and prompts are not logged. For a plugin tool guard and its limits, see [Guard a tool to a schedule run](/docs/plugins/hooks#guard-a-tool-to-a-schedule-run).
+
 ## `client.hosts`
 
 Manage hosts connected to the selected daemon. Both the managing daemon and destination must support connected hosts.

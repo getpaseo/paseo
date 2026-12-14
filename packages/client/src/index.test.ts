@@ -271,6 +271,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "observeEvents",
     "projects",
     "providers",
+    "schedules",
     "terminals",
     "workspaces",
   ]);
@@ -1609,6 +1610,39 @@ test("provider usage requires the advertised host capability", async () => {
     "Update the host to list provider usage.",
   );
   expect(ws.sent).toHaveLength(sentBeforeUsage);
+
+  await client.close();
+});
+
+test("schedule run checks require the advertised host capability and never fall back", async () => {
+  const { client, ws } = await connectClient({});
+  const sentBefore = ws.sent.length;
+
+  await expect(
+    client.schedules.isRunningAgent({ scheduleId: "abcd1234", agentId: "agent-1" }),
+  ).rejects.toThrow("Update the host to check scheduled agents.");
+  expect(ws.sent).toHaveLength(sentBefore);
+
+  await client.close();
+});
+
+test("schedule run checks return the daemon's answer", async () => {
+  const { client, ws } = await connectClient({ scheduleRunningAgentCheck: true });
+
+  const checking = client.schedules.isRunningAgent({ scheduleId: "abcd1234", agentId: "agent-1" });
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "schedule.run.is_running_agent.request",
+    scheduleId: "abcd1234",
+    agentId: "agent-1",
+  });
+  ws.message(
+    sessionMessage({
+      type: "schedule.run.is_running_agent.response",
+      payload: { requestId: request.requestId, running: true, error: null },
+    }),
+  );
+  await expect(checking).resolves.toBe(true);
 
   await client.close();
 });

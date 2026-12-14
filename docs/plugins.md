@@ -409,7 +409,8 @@ path, so it is authorized like any other invoke. The author contract, including 
 limit, is in [stream events from the daemon](../public-docs/plugins/reference.md#subscriptions).
 
 `usePaseo()` and the handler's `{ paseo }` context expose the same `PaseoApi`: projects,
-workspaces, agents, terminals, providers, and daemon config. They do not expose connection lifecycle.
+workspaces, agents, terminals, providers, schedule run checks, and daemon config. They do not
+expose connection lifecycle.
 
 `usePaseo()` is the plugin's one client: `InstalledPlugin.paseo`, created with the installation in
 `packages/app/src/plugins/registry.ts` over the host's existing connection and passed to setup as

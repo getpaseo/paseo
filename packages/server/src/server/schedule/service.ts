@@ -313,7 +313,8 @@ export class ScheduleService {
     schedule: StoredSchedule,
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
-  private readonly runningScheduleIds = new Set<string>();
+  // Live run reservations, keyed by schedule id. `runId` is set once the run row is claimed.
+  private readonly runningRuns = new Map<string, { runId: string | null }>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private recovering = false;
   private recovery: Promise<void> | null = null;
@@ -480,6 +481,54 @@ export class ScheduleService {
   async logs(id: string): Promise<ScheduleRun[]> {
     const schedule = await this.inspect(id);
     return [...schedule.runs].sort((left, right) => left.startedAt.localeCompare(right.startedAt));
+  }
+
+  // True only while this daemon owns the schedule's live new-agent run and that run row is bound
+  // to `agentId`. Labels and persisted `running` rows alone never count: the row must match the
+  // in-memory reservation before and after the read.
+  async isRunningAgent(input: { scheduleId: string; agentId: string }): Promise<boolean> {
+    const reason = await this.runningAgentDenialReason(input);
+    if (reason === null) {
+      return true;
+    }
+    this.logger.warn(
+      { scheduleId: input.scheduleId, agentId: input.agentId, reason },
+      "Denied schedule run agent check",
+    );
+    return false;
+  }
+
+  private async runningAgentDenialReason(input: {
+    scheduleId: string;
+    agentId: string;
+  }): Promise<string | null> {
+    const reservation = this.runningRuns.get(input.scheduleId);
+    const runId = reservation?.runId ?? null;
+    // Always read the schedule: malformed ids reject here instead of answering a quiet `false`.
+    const schedule = await this.store.get(input.scheduleId);
+    if (!schedule) {
+      return "schedule_not_found";
+    }
+    if (!reservation || runId === null) {
+      return "no_live_run";
+    }
+    if (schedule.target.type !== "new-agent") {
+      return "unsupported_target";
+    }
+    const run = schedule.runs.find((candidate) => candidate.id === runId);
+    if (!run || run.status !== "running") {
+      return "run_finished";
+    }
+    if (run.agentId === null) {
+      return "run_not_bound";
+    }
+    if (run.agentId !== input.agentId) {
+      return "agent_mismatch";
+    }
+    if (this.runningRuns.get(input.scheduleId) !== reservation || reservation.runId !== runId) {
+      return "run_finished";
+    }
+    return null;
   }
 
   async pause(id: string): Promise<StoredSchedule> {
@@ -675,7 +724,7 @@ export class ScheduleService {
     if (schedule.status === "completed") {
       throw new ScheduleStateConflictError(`Schedule ${id} is already completed`);
     }
-    if (this.runningScheduleIds.has(id)) {
+    if (this.runningRuns.has(id)) {
       throw new ScheduleStateConflictError(`Schedule ${id} is already running`);
     }
     await this.runSchedule(schedule, this.now(), { manual: true });
@@ -689,7 +738,7 @@ export class ScheduleService {
       if (schedule.status !== "active" || !schedule.nextRunAt) {
         continue;
       }
-      if (this.runningScheduleIds.has(schedule.id)) {
+      if (this.runningRuns.has(schedule.id)) {
         continue;
       }
       if (shouldCompleteSchedule(schedule, now)) {
@@ -836,7 +885,8 @@ export class ScheduleService {
   ): Promise<void> {
     const manual = options?.manual === true;
     // Reserve before store I/O; persisted history cannot prove a run is still alive.
-    this.runningScheduleIds.add(schedule.id);
+    const reservation: { runId: string | null } = { runId: null };
+    this.runningRuns.set(schedule.id, reservation);
     try {
       let runId: string;
       let scheduleWithRun: StoredSchedule;
@@ -860,6 +910,7 @@ export class ScheduleService {
         }
         ({ schedule: scheduleWithRun, runId } = claimed);
       }
+      reservation.runId = runId;
 
       try {
         const result = await this.runner(scheduleWithRun, runId);
@@ -886,7 +937,7 @@ export class ScheduleService {
         });
       }
     } finally {
-      this.runningScheduleIds.delete(schedule.id);
+      this.runningRuns.delete(schedule.id);
     }
   }
 

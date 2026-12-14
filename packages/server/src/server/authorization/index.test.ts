@@ -197,6 +197,24 @@ describe("SessionAuthorization", () => {
     expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
   });
 
+  test("checking a scheduled agent needs automation.manage", () => {
+    const workspaceOnly = new SessionAuthorization(["workspace.read", "workspace.write"]);
+    expect(
+      workspaceOnly.allowsInbound(inboundMessage("schedule.run.is_running_agent.request")),
+    ).toBe(false);
+    expect(
+      workspaceOnly.allowsOutbound(outboundMessage("schedule.run.is_running_agent.response")),
+    ).toBe(false);
+
+    const automation = new SessionAuthorization(["automation.manage"]);
+    expect(automation.allowsInbound(inboundMessage("schedule.run.is_running_agent.request"))).toBe(
+      true,
+    );
+    expect(
+      automation.allowsOutbound(outboundMessage("schedule.run.is_running_agent.response")),
+    ).toBe(true);
+  });
+
   test("assertPermissionsWithinCeiling permits subsets and rejects permissions outside the ceiling", () => {
     expect(() =>
       assertPermissionsWithinCeiling(["workspace.read"], ["access.manage", "workspace.read"]),

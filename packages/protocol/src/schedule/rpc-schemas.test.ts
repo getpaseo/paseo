@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ScheduleCreateRequestSchema, ScheduleUpdateRequestSchema } from "./rpc-schemas.js";
+import {
+  ScheduleCreateRequestSchema,
+  ScheduleRunIsRunningAgentRequestSchema,
+  ScheduleUpdateRequestSchema,
+} from "./rpc-schemas.js";
 
 describe("schedule RPC schemas", () => {
   it("round-trips new-agent run options on create requests", () => {
@@ -60,5 +64,23 @@ describe("schedule RPC schemas", () => {
         isolation: "worktree",
       },
     });
+  });
+
+  it("bounds schedule and agent ids on running-agent checks", () => {
+    const request = {
+      type: "schedule.run.is_running_agent.request",
+      requestId: "request-1",
+      scheduleId: "3f9a1c2b",
+      agentId: "a".repeat(128),
+    } as const;
+    expect(ScheduleRunIsRunningAgentRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      ScheduleRunIsRunningAgentRequestSchema.safeParse({ ...request, agentId: "a".repeat(129) })
+        .success,
+    ).toBe(false);
+    expect(
+      ScheduleRunIsRunningAgentRequestSchema.safeParse({ ...request, scheduleId: "s".repeat(129) })
+        .success,
+    ).toBe(false);
   });
 });

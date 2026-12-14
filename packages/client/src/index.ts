@@ -671,6 +671,20 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface PaseoScheduleRunAgentInput {
+  scheduleId: string;
+  agentId: string;
+}
+
+export interface PaseoScheduleActions {
+  /**
+   * Whether `agentId` is the agent this host launched for the schedule's live run. Only new-agent
+   * schedules can answer `true`. Missing schedules, unbound or finished runs, and other agents
+   * answer `false`. The answer holds at lookup time only; check again where the guarded work runs.
+   */
+  isRunningAgent(input: PaseoScheduleRunAgentInput): Promise<boolean>;
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
   dispose(): Promise<void>;
@@ -681,6 +695,7 @@ export interface PaseoApi {
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
   readonly config: PaseoConfigActions;
+  readonly schedules: PaseoScheduleActions;
 }
 
 export interface PaseoClient extends PaseoApi {
@@ -987,6 +1002,9 @@ export function createPaseoApi(
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
+    },
+    schedules: {
+      isRunningAgent: (input) => isScheduleRunningAgent(daemonClient, input),
     },
   };
 }
@@ -1428,6 +1446,18 @@ function listProviderUsage(
     return Promise.reject(new Error("Update the host to list provider usage."));
   }
   return daemonClient.listProviderUsage(options);
+}
+
+function isScheduleRunningAgent(
+  daemonClient: DaemonClient,
+  input: PaseoScheduleRunAgentInput,
+): Promise<boolean> {
+  daemonClient.ensureConnected();
+  // COMPAT(scheduleRunningAgentCheck): added in v0.21.4, remove gate after 2027-06-14.
+  if (daemonClient.getLastServerInfoMessage()?.features?.scheduleRunningAgentCheck !== true) {
+    return Promise.reject(new Error("Update the host to check scheduled agents."));
+  }
+  return daemonClient.scheduleRunIsRunningAgent(input);
 }
 
 async function waitForProvidersReady(

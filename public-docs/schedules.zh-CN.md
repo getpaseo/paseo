@@ -41,3 +41,7 @@ cron 是标准的节奏表示。CLI 接受 `5m` 或 `1h` 这样的简单预设�
 要保留运行结果，请关闭 **Archive on finish**：在应用的定时任务视图中打开该定时任务，关闭该开关并保存；在 CLI 中传入 `--no-archive-on-finish`；通过 MCP 传入 `archiveOnFinish: false`。Paseo 会让每次运行的工作区和 Agent 保持活跃，直到你手动归档；在创建 Agent 之前就失败的运行仍会被清理。该选项同样适用于 **Project directory** 隔离；归档该工作区不会删除项目目录。
 
 存储的选项是 `target.config.archiveOnFinish`，一个布尔值，省略时默认为 `true`。heartbeat 使用已有的 Agent，没有这个选项。
+
+## 验证定时任务 Agent {#verify-a-scheduled-agent}
+
+定时任务运行会给其 Agent 加上 `paseo.schedule-id` 和 `paseo.schedule-run` 标签，但任何客户端都可以设置标签。只应为某次运行启动的 Agent 执行的插件工具，应改为调用 [`schedules.isRunningAgent`](/docs/sdk/reference#clientschedules)；参阅[将工具限定于定时任务运行](/docs/plugins/hooks#guard-a-tool-to-a-schedule-run)。

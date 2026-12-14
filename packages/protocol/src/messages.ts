@@ -136,6 +136,7 @@ import {
   ScheduleResumeRequestSchema,
   ScheduleDeleteRequestSchema,
   ScheduleRunOnceRequestSchema,
+  ScheduleRunIsRunningAgentRequestSchema,
   ScheduleUpdateRequestSchema,
   ScheduleCreateResponseSchema,
   ScheduleListResponseSchema,
@@ -145,6 +146,7 @@ import {
   ScheduleResumeResponseSchema,
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
+  ScheduleRunIsRunningAgentResponseSchema,
   ScheduleUpdateResponseSchema,
 } from "./schedule/rpc-schemas.js";
 import {
@@ -4277,6 +4279,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ScheduleResumeRequestSchema,
   ScheduleDeleteRequestSchema,
   ScheduleRunOnceRequestSchema,
+  ScheduleRunIsRunningAgentRequestSchema,
   ScheduleUpdateRequestSchema,
   LoopRunRequestSchema,
   LoopListRequestSchema,
@@ -4633,6 +4636,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceArchiveList: z.boolean().optional(),
         // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
         archiveHeads: z.boolean().optional(),
+        // COMPAT(scheduleRunningAgentCheck): added in v0.21.4, remove gate after 2027-06-14.
+        scheduleRunningAgentCheck: z.boolean().optional(),
         // COMPAT(workspaceFileEditing): added in v0.2.0, remove after 2027-01-18 once daemon floor >= v0.2.0.
         workspaceFileEditing: z.boolean().optional(),
         // COMPAT(fileByteWrites): added in v0.13.0, remove gate after 2027-04-20.
@@ -8786,6 +8791,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ScheduleResumeResponseSchema,
   ScheduleDeleteResponseSchema,
   ScheduleRunOnceResponseSchema,
+  ScheduleRunIsRunningAgentResponseSchema,
   ScheduleUpdateResponseSchema,
   LoopRunResponseSchema,
   LoopListResponseSchema,
@@ -9005,6 +9011,9 @@ export type SchedulePauseResponse = z.infer<typeof SchedulePauseResponseSchema>;
 export type ScheduleResumeResponse = z.infer<typeof ScheduleResumeResponseSchema>;
 export type ScheduleDeleteResponse = z.infer<typeof ScheduleDeleteResponseSchema>;
 export type ScheduleRunOnceResponse = z.infer<typeof ScheduleRunOnceResponseSchema>;
+export type ScheduleRunIsRunningAgentResponse = z.infer<
+  typeof ScheduleRunIsRunningAgentResponseSchema
+>;
 export type ScheduleUpdateResponse = z.infer<typeof ScheduleUpdateResponseSchema>;
 export type LoopRunResponse = z.infer<typeof LoopRunResponseSchema>;
 export type LoopListResponse = z.infer<typeof LoopListResponseSchema>;
@@ -9085,6 +9094,9 @@ export type SchedulePauseRequest = z.infer<typeof SchedulePauseRequestSchema>;
 export type ScheduleResumeRequest = z.infer<typeof ScheduleResumeRequestSchema>;
 export type ScheduleDeleteRequest = z.infer<typeof ScheduleDeleteRequestSchema>;
 export type ScheduleRunOnceRequest = z.infer<typeof ScheduleRunOnceRequestSchema>;
+export type ScheduleRunIsRunningAgentRequest = z.infer<
+  typeof ScheduleRunIsRunningAgentRequestSchema
+>;
 export type ScheduleUpdateRequest = z.infer<typeof ScheduleUpdateRequestSchema>;
 export type LoopRunRequest = z.infer<typeof LoopRunRequestSchema>;
 export type LoopListRequest = z.infer<typeof LoopListRequestSchema>;

@@ -1259,6 +1259,11 @@ export interface InspectScheduleOptions {
   id: string;
   requestId?: string;
 }
+export interface ScheduleRunIsRunningAgentOptions {
+  scheduleId: string;
+  agentId: string;
+  requestId?: string;
+}
 export interface UpdateScheduleNewAgentConfig {
   provider?: string;
   model?: string | null;
@@ -8431,6 +8436,19 @@ export class DaemonClientCore {
       },
       responseType: "schedule/inspect/response",
     });
+  }
+
+  async scheduleRunIsRunningAgent(options: ScheduleRunIsRunningAgentOptions): Promise<boolean> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "schedule.run.is_running_agent.request",
+        scheduleId: options.scheduleId,
+        agentId: options.agentId,
+      },
+      responseType: "schedule.run.is_running_agent.response",
+    });
+    return payload.running;
   }
 
   async scheduleLogs(options: InspectScheduleOptions): Promise<ScheduleLogsPayload> {
