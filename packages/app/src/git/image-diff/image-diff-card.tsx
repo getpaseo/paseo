@@ -8,7 +8,8 @@ import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { X, ZoomIn } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
+import ZoomIn from "lucide-react-native/icons/zoom-in";
 import { ZoomableImage } from "@/components/zoomable-viewport/image";
 import { useImageDiffQuery, type ImageDetails } from "./use-image-diff-query";
 
