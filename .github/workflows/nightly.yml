@@ -41,6 +41,7 @@ jobs:
       action: ${{ steps.plan.outputs.action }}
       version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
+      platforms: ${{ steps.plan.outputs.platforms }}
       publish: ${{ steps.mode.outputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -88,12 +89,17 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "$RETRY_VERSION" ]]; then
-            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" | tee -a "$GITHUB_OUTPUT"
+            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" > nightly/plan.txt
           else
-            node scripts/nightly-release.mjs plan --state nightly/nightly.json --source "$GITHUB_SHA" --stable-tag "$STABLE_TAG" | tee -a "$GITHUB_OUTPUT"
+            node scripts/nightly-release.mjs plan --state nightly/nightly.json --source "$GITHUB_SHA" --stable-tag "$STABLE_TAG" > nightly/plan.txt
+          fi
+          cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
+          version="$(sed -n 's/^version=//p' nightly/plan.txt)"
+          # Preview the planned Nightly's notes. The release body only shows published Nightlies.
+          if [[ -n "$version" ]]; then
+            node scripts/nightly-release.mjs notes --state nightly/nightly.json --repository "$GH_REPO" --version "$version" >> "$GITHUB_STEP_SUMMARY"
           fi
           node scripts/nightly-release.mjs notes --state nightly/nightly.json --repository "$GH_REPO" > nightly/notes.md
-          cat nightly/notes.md >> "$GITHUB_STEP_SUMMARY"
 
       # Recorded before building, so a partial failure keeps its version and
       # commit, and the next run on the same day takes the next build number.
@@ -113,7 +119,7 @@ jobs:
 
   desktop:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (contains(needs.plan.outputs.platforms, 'macos') || contains(needs.plan.outputs.platforms, 'windows') || contains(needs.plan.outputs.platforms, 'linux'))
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -131,16 +137,46 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.plan.outputs.version }}
           COMMIT: ${{ needs.plan.outputs.commit }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
         run: |
+          set -euo pipefail
+          read -ra missing <<<"${PLATFORMS//npm/}"
+          declare -A artifacts=([macos]="desktop-macos-arm64 desktop-macos-x64" [windows]=desktop-windows [linux]=desktop-linux)
+
+          # A retry after a failed upload reuses the builds of the Nightly's first run,
+          # which were attested at its commit, instead of rebuilding after main moved.
+          previous="$(gh run list --workflow desktop-release.yml --event workflow_dispatch --limit 100 \
+            --json databaseId,displayTitle --jq "[.[] | select(.displayTitle == \"Desktop Nightly $VERSION\")] | first | .databaseId // empty")"
+          if [[ -n "$previous" ]]; then
+            available="$(gh api "repos/$GH_REPO/actions/runs/$previous/artifacts" --jq '.artifacts[] | select(.expired | not) | .name')"
+            reusable=true
+            for platform in "${missing[@]}"; do
+              for artifact in ${artifacts[$platform]}; do
+                grep -qx "$artifact" <<<"$available" || reusable=false
+              done
+            done
+            if [[ "$reusable" == true ]]; then
+              echo "Reusing the builds from run $previous."
+              echo "run_id=$previous" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          platform=all
+          if [[ "${#missing[@]}" -eq 1 ]]; then
+            platform="${missing[0]}"
+          fi
           # Each platform publishes on its own, so a failed platform does not fail this job.
+          # desktop-release.yml refuses to build when main is no longer at the Nightly's commit.
           run_id="$(scripts/run-workflow-and-wait.sh desktop-release.yml "Desktop Nightly $VERSION" \
-            -f tag="$NIGHTLY_TAG" -f checkout_ref="$COMMIT" -f publish=false -f nightly_version="$VERSION")" || true
+            -f tag="$NIGHTLY_TAG" -f checkout_ref="$COMMIT" -f publish=false -f nightly_version="$VERSION" \
+            -f platform="$platform")" || true
           test -n "$run_id"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
 
   npm:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true'
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.platforms, 'npm')
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -167,8 +203,6 @@ jobs:
     permissions:
       contents: write
       actions: read
-      id-token: write
-      attestations: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.plan.outputs.version }}
@@ -206,7 +240,7 @@ jobs:
               builds/desktop-macos-x64/nightly-mac.yml manifests/nightly-mac.yml
           fi
           if [[ -f builds/desktop-windows/nightly.yml ]]; then
-            cp builds/desktop-windows/Paseo-Setup-"$VERSION"-* staged/windows/
+            cp builds/desktop-windows/Paseo-Setup-"$VERSION"[-.]* staged/windows/
             cp builds/desktop-windows/nightly.yml manifests/nightly.yml
           fi
           if [[ -f builds/desktop-linux/nightly-linux.yml ]]; then
@@ -214,33 +248,60 @@ jobs:
             cp builds/desktop-linux/nightly-linux.yml manifests/nightly-linux.yml
           fi
 
-      - name: Attest desktop builds
-        if: hashFiles('staged/**') != ''
-        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
-        with:
-          subject-path: staged/*/*
-
       - name: Publish each platform
         env:
           NPM_RESULT: ${{ needs.npm.result }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
         run: |
           set -euo pipefail
           release_lookup="$(node scripts/github-release.mjs --repo "$GH_REPO" --tag "$NIGHTLY_TAG")"
           declare -A manifest=([macos]=nightly-mac.yml [windows]=nightly.yml [linux]=nightly-linux.yml)
-          for platform in macos windows linux; do
-            if [[ ! -f "manifests/${manifest[$platform]}" ]]; then
-              echo "::warning::$platform is not available in Nightly $VERSION."
-              continue
+
+          # Makes a platform's build the one updaters and the download page offer.
+          publish_head() {
+            local platform="$1"
+            if [[ "$platform" == linux ]]; then
+              # The download page links this unversioned copy. electron-updater replaces an
+              # installed AppImage in place only when its name has no version, so a
+              # downloaded Nightly keeps its path, shortcuts and CLI symlink across updates.
+              mkdir -p download || return 1
+              cp "staged/linux/Paseo-$VERSION-x86_64.AppImage" download/Paseo-nightly-x86_64.AppImage || return 1
+              node scripts/release-checksums.mjs download SHA256SUMS-nightly-linux.txt || return 1
+              node scripts/upload-release-assets.mjs "$release_lookup" download "$GH_REPO" || return 1
             fi
-            node scripts/release-checksums.mjs "staged/$platform" "SHA256SUMS-$VERSION-$platform.txt"
-            node scripts/upload-release-assets.mjs "$release_lookup" "staged/$platform" "$GH_REPO"
-            becomes_head="$(node scripts/nightly-release.mjs record --state nightly/nightly.json --version "$VERSION" --platform "$platform")"
-            # A late or retried build never replaces the manifest of a newer one.
-            if [[ "$becomes_head" == "becomes_head=true" ]]; then
-              gh release upload "$NIGHTLY_TAG" "manifests/${manifest[$platform]}" --clobber
+            gh release upload "$NIGHTLY_TAG" "manifests/${manifest[$platform]}" --clobber
+          }
+
+          # Publishes one platform. On failure the platform keeps its previous Nightly,
+          # its record is unchanged, and the next platform still publishes.
+          publish_platform() {
+            local platform="$1" becomes_head
+            node scripts/release-checksums.mjs "staged/$platform" "SHA256SUMS-$VERSION-$platform.txt" || return 1
+            node scripts/upload-release-assets.mjs "$release_lookup" "staged/$platform" "$GH_REPO" || return 1
+            cp nightly/nightly.json nightly/previous.json || return 1
+            becomes_head="$(node scripts/nightly-release.mjs record --state nightly/nightly.json --version "$VERSION" --platform "$platform")" || return 1
+            # A late or retried build never replaces the files of a newer one.
+            if [[ "$becomes_head" == "becomes_head=true" ]] && ! publish_head "$platform"; then
+              cp nightly/previous.json nightly/nightly.json
+              return 1
+            fi
+            # Upload the record with each platform so it moves with the update feed.
+            gh release upload "$NIGHTLY_TAG" nightly/nightly.json --clobber ||
+              echo "::warning::The record did not upload after $platform. The next upload carries it."
+          }
+
+          for platform in macos windows linux; do
+            if [[ " $PLATFORMS " != *" $platform "* ]]; then
+              echo "$platform already offers Nightly $VERSION. Its files stay as published."
+            elif [[ ! -f "manifests/${manifest[$platform]}" ]]; then
+              echo "::warning::$platform is not available in Nightly $VERSION."
+            elif ! publish_platform "$platform"; then
+              echo "::warning::$platform failed to publish Nightly $VERSION and keeps its previous Nightly."
             fi
           done
-          if [[ "$NPM_RESULT" == success ]]; then
+          if [[ " $PLATFORMS " != *" npm "* ]]; then
+            echo "npm already offers Nightly $VERSION."
+          elif [[ "$NPM_RESULT" == success ]]; then
             node scripts/nightly-release.mjs record --state nightly/nightly.json --version "$VERSION" --platform npm
           else
             echo "::warning::npm did not publish Nightly $VERSION."

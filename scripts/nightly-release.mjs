@@ -131,26 +131,47 @@ export function listChangesSinceStable(git, { source, stableTag }) {
 // Planning a Nightly
 // ---------------------------------------------------------------------------
 
-function firstNightlyOf(state, number) {
-  const oldestFirst = state.nightlies.toReversed();
-  const first = oldestFirst.find((nightly) =>
-    nightly.notes.sinceStable.some((pullRequest) => pullRequest.number === number),
-  );
-  return first ? { version: first.version, createdAt: first.createdAt } : null;
+/** Whether any platform offered this Nightly. A planned Nightly whose builds all failed never reached testers. */
+function isPublished(nightly) {
+  return Object.keys(nightly.platforms).length > 0;
+}
+
+function newestPublished(state) {
+  return state.nightlies.find(isPublished) ?? null;
 }
 
 /**
- * What tonight's run does. It skips when main has not moved since the newest
- * Nightly. Otherwise it names the next version and records the new entry
- * before anything builds, so a failed platform can be retried from the same
- * commit after main moves on.
+ * When testers could first get a pull request: the earliest time any platform
+ * offered a Nightly that contains it. Null until a platform has offered one.
+ */
+function firstAvailability(state, number) {
+  let first = null;
+  for (const nightly of state.nightlies) {
+    if (!nightly.notes.sinceStable.some((pullRequest) => pullRequest.number === number)) {
+      continue;
+    }
+    for (const { availableAt } of Object.values(nightly.platforms)) {
+      if (first === null || availableAt < first.availableAt) {
+        first = { version: nightly.version, availableAt };
+      }
+    }
+  }
+  return first;
+}
+
+/**
+ * What tonight's run does. It skips when the newest published Nightly already
+ * has main's commit. Otherwise it names the next version and records the new
+ * entry before anything builds, so a failed platform can be retried from the
+ * same commit after main moves on. Notes compare with the newest Nightly a
+ * platform published, because a Nightly that failed everywhere reached nobody.
  */
 export function planNightly({ state, git, source, stable, now }) {
-  const newest = state.nightlies[0] ?? null;
-  if (newest?.commit === source) {
+  const previous = newestPublished(state);
+  if (previous?.commit === source) {
     return {
       action: "skip",
-      reason: `main is still at ${source.slice(0, 12)}, built as ${newest.version}.`,
+      reason: `main is still at ${source.slice(0, 12)}, published as ${previous.version}.`,
       state,
     };
   }
@@ -160,24 +181,19 @@ export function planNightly({ state, git, source, stable, now }) {
     date: now,
     publishedVersions: state.nightlies.map((nightly) => nightly.version),
   });
-  const createdAt = now.toISOString();
-  const sinceStable = listChangesSinceStable(git, { source, stableTag: stable.tag }).map(
-    ({ number, title }) => ({
-      number,
-      title,
-      firstNightly: firstNightlyOf(state, number) ?? { version, createdAt },
-    }),
-  );
-  const sinceNightly = newest
-    ? listPullRequests(git, `${newest.commit}..${source}`).map((pullRequest) => pullRequest.number)
+  const sinceStable = listChangesSinceStable(git, { source, stableTag: stable.tag });
+  const sinceNightly = previous
+    ? listPullRequests(git, `${previous.commit}..${source}`).map(
+        (pullRequest) => pullRequest.number,
+      )
     : null;
 
   const entry = {
     version,
     commit: source,
-    createdAt,
+    createdAt: now.toISOString(),
     stable: { version: stable.version, tag: stable.tag },
-    previous: newest ? { version: newest.version, commit: newest.commit } : null,
+    previous: previous ? { version: previous.version, commit: previous.commit } : null,
     notes: {
       sinceNightly:
         sinceNightly === null
@@ -192,8 +208,22 @@ export function planNightly({ state, git, source, stable, now }) {
     action: "build",
     version,
     commit: source,
+    platforms: NIGHTLY_PLATFORMS,
     state: { ...state, nightlies: [entry, ...state.nightlies] },
   };
+}
+
+/**
+ * Rebuilds a recorded Nightly from its recorded commit, for the platforms that
+ * never published it. Platforms that did keep their live files untouched.
+ */
+export function retryNightly(state, version) {
+  const entry = findNightly(state, version);
+  const platforms = NIGHTLY_PLATFORMS.filter((platform) => !entry.platforms[platform]);
+  if (platforms.length === 0) {
+    return { action: "skip", reason: `${version} is already available on every platform.` };
+  }
+  return { action: "build", version: entry.version, commit: entry.commit, platforms };
 }
 
 // ---------------------------------------------------------------------------
@@ -246,32 +276,40 @@ function formatDay(isoDate) {
   });
 }
 
-function formatPullRequest(pullRequest, repository) {
+function formatPullRequest(state, pullRequest, repository) {
   const link = `[#${pullRequest.number}](https://github.com/${repository}/pull/${pullRequest.number})`;
-  const first = pullRequest.firstNightly
-    ? ` · first in Nightly ${formatDay(pullRequest.firstNightly.createdAt)}`
-    : "";
-  return `- ${pullRequest.title} (${link})${first}`;
+  const first = firstAvailability(state, pullRequest.number);
+  const exposure = first ? ` · first in Nightly ${formatDay(first.availableAt)}` : "";
+  return `- ${pullRequest.title} (${link})${exposure}`;
 }
 
-function formatPullRequestList(pullRequests, repository) {
+function formatPullRequestList(state, pullRequests, repository) {
   if (pullRequests.length === 0) {
     return "No pull requests.";
   }
-  return pullRequests.map((pullRequest) => formatPullRequest(pullRequest, repository)).join("\n");
+  return pullRequests
+    .map((pullRequest) => formatPullRequest(state, pullRequest, repository))
+    .join("\n");
 }
 
-/** The rolling release body: tonight's notes and what each platform has. */
-export function renderNightlyNotes(state, { repository }) {
-  const newest = state.nightlies[0];
+/**
+ * The rolling release body: the newest published Nightly's notes and what
+ * each platform has. Pass `version` to preview a planned Nightly's notes.
+ */
+export function renderNightlyNotes(state, { repository, version }) {
+  const newest = version ? findNightly(state, version) : newestPublished(state);
   if (!newest) {
     return "No Nightly has been published yet.";
   }
+  const source = `https://github.com/${repository}`;
 
   const lines = [
     `A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.`,
     "",
-    `**${newest.version}** from [\`${newest.commit.slice(0, 12)}\`](https://github.com/${repository}/commit/${newest.commit}), built ${newest.createdAt}.`,
+    `**${newest.version}** from [\`${newest.commit.slice(0, 12)}\`](${source}/commit/${newest.commit}), built ${newest.createdAt}.`,
+    "",
+    // GitHub's "Source code" downloads on this release follow its tag, not this Nightly.
+    `Source code: [browse](${source}/tree/${newest.commit}) · [download](${source}/archive/${newest.commit}.tar.gz). The Source code archives below are not this Nightly.`,
     "",
     "| Platform | Nightly | Available since |",
     "| --- | --- | --- |",
@@ -290,14 +328,14 @@ export function renderNightlyNotes(state, { repository }) {
       "",
       `### Since last Nightly ${newest.previous.version}`,
       "",
-      formatPullRequestList(newest.notes.sinceNightly, repository),
+      formatPullRequestList(state, newest.notes.sinceNightly, repository),
     );
   }
   lines.push(
     "",
     `### Since Stable ${newest.stable.version}`,
     "",
-    formatPullRequestList(newest.notes.sinceStable, repository),
+    formatPullRequestList(state, newest.notes.sinceStable, repository),
     "",
     `Every Nightly, its commit and its notes are kept in \`${NIGHTLY_STATE_ASSET}\` on this release.`,
   );
@@ -384,12 +422,26 @@ function runCommand(command, options) {
         writeOutputs({ action: "skip", reason: plan.reason });
         return;
       }
-      writeOutputs({ action: "build", version: plan.version, commit: plan.commit });
+      writeOutputs({
+        action: "build",
+        version: plan.version,
+        commit: plan.commit,
+        platforms: plan.platforms.join(" "),
+      });
       return;
     }
     case "retry": {
-      const entry = findNightly(readState(statePath), requireOption(options, "version"));
-      writeOutputs({ action: "build", version: entry.version, commit: entry.commit });
+      const retry = retryNightly(readState(statePath), requireOption(options, "version"));
+      if (retry.action === "skip") {
+        writeOutputs({ action: "skip", reason: retry.reason });
+        return;
+      }
+      writeOutputs({
+        action: "build",
+        version: retry.version,
+        commit: retry.commit,
+        platforms: retry.platforms.join(" "),
+      });
       return;
     }
     case "record": {
@@ -406,6 +458,7 @@ function runCommand(command, options) {
       process.stdout.write(
         renderNightlyNotes(readState(statePath), {
           repository: requireOption(options, "repository"),
+          version: options.version,
         }),
       );
       return;

@@ -78,7 +78,9 @@ export function nightlyDownloadUrls(release: NightlyRelease) {
     macIntel: file(release.macos, (v) => `Paseo-${v}-x64.dmg`),
     windowsExeX64: file(release.windows, (v) => `Paseo-Setup-${v}-x64.exe`),
     windowsExeArm64: file(release.windows, (v) => `Paseo-Setup-${v}-arm64.exe`),
-    linuxAppImage: file(release.linux, (v) => `Paseo-${v}-x86_64.AppImage`),
+    // An unversioned copy of the newest Linux Nightly. electron-updater keeps an
+    // installed AppImage's path only when its name has no version.
+    linuxAppImage: file(release.linux, () => "Paseo-nightly-x86_64.AppImage"),
     linuxDeb: file(release.linux, (v) => `Paseo-${v}-amd64.deb`),
     linuxRpm: file(release.linux, (v) => `Paseo-${v}-x86_64.rpm`),
   };

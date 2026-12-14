@@ -142,6 +142,17 @@ jobs:
             exit 1
           fi
 
+      # Provenance names this run's commit, so a Nightly builds only that commit.
+      # A rebuild after main has moved stops here instead of attesting the wrong source.
+      - name: Verify Nightly source
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -231,7 +242,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
@@ -292,6 +303,17 @@ jobs:
             exit 1
           fi
 
+      # Provenance names this run's commit, so a Nightly builds only that commit.
+      # A rebuild after main has moved stops here instead of attesting the wrong source.
+      - name: Verify Nightly source
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -344,7 +366,7 @@ jobs:
           build_args+=("-c.publish.channel=$RELEASE_CHANNEL")
           if [[ "$RELEASE_CHANNEL" == nightly ]]; then
             # Every Nightly shares one release, so its AppImage needs a versioned name.
-            # The updater keeps a versioned name when it replaces the installed file.
+            # The Nightly workflow also publishes an unversioned copy for downloads.
             build_args+=('-c.appImage.artifactName=Paseo-${version}-${arch}.${ext}')
           fi
           npm run build:desktop "${build_args[@]}"
@@ -374,7 +396,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |
@@ -428,6 +450,17 @@ jobs:
         run: |
           if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
+            exit 1
+          fi
+
+      # Provenance names this run's commit, so a Nightly builds only that commit.
+      # A rebuild after main has moved stops here instead of attesting the wrong source.
+      - name: Verify Nightly source
+        if: env.RELEASE_CHANNEL == 'nightly'
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
             exit 1
           fi
 
@@ -505,7 +538,7 @@ jobs:
           node scripts/upload-release-assets.mjs "$release_lookup" "$release_dir" "${{ github.repository }}"
 
       - name: Attest desktop binaries
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
         with:
           subject-path: |

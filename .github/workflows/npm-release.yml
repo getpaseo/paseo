@@ -54,6 +54,16 @@ jobs:
         env:
           REF: ${{ github.ref }}
         run: test "$REF" = refs/heads/main
+      # npm provenance names this run's commit, so a Nightly publishes only that commit.
+      - name: Require the Nightly commit to be this run's commit
+        if: env.NIGHTLY_VERSION != ''
+        env:
+          NIGHTLY_COMMIT: ${{ inputs.nightly_commit }}
+        run: |
+          if [ "$NIGHTLY_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::This run is at $GITHUB_SHA but the Nightly is $NIGHTLY_COMMIT. main has moved, so the next Nightly will include this commit."
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.nightly_commit || github.sha }}

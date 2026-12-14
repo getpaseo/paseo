@@ -36,4 +36,13 @@ fi
 
 echo "$run_id"
 echo "Waiting for $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id" >&2
-gh run watch "$run_id" --interval 60 --exit-status >&2
+# `gh run watch` can stop early on a network error while the run keeps going, so
+# its exit status is not the run's result. Wait until GitHub says the run completed.
+until [[ "$(gh run view "$run_id" --json status --jq .status 2>/dev/null || true)" == completed ]]; do
+  gh run watch "$run_id" --interval 60 >&2 || sleep 60
+done
+conclusion="$(gh run view "$run_id" --json conclusion --jq .conclusion)"
+if [[ "$conclusion" != success ]]; then
+  echo "::warning::Run $run_id finished with $conclusion." >&2
+  exit 1
+fi

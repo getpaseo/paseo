@@ -16,6 +16,7 @@ import {
   platformHead,
   recordAvailability,
   renderNightlyNotes,
+  retryNightly,
 } from "./nightly-release.mjs";
 
 const scriptPath = fileURLToPath(new URL("./nightly-release.mjs", import.meta.url));
@@ -145,10 +146,12 @@ test("one release cycle: versions, notes since Nightly and Stable, and a cherry-
     assert.deepEqual(titles(wednesdayEntry.notes.sinceStable), [
       "#201 Move workspaces into a collapsible sidebar",
     ]);
-    assert.deepEqual(wednesdayEntry.notes.sinceStable[0].firstNightly, {
-      version: "0.21.3-nightly.20261214.1",
-      createdAt: "2026-12-14T23:00:00.000Z",
-    });
+    assert.match(
+      renderNightlyNotes(recordAll(wednesday.state, wednesday.version, 16), {
+        repository: "getpaseo/paseo",
+      }),
+      /Move workspaces into a collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Mon, Dec 14/,
+    );
   } finally {
     repository.cleanup();
   }
@@ -194,12 +197,13 @@ test("a second run the same day counts up the build number", () => {
     repository.cutStable("0.21.2", { baseTag: "main" });
     repository.merge(201, "Move workspaces into a collapsible sidebar");
     const first = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    const published = recordAll(first.state, first.version, 14);
 
-    const unchanged = plan(repository, first.state, { stable: "0.21.2", day: 14 });
+    const unchanged = plan(repository, published, { stable: "0.21.2", day: 14 });
     assert.equal(unchanged.action, "skip");
 
     repository.merge(202, "Reconnect after the laptop wakes from sleep");
-    const second = plan(repository, first.state, { stable: "0.21.2", day: 14 });
+    const second = plan(repository, published, { stable: "0.21.2", day: 14 });
     assert.equal(second.version, "0.21.3-nightly.20261214.2");
     assert.deepEqual(titles(second.state.nightlies[0].notes.sinceNightly), [
       "#202 Reconnect after the laptop wakes from sleep",
@@ -245,6 +249,101 @@ test("a late retry keeps its downloads but never replaces a newer build", () => 
   }
 });
 
+test("a Nightly that published nowhere is not a baseline and does not block the next run", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    // Monday's run records its plan, then every platform fails.
+    const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    assert.equal(
+      renderNightlyNotes(monday.state, { repository: "getpaseo/paseo" }),
+      "No Nightly has been published yet.",
+    );
+
+    // main has not moved, but nothing reached testers, so Tuesday builds again.
+    const tuesday = plan(repository, monday.state, { stable: "0.21.2", day: 15 });
+    assert.equal(tuesday.action, "build");
+    assert.equal(tuesday.version, "0.21.3-nightly.20261215.1");
+    const tuesdayEntry = tuesday.state.nightlies[0];
+    assert.equal(tuesdayEntry.previous, null, "a failed Nightly is not the previous one");
+    assert.equal(tuesdayEntry.notes.sinceNightly, null);
+
+    const tuesdayState = recordAll(tuesday.state, tuesday.version, 15);
+    const notes = renderNightlyNotes(tuesdayState, { repository: "getpaseo/paseo" });
+    assert.match(notes, /\*\*0\.21\.3-nightly\.20261215\.1\*\*/);
+    assert.match(notes, /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/);
+    assert.doesNotMatch(notes, /Since last Nightly/);
+
+    // Wednesday's notes measure from Tuesday, the Nightly testers actually had.
+    repository.merge(202, "Reconnect after the laptop wakes from sleep");
+    const wednesday = plan(repository, tuesdayState, { stable: "0.21.2", day: 16 });
+    assert.deepEqual(wednesday.state.nightlies[0].previous, {
+      version: tuesday.version,
+      commit: tuesdayEntry.commit,
+    });
+    assert.deepEqual(titles(wednesday.state.nightlies[0].notes.sinceNightly), [
+      "#202 Reconnect after the laptop wakes from sleep",
+    ]);
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a change is first in Nightly when a platform first offered it, not when it was planned", () => {
+  const repository = createRepository();
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.2", { baseTag: "main" });
+    repository.merge(201, "Move workspaces into a collapsible sidebar");
+    const monday = plan(repository, emptyNightlyState(), { stable: "0.21.2", day: 14 });
+    // Planned Monday night, the only platform published after midnight.
+    const state = recordAvailability(monday.state, {
+      version: monday.version,
+      platform: "linux",
+      at: new Date("2026-12-15T02:00:00.000Z"),
+    }).state;
+    assert.match(
+      renderNightlyNotes(state, { repository: "getpaseo/paseo" }),
+      /collapsible sidebar \(\[#201\]\(.*\)\) · first in Nightly Tue, Dec 15/,
+    );
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("notes link the exact source commit, not the release's source archives", () => {
+  const { repository, tuesday } = runReleaseCycle();
+  try {
+    const commit = tuesday.state.nightlies[0].commit;
+    const notes = renderNightlyNotes(recordAll(tuesday.state, tuesday.version, 15), {
+      repository: "getpaseo/paseo",
+    });
+    assert.ok(notes.includes(`https://github.com/getpaseo/paseo/tree/${commit}`));
+    assert.ok(notes.includes(`https://github.com/getpaseo/paseo/archive/${commit}.tar.gz`));
+  } finally {
+    repository.cleanup();
+  }
+});
+
+test("a retry rebuilds only the platforms its Nightly is missing", () => {
+  const { repository, monday } = runReleaseCycle();
+  try {
+    const partial = recordAll(monday.state, monday.version, 14, ["macos", "npm"]);
+    assert.deepEqual(retryNightly(partial, monday.version), {
+      action: "build",
+      version: monday.version,
+      commit: monday.state.nightlies[0].commit,
+      platforms: ["windows", "linux"],
+    });
+    const complete = recordAll(partial, monday.version, 14, ["windows", "linux"]);
+    assert.equal(retryNightly(complete, monday.version).action, "skip");
+  } finally {
+    repository.cleanup();
+  }
+});
+
 function withPlannedNightly(state, version, day) {
   const nightly = {
     version,
@@ -276,7 +375,13 @@ test("rotation keeps the newest builds and each platform's current build", () =>
     `Paseo-Setup-${version}-x64.exe`,
     `SHA256SUMS-${version}-desktop-linux.txt`,
   ]);
-  assets.push("nightly-mac.yml", "nightly.yml", "nightly-linux.yml", "nightly.json");
+  assets.push(
+    "nightly-mac.yml",
+    "nightly.yml",
+    "nightly-linux.yml",
+    "nightly.json",
+    "Paseo-nightly-x86_64.AppImage",
+  );
 
   const rotated = listRotatedAssets(state, assets, { keep: 7 });
   assert.deepEqual(rotated, [
@@ -310,17 +415,27 @@ test("the command line plans, retries, records and renders from nightly.json", (
       "--now",
       "2026-12-14T23:00:00.000Z",
     ]);
-    assert.equal(planOutput, `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\n`);
-
     assert.equal(
-      run(["plan", "--state", statePath, "--source", source, "--stable-tag", "v0.21.2"]),
-      `action=skip\nreason=main is still at ${source.slice(0, 12)}, built as 0.21.3-nightly.20261214.1.\n`,
+      planOutput,
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm\n`,
     );
 
     repository.merge(202, "Reconnect after the laptop wakes from sleep");
     assert.equal(
       run(["retry", "--state", statePath, "--version", "0.21.3-nightly.20261214.1"]),
-      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\n`,
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm\n`,
+    );
+    assert.match(
+      run([
+        "notes",
+        "--state",
+        statePath,
+        "--repository",
+        "getpaseo/paseo",
+        "--version",
+        "0.21.3-nightly.20261214.1",
+      ]),
+      /\*\*0\.21\.3-nightly\.20261214\.1\*\*/,
     );
 
     assert.equal(
@@ -334,6 +449,10 @@ test("the command line plans, retries, records and renders from nightly.json", (
         "linux",
       ]),
       "becomes_head=true\n",
+    );
+    assert.equal(
+      run(["plan", "--state", statePath, "--source", source, "--stable-tag", "v0.21.2"]),
+      `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\n`,
     );
     const notes = run(["notes", "--state", statePath, "--repository", "getpaseo/paseo"]);
     assert.match(notes, /\| Linux \| 0\.21\.3-nightly\.20261214\.1 \|/);

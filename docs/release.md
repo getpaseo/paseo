@@ -340,8 +340,9 @@ which build is newest, what to delete); the workflow only moves files.
 - **Off until enabled.** The cron runs only when the repository variable `NIGHTLY_PUBLISH` is
   `true`. A manual run defaults to `dry_run`, which plans the Nightly and writes its notes to the
   run summary without building or publishing.
-- **Skips unchanged days.** When `main` has not changed since the last Nightly, the run publishes
-  nothing.
+- **Skips unchanged days.** When the newest Nightly that reached a platform already has `main`'s
+  commit, the run publishes nothing. A Nightly that failed on every platform does not count: the
+  next run builds again under a new version.
 - **Version.** The next Stable patch plus `-nightly.YYYYMMDD.N`, for example
   `0.21.4-nightly.20261214.1`. It sorts after the Stable it follows and before the next Stable.
   `N` increases when a second build runs on the same UTC day.
@@ -351,16 +352,30 @@ which build is newest, what to delete); the workflow only moves files.
   other than `alpha` and `beta`. Current desktop builds read the `nightly*.yml` manifests on that
   release through a generic feed.
 - **Record.** `nightly.json` on the release lists every Nightly with its commit, the Stable it
-  follows, its notes, and when each platform published. The download page and the release notes
-  read it.
-- **Notes.** Each Nightly lists the pull requests since the previous Nightly and since the Stable
-  it follows. A pull request cherry-picked onto the Stable line matches by PR number, so it is not
-  listed as new.
+  follows, its notes, and when each platform published. The run saves a planned Nightly before it
+  builds and uploads the record again after each platform publishes, so the record matches the
+  update feeds. The download page and the release notes read it.
+- **Notes.** Each Nightly lists the pull requests since the previous Nightly that reached a
+  platform and since the Stable it follows. A pull request cherry-picked onto the Stable line
+  matches by PR number, so it is not listed as new. "First in Nightly" is the first time a
+  platform offered a Nightly with that pull request. The notes link the exact source commit,
+  because GitHub's "Source code" archives on the rolling release follow its tag.
 - **Platforms publish on their own.** `nightly.yml` dispatches `Desktop Release` and `NPM Release`
   with the Nightly version (npm trusted publishing is bound to `npm-release.yml`). A platform whose
-  build failed keeps offering its previous Nightly. npm publishes under the `nightly` dist-tag.
-- **Retry.** Run the workflow with `retry_version` to rebuild a recorded Nightly from its recorded
-  commit. A retried or late build never replaces the manifest of a newer Nightly.
+  build or upload failed keeps offering its previous Nightly, and the other platforms still
+  publish. npm publishes under the `nightly` dist-tag.
+- **Provenance.** The build runs attest the desktop files, and npm attaches provenance to the
+  packages. Both name the commit of the run that built them. Each build run fails when its commit
+  is not the Nightly's commit. A merge that lands between planning and dispatch therefore fails
+  that night's builds, and the next run includes the commit.
+- **Retry.** Run the workflow with `retry_version` to publish a recorded Nightly on the platforms
+  that never got it. Platforms that already offer it keep their files. A retry reuses the builds
+  of the Nightly's first run while GitHub keeps its artifacts (7 days). Otherwise it rebuilds,
+  which works only while `main` is still at the Nightly's commit. A retried or late build never
+  replaces the files of a newer Nightly.
+- **Linux download.** The download page links `Paseo-nightly-x86_64.AppImage`, a copy of the
+  newest Linux Nightly. electron-updater keeps an installed AppImage's path only when its name
+  has no version, so desktop shortcuts and the CLI link survive updates.
 - **Rotation.** The release keeps the files of the newest 7 Nightlies.
 - **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
   Automatic updates setting still decides whether it downloads and installs.

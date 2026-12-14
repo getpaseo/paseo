@@ -34,7 +34,7 @@ describe("parseNightlyRecord", () => {
       windowsExeX64:
         "https://github.com/getpaseo/paseo/releases/download/0.0.0-nightly/Paseo-Setup-0.21.4-nightly.20261213.1-x64.exe",
       linuxAppImage:
-        "https://github.com/getpaseo/paseo/releases/download/0.0.0-nightly/Paseo-0.21.4-nightly.20261214.1-x86_64.AppImage",
+        "https://github.com/getpaseo/paseo/releases/download/0.0.0-nightly/Paseo-nightly-x86_64.AppImage",
     });
   });
 
@@ -53,7 +53,9 @@ describe("parseNightlyRecord", () => {
 
   it("has no Nightly before the first one publishes or when the record is unreadable", () => {
     expect(parseNightlyRecord({ schemaVersion: 1, nightlies: [] })).toBeNull();
-    expect(parseNightlyRecord({ nightlies: [nightly("0.21.4-nightly.20261215.1", [])] })).toBeNull();
+    expect(
+      parseNightlyRecord({ nightlies: [nightly("0.21.4-nightly.20261215.1", [])] }),
+    ).toBeNull();
     expect(parseNightlyRecord("not json")).toBeNull();
   });
 });

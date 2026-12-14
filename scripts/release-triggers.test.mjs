@@ -123,6 +123,7 @@ function evaluate(expression, context) {
     always: () => true,
     cancelled: () => false,
     success: () => true,
+    failure: () => false,
     startsWith: (value, prefix) => String(value ?? "").startsWith(prefix),
     contains: (value, search) => String(value ?? "").includes(search),
     format: (template, ...values) =>
@@ -202,6 +203,18 @@ test("only the Nightly workflow runs on a schedule, and it stays off until enabl
   );
 });
 
+test("a Nightly retry dispatches builds only for the platforms it is missing", () => {
+  const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
+  const jobsFor = (platforms) =>
+    runningJobs(".github/workflows/nightly.yml", {
+      github,
+      needs: { plan: { outputs: { action: "build", publish: "true", platforms } } },
+    }).filter((job) => job === "desktop" || job === "npm");
+  assert.deepEqual(jobsFor("macos windows linux npm"), ["desktop", "npm"]);
+  assert.deepEqual(jobsFor("windows"), ["desktop"]);
+  assert.deepEqual(jobsFor("npm"), ["npm"]);
+});
+
 test("the Nightly workflow publishes only to the rolling release and dispatches only builds", () => {
   const source = readFileSync(new URL(".github/workflows/nightly.yml", repoRoot), "utf8");
   assert.doesNotMatch(source, /git (push|tag)\b/);
@@ -256,6 +269,27 @@ test("a Nightly desktop dispatch builds every platform without creating or final
     render(workflow.concurrency.group, { github, inputs }),
     `desktop-release-${NIGHTLY_VERSION}`,
   );
+  // Provenance comes from the build run, which refuses a commit other than its own.
+  const activeSteps = (job, env) =>
+    workflow.jobs[job].steps
+      .filter((step) => step.if === undefined || evaluate(step.if, { github, inputs, env }))
+      .map((step) => step.name ?? step.uses);
+  const nightlyEnv = { SHOULD_PUBLISH: "false", IS_SMOKE_TAG: "false", RELEASE_CHANNEL: "nightly" };
+  const stableEnv = { SHOULD_PUBLISH: "true", IS_SMOKE_TAG: "false", RELEASE_CHANNEL: "latest" };
+  for (const job of ["publish-macos", "publish-linux", "publish-windows"]) {
+    const nightlySteps = activeSteps(job, nightlyEnv);
+    assert.ok(nightlySteps.includes("Verify Nightly source"), job);
+    assert.ok(
+      nightlySteps.indexOf("Verify Nightly source") <
+        nightlySteps.indexOf("Attest desktop binaries"),
+      job,
+    );
+    assert.ok(!nightlySteps.includes("Upload desktop artifacts to release"), job);
+    const stableSteps = activeSteps(job, stableEnv);
+    assert.ok(!stableSteps.includes("Verify Nightly source"), job);
+    assert.ok(stableSteps.includes("Verify attestation source"), job);
+    assert.ok(stableSteps.includes("Attest desktop binaries"), job);
+  }
   // Dispatching with publish=true still never publishes a Nightly build.
   const publishInputs = { ...inputs, publish: "true" };
   const publishGithub = { ...github, event: { inputs: publishInputs } };
@@ -289,6 +323,7 @@ test("a Nightly npm dispatch publishes under the nightly dist-tag and skips the 
       .filter((step) => step.if === undefined || evaluate(step.if, { github, inputs, env }))
       .map((step) => step.name ?? step.uses),
   );
+  assert.ok(steps.has("Require the Nightly commit to be this run's commit"));
   assert.ok(steps.has("Publish Nightly packages"));
   assert.ok(steps.has("Stamp Nightly version"));
   assert.ok(!steps.has("Publish canary packages"));
