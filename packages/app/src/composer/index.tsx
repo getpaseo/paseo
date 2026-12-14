@@ -14,7 +14,7 @@ import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
   endStagedProviderSwitch,
-  getStagedProviderSwitch,
+  captureStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
   settleCommittedProviderSwitch,
   settleStagedProviderSwitch,
@@ -85,6 +85,7 @@ import {
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
+  selectAgentOptimisticSteerContext,
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   useSessionStore,
@@ -325,6 +326,19 @@ const EMPTY_AGENT_STATE = {
   sessionMetrics: EMPTY_METRICS,
   model: null,
 };
+
+function captureComposerTarget(serverId: string, agentId: string) {
+  const session = useSessionStore.getState().sessions[serverId];
+  const agent = session?.agents.get(agentId);
+  const staged = session?.serverInfo?.features?.providerSwitching
+    ? captureStagedProviderSwitch(serverId, agentId)
+    : null;
+  return {
+    currentProvider: agent?.provider ?? null,
+    currentModel: agent?.model ?? null,
+    stagedProviderSwitch: staged && staged.snapshot.provider !== agent?.provider ? staged : null,
+  };
+}
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
   return (state: ReturnType<typeof useSessionStore.getState>) => {
@@ -850,6 +864,8 @@ interface ComposerProps {
   submitIcon?: "arrow" | "return";
   /** Externally controlled loading state. When true, disables the submit button. */
   isSubmitLoading?: boolean;
+  /** Disables the submit button without locking the draft, so the text stays editable. */
+  isSubmitBlocked?: boolean;
   /** When true, waits for pasted forge links to resolve before enabling submit. */
   waitForForgeAutoAttachOnSubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
@@ -1184,6 +1200,7 @@ function ComposerContentImpl({
   submitButtonTestID,
   submitIcon = "arrow",
   isSubmitLoading = false,
+  isSubmitBlocked = false,
   waitForForgeAutoAttachOnSubmit = false,
   submitBehavior = "clear",
   blurOnSubmit = false,
@@ -1677,12 +1694,10 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const sessionState = useSessionStore.getState().sessions[serverId];
-      const liveProvider = sessionState?.agents.get(targetAgentId)?.provider;
-      const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
-      const pendingSwitch = canSwitch ? getStagedProviderSwitch(serverId, targetAgentId) : null;
-      const stagedProviderSwitch =
-        pendingSwitch && pendingSwitch.provider !== liveProvider ? pendingSwitch : null;
+      const { currentProvider, currentModel, stagedProviderSwitch } = captureComposerTarget(
+        serverId,
+        targetAgentId,
+      );
       if (stagedProviderSwitch) {
         beginStagedProviderSwitch(serverId, targetAgentId);
       }
@@ -1696,9 +1711,9 @@ function ComposerContentImpl({
             supportsForgeAttachments: supportsForgeSearch,
           }),
           submission: createMessageSubmissionWriter(serverId),
-          currentProvider: liveProvider ?? null,
-          currentModel: sessionState?.agents.get(targetAgentId)?.model ?? null,
-          stagedProviderSwitch,
+          currentProvider,
+          currentModel,
+          stagedProviderSwitch: stagedProviderSwitch?.snapshot,
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1725,13 +1740,11 @@ function ComposerContentImpl({
             }
           },
           activeTurnBehavior,
-          activeTurnId:
-            activeTurnBehavior === "steer"
-              ? (selectAgentTurnPresentation(
-                  useSessionStore.getState().sessions[serverId],
-                  targetAgentId,
-                ).turnId ?? undefined)
-              : undefined,
+          ...selectAgentOptimisticSteerContext(
+            useSessionStore.getState().sessions[serverId],
+            targetAgentId,
+            activeTurnBehavior,
+          ),
         });
       } finally {
         if (stagedProviderSwitch) {
@@ -1778,6 +1791,7 @@ function ComposerContentImpl({
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const targetAgentId = agentIdRef.current;
+      const { stagedProviderSwitch: sent } = captureComposerTarget(serverId, targetAgentId);
       await enqueueComposerAgentMessage({
         client,
         agentId: targetAgentId,
@@ -1786,14 +1800,14 @@ function ComposerContentImpl({
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
-        stagedProviderSwitch: stagedSwitch,
+        stagedProviderSwitch: sent?.snapshot,
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
-          if (stagedSwitch) settleStagedProviderSwitch(serverId, targetAgentId, stagedSwitch);
+          if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);
         },
       });
     },
-    [client, serverId, stagedSwitch, supportsForgeSearch, t],
+    [client, serverId, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -2473,7 +2487,9 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && isForgeResolving);
+    isSubmitBlocked ||
+    isSubmitLoadingVisible ||
+    (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the

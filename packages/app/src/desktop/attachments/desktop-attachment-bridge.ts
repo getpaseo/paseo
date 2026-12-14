@@ -2,6 +2,7 @@ import type { AttachmentMetadata } from "@/attachments/types";
 import {
   copyDesktopAttachmentFile,
   deleteDesktopAttachmentFile,
+  findDesktopAttachmentFile,
   garbageCollectDesktopAttachmentFiles,
   writeDesktopAttachmentBase64,
   writeDesktopAttachmentBytes,
@@ -35,6 +36,11 @@ export interface DesktopAttachmentBridge {
     extension?: string | null;
   }): Promise<DesktopAttachmentFileResult>;
   deleteFile(input: { path: string }): Promise<boolean>;
+  findFile?(input: {
+    attachmentId: string;
+    extension?: string | null;
+    path?: string | null;
+  }): Promise<DesktopAttachmentFileResult | null>;
   garbageCollect(input: { referencedIds: readonly string[] }): Promise<number>;
   readFileBase64(path: string): Promise<string>;
   resolvePreviewUrl(attachment: AttachmentMetadata): Promise<string>;
@@ -51,6 +57,7 @@ export function createDesktopAttachmentBridge(): DesktopAttachmentBridge {
     writeBase64: writeDesktopAttachmentBase64,
     writeBytes: writeDesktopAttachmentBytes,
     deleteFile: deleteDesktopAttachmentFile,
+    findFile: findDesktopAttachmentFile,
     garbageCollect: garbageCollectDesktopAttachmentFiles,
     readFileBase64: readDesktopFileBase64,
     resolvePreviewUrl: (attachment) => previewUrls.resolve(attachment),

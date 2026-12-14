@@ -79,15 +79,15 @@ const TOOL_CALL_TIMEOUT_MS = 10 * 60_000;
 
 const worktreeCreateResultSchema = z
   .object({ type: z.literal("created"), path: z.string().min(1) })
-  .strict()
+  .strip()
   .nullable();
 const worktreeRemoveResultSchema = z
   .object({ type: z.literal("removed") })
-  .strict()
+  .strip()
   .nullable();
 const worktreeRestoreResultSchema = z
   .object({ type: z.literal("restored"), path: z.string().min(1) })
-  .strict()
+  .strip()
   .nullable();
 
 export interface PluginWorktreeManagerRuntime {

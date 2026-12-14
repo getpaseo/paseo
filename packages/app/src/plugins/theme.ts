@@ -16,5 +16,16 @@ export function toPluginTheme(theme: Theme): PluginTheme {
       statusWarning: theme.colors.statusWarning,
       statusDanger: theme.colors.statusDanger,
     },
+    fontSize: {
+      sm: theme.fontSize.sm,
+      base: theme.fontSize.base,
+      lg: theme.fontSize.lg,
+      xl: theme.fontSize.xl,
+      "2xl": theme.fontSize["2xl"],
+      "3xl": theme.fontSize["3xl"],
+      "4xl": theme.fontSize["4xl"],
+      content: theme.fontSize.content,
+      code: theme.fontSize.code,
+    },
   };
 }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext } from "react";
-import type { StyleProp, ViewStyle } from "react-native";
+import type { Insets, StyleProp, ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   bySizing,
@@ -10,7 +10,7 @@ import {
   type SizingValue,
 } from "@/components/ui/control-geometry";
 import type { LayoutValue } from "@/components/ui/control-sizing";
-import { FLOATING_CONTROL_CONTENT_SIZE } from "@/components/ui/floating-control";
+import { FLOATING_CAPSULE_BUTTON_HIT_SLOP } from "@/components/ui/floating-control";
 import { ICON_SIZE } from "@/styles/theme";
 
 export { extraMutedIconColorMapping, mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -132,6 +132,12 @@ export function smallIconButtonChromeFrameSize(compact = false): number {
   return ICON_BUTTON_SIZES.small[controlSizingForLayout(compact)];
 }
 
+/** Extra touch reach for icon buttons whose visual circle is inset inside taller chrome. */
+export function iconButtonChromeHitSlop(size: IconButtonChromeSize): Insets | undefined {
+  if (size === "floating") return FLOATING_CAPSULE_BUTTON_HIT_SLOP;
+  return undefined;
+}
+
 // Icon buttons sit in header and toolbar rows that clip overflow, so the keyboard focus ring
 // from public/index.html is drawn inside the frame instead of around it.
 const FOCUS_RING_INSET = -2;
@@ -169,7 +175,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   floating: {
     width: ICON_BUTTON_SIZES.floating.touch,
-    height: FLOATING_CONTROL_CONTENT_SIZE,
+    height: ICON_BUTTON_SIZES.floating.touch,
     padding: 0,
     borderRadius: theme.borderRadius.full,
     alignItems: "center",

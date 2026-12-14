@@ -13,6 +13,10 @@ export interface HubEnrollment {
   token: string;
   hostname: string;
   serverId: string;
+  /**
+   * SHA-256 fingerprint of the daemon's pairing public key.
+   * Sent under the `daemonPublicKey` field for Hub schema compatibility (older Hub rows hold a raw key).
+   */
   daemonPublicKey: string;
   credentialVerifier: string;
   permissions: string[];

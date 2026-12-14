@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   PluginListingDetailSchema,
   PluginListingIndexSchema,
+  PluginListingSchema,
   PluginRegistryIndexSchema,
   PublishedPluginDetailSchema,
+  PublishedPluginSchema,
   normalizePluginFundingPlatform,
   pluginAuthorCount,
   pluginFirstMediaImage,
@@ -129,6 +131,17 @@ describe("plugin listings sent to apps", () => {
     expect(index.plugins.map((plugin) => plugin.artifact.kind)).toEqual(["git", "oci"]);
   });
 
+  it("accepts future integer schemaVersion bumps on the registry index", () => {
+    const index = PluginRegistryIndexSchema.parse({
+      ...LEGACY_INDEX,
+      schemaVersion: 2,
+    });
+    expect(index.schemaVersion).toBe(2);
+    expect(
+      PluginRegistryIndexSchema.safeParse({ ...LEGACY_INDEX, schemaVersion: 1.5 }).success,
+    ).toBe(false);
+  });
+
   it("parses scorecard, history, author enrichment, links, funding, and requirements optionally", () => {
     const detail = PluginListingDetailSchema.parse({
       ...LEGACY_PLUGIN,
@@ -210,6 +223,29 @@ describe("plugin listings sent to apps", () => {
     });
     expect(index.plugins[0].scorecardSummary?.health?.grade).toBe("stale");
     expect(index.plugins[0].scorecardSummary?.review?.status).toBe("flagged");
+  });
+
+  it("preserves requirements.app and artifact.tag across published and app listing schemas", () => {
+    const gitWithTagAndApp = {
+      ...LEGACY_PLUGIN,
+      requirements: { paseo: ">=0.18.2", app: ">=0.12.0" },
+      artifact: { ...LEGACY_PLUGIN.artifact, tag: "v1.2.3" },
+    };
+
+    const published = PublishedPluginSchema.parse(gitWithTagAndApp);
+    expect(published.requirements).toEqual({ paseo: ">=0.18.2", app: ">=0.12.0" });
+    expect(published.artifact).toMatchObject({ kind: "git", tag: "v1.2.3" });
+
+    const publishedDetail = PublishedPluginDetailSchema.parse({
+      ...gitWithTagAndApp,
+      readme: "# Acme theme",
+    });
+    expect(publishedDetail.requirements).toEqual({ paseo: ">=0.18.2", app: ">=0.12.0" });
+    expect(publishedDetail.artifact).toMatchObject({ kind: "git", tag: "v1.2.3" });
+
+    const listing = PluginListingSchema.parse(gitWithTagAndApp);
+    expect(listing.requirements).toEqual({ paseo: ">=0.18.2", app: ">=0.12.0" });
+    expect(listing.artifact).toMatchObject({ kind: "git", tag: "v1.2.3" });
   });
 });
 

@@ -100,9 +100,9 @@ import {
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import {
+  isSettingsPathname,
   resolveSettingsSidebarGesturesEnabled,
   useSettingsRouteEntry,
-  useSettingsSidebarSuspension,
 } from "@/navigation/settings-presentation";
 import { AppRootStack } from "@/navigation/root-stack";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
@@ -155,7 +155,7 @@ import {
   WindowChromeSafeArea,
 } from "@/utils/desktop-window";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   parseHostWorkspaceRouteFromPathname,
   parseServerIdFromPathname,
 } from "@/utils/host-routes";
@@ -408,7 +408,6 @@ function AppShellLayoutProvider({
   const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
   const explorerIntent = useActiveWorkspaceExplorerIntent({ enabled: isWorkspaceRoute });
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
-  const settingsSuspension = useSettingsSidebarSuspension();
   const { inSidebar: leadingUsageItemShown } = useUsageInSidebar();
   const hasMountedSidebar = useLatchedBoolean(chromeEnabled);
 
@@ -423,8 +422,6 @@ function AppShellLayoutProvider({
       trailingMinWidth: explorerIntent.minWidth,
       centerMinWidth: isSettingsRoute ? SETTINGS_DESKTOP_SPLIT_MIN_WIDTH : 0,
       activeOverlay: mobilePanelTargetToShellOverlay(mobilePanelTarget),
-      leadingSuspended: settingsSuspension.suspended,
-      leadingSuspendedVisible: settingsSuspension.visible,
       floatingHeaderEligible: isWorkspaceRoute,
       hasTopLeftWindowControls,
       leadingUsageItemShown,
@@ -445,8 +442,6 @@ function AppShellLayoutProvider({
       leadingUsageItemShown,
       leadingWantedDocked,
       mobilePanelTarget,
-      settingsSuspension.suspended,
-      settingsSuspension.visible,
     ],
   );
 
@@ -499,9 +494,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   useGlobalNewWorkspaceAction();
 
   const desktopSidebarVisible = layout.leading.placement === "dock";
-  const sidebarPresentation: LeftSidebarPresentation = layout.leading.suspended
-    ? "suspended"
-    : layout.leading.placement;
+  const sidebarPresentation: LeftSidebarPresentation = layout.leading.placement;
   const sidebarCorners = layout.chromeCorners.leading;
   const contentCorners =
     !isCompactLayout && sidebarCorners === "top-left" ? ("top-right" as const) : ("both" as const);
@@ -634,18 +627,14 @@ function SidebarChrome({
 }) {
   const isMobileActive = useIsMobilePanelActive("agent-list");
   const overlay = presentation === "overlay";
-  const active = resolveSidebarActivity(
-    presentation !== "hidden" && presentation !== "suspended",
-    overlay,
-    isMobileActive,
-  );
+  const active = resolveSidebarActivity(presentation !== "hidden", overlay, isMobileActive);
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
   return (
     <SidebarModelProvider
       active={active}
       keyboardNavigationActive={keyboardShortcutsEnabled && hardwareKeyboardPresent}
     >
-      {mounted || presentation === "suspended" ? <LeftSidebar active={active} /> : null}
+      {mounted ? <LeftSidebar active={active} /> : null}
       <WorkspaceShortcutTargetsSubscriber enabled={keyboardShortcutsEnabled} />
     </SidebarModelProvider>
   );
@@ -726,7 +715,9 @@ function OfferLinkListener() {
         return;
       try {
         const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (!cancelled && result.status === "connected") router.replace(buildOpenProjectRoute());
+        if (!cancelled && result.status === "connected") {
+          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
+        }
       } catch (error) {
         console.warn("[OfferLinkListener] Pairing link failed", error);
       }
@@ -878,14 +869,17 @@ function AppShell() {
   const pathname = usePathname();
   const hosts = useHosts();
   const storeReady = useStoreReady();
+  const isCompactLayout = useIsCompactFormFactor();
   const routeServerId = useMemo(() => parseServerIdFromPathname(pathname), [pathname]);
   const routeHasKnownHost =
     routeServerId !== null && hosts.some((host) => host.serverId === routeServerId);
+  const isCompactSettingsRoute =
+    isCompactLayout && hosts.length > 0 && isSettingsPathname(pathname);
   const shouldShowAppChrome =
     storeReady &&
-    (pathname === "/open-project" ||
-      pathname === "/new" ||
+    (pathname === "/new" ||
       pathname === "/schedules" ||
+      isCompactSettingsRoute ||
       routeHasKnownHost);
   return (
     <AppShellLayoutProvider chromeEnabled={shouldShowAppChrome}>

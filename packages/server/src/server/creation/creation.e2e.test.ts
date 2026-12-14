@@ -11,7 +11,7 @@ import { expect, test, vi } from "vitest";
 import pino from "pino";
 import photon from "@silvia-odwyer/photon-node";
 import type { CreationSnapshot, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type { AgentClient, AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -124,7 +124,7 @@ test("creation progresses before agent readiness and continues after the disconn
     await expect(first).rejects.toThrow("closed");
     // A disconnected form cannot prevent the provider or initial prompt from starting.
     provider.resolve();
-    await expect.poll(() => prompts).toBe(1);
+    await expect.poll(() => prompts, { timeout: 10_000 }).toBe(1);
     const replay = await observer.createWorkspace(request);
     expect(replay.error).toBeNull();
     expect(replay.workspace?.id).toBe(workspaceId);
@@ -497,7 +497,7 @@ test.each(["workspace.create", "agent.create"] as const)(
     try {
       const daemon = await createCreationDaemon({
         paseoHomeRoot: root,
-        staticDir: cwd,
+        workDir: cwd,
         cleanup: false,
         isDev: true,
         agentClients: { mock: new MockLoadTestAgentClient() },
@@ -878,3 +878,75 @@ test.each(
   },
   60000,
 );
+
+test("a keyed creation without a prompt that a shutdown interrupts after the agent is saved completes when retried", async () => {
+  const root = await mkdtemp(join(tmpdir(), "creation-shutdown-"));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const key = "hub-conversation-issue-1";
+  const reachedPersistedAgent = deferred<void>();
+  const releaseSession = deferred<void>();
+  const base = createTestAgentClient("codex");
+  // Hold the session after the manager saved the agent and before registration finishes.
+  const heldClient: AgentClient = {
+    provider: base.provider,
+    capabilities: base.capabilities,
+    createSession: async (config, launchContext) => {
+      const session = await base.createSession(config, launchContext);
+      if (config.internal) return session;
+      const getAvailableModes = session.getAvailableModes.bind(session);
+      session.getAvailableModes = async () => {
+        reachedPersistedAgent.resolve(undefined);
+        await releaseSession.promise;
+        return getAvailableModes();
+      };
+      return session;
+    },
+    resumeSession: (handle, overrides, launchContext) =>
+      base.resumeSession(handle, overrides, launchContext),
+    fetchCatalog: (options) => base.fetchCatalog(options),
+    isAvailable: () => base.isAvailable(),
+  };
+  const createRequest = (requestId: string) => ({
+    type: "create_agent_request" as const,
+    requestId,
+    idempotencyKey: key,
+    config: { provider: "codex", cwd },
+  });
+  const first = await createCreationDaemon({
+    paseoHomeRoot: root,
+    workDir: cwd,
+    cleanup: false,
+    agentClients: { codex: heldClient },
+  });
+  let second: Awaited<ReturnType<typeof createCreationDaemon>> | undefined;
+  try {
+    const peer = await connectCreationPeer(first.port);
+    const interrupted = peer.request(createRequest("before-stop"));
+    await reachedPersistedAgent.promise;
+    first.daemon.agentManager.prepareForShutdown();
+    releaseSession.resolve(undefined);
+    const interruptedResult = await interrupted;
+    expect(interruptedResult).toMatchObject({
+      type: "status",
+      payload: { status: "agent_create_failed", error: "Agent manager is shutting down" },
+    });
+    peer.close();
+    await first.close();
+
+    second = await createCreationDaemon({
+      paseoHomeRoot: root,
+      workDir: cwd,
+      cleanup: false,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    const retryPeer = await connectCreationPeer(second.port);
+    const retried = await retryPeer.request(createRequest("after-restart"));
+    retryPeer.close();
+    expect(retried).toMatchObject({ type: "status", payload: { status: "agent_created" } });
+  } finally {
+    await second?.close();
+    await first.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);

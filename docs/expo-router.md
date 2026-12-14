@@ -17,8 +17,8 @@ Each layout owns only the routes directly inside its directory.
   `h/[serverId]/index`.
 - `packages/app/src/app/h/[serverId]/_layout.tsx` owns the host leaves with
   relative screen names: `index`, `workspace/[workspaceId]/index`,
-  `agent/[agentId]`, `sessions` (legacy redirect), `open-project`, `settings`,
-  `plugin/[pluginId]/[surfaceId]`, and
+  `agent/[agentId]`, `sessions` (legacy redirect), `open-project` (legacy redirect),
+  `settings`, `plugin/[pluginId]/[surfaceId]`, and
   `plugin/[pluginId]/[contributionKind]/[contributionId]`.
 
 Expo Router warns with `[Layout children]: No route named ...` when a layout
@@ -37,7 +37,7 @@ leaf.
 `/h/[serverId]` is the host home route. The host index restores the last
 remembered workspace for that host after the remembered selection has hydrated
 and the workspace has not been proven missing. If there is no restorable
-workspace, it goes to global `/open-project`.
+workspace, it goes to `/new?serverId=[serverId]`.
 
 This restore is based on the last navigated workspace, not current connection
 status. Do not redirect to another online host just because the remembered host
@@ -50,7 +50,7 @@ dynamic params exist before any nested workspace leaf is selected.
 ## Error Recovery
 
 The root error boundary lives above `ExpoRoot` in `src/root-app.tsx`. Reload
-remounts the router at `/open-project`, preserving saved workspace layouts and
+remounts the router at `/new`, preserving saved workspace layouts and
 the remembered selection. Do not move the boundary inside the root layout:
 catching a render error there unmounts the navigator, so the recovery button
 cannot reliably dispatch a navigation reset. Starting recovery at `/` would
@@ -200,7 +200,7 @@ The pure policy tests should still enforce the boundary split:
 - root startup with a saved workspace returns `/h/[serverId]`;
 - host index with the same saved workspace returns
   `/h/[serverId]/workspace/[workspaceId]`;
-- host index with no restorable workspace returns `/open-project`.
+- host index with no restorable workspace returns `/new?serverId=[serverId]`.
 
 ## Checklist
 

@@ -20,9 +20,31 @@ import {
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { DEFAULT_LOCALE, type Locale } from "~/i18n";
 import type { LocalizedMarkdown } from "~/markdown-content";
-import { CATEGORIES, type CategorySlug } from "./categories";
+import {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+} from "./categories";
 import type { InstallCounts, InstallWindow } from "./installs";
-export { CATEGORIES, type CategorySlug };
+export {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+};
 export type { InstallCounts, InstallWindow };
 export {
   pluginAuthorCount,
@@ -50,9 +72,6 @@ export interface Author {
   website?: string;
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
-export function getCategory(slug: string): CategorySlug | null {
-  return CATEGORIES.find((category) => category === slug) ?? null;
-}
 /** The name and description in a language. Each field falls back to English on its own. */
 export function pluginListing(plugin: Plugin, locale: Locale): PluginListing {
   return pluginLocalizedText(plugin, locale);

@@ -4195,4 +4195,88 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     aliasSub.unsubscribe();
     await service.dispose();
   });
+
+  test("evicts orphan workspaceTargets created by getSnapshot after releaseGraceMs and resets grace on fresh access", async () => {
+    vi.useFakeTimers();
+    const getCheckoutStatus = vi.fn(buildDefaultTestServiceDeps().getCheckoutStatus);
+    const service = createService({ getCheckoutStatus });
+    try {
+      const cwdA = "/tmp/orphan-repo-a";
+      const cwdB = "/tmp/orphan-repo-b";
+      const snapA = await service.getSnapshot(cwdA);
+      await service.getSnapshot(cwdB);
+      expect(service.getMetrics().workspaceTargetCount).toBe(2);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      // Fresh access at +45s reuses cached snapshot and resets cwdA's grace timer.
+      await vi.advanceTimersByTimeAsync(45_000);
+      const readsBefore = getCheckoutStatus.mock.calls.length;
+      await expect(service.getSnapshot(cwdA)).resolves.toEqual(snapA);
+      expect(getCheckoutStatus).toHaveBeenCalledTimes(readsBefore);
+
+      // At +90s, cwdB has been idle for 90s and evicts, while cwdA stays warm until +135s.
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels orphan release timer when a workspace listener attaches before grace expires", async () => {
+    vi.useFakeTimers();
+    const service = createService();
+    try {
+      await service.getSnapshot(REPO_CWD);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      const sub = service.registerWorkspace({ cwd: REPO_CWD }, () => {});
+      await waitForObservationToSettle(service, 1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+      expect(service.getMetrics().workspaceListenerCount).toBe(1);
+
+      sub.unsubscribe();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  test("does not evict an orphan target while its getSnapshot refresh is still in flight", async () => {
+    vi.useFakeTimers();
+    const pendingStatus = createDeferred<CheckoutStatusGit>();
+    const started = createDeferred<void>();
+    const getCheckoutStatus = vi.fn(async () => {
+      started.resolve();
+      return pendingStatus.promise;
+    });
+    const service = createService({ getCheckoutStatus });
+    try {
+      const snapshotPromise = service.getSnapshot(REPO_CWD);
+      await started.promise;
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await snapshotPromise;
+      expect(service.getMetrics().workspaceTargetCount).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(service.getMetrics().workspaceTargetCount).toBe(0);
+    } finally {
+      pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
+      await service.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

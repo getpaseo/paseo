@@ -5,7 +5,6 @@ import {
   buildHostWorkspaceOpenRoute,
   buildHostWorkspaceRoute,
   buildNewWorkspaceRoute,
-  buildOpenProjectRoute,
   resolveKnownHostRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
@@ -238,6 +237,15 @@ describe("global routes", () => {
       }),
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
   });
+
+  it("buildNewWorkspaceRoute starts with no project", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: true })).toBe(
+      "/new?serverId=local&noProject=1",
+    );
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: false })).toBe(
+      "/new?serverId=local",
+    );
+  });
 });
 
 describe("host settings section slugs", () => {
@@ -247,6 +255,8 @@ describe("host settings section slugs", () => {
     expect(normalizeHostSectionSlug("tools")).toBe("tools");
     expect(normalizeHostSectionSlug("projects")).toBe("projects");
     expect(normalizeHostSectionSlug("workspaces")).toBe("workspaces");
+    expect(normalizeHostSectionSlug("storage")).toBe("storage");
+    expect(normalizeHostSectionSlug("mcp-server")).toBe("mcp-server");
     expect(normalizeHostSectionSlug("voice")).toBe("voice");
     expect(normalizeHostSectionSlug("usage")).toBe("usage");
     expect(normalizeHostSectionSlug("terminals")).toBe("terminals");
@@ -299,13 +309,13 @@ describe("resolveKnownHostRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to the host-agnostic open project screen", () => {
+  it("sends removed host routes to the new workspace screen for a saved host", () => {
     expect(
       resolveKnownHostRoute({
         routeServerId: "srv-removed",
         hosts: [{ serverId: "srv-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: buildOpenProjectRoute() });
+    ).toEqual({ kind: "redirect", href: buildNewWorkspaceRoute({ serverId: "srv-next" }) });
   });
 
   it("sends host routes to welcome when no hosts are saved", () => {

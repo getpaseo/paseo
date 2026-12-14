@@ -164,11 +164,12 @@ const SELECTED_STATE = { selected: true } as const;
 
 /**
  * Touch-sized, every row's icon is `md`, so it fills the avatar rail and the label starts on the
- * titles' rail. Pointer-sized, rows inside a group keep the smaller glyph.
+ * titles' rail. Compact header rows also keep `md` (`16pt`) on pointer so plugin labels land on the
+ * same title rail (`x=40`) as workspace rows.
  */
 const ROW_ICON_SIZES: Record<SidebarHeaderRowVariant, DensityIconSizes> = {
   header: "md",
-  compact: { touch: "md", pointer: "sm" },
+  compact: "md",
   inline: { touch: "md", pointer: "sm" },
 };
 

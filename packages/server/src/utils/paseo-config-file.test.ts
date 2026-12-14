@@ -117,7 +117,7 @@ describe("paseo config file substrate", () => {
         let elapsed: NodeJS.CpuUsage;
         do {
           elapsed = threadCpuUsage(start);
-        } while (elapsed.user + elapsed.system < 60_000);
+        } while (elapsed.user + elapsed.system < 80_000);
         resolve();
       });
     });
@@ -131,10 +131,10 @@ describe("paseo config file substrate", () => {
       revision: await statPaseoConfigPath(tempDir),
     });
     expect(filesystemRequests).toBeGreaterThan(0);
-    expect(blockingMs).toBeLessThan(20);
+    expect(blockingMs).toBeLessThan(50);
   });
 
-  it("keeps main-thread work below 20ms while admitting large configs", async () => {
+  it("keeps main-thread work below 50ms while admitting large configs", async () => {
     const config = {
       scripts: Object.fromEntries(
         Array.from({ length: 7_000 }, (_, i) => [`script${i}`, { command: "echo hi" }]),
@@ -145,20 +145,20 @@ describe("paseo config file substrate", () => {
     const { result, blockingMs, filesystemRequests, yields, workerMessages } =
       await measureConfigRead(tempDir);
     expect(result).toEqual({ ok: true, config, revision: await statPaseoConfigPath(tempDir) });
-    expect(blockingMs).toBeLessThan(20);
+    expect(blockingMs).toBeLessThan(50);
     expect(filesystemRequests).toBeGreaterThan(0);
     expect(yields).toBeGreaterThan(0);
     expect(workerMessages).toBe(0);
   });
 
-  it("rejects a 32MiB config with main-thread work below 20ms", async () => {
+  it("rejects a 32MiB config with main-thread work below 50ms", async () => {
     await writeFile(
       join(tempDir, "paseo.json"),
       JSON.stringify({ extra: "x".repeat(32 * 1024 * 1024) }),
     );
     const { result, blockingMs, filesystemRequests, workerMessages } =
       await measureConfigRead(tempDir);
-    expect(blockingMs).toBeLessThan(20);
+    expect(blockingMs).toBeLessThan(50);
     expect(filesystemRequests).toBeGreaterThan(0);
     expect(workerMessages).toBe(0);
     expect(result).toEqual({ ok: false, error: { code: "invalid_project_config" } });

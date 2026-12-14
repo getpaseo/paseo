@@ -5,6 +5,17 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import contribute from "./index.server.js";
 
+// Other users' processes can expose cwd while denying fd enumeration. Exercise
+// real cwd and open-file checks using the process that owns this disposable fixture.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    readdir: (...args: Parameters<typeof fs.readdir>) =>
+      args[0] === "/proc" ? Promise.resolve([String(process.pid)]) : fs.readdir(...args),
+  };
+});
+
 let root: string;
 let target: string;
 let busy = false;

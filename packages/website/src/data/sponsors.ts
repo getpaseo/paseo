@@ -61,7 +61,7 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
 ];
 
 /** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */
-export type SponsorSurface = "home" | "docs-toc" | "docs-footer" | "footer" | "sponsor-page";
+export type SponsorSurface = "home" | "docs-footer" | "footer" | "sponsor-page";
 
 /** A sponsor's URL, tagged with the channel (`utm_medium`) and, on the website, the surface. */
 export function sponsorHref(sponsor: Sponsor, medium: "website", surface: SponsorSurface): string;
@@ -79,13 +79,14 @@ export function sponsorDomain(sponsor: Sponsor): string {
   return new URL(sponsor.url).hostname;
 }
 
-export const SPONSOR_SPOT_COUNT = 4;
+export const SPONSOR_SPOT_COUNT = 8;
 export const SPONSOR_SPOT_PRICE = "$500";
 
 /** Stripe Payment Link for the monthly spot subscription. */
 export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
 
-export const SPONSOR_CONTACT_EMAIL = "hello@paseo.sh";
+export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
+export const SPONSOR_CONTACT_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=Paseo%20sponsorship`;
 
 export const GITHUB_SPONSORS_URL = "https://github.com/sponsors/boudra";
 export const OPEN_COLLECTIVE_URL =

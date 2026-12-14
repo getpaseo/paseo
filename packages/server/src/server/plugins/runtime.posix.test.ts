@@ -2486,3 +2486,193 @@ describe("open-hook launch wrap across plugins", () => {
     ).rejects.toThrow(/Plugin zerosub agent.open.before failed: .*cannot change a wrap/u);
   });
 });
+
+describe("worktree manager & tunnel output evolvability", () => {
+  it("strips unknown keys on worktree manager create, remove, and restore results", async () => {
+    function createWorktreeChild(outputs: Record<string, unknown>) {
+      const child = createReloadChild("wt-manager", []);
+      const send = child.send.bind(child);
+      child.send = (message, callback) => {
+        if (message.type === "initialize") {
+          callback?.(null);
+          queueMicrotask(() =>
+            child.emitMessage({
+              type: "ready",
+              methods: [],
+              providers: [],
+              worktreeManager: { hasRemove: true, hasRestore: true },
+            }),
+          );
+          return true;
+        }
+        if (
+          message.type === "worktree.create" ||
+          message.type === "worktree.remove" ||
+          message.type === "worktree.restore"
+        ) {
+          callback?.(null);
+          const { requestId } = message as unknown as { requestId: string };
+          queueMicrotask(() =>
+            child.emitMessage({
+              type: "result",
+              requestId,
+              output: outputs[message.type],
+            }),
+          );
+          return true;
+        }
+        return send(message, callback);
+      };
+      return child;
+    }
+
+    const child = createWorktreeChild({
+      "worktree.create": { type: "created", path: "/repo/.wt/a", metadata: { v: 2 } },
+      "worktree.remove": { type: "removed", reclaimedBytes: 1024 },
+      "worktree.restore": { type: "restored", path: "/repo/.wt/a", reattached: true },
+    });
+    const runtime = createTestRuntime({ spawnChild: () => child as never });
+    await runtime.startPlugin("wt-manager", await createPlugin("wt-manager", "export default {}"));
+    try {
+      await expect(
+        runtime.createWorktree({
+          repoRoot: "/repo",
+          sourceCheckout: "/repo",
+          branch: "feat",
+          slug: "feat",
+          suggestedPath: "/repo/.wt/a",
+          kind: "branch-off",
+          baseRef: "main",
+          untrusted: false,
+        }),
+      ).resolves.toEqual({ pluginId: "wt-manager", path: "/repo/.wt/a" });
+      await expect(
+        runtime.removeWorktree(
+          {
+            repoRoot: "/repo",
+            path: "/repo/.wt/a",
+            branch: "feat",
+            reason: "archive",
+            untrusted: false,
+          },
+          { preferredPluginId: "wt-manager" },
+        ),
+      ).resolves.toEqual({ pluginId: "wt-manager" });
+      await expect(
+        runtime.restoreWorktree(
+          {
+            repoRoot: "/repo",
+            path: "/repo/.wt/a",
+            branch: "feat",
+            baseRef: "main",
+            untrusted: false,
+          },
+          { preferredPluginId: "wt-manager" },
+        ),
+      ).resolves.toEqual({ pluginId: "wt-manager", path: "/repo/.wt/a" });
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it("strips unknown fields on tunnel schemas while keeping intra-daemon IPC envelopes strict", async () => {
+    const {
+      PluginProcessMessageSchema,
+      PluginProcessRequestSchema,
+      TunnelEventSchema,
+      TunnelProviderStatusSchema,
+      TunnelTargetSchema,
+    } = await import("./plugin-process-protocol.js");
+
+    expect(
+      TunnelTargetSchema.parse({
+        id: "t1",
+        host: "127.0.0.1",
+        port: 3000,
+        futureTargetField: "ignored",
+      }),
+    ).toEqual({ id: "t1", host: "127.0.0.1", port: 3000 });
+
+    expect(
+      TunnelProviderStatusSchema.parse({
+        status: "available",
+        detail: "ok",
+        latencyMs: 5,
+      }),
+    ).toEqual({ status: "available", detail: "ok" });
+
+    expect(
+      TunnelEventSchema.parse({
+        type: "ready",
+        url: "https://tunnel.example",
+        region: "us-east",
+      }),
+    ).toEqual({ type: "ready", url: "https://tunnel.example" });
+
+    expect(() =>
+      PluginProcessRequestSchema.parse({ type: "shutdown", unexpected: true }),
+    ).toThrow();
+    expect(() =>
+      PluginProcessMessageSchema.parse({ type: "fatal", error: "boom", unexpected: true }),
+    ).toThrow();
+  });
+
+  it("drops and warns on unknown TunnelEvent variants in a real plugin subprocess without aborting the tunnel", async () => {
+    const dir = await createPlugin(
+      "tunnel-evolvable",
+      `export default function contribute(server) {
+        return server.registerTunnelProvider({
+          id: "future-tunnel",
+          label: "Future Tunnel",
+          async status() {
+            return { status: "available", detail: "v2", region: "eu" };
+          },
+          async open(_target, { report, signal }) {
+            report({ type: "connecting", detail: "starting", attempt: 1 });
+            report({ type: "metrics", bytesOut: 42 });
+            report({ type: "ready", url: "https://ok.example.test", region: "eu" });
+            await new Promise((resolve) => {
+              if (signal.aborted) return resolve();
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
+          },
+        });
+      }`,
+    );
+
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("tunnel-evolvable", dir);
+    const events: unknown[] = [];
+    const closed: Array<string | undefined> = [];
+    try {
+      await expect(
+        runtime.getTunnelProviderStatus("tunnel-evolvable", "future-tunnel"),
+      ).resolves.toEqual({
+        status: "available",
+        detail: "v2",
+      });
+
+      const handle = runtime.openTunnel(
+        "tunnel-evolvable",
+        "future-tunnel",
+        "exp-1",
+        { id: "exp-1", host: "127.0.0.1", port: 8080 },
+        {
+          onEvent: (event) => events.push(event),
+          onClosed: (error) => closed.push(error),
+        },
+      );
+
+      await vi.waitFor(() => {
+        expect(events).toEqual([
+          { type: "connecting", detail: "starting" },
+          { type: "ready", url: "https://ok.example.test" },
+        ]);
+      });
+      expect(closed).toEqual([]);
+      await handle.close();
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+});

@@ -26,7 +26,17 @@ type ImportAgentRequestMessage = z.infer<typeof ImportAgentRequestMessageSchema>
 const METADATA_GENERATION_PROMPT_PREFIX =
   "Generate metadata for a coding agent based on the user prompt.";
 const IMPORT_SESSION_SEARCH_SCAN_LIMIT = 500;
+
+type SessionStores = Partial<Pick<AgentManager, "getSessionStoreProviders">>;
+
+// A stable representative lets all aliases use the same handle key without
+// multiplying the listing window by the number of configured profiles.
+function sessionStoreId(manager: SessionStores, provider: AgentProvider): AgentProvider {
+  return manager.getSessionStoreProviders?.(provider)?.[0] ?? provider;
+}
+
 export type ImportSessionAgentManager = AgentLoaderManager &
+  SessionStores &
   Pick<
     AgentManager,
     | "archiveSnapshot"
@@ -66,7 +76,7 @@ export class ImportSessionsRequestError extends Error {
 
 export interface ListImportableProviderSessionsInput {
   request: FetchRecentProviderSessionsRequestMessage;
-  agentManager: Pick<AgentManager, "listAgents" | "listImportableSessions">;
+  agentManager: SessionStores & Pick<AgentManager, "listAgents" | "listImportableSessions">;
   agentStorage: Pick<AgentStorage, "listAll">;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "getProviderLabel">;
 }
@@ -160,7 +170,12 @@ export async function listImportableProviderSessions(
       continue;
     }
     if (
-      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
+      importedHandles.has(
+        toProviderSessionHandleKey(
+          sessionStoreId(agentManager, session.provider),
+          session.providerHandleId,
+        ),
+      )
     ) {
       filteredAlreadyImportedCount += 1;
       continue;
@@ -219,7 +234,7 @@ async function importProviderSessionNow(
 
   const currentRecords = await input.agentStorage.listByProviderSession(provider, providerHandleId);
   const allMatchingRecords = await input.agentStorage.listByProviderSession(
-    provider,
+    input.agentManager.getSessionStoreProviders?.(provider) ?? provider,
     providerHandleId,
     { includePreviousSessions: true },
   );
@@ -308,19 +323,16 @@ async function serializeProviderSessionImport<T>(
 async function resolveProviderSessionImportMutationKey(
   input: ImportProviderSessionInput,
 ): Promise<string> {
+  const { provider, providerHandleId } = input.request;
+  const providers = input.agentManager.getSessionStoreProviders?.(provider) ?? [provider];
   const matchingRecord = (
-    await input.agentStorage.listByProviderSession(
-      input.request.provider,
-      input.request.providerHandleId,
-      { includePreviousSessions: true },
-    )
+    await input.agentStorage.listByProviderSession(providers, providerHandleId, {
+      includePreviousSessions: true,
+    })
   ).at(0);
   return matchingRecord
     ? `agent\0${matchingRecord.id}`
-    : `handle\0${toProviderSessionHandleKey(
-        input.request.provider,
-        input.request.providerHandleId,
-      )}`;
+    : `handle\0${toProviderSessionHandleKey(providers[0] ?? provider, providerHandleId)}`;
 }
 
 async function rollbackArchivedImport(
@@ -362,10 +374,13 @@ function parseRecentProviderSessionsSince(since: string | undefined): number | n
 }
 
 async function collectImportedProviderSessions(
-  agentManager: Pick<AgentManager, "listAgents">,
+  agentManager: SessionStores & Pick<AgentManager, "listAgents">,
   agentStorage: Pick<AgentStorage, "listAll">,
   providerFilter: Set<string> | undefined,
 ): Promise<{ handles: Set<string>; count: number }> {
+  const stores =
+    providerFilter &&
+    new Set(Array.from(providerFilter, (provider) => sessionStoreId(agentManager, provider)));
   const handles = new Set<string>();
   const sessions = new Set<string>();
   // Keep active sessions deduplicated while allowing archived foreground agents
@@ -378,9 +393,11 @@ async function collectImportedProviderSessions(
     provider: AgentProvider | StoredAgentRecord["provider"] | string,
     persistence: AgentPersistenceHandle | null | undefined,
   ) => {
-    if (!persistence || (providerFilter && !providerFilter.has(provider))) return;
-    sessions.add(toProviderSessionHandleKey(provider, persistence.sessionId));
-    collectProviderSessionHandleKeys(handles, provider, persistence);
+    if (!persistence) return;
+    const store = sessionStoreId(agentManager, provider);
+    if (stores && !stores.has(store)) return;
+    sessions.add(toProviderSessionHandleKey(store, persistence.sessionId));
+    collectProviderSessionHandleKeys(handles, store, persistence);
   };
 
   for (const agent of agentManager.listAgents()) {

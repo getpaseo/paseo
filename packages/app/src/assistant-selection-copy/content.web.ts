@@ -17,6 +17,7 @@ import {
   MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
   MARKDOWN_COPY_LIST_MARKER_ATTRIBUTE,
   MARKDOWN_COPY_LIST_START_ATTRIBUTE,
+  MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
   MARKDOWN_COPY_SRC_ATTRIBUTE,
   MARKDOWN_COPY_TAG_ATTRIBUTE,
   MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE,
@@ -716,6 +717,16 @@ function restoreMathSources(container: HTMLElement): void {
   }
 }
 
+function restoreLinkTitles(container: HTMLElement): void {
+  for (const link of container.querySelectorAll(`a[${MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE}]`)) {
+    const title = link.getAttribute(MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE);
+    link.removeAttribute(MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE);
+    if (title !== null && !link.hasAttribute("title")) {
+      link.setAttribute("title", title);
+    }
+  }
+}
+
 function restoreMarkdownElements(container: HTMLElement): void {
   for (const ignored of container.querySelectorAll(
     `[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}], ${KATEX_MATHML_SELECTOR}`,
@@ -770,6 +781,7 @@ function restoreMarkdownElements(container: HTMLElement): void {
   }
 
   restoreMathSources(container);
+  restoreLinkTitles(container);
 
   const presentational = Array.from(
     container.querySelectorAll(`div, span:not([${MARKDOWN_MATH_SOURCE_ATTRIBUTE}])`),

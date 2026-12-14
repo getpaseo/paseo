@@ -19,6 +19,8 @@ export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
   notificationOnly: boolean;
+  /** Source agent IDs when every prompt admitted to this run is an `agent-notification`; null otherwise. */
+  notificationOnlySources: Set<string> | null;
   stagedEvents: AgentStreamEvent[];
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
@@ -50,13 +52,19 @@ const MAX_RETAINED_NOTIFICATION_AGENTS = 200;
 
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
-  private readonly notificationOnlyTurnIds = new Map<string, Set<string>>();
+  private readonly notificationOnlyTurnSources = new Map<string, Map<string, Set<string>>>();
 
   createPendingRun(
     agentId: string,
-    options?: { notificationOnly?: boolean },
+    options?: { notificationOnly?: boolean; notificationOnlySources?: Iterable<string> | null },
   ): PendingForegroundRun {
-    const pendingRun = createPendingForegroundRun(options?.notificationOnly ?? false);
+    let sources: Set<string> | null = null;
+    if (options?.notificationOnlySources != null) {
+      sources = new Set(options.notificationOnlySources);
+    } else if (options?.notificationOnly) {
+      sources = new Set<string>();
+    }
+    const pendingRun = createPendingForegroundRun(sources !== null, sources);
     this.runs.set(agentId, pendingRun);
     return pendingRun;
   }
@@ -65,6 +73,18 @@ export class AgentRunState {
     const run = this.runs.get(agentId);
     if (run?.kind === "foreground") {
       run.notificationOnly = false;
+      run.notificationOnlySources = null;
+    }
+  }
+
+  noteSteeredNotificationSources(agentId: string, sources: Iterable<string> | null): void {
+    if (sources === null) {
+      this.markHasRealWork(agentId);
+      return;
+    }
+    const run = this.runs.get(agentId);
+    if (run?.kind === "foreground" && run.notificationOnlySources !== null) {
+      for (const sourceId of sources) run.notificationOnlySources.add(sourceId);
     }
   }
 
@@ -73,34 +93,67 @@ export class AgentRunState {
     return run?.kind === "foreground" && run.notificationOnly;
   }
 
+  /** True when the active run was triggered solely by notifications from agents in `excludedSourceIds`. */
+  isRunTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    excludedSourceIds: ReadonlySet<string>,
+  ): boolean {
+    const run = this.runs.get(agentId);
+    if (
+      run?.kind !== "foreground" ||
+      !run.notificationOnlySources ||
+      run.notificationOnlySources.size === 0
+    ) {
+      return false;
+    }
+    for (const sourceId of run.notificationOnlySources) {
+      if (!excludedSourceIds.has(sourceId)) return false;
+    }
+    return true;
+  }
+
   wasTurnNotificationOnly(agentId: string, turnId: string): boolean {
-    return this.notificationOnlyTurnIds.get(agentId)?.has(turnId) ?? false;
+    return this.notificationOnlyTurnSources.get(agentId)?.has(turnId) ?? false;
+  }
+
+  /** True when `turnId` was triggered solely by agent-notifications from `subscriberAgentId`. */
+  wasTurnTriggeredOnlyByNotificationFrom(
+    agentId: string,
+    turnId: string,
+    subscriberAgentId: string,
+  ): boolean {
+    const sources = this.notificationOnlyTurnSources.get(agentId)?.get(turnId);
+    return sources !== undefined && sources.size === 1 && sources.has(subscriberAgentId);
   }
 
   discardAgentHistory(agentId: string): void {
-    this.notificationOnlyTurnIds.delete(agentId);
+    this.notificationOnlyTurnSources.delete(agentId);
   }
 
-  private rememberNotificationOnlyTurn(agentId: string, turnId: string): void {
-    let turns = this.notificationOnlyTurnIds.get(agentId);
+  private rememberNotificationOnlyTurn(
+    agentId: string,
+    turnId: string,
+    sources: Set<string>,
+  ): void {
+    let turns = this.notificationOnlyTurnSources.get(agentId);
     if (turns) {
       // Refresh LRU position while updating this agent's entry.
-      this.notificationOnlyTurnIds.delete(agentId);
+      this.notificationOnlyTurnSources.delete(agentId);
     } else {
-      turns = new Set();
+      turns = new Map();
     }
-    this.notificationOnlyTurnIds.set(agentId, turns);
-    turns.add(turnId);
+    this.notificationOnlyTurnSources.set(agentId, turns);
+    turns.set(turnId, new Set(sources));
     if (turns.size > MAX_RETAINED_NOTIFICATION_TURN_IDS) {
-      const oldestTurn = turns.values().next().value;
+      const oldestTurn = turns.keys().next().value;
       if (oldestTurn) {
         turns.delete(oldestTurn);
       }
     }
-    if (this.notificationOnlyTurnIds.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
-      const oldestAgent = this.notificationOnlyTurnIds.keys().next().value;
+    if (this.notificationOnlyTurnSources.size > MAX_RETAINED_NOTIFICATION_AGENTS) {
+      const oldestAgent = this.notificationOnlyTurnSources.keys().next().value;
       if (oldestAgent) {
-        this.notificationOnlyTurnIds.delete(oldestAgent);
+        this.notificationOnlyTurnSources.delete(oldestAgent);
       }
     }
   }
@@ -167,7 +220,11 @@ export class AgentRunState {
     return run;
   }
 
-  settleTerminalRun(agentId: string, turnId: string | undefined): void {
+  settleTerminalRun(
+    agentId: string,
+    turnId: string | undefined,
+    recordedTurnId: string | undefined = turnId,
+  ): void {
     const run = this.runs.get(agentId);
     if (!run) {
       return;
@@ -187,8 +244,13 @@ export class AgentRunState {
       return;
     }
 
-    if (run.kind === "foreground" && run.notificationOnly && turnId) {
-      this.rememberNotificationOnlyTurn(agentId, turnId);
+    const rememberedTurnId = turnId ?? recordedTurnId;
+    if (run.kind === "foreground" && run.notificationOnly && rememberedTurnId) {
+      this.rememberNotificationOnlyTurn(
+        agentId,
+        rememberedTurnId,
+        run.notificationOnlySources ?? new Set(),
+      );
     }
 
     this.clearRun(agentId, run);
@@ -202,7 +264,7 @@ export class AgentRunState {
 
     const turnId = run.start.status === "started" ? run.start.turnId : undefined;
     if (run.notificationOnly && turnId) {
-      this.rememberNotificationOnlyTurn(agentId, turnId);
+      this.rememberNotificationOnlyTurn(agentId, turnId, run.notificationOnlySources ?? new Set());
     }
 
     this.clearRun(agentId, run);
@@ -363,7 +425,10 @@ export class ForegroundTurnStream {
   }
 }
 
-function createPendingForegroundRun(notificationOnly: boolean): PendingForegroundRun {
+function createPendingForegroundRun(
+  notificationOnly: boolean,
+  notificationOnlySources: Set<string> | null,
+): PendingForegroundRun {
   let resolveTurnStarted!: () => void;
   const turnStartedPromise = new Promise<void>((resolvePromise) => {
     resolveTurnStarted = resolvePromise;
@@ -372,6 +437,7 @@ function createPendingForegroundRun(notificationOnly: boolean): PendingForegroun
     ...createTrackedRunState(),
     kind: "foreground",
     notificationOnly,
+    notificationOnlySources,
     start: { status: "pending" },
     turnStartedPromise,
     resolveTurnStarted,

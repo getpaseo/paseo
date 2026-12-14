@@ -271,57 +271,116 @@ try {
     }
     console.log("✓ archives an agent past the agent listing page cap\n");
   }
-  // Keep archive's existing case-insensitive and unique partial-name inputs working.
-  for (const query of ["FINISHED AGENT", "nished age", "ABCDEFAB"]) {
-    console.log(`Test 9: archives by existing identifier form: ${query}`);
-    const targetId = "abcdefab-2222-4333-8444-555555555555";
-    const daemon = await startTestDaemon(await seedHomePastPageCap(targetId, 0));
-    try {
-      const archived = await runPaseoCli(daemon, [
-        "agent",
-        "archive",
-        query,
-        "--json",
-        "--host",
-        `127.0.0.1:${daemon.port}`,
-      ]);
-      assert.strictEqual(archived.exitCode, 0, archived.stdout + archived.stderr);
-      const result = JSON.parse(archived.stdout) as { agentId: string; status: string };
-      assert.strictEqual(result.agentId, targetId);
-      assert.strictEqual(result.status, "archived");
-    } finally {
-      await daemon.stop();
-    }
-  }
-  // Test 10: archives an agent whose workspace no longer exists (omitted from agent ls)
+  // Tests 9-12 share one daemon with distinct seeded agents so we avoid four redundant daemon boots.
   {
-    console.log("Test 10: archives an agent whose workspace was deleted");
-    const orphanId = "9eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
     const dirs = await createTempDirs();
-    await writeFile(
-      join(dirs.paseoHome, "agents", `${orphanId}.json`),
-      JSON.stringify(
-        {
-          id: orphanId,
+    const olderAt = "2026-09-03T18:29:21.949Z";
+    const writeAgent = (record: Record<string, unknown>) =>
+      writeFile(
+        join(dirs.paseoHome, "agents", `${record.id as string}.json`),
+        JSON.stringify(record, null, 2),
+      );
+
+    // Three distinct agents for case-insensitive title, unique partial title, and hex prefix lookup.
+    const identifierCases = [
+      {
+        id: "abcdef11-2222-4333-8444-555555555555",
+        title: "finished case agent",
+        query: "FINISHED CASE AGENT",
+      },
+      {
+        id: "abcdef22-2222-4333-8444-555555555555",
+        title: "unique partial match",
+        query: "que partial mat",
+      },
+      {
+        id: "abcdef33-2222-4333-8444-555555555555",
+        title: "prefix target agent",
+        query: "ABCDEF33",
+      },
+    ] as const;
+
+    const orphanId = "9eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
+    const missingProviderId = "22222222-2222-4333-8444-555555555555";
+    const missingId = "8eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
+    const titledId = "c9a97e5d-4a92-4646-a016-53032146d0a1";
+
+    await Promise.all([
+      ...identifierCases.map((entry) =>
+        writeAgent({
+          id: entry.id,
           provider: "codex",
           cwd: dirs.workDir,
-          workspaceId: "deleted-workspace-id",
-          createdAt: "2026-09-03T18:29:21.949Z",
-          updatedAt: "2026-09-03T18:29:21.949Z",
-          title: "orphaned agent",
+          createdAt: olderAt,
+          updatedAt: olderAt,
+          title: entry.title,
           labels: {},
           lastStatus: "closed",
-        },
-        null,
-        2,
+        }),
       ),
-    );
+      writeAgent({
+        id: orphanId,
+        provider: "codex",
+        cwd: dirs.workDir,
+        workspaceId: "deleted-workspace-id",
+        createdAt: olderAt,
+        updatedAt: olderAt,
+        title: "orphaned agent",
+        labels: {},
+        lastStatus: "closed",
+      }),
+      writeAgent({
+        id: missingProviderId,
+        provider: "not-a-registered-provider",
+        cwd: dirs.workDir,
+        createdAt: olderAt,
+        updatedAt: olderAt,
+        title: "provider gone",
+        labels: {},
+        lastStatus: "closed",
+      }),
+      writeAgent({
+        id: titledId,
+        provider: "codex",
+        cwd: dirs.workDir,
+        workspaceId: "deleted-workspace-id",
+        createdAt: olderAt,
+        updatedAt: olderAt,
+        title: missingId,
+        labels: {},
+        lastStatus: "closed",
+      }),
+    ]);
+
     const daemon = await startTestDaemon(dirs);
     const host = `127.0.0.1:${daemon.port}`;
     try {
+      // Test 9: Keep archive's existing case-insensitive and unique partial-name inputs working.
+      for (const entry of identifierCases) {
+        console.log(`Test 9: archives by existing identifier form: ${entry.query}`);
+        const archived = await runPaseoCli(daemon, [
+          "agent",
+          "archive",
+          entry.query,
+          "--json",
+          "--host",
+          host,
+        ]);
+        assert.strictEqual(archived.exitCode, 0, archived.stdout + archived.stderr);
+        const result = JSON.parse(archived.stdout) as { agentId: string; status: string };
+        assert.strictEqual(result.agentId, entry.id);
+        assert.strictEqual(result.status, "archived");
+      }
+
+      // Test 10: archives an agent whose workspace no longer exists (omitted from agent ls)
+      console.log("Test 10: archives an agent whose workspace was deleted");
       const listed = await runPaseoCli(daemon, ["agent", "ls", "-ag", "--json", "--host", host]);
       assert.strictEqual(listed.exitCode, 0, listed.stderr);
-      assert.deepStrictEqual(JSON.parse(listed.stdout), []);
+      const listedIds = new Set(
+        (JSON.parse(listed.stdout) as Array<{ id: string }>).map((a) => a.id),
+      );
+      assert(!listedIds.has(orphanId), "orphaned agent should be omitted from agent ls");
+      assert(!listedIds.has(titledId), "orphaned titled agent should be omitted from agent ls");
 
       const inspected = await runPaseoCli(daemon, [
         "agent",
@@ -362,7 +421,7 @@ try {
         "agent_refresh_failed",
       );
 
-      const archived = await runPaseoCli(daemon, [
+      const archivedOrphan = await runPaseoCli(daemon, [
         "agent",
         "archive",
         orphanId,
@@ -370,82 +429,38 @@ try {
         "--host",
         host,
       ]);
-      assert.strictEqual(archived.exitCode, 0, archived.stdout + archived.stderr);
-      const result = JSON.parse(archived.stdout) as { agentId: string; status: string };
-      assert.strictEqual(result.agentId, orphanId);
-      assert.strictEqual(result.status, "archived");
-    } finally {
-      await daemon.stop();
-    }
-    console.log("✓ archives an agent whose workspace was deleted\n");
-  }
-  // Test 11: archives an agent whose provider is not available
-  {
-    console.log("Test 11: archives an agent whose provider is not available");
-    const agentId = "22222222-2222-4333-8444-555555555555";
-    const dirs = await createTempDirs();
-    await writeFile(
-      join(dirs.paseoHome, "agents", `${agentId}.json`),
-      JSON.stringify(
-        {
-          id: agentId,
-          provider: "not-a-registered-provider",
-          cwd: dirs.workDir,
-          createdAt: "2026-09-03T18:29:21.949Z",
-          updatedAt: "2026-09-03T18:29:21.949Z",
-          title: "provider gone",
-          labels: {},
-          lastStatus: "closed",
-        },
-        null,
-        2,
-      ),
-    );
-    const daemon = await startTestDaemon(dirs);
-    const host = `127.0.0.1:${daemon.port}`;
-    try {
-      const archived = await runPaseoCli(daemon, [
+      assert.strictEqual(archivedOrphan.exitCode, 0, archivedOrphan.stdout + archivedOrphan.stderr);
+      const orphanResult = JSON.parse(archivedOrphan.stdout) as {
+        agentId: string;
+        status: string;
+      };
+      assert.strictEqual(orphanResult.agentId, orphanId);
+      assert.strictEqual(orphanResult.status, "archived");
+      console.log("✓ archives an agent whose workspace was deleted\n");
+
+      // Test 11: archives an agent whose provider is not available
+      console.log("Test 11: archives an agent whose provider is not available");
+      const archivedMissingProvider = await runPaseoCli(daemon, [
         "agent",
         "archive",
-        agentId,
+        missingProviderId,
         "--json",
         "--host",
         host,
       ]);
-      assert.strictEqual(archived.exitCode, 0, archived.stdout + archived.stderr);
-      assert.strictEqual((JSON.parse(archived.stdout) as { agentId: string }).agentId, agentId);
-    } finally {
-      await daemon.stop();
-    }
-    console.log("✓ archives an agent whose provider is not available\n");
-  }
-  // Test 12: a missing full ID never resolves to an unlisted agent titled with it
-  {
-    console.log("Test 12: a missing full ID does not archive an agent titled with it");
-    const missingId = "9eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
-    const titledId = "c9a97e5d-4a92-4646-a016-53032146d0a1";
-    const dirs = await createTempDirs();
-    await writeFile(
-      join(dirs.paseoHome, "agents", `${titledId}.json`),
-      JSON.stringify(
-        {
-          id: titledId,
-          provider: "codex",
-          cwd: dirs.workDir,
-          workspaceId: "deleted-workspace-id",
-          createdAt: "2026-09-03T18:29:21.949Z",
-          updatedAt: "2026-09-03T18:29:21.949Z",
-          title: missingId,
-          labels: {},
-          lastStatus: "closed",
-        },
-        null,
-        2,
-      ),
-    );
-    const daemon = await startTestDaemon(dirs);
-    const host = `127.0.0.1:${daemon.port}`;
-    try {
+      assert.strictEqual(
+        archivedMissingProvider.exitCode,
+        0,
+        archivedMissingProvider.stdout + archivedMissingProvider.stderr,
+      );
+      assert.strictEqual(
+        (JSON.parse(archivedMissingProvider.stdout) as { agentId: string }).agentId,
+        missingProviderId,
+      );
+      console.log("✓ archives an agent whose provider is not available\n");
+
+      // Test 12: a missing full ID never resolves to an unlisted agent titled with it
+      console.log("Test 12: a missing full ID does not archive an agent titled with it");
       for (const command of ["archive", "detach", "reload"]) {
         const result = await runPaseoCli(daemon, [
           "agent",
@@ -473,10 +488,10 @@ try {
       ]);
       assert.strictEqual(titled.exitCode, 0, titled.stderr);
       assert.strictEqual((JSON.parse(titled.stdout) as { Archived: boolean }).Archived, false);
+      console.log("✓ a missing full ID does not archive an agent titled with it\n");
     } finally {
       await daemon.stop();
     }
-    console.log("✓ a missing full ID does not archive an agent titled with it\n");
   }
 } finally {
   // Clean up temp directory

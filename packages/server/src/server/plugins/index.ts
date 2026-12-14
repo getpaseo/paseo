@@ -105,6 +105,8 @@ function resolvePluginStatus(input: {
   return input.running ? "running" : "failed";
 }
 
+const USAGE_DISCOVERY_TTL_MS = 60_000;
+
 export class PluginService {
   private readonly runtime: PluginRuntimePort;
   private readonly managedSources: ManagedPluginSources | null;
@@ -151,6 +153,8 @@ export class PluginService {
       300_000,
       this.logger,
       dependencies.usageAgents,
+      undefined,
+      USAGE_DISCOVERY_TTL_MS,
     );
     this.tunnelManager = dependencies.tunnelManager ?? null;
     this.runtime =
@@ -158,6 +162,7 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
+          this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);
         },
         onTunnelProvidersChanged: (pluginId) => {
@@ -386,7 +391,11 @@ export class PluginService {
     }
     this.startupComplete = true;
     this.configStore.onFieldChange("pluginsEnabled", (value) => {
+      this.usageSources.invalidateDiscovery();
       this.handleGlobalSwitch(value === true);
+    });
+    this.configStore.onFieldChange("providers", () => {
+      this.usageSources.invalidateDiscovery();
     });
   }
 
@@ -1141,6 +1150,7 @@ export class PluginService {
   }
 
   private notifyProviderRegistrations(): void {
+    this.usageSources.invalidateDiscovery();
     for (const listener of this.providerListeners) listener();
   }
 

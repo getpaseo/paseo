@@ -10,7 +10,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingBar, floatingBarClearance } from "@/components/ui/floating-bar";
-import { FLOATING_CONTROL_SIZE } from "@/components/ui/floating-control";
+import { FLOATING_CONTROL_SIZE, FLOATING_GAP } from "@/components/ui/floating-control";
 import { HEADER_INNER_HEIGHT_MOBILE } from "@/constants/layout";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -94,7 +94,11 @@ export function CommandCenterFullscreen({
       <View style={styles.results}>
         <KeyboardTranslateView style={LIFTED_STYLE}>
           {children({
-            nearEndClearance: floatingBarClearance(insets.bottom, FLOATING_CONTROL_SIZE),
+            nearEndClearance: floatingBarClearance(
+              insets.bottom,
+              FLOATING_CONTROL_SIZE,
+              CLEARANCE_ABOVE_BAR,
+            ),
             list: {
               ListFooterComponent: FAR_END,
               keyboardDismissMode: keyboardDismiss.keyboardDismissMode,
@@ -106,6 +110,7 @@ export function CommandCenterFullscreen({
           <FloatingBar
             bottomInset={insets.bottom}
             contentHeight={FLOATING_CONTROL_SIZE}
+            scrimOverhang={CLEARANCE_ABOVE_BAR}
             backdrop="surface0"
             testID="command-center-bar"
           >
@@ -117,6 +122,7 @@ export function CommandCenterFullscreen({
   );
 }
 
+const CLEARANCE_ABOVE_BAR = FLOATING_GAP;
 const FAR_END = <KeyboardLiftReservation />;
 
 // A plain style: it lands on a Reanimated view, which must not carry Unistyles (docs/unistyles.md).
