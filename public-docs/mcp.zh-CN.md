@@ -70,6 +70,52 @@ nav: MCP 参考
 
 这项设置限制的是呈现给 Agent 的工具目录。对于可以通过 shell 访问主机的 Agent，它不是安全边界。
 
+## 连接其他 MCP 客户端 {#connect-other-mcp-clients}
+
+MCP 服务器通过 HTTP 为 Paseo 之外的客户端提供相同的顶层工具，例如 Claude Code、Codex、Cursor 或脚本。它默认关闭。
+
+1. 在应用中打开 **设置 → 主机 → MCP 服务器**，开启 **启用 MCP 服务器**。
+2. 选择 **连接应用**，然后选择客户端。设置指南会创建令牌，并显示已填入令牌的命令或配置项。
+
+服务器运行在自己的监听器上，默认为 `http://127.0.0.1:6770/mcp`，只提供 `/mcp`。可在 **监听地址** 中修改地址。绑定 `0.0.0.0` 会将 MCP 服务器暴露到你的网络，但不会暴露 daemon 端口。使用 **隧道** 添加公网 HTTPS 地址；如果你自己的反向代理转发到监听器，请设置 **公共 URL**。
+
+客户端只能看到其访问权限允许的工具：
+
+| 访问权限 | 新增                                 |
+| -------- | ------------------------------------ |
+| 只读     | 主机、工作区和 Agent。               |
+| 编排     | 启动 Agent 并向其发送提示词。        |
+| 完全     | 创建和归档工作区，以及管理定时任务。 |
+
+工具与提示词中的 **启用工具** 不会改变此列表。只供 Paseo 自身 Agent 使用的工具，例如 heartbeat、语音和浏览器工具，永远不会出现。
+
+### 令牌 {#tokens}
+
+**要求令牌** 默认开启。每个客户端发送在 Paseo 中创建的令牌 `Authorization: Bearer <token>`，并获得该令牌的访问权限。Paseo 只显示一次令牌，并只保存其哈希。**撤销** 会在下一次请求时终止该令牌的访问。
+
+Claude Code：
+
+```bash
+claude mcp add --transport http paseo http://127.0.0.1:6770/mcp --header 'Authorization: Bearer <token>'
+```
+
+Codex 从环境变量读取令牌，因此令牌不会写入 `config.toml`：
+
+```bash
+export PASEO_MCP_TOKEN='<token>'
+codex mcp add paseo --url http://127.0.0.1:6770/mcp --bearer-token-env-var PASEO_MCP_TOKEN
+```
+
+也请在 shell 配置文件中设置 `PASEO_MCP_TOKEN`。缺少该变量时，Codex 只会报告 `MCP server unavailable … initialization failed`。
+
+关闭 **要求令牌** 后，任何能访问 MCP URL 的客户端，无论是否带令牌，都获得 **默认访问权限**。令牌既不会扩大也不会缩小该权限。**默认访问权限** 初始为无，不暴露任何工具。
+
+### 从 `/mcp/agents` 迁移 {#moving-from-mcpagents}
+
+早期版本在 daemon 端口的 `http://127.0.0.1:6767/mcp/agents` 上提供 Paseo 工具。该 URL 现在返回 `410 Gone`。Claude Code 会显示原因：“This endpoint moved. Open Settings → MCP Server in Paseo for the new URL and access settings.” Codex 只显示 `MCP server unavailable … HTTP response error`。
+
+迁移客户端时，开启 MCP 服务器，删除旧条目（`claude mcp remove paseo` 或 `codex mcp remove paseo`），然后按设置指南重新添加。
+
 ## 心智模型 {#mental-model}
 
 工作区决定工作在哪里进行；Agent 的父子关系决定工作归谁所有。
