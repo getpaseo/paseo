@@ -332,9 +332,10 @@ export async function closeMobileAgentSidebar(page: Page): Promise<void> {
   await closeButton.click();
 }
 
-// The mobile sidebar panel animates via translateX. Waiting for its header to be fully visible
-// prevents a close click from targeting a button while the panel is still moving.
+// Search is inset, so it can be fully visible while the drawer is still sliding.
+// The backdrop appears when the panel settles and accepts a closing gesture.
 export async function expectMobileAgentSidebarVisible(page: Page): Promise<void> {
+  await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
   await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1, timeout: 5_000 });
 }
 
