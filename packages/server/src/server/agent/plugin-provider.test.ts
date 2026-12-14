@@ -77,6 +77,7 @@ interface ProviderHarnessOptions {
   closeAcknowledgementOnly?: boolean;
   openChildren?: (rootSessionId: string, emit: (event: ProviderEvent) => void) => void;
   handleInput?: (input: ProviderInput, emit: (event: ProviderEvent) => void) => Promise<boolean>;
+  onConnect?: (launch: ProviderLaunch | undefined) => void;
 }
 
 interface ModelThinking {
@@ -277,7 +278,8 @@ function createProviderHarness(options: ProviderHarnessOptions = {}) {
   const registration: ProviderRegistration = {
     id: "plugin-direct",
     label: "Plugin direct",
-    async connect() {
+    async connect(request) {
+      options.onConnect?.(request.launch);
       return connection;
     },
   };
@@ -3176,6 +3178,43 @@ describe("plugin provider launch and status", () => {
       ]);
     } finally {
       await registry.shutdown();
+    }
+  });
+
+  test("hands the plugin the new path after its CLI moved, without a daemon restart", async () => {
+    const cli = "paseo-moved-cli";
+    const root = await mkdtemp(join(tmpdir(), "paseo-moved-cli-"));
+    const miseBin = join(root, "mise-bin");
+    const systemBin = join(root, "system-bin");
+    const launched: string[] = [];
+    const writeCli = (directory: string) =>
+      writeFsFile(join(directory, cli), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await makeDir(miseBin);
+    await makeDir(systemBin);
+    await writeCli(miseBin);
+    const harness = createProviderHarness({
+      onConnect: (launch) => launched.push(launch?.command ?? ""),
+    });
+    const registration: ProviderRegistration = { ...harness.registration, command: [cli] };
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([registration]);
+    const client = registry.definitions()[registration.id]!.createClient(logger, {
+      env: { PATH: `${miseBin}:${systemBin}` },
+    });
+    try {
+      await (await client.createSession({ provider: registration.id, cwd: root })).close();
+      expect(launched).toEqual([join(miseBin, cli)]);
+
+      // A reinstall moved the CLI: the old copy is gone and the new one is on PATH.
+      await rm(join(miseBin, cli));
+      await writeCli(systemBin);
+      await (await client.createSession({ provider: registration.id, cwd: root })).close();
+
+      expect(launched).toEqual([join(miseBin, cli), join(systemBin, cli)]);
+    } finally {
+      await registry.shutdown();
+      await rm(root, { recursive: true, force: true });
     }
   });
 

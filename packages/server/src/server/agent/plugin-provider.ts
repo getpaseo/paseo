@@ -81,6 +81,7 @@ import {
   sanitizeProviderEnvOverlay,
   type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
+import { executableExists } from "../../executable-resolution/executable-resolution.js";
 import { ImportedHistory } from "./provider-session-import.js";
 import { readPluginOptionState } from "./plugin-provider-options.js";
 import {
@@ -438,6 +439,7 @@ class ProviderRuntime {
     if (this.sessions.has(input.sessionId)) {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
+    await this.dropStaleLaunchConnection();
     const connection = await this.getConnection();
     input = { ...input, config: configFor(connection.capabilities, input.config) };
     requireProviderCapabilities(connection.capabilities, {
@@ -560,6 +562,31 @@ class ProviderRuntime {
   removeSession(sessionId: string, providerSessionId: string): void {
     this.sessions.delete(sessionId);
     this.providerSessions.delete(providerSessionId);
+  }
+
+  /**
+   * The plugin spawns every session from the launch the connection was opened with, so a CLI
+   * that moved while the daemon ran keeps failing with ENOENT until a restart (#10860).
+   * Drop that connection once its command is gone, so the next open resolves the command again
+   * on PATH. Its sessions end the way a provider-side close ends them.
+   */
+  private async dropStaleLaunchConnection(): Promise<void> {
+    const launch = this.connectedLaunch;
+    if (!launch || !this.connection || executableExists(launch.command)) return;
+    this.generation += 1;
+    const connection = this.connection;
+    this.connection = null;
+    this.connectedLaunch = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    for (const providerSessionId of Array.from(this.providerSessions.keys())) {
+      this.accept({ type: "session.closed", sessionId: providerSessionId });
+    }
+    for (const request of this.requests.values()) {
+      request.reject(new Error("Provider connection closed"));
+    }
+    this.requests.clear();
+    void connection.close().catch(() => undefined);
   }
 
   private getConnection(): Promise<ProviderConnection> {
