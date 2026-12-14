@@ -242,6 +242,7 @@ describe("importing a renamed Claude session", () => {
     await expect(importSession(sessionId)).rejects.toThrow();
   });
 
+  // Reading 512 MB takes about 6 s on Windows CI runners and has passed 30 s on a slow one.
   test("reads the rename from a transcript too large to hold as one string", async () => {
     const sessionId = "oversized-transcript";
     const projectDir = claudeProjectDirSync(SESSION_CWD, { configDir });
@@ -272,7 +273,7 @@ describe("importing a renamed Claude session", () => {
     expect(imported.timeline.map((entry) => entry.item)).toContainEqual(
       expect.objectContaining({ type: "user_message", text: "Trace the slow query" }),
     );
-  });
+  }, 120_000);
 
   test("reads the rename from behind more records than one read covers", async () => {
     const sessionId = "late-records-rename";
