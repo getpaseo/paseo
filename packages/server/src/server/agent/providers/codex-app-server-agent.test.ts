@@ -2299,7 +2299,10 @@ describe("Codex app-server provider", () => {
     const session = await createProviderWithFakeAppServer(appServer).createSession(
       createConfig({
         mcpServers: {
-          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+          paseo: {
+            type: "http",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+          },
           "plugin-tool": { type: "stdio", command: "node", args: ["server.js"] },
         },
       }),
@@ -2311,7 +2314,7 @@ describe("Codex app-server provider", () => {
         ?.config;
       expect(startConfig).toEqual({
         "mcp_servers.paseo": {
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
         },
         "mcp_servers.plugin-tool": {
           command: "node",
@@ -2349,7 +2352,10 @@ describe("Codex app-server provider", () => {
     const session = await createProviderWithFakeAppServer(appServer).createSession(
       createConfig({
         mcpServers: {
-          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+          paseo: {
+            type: "http",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+          },
           "my.dotted": { type: "http", url: "http://127.0.0.1:8080/mcp" },
         },
       }),
@@ -2362,7 +2368,7 @@ describe("Codex app-server provider", () => {
       expect(startConfig).toEqual({
         mcp_servers: {
           paseo: {
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
           "my.dotted": {
             url: "http://127.0.0.1:8080/mcp",
@@ -2383,7 +2389,10 @@ describe("Codex app-server provider", () => {
       createConfig({
         modeId: "auto",
         mcpServers: {
-          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+          paseo: {
+            type: "http",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+          },
         },
         toolPolicy: buildVoiceModeToolPolicy(undefined),
       }),
@@ -2395,7 +2404,7 @@ describe("Codex app-server provider", () => {
         ?.config;
       expect(startConfig).toEqual({
         "mcp_servers.paseo": {
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           tools: { speak: { approval_mode: "approve" } },
         },
       });
@@ -4048,7 +4057,10 @@ describe("Codex app-server provider", () => {
           daemonAppendSystemPrompt: "Daemon instructions",
           pluginAppendSystemPrompt: ["Plugin instructions"],
           mcpServers: {
-            paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+            paseo: {
+              type: "http",
+              url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+            },
           },
         }),
         null,
@@ -4104,7 +4116,7 @@ describe("Codex app-server provider", () => {
         expect.objectContaining({
           ...customCodexConfig,
           "mcp_servers.paseo": expect.objectContaining({
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           }),
         }),
       ]);
@@ -8938,6 +8950,59 @@ describe("Codex app-server provider", () => {
       ]);
     },
   );
+
+  // Executing many distinct regexes first makes V8 switch them to the native path that
+  // overflows its stack on multi-megabyte input, which is how #12716 failed in the daemon.
+  function warmUpDistinctRegexps(): void {
+    for (let i = 0; i < 16_000; i += 1) {
+      const pattern = new RegExp(`^${i}[A-Za-z0-9+/]+={0,2}$`);
+      pattern.test("abc");
+      pattern.test("abc");
+    }
+  }
+
+  test("replays a saved imageGeneration with a large raw base64 result", async () => {
+    warmUpDistinctRegexps();
+    const session = createSession();
+    const item = {
+      type: "imageGeneration",
+      id: "saved-image",
+      status: "completed",
+      savedPath: "/tmp/generated.png",
+      result: "A".repeat(4_200_200),
+    };
+    session.client = {
+      request: vi.fn(async () => ({ thread: { turns: [{ items: [item] }] } })),
+    };
+
+    await expect(Array.fromAsync(session.streamHistory())).resolves.toMatchObject([
+      {
+        type: "timeline",
+        item: {
+          type: "assistant_message",
+          text: "\n\n![Image](file:///tmp/generated.png)\n\n",
+        },
+      },
+    ]);
+  });
+
+  test("materializes a large raw base64 imageGeneration without a saved path", async () => {
+    warmUpDistinctRegexps();
+    const bytes = Buffer.alloc(3 * 1024 * 1024 + 1, 0xfb);
+    const item = await threadItemToTimeline({
+      type: "imageGeneration",
+      id: "inline-image",
+      status: "completed",
+      result: bytes.toString("base64"),
+    });
+    if (item?.type !== "assistant_message") throw new Error("Expected a rendered image");
+    const source = markdownImageSource(item.text);
+    try {
+      expect(readFileSync(source).equals(bytes)).toBe(true);
+    } finally {
+      rmSync(source, { force: true });
+    }
+  });
 
   test("materializes imageGeneration base64 results before rendering markdown", async () => {
     const session = createSession();

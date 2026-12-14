@@ -7,6 +7,7 @@ import {
   buildSidebarProjectRowModel,
   resolveSidebarProjectIconTarget,
   resolveSidebarProjectIconTargets,
+  resolveNoProjectNewWorkspaceServerId,
   resolveSidebarProjectLocalPath,
 } from "./sidebar-project-row-model";
 
@@ -325,5 +326,83 @@ describe("buildSidebarProjectRowModel", () => {
         target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
       },
     });
+  });
+});
+
+describe("resolveNoProjectNewWorkspaceServerId", () => {
+  const capable = (...serverIds: string[]) =>
+    new Map(serverIds.map((serverId) => [serverId, true] as const));
+
+  it("prefers a connected host in the group over one listed first that is offline", () => {
+    expect(
+      resolveNoProjectNewWorkspaceServerId({
+        activeServerId: null,
+        groupServerIds: ["laptop", "devbox"],
+        serverIds: ["laptop", "devbox"],
+        connectionStatusByServerId: new Map([
+          ["laptop", "offline"],
+          ["devbox", "online"],
+        ]),
+        supportsNoProjectByServerId: capable("laptop", "devbox"),
+      }),
+    ).toBe("devbox");
+  });
+
+  it("opens on the host you are on when it is connected and can create one", () => {
+    expect(
+      resolveNoProjectNewWorkspaceServerId({
+        activeServerId: "studio",
+        groupServerIds: ["devbox"],
+        serverIds: ["devbox", "studio"],
+        connectionStatusByServerId: new Map([
+          ["devbox", "online"],
+          ["studio", "online"],
+        ]),
+        supportsNoProjectByServerId: capable("devbox", "studio"),
+      }),
+    ).toBe("studio");
+  });
+
+  it("uses another connected host that can create one when no host in the group is connected", () => {
+    expect(
+      resolveNoProjectNewWorkspaceServerId({
+        activeServerId: null,
+        groupServerIds: ["laptop"],
+        serverIds: ["laptop", "old", "studio"],
+        connectionStatusByServerId: new Map([
+          ["laptop", "offline"],
+          ["old", "online"],
+          ["studio", "online"],
+        ]),
+        supportsNoProjectByServerId: capable("laptop", "studio"),
+      }),
+    ).toBe("studio");
+  });
+
+  it("falls back to a host in the group that can create one when no capable host is connected", () => {
+    expect(
+      resolveNoProjectNewWorkspaceServerId({
+        activeServerId: "old",
+        groupServerIds: ["old", "laptop"],
+        serverIds: ["old", "laptop"],
+        connectionStatusByServerId: new Map([
+          ["old", "online"],
+          ["laptop", "connecting"],
+        ]),
+        supportsNoProjectByServerId: capable("laptop"),
+      }),
+    ).toBe("laptop");
+  });
+
+  it("offers no '+' when no host can create a workspace with no project", () => {
+    expect(
+      resolveNoProjectNewWorkspaceServerId({
+        activeServerId: "old",
+        groupServerIds: ["old"],
+        serverIds: ["old"],
+        connectionStatusByServerId: new Map([["old", "online"]]),
+        supportsNoProjectByServerId: new Map(),
+      }),
+    ).toBeNull();
   });
 });

@@ -234,6 +234,8 @@ test("focused contracts stay inside existing required checks", () => {
   assert.match(server, /npm run test --workspace=@getpaseo\/server/);
   assert.ok(!jobs.has("hub-cli-contract"));
 
+  assert.match(desktop, /PASEO_WEB_PLATFORM=electron npx expo export --platform web/);
+  assert.match(desktop, /E2E_WEB_DIST_DIR: packages\/app\/dist/);
   assert.match(desktop, /test:e2e:renderer/);
   assert.match(desktop, /test:e2e:browser-tabs/);
   assert.match(desktop, /npm run test --workspace=@getpaseo\/desktop/);
@@ -451,6 +453,29 @@ test("Docker image installs the daemon closure traced from the lockfile tree", (
   assert.match(finalStage, /\/usr\/local\/bin\/paseo\b/, "paseo is on PATH");
 });
 
+test("Docker checks build every published platform on a native runner without publishing", () => {
+  const source = readFileSync(dockerWorkflowPath, "utf8");
+  const jobs = jobBlocks(source);
+  const build = jobs.get("build").join("\n");
+  const publish = jobs.get("publish").join("\n");
+  const platforms = /^  PLATFORMS: (.+)$/m.exec(source)[1].split(",");
+  const targets = [...build.matchAll(/- platform: (\S+)\s+runner: (\S+)/g)];
+  assert.deepEqual(
+    targets.map(([, platform]) => platform),
+    platforms,
+  );
+  for (const [, platform, runner] of targets) {
+    assert.equal(runner.endsWith("-arm"), platform === "linux/arm64");
+  }
+  assert.match(build, /runs-on: \$\{\{ matrix.runner \}\}/);
+  assert.match(build, /platforms: \$\{\{ matrix.platform \}\}/);
+  assert.match(build, /fail-fast: false/);
+  assert.match(build, /push: false/);
+  assert.doesNotMatch(build, /setup-qemu|packages: write|push: true/);
+  assert.match(publish, /platforms: \$\{\{ env.PLATFORMS \}\}/);
+  assert.match(publish, /push: true/);
+});
+
 test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
@@ -630,7 +655,7 @@ test("website tests run in their own website-gated job without blocking typechec
   assert.match(website, /name: website-playwright-results/);
 });
 
-test("eight Playwright shards share two-worker coverage", () => {
+test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
   assert.equal(jobs.size, 24);
@@ -658,7 +683,7 @@ test("eight Playwright shards share two-worker coverage", () => {
   }
   const shared = jobs.get("playwright-1").join("\n");
   assert.match(shared, /if: \$\{\{ needs\.web-bundle\.result != 'success' \}\}/);
-  assert.match(shared, /E2E_WORKERS: "2"/);
+  assert.match(shared, /E2E_WORKERS: "3"/);
   assert.match(shared, /E2E_WEB_DIST_DIR: packages\/app\/dist/);
   const weights = /PWTEST_SHARD_WEIGHTS: "([\d:]+)"/.exec(shared)[1].split(":").map(Number);
   assert.equal(weights.length, 8);
@@ -782,15 +807,11 @@ test("Windows units and integration run independently with complete routed cover
   // Each vitest start costs about half a minute on Windows, so the
   // name-filtered files share one invocation and one combined filter.
   assert.equal(invocations.length, 2);
-  assert.ok(
-    invocations.every((command) =>
-      command.startsWith("vitest run --fileParallelism --maxWorkers=3 "),
-    ),
-  );
+  assert.ok(invocations.every((command) => command.startsWith("vitest run --fileParallelism ")));
   assert.doesNotMatch(invocations[0], / -t /);
   assert.equal(
     invocations[1],
-    'vitest run --fileParallelism --maxWorkers=3 src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
+    'vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t "agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security"',
   );
   const serverConfig = readFileSync(new URL("packages/server/vitest.config.ts", repoRoot), "utf8");
   assert.doesNotMatch(serverConfig, /maxWorkers:\s*1\b/);

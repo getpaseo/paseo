@@ -144,11 +144,15 @@ export async function retainTurnBaseline(cwd: string, agentId: string, before: s
 }
 
 export async function releaseTurnBaseline(cwd: string, agentId: string, before?: string) {
-  await git(["update-ref", "-d", `${refPrefix(agentId)}/pending`, ...(before ? [before] : [])], {
-    cwd,
-    acceptExitCodes: before ? [0, 1] : [0, 1, 128],
-    timeout: 2_000,
-  });
+  const { exitCode } = await git(
+    ["update-ref", "-d", `${refPrefix(agentId)}/pending`, ...(before ? [before] : [])],
+    {
+      cwd,
+      acceptExitCodes: before ? [0, 1] : [0, 1, 128],
+      timeout: 2_000,
+    },
+  );
+  return exitCode === 0;
 }
 
 export async function retainTurnComparison(

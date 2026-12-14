@@ -4,7 +4,6 @@ import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store"
 import { usePanelStore } from "@/stores/panel-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import type { ArchivedWorkspace } from "./hosts";
-import { refreshArchivedWorkspaces } from "./live-hosts";
 
 /** Opens an archived workspace without unarchiving it: on its latest chat, when it has one. */
 export function openArchivedWorkspace(
@@ -40,7 +39,6 @@ export async function unarchiveWorkspace(workspace: ArchivedWorkspace): Promise<
     const client = getHostRuntimeStore().getClient(workspace.serverId);
     if (!client) throw new Error("The host disconnected before the workspace could be unarchived.");
     await client.restoreWorkspace(workspace.workspaceId);
-    refreshArchivedWorkspaces(workspace.serverId);
   } finally {
     markUnarchiving(workspace.key, false);
   }
