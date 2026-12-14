@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -3970,4 +3971,5 @@ export const ko: TranslationResources = {
       cancel: "취소",
     },
   },
+  mcpServer: mcpServer.ko,
 };

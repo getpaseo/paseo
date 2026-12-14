@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
@@ -3958,4 +3959,5 @@ export const ru: TranslationResources = {
       cancel: "отмена",
     },
   },
+  mcpServer: mcpServer.ru,
 };
