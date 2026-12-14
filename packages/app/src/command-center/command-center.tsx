@@ -41,7 +41,7 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
-import Folder from "lucide-react-native/icons/folder";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
@@ -1478,7 +1478,7 @@ function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceRes
   );
 }
 
-const ThemedNoProjectIcon = getCommandCenterIcon(Folder);
+const ThemedNoProjectIcon = getCommandCenterIcon(NoProjectFolderIcon);
 
 /** The glyph the sidebar's No project group leads with, for a workspace that has no project. */
 function NoProjectIcon() {

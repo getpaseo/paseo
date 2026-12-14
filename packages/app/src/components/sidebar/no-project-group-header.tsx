@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Text, View, type PointerEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import Folder from "lucide-react-native/icons/folder";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import {
   SidebarGroupChevron,
   SidebarInlineChevron,
@@ -53,7 +53,7 @@ export function NoProjectGroupHeader({
       >
         {/* Same slot as a project's icon, so the name starts on the project names' rail. */}
         <View style={styles.leadingVisualSlot}>
-          <DensityIcon icon={Folder} size="md" color="foregroundMuted" />
+          <DensityIcon icon={NoProjectFolderIcon} size="md" color="foregroundMuted" />
         </View>
         <View style={styles.titleGroup}>
           <Text style={sidebarGroupStyles.name} numberOfLines={1}>

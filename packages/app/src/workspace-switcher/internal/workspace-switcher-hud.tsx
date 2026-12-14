@@ -12,7 +12,7 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import Folder from "lucide-react-native/icons/folder";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -73,7 +73,7 @@ const NO_PROJECT_ICON_SIZE = 16;
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
 const ThemedGitBranch = withUnistyles(GitBranch);
-const ThemedFolder = withUnistyles(Folder);
+const ThemedNoProjectFolderIcon = withUnistyles(NoProjectFolderIcon);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -473,7 +473,7 @@ function SwitcherRowProjectIcon({
     // The glyph the sidebar's No project group leads with.
     return (
       <View style={styles.noProjectIcon} testID="workspace-switcher-no-project-icon">
-        <ThemedFolder size={NO_PROJECT_ICON_SIZE} uniProps={mutedIconMapping} />
+        <ThemedNoProjectFolderIcon size={NO_PROJECT_ICON_SIZE} uniProps={mutedIconMapping} />
       </View>
     );
   }
