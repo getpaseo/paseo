@@ -39,7 +39,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   const b = await sdk.workspaces.ref(second).terminals.create({ name: "Feature", cwd: nested });
   const c = await sdk.terminals.create({
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
@@ -47,7 +47,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   expect(c.current()).toEqual({
     id: c.id,
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });

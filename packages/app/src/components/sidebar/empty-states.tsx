@@ -1,31 +1,71 @@
-import { type ReactNode, useCallback } from "react";
+import { type ComponentType, useCallback } from "react";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import FunnelX from "lucide-react-native/icons/funnel-x";
 import Import from "lucide-react-native/icons/import";
-import Plus from "lucide-react-native/icons/plus";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { type PressableStateCallbackType, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { Button } from "@/components/ui/button";
+import {
+  SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_ITEM_GAP,
+  SIDEBAR_ITEM_HIT_SLOP,
+  SIDEBAR_ROW_META_LINE,
+  SIDEBAR_ROW_PADDING,
+  SIDEBAR_ROW_TITLE_LINE,
+} from "@/components/sidebar/sidebar-metrics";
+import { DensityIcon } from "@/components/ui/density-icon";
+import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { density, densityIconBox } from "@/styles/density";
 
-function SidebarEmptyStateCard({
-  testID,
+function rowStyle({
+  hovered = false,
+  pressed,
+}: PressableStateCallbackType & { hovered?: boolean }) {
+  return [styles.row, hovered && !pressed && styles.rowHovered];
+}
+
+function SidebarEmptyActionRow({
+  icon,
   title,
   description,
-  children,
+  onPress,
+  testID,
 }: {
-  testID: string;
+  icon: ComponentType<{ size: number; color: string; strokeWidth?: number }>;
   title: string;
   description: string;
-  children: ReactNode;
+  onPress?: () => void;
+  testID: string;
 }) {
   return (
-    <View style={styles.card} testID={testID}>
-      <View style={styles.copy}>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.description}>{description}</Text>
-      </View>
-      <View style={styles.actions}>{children}</View>
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityHint={description}
+      hitSlop={SIDEBAR_ITEM_HIT_SLOP}
+      onPress={onPress}
+      style={rowStyle}
+      highlightStyle={styles.rowPressed}
+      testID={testID}
+    >
+      {({ hovered, pressed }) => {
+        const lit = Boolean(hovered) || pressed;
+        return (
+          <>
+            <View style={styles.iconSlot} aria-hidden>
+              <DensityIcon icon={icon} size="md" color={lit ? "foreground" : "foregroundMuted"} />
+            </View>
+            <View style={styles.copy}>
+              <Text style={[styles.title, lit && styles.titleLit]}>{title}</Text>
+              <Text style={styles.description} numberOfLines={1}>
+                {description}
+              </Text>
+            </View>
+          </>
+        );
+      }}
+    </Pressable>
   );
 }
 
@@ -41,7 +81,7 @@ export function SidebarFilterEmptyState() {
   const { t } = useTranslation();
   const clearLabelFilter = useSidebarViewStore((state) => state.clearLabelFilter);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
-  // Clears every filter that can empty the list, not just the one that did. The card names no
+  // Clears every filter that can empty the list, not just the one that did. The row names no
   // filter, so a Clear that undid only one of two active filters would leave it on screen looking
   // like it had failed.
   const clearFilters = useCallback(() => {
@@ -50,21 +90,15 @@ export function SidebarFilterEmptyState() {
   }, [clearLabelFilter, clearProjectFilters]);
 
   return (
-    <SidebarEmptyStateCard
-      testID="sidebar-filter-empty-state"
-      title={t("sidebar.filterEmpty.title")}
-      description={t("sidebar.filterEmpty.description")}
-    >
-      <Button
-        variant="secondary"
-        size="sm"
-        style={styles.action}
-        textStyle={styles.actionText}
+    <View style={styles.list} testID="sidebar-filter-empty-state">
+      <SidebarEmptyActionRow
+        icon={FunnelX}
+        title={t("sidebar.filterEmpty.clear")}
+        description={t("sidebar.filterEmpty.title")}
         onPress={clearFilters}
-      >
-        {t("sidebar.filterEmpty.clear")}
-      </Button>
-    </SidebarEmptyStateCard>
+        testID="sidebar-empty-clear-filters"
+      />
+    </View>
   );
 }
 
@@ -78,65 +112,72 @@ export function SidebarProjectEmptyState({
   const { t } = useTranslation();
 
   return (
-    <SidebarEmptyStateCard
-      testID="sidebar-project-empty-state"
-      title={t("sidebar.project.empty.title")}
-      description={t("sidebar.project.empty.description")}
-    >
-      <Button
-        variant="secondary"
-        size="sm"
-        leftIcon={Plus}
-        style={styles.action}
-        textStyle={styles.actionText}
+    <View style={styles.list} testID="sidebar-project-empty-state">
+      <SidebarEmptyActionRow
+        icon={FolderPlus}
+        title={t("sidebar.actions.addProject")}
+        description={t("sidebar.project.empty.addProjectDescription")}
         onPress={onAddProject}
-      >
-        {t("sidebar.actions.addProject")}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        leftIcon={Import}
-        style={styles.action}
-        textStyle={styles.actionText}
+        testID="sidebar-empty-add-project"
+      />
+      <SidebarEmptyActionRow
+        icon={Import}
+        title={t("importSession.title")}
+        description={t("sidebar.project.empty.importSessionDescription")}
         onPress={onImportSession}
-      >
-        {t("importSession.title")}
-      </Button>
-    </SidebarEmptyStateCard>
+        testID="sidebar-empty-import-session"
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  card: {
-    marginTop: theme.spacing[3],
-    padding: theme.spacing[4],
-    borderWidth: 1,
-    borderColor: theme.colors.border,
+  list: {
+    minWidth: 0,
+  },
+  // Matches a sidebar workspace row's geometry, rails, radius, and hover/press fills.
+  row: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
+    minHeight: density.rowHeight,
+    marginBottom: SIDEBAR_ITEM_GAP,
+    paddingVertical: SIDEBAR_ROW_PADDING,
+    paddingLeft: theme.spacing[2],
+    paddingRight: SIDEBAR_CONTENT_END_INSET,
     borderRadius: theme.borderRadius.lg,
+    userSelect: "none",
+  },
+  rowHovered: {
+    backgroundColor: theme.colors.surfaceSidebarHover,
+  },
+  rowPressed: {
+    backgroundColor: theme.colors.surfaceSidebarSelected,
+  },
+  iconSlot: {
+    width: densityIconBox("md"),
+    height: SIDEBAR_ROW_TITLE_LINE,
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
   },
   copy: {
-    gap: theme.spacing[1],
-  },
-  actions: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: theme.spacing[2],
-    marginTop: theme.spacing[4],
-  },
-  action: {
-    maxWidth: "100%",
-  },
-  actionText: {
-    flexShrink: 1,
+    flex: 1,
+    minWidth: 0,
   },
   title: {
     color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
+    fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+    lineHeight: SIDEBAR_ROW_TITLE_LINE,
+    opacity: 0.76,
+  },
+  titleLit: {
+    opacity: 1,
   },
   description: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+    lineHeight: SIDEBAR_ROW_META_LINE,
   },
 }));

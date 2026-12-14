@@ -16586,8 +16586,21 @@ function idleCleanupHarness() {
           }
         : null;
     const start = session.startTurn.bind(session);
-    session.startTurn = (prompt, options) => {
+    session.startTurn = async (prompt, options) => {
       prompts.push(prompt);
+      if (prompt === "emit a turn failure" && session instanceof TestAgentSession) {
+        const turnId = `fail-turn-${prompts.length}`;
+        setTimeout(() => {
+          session.pushEvent({ type: "turn_started", provider: session.provider, turnId });
+          session.pushEvent({
+            type: "turn_failed",
+            provider: session.provider,
+            error: "Requested fake provider failure",
+            turnId,
+          });
+        }, 0);
+        return { turnId };
+      }
       return start(prompt, options);
     };
     return session;
@@ -16710,6 +16723,89 @@ test("an out-of-band command racing idle cleanup waits for the resumed runtime",
   expect(await command).toEqual({ disposition: "out_of_band" });
   expect(h.commands).toEqual(["/maintenance"]);
   expect(h.prompts).toEqual([]);
+});
+
+test("idle cleanup collects standalone error-state runtimes while preserving error state and resuming cleanly", async () => {
+  const h = idleCleanupHarness();
+  const agent = await h.create();
+  h.probes[0] = async () => true;
+  await expect(h.manager.runAgent(agent.id, "emit a turn failure")).rejects.toThrow(
+    "Requested fake provider failure",
+  );
+  await h.manager.flush();
+
+  expect(h.manager.getAgent(agent.id)?.lifecycle).toBe("error");
+  expect(h.manager.getAgent(agent.id)?.lastError).toBe("Requested fake provider failure");
+
+  expect((await h.sweep({ now: h.later(59) })).collected).toEqual([]);
+  expect(h.closes).toBe(0);
+
+  const collected = (await h.sweep({ now: h.later(61) })).collected;
+  expect(collected).toEqual([
+    {
+      agentId: agent.id,
+      provider: "codex",
+      sessionId: agent.persistence?.sessionId,
+    },
+  ]);
+  expect(h.closes).toBe(1);
+  expect(h.manager.getAgent(agent.id)).toBeNull();
+
+  const persisted = await h.storage.get(agent.id);
+  expect(persisted?.lastStatus).toBe("closed");
+  expect(persisted?.lastError).toBe("Requested fake provider failure");
+  expect(persisted?.requiresAttention).toBe(true);
+  expect(persisted?.attentionReason).toBe("error");
+
+  const resumed = await h.manager.runAgent(agent.id, "recover after collection");
+  expect(resumed.sessionId).toBe(agent.persistence?.sessionId);
+  expect(h.prompts).toEqual(["emit a turn failure", "recover after collection"]);
+  expect(h.manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+});
+
+test("idle cleanup collects an idle parent whose managed child settled in error", async () => {
+  const h = idleCleanupHarness();
+  const parent = await h.create();
+  const child = await h.create({ [PARENT_AGENT_ID_LABEL]: parent.id });
+  h.probes[0] = async () => true;
+  h.probes[1] = async () => true;
+  await expect(h.manager.runAgent(child.id, "emit a turn failure")).rejects.toThrow(
+    "Requested fake provider failure",
+  );
+  await h.manager.flush();
+
+  expect(h.manager.getAgent(parent.id)?.lifecycle).toBe("idle");
+  expect(h.manager.getAgent(child.id)?.lifecycle).toBe("error");
+
+  const collected = (await h.sweep({ now: h.later(61) })).collected;
+  expect(collected.map((entry) => entry.agentId).sort()).toEqual([parent.id, child.id].sort());
+  expect(h.closes).toBe(2);
+  expect(h.manager.getAgent(parent.id)).toBeNull();
+  expect(h.manager.getAgent(child.id)).toBeNull();
+});
+
+test("idle cleanup retains an idle parent while its error-state managed child owns background work", async () => {
+  const h = idleCleanupHarness();
+  const parent = await h.create();
+  const child = await h.create({ [PARENT_AGENT_ID_LABEL]: parent.id });
+  h.probes[0] = async () => true;
+  h.probes[1] = async () => false;
+  await expect(h.manager.runAgent(child.id, "emit a turn failure")).rejects.toThrow(
+    "Requested fake provider failure",
+  );
+  await h.manager.flush();
+
+  expect((await h.sweep({ now: h.later(61) })).collected).toEqual([]);
+  expect(h.closes).toBe(0);
+
+  h.probes[1] = async () => true;
+  expect((await h.sweep({ now: h.later(62) })).collected).toEqual([]);
+  expect((await h.sweep({ now: h.later(121) })).collected).toEqual([]);
+  expect(h.closes).toBe(0);
+
+  const collected = (await h.sweep({ now: h.later(122) })).collected;
+  expect(collected.map((entry) => entry.agentId).sort()).toEqual([parent.id, child.id].sort());
+  expect(h.closes).toBe(2);
 });
 
 describe("agent options", () => {
@@ -20221,6 +20317,204 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
     unsubscribe();
     await delivery.close();
     await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("provider availability caches positive and negative probes, deduplicates in flight, and respects forceRefresh and invalidation", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(1_000_000);
+    let claudeAvailable = true;
+    let codexAvailable = false;
+    let resolveClaudeProbe: ((available: boolean) => void) | null = null;
+    const isAvailableCalls = { claude: 0, codex: 0 };
+
+    const claudeClient: AgentClient = {
+      provider: "claude",
+      capabilities: TEST_CAPABILITIES,
+      async isAvailable() {
+        isAvailableCalls.claude += 1;
+        if (resolveClaudeProbe) {
+          return new Promise<boolean>((resolve) => {
+            resolveClaudeProbe = resolve;
+          });
+        }
+        return claudeAvailable;
+      },
+      async createSession() {
+        throw new Error("not implemented");
+      },
+      async resumeSession() {
+        throw new Error("not implemented");
+      },
+      async listCommands() {
+        return [{ name: "compact", description: "Compact" }];
+      },
+      async listControls() {
+        return { controls: [] };
+      },
+    };
+
+    const codexClient: AgentClient = {
+      provider: "codex",
+      capabilities: TEST_CAPABILITIES,
+      async isAvailable() {
+        isAvailableCalls.codex += 1;
+        return codexAvailable;
+      },
+      async createSession() {
+        throw new Error("not implemented");
+      },
+      async resumeSession() {
+        throw new Error("not implemented");
+      },
+    };
+
+    const manager = new AgentManager({
+      clients: {
+        claude: claudeClient,
+        codex: codexClient,
+      },
+      logger,
+    });
+
+    // Sequential listProviderAvailability, listDraftCommands, and listDraftControls reuse cached probes.
+    await expect(manager.listProviderAvailability()).resolves.toEqual([
+      { provider: "claude", available: true, error: null },
+      { provider: "codex", available: false, error: null },
+    ]);
+    await expect(manager.listProviderAvailability()).resolves.toEqual([
+      { provider: "claude", available: true, error: null },
+      { provider: "codex", available: false, error: null },
+    ]);
+    await expect(
+      manager.listDraftCommands({ provider: "claude", cwd: tmpdir(), model: "sonnet" }),
+    ).resolves.toEqual([{ name: "compact", description: "Compact" }]);
+    await expect(
+      manager.listDraftControls({ provider: "claude", cwd: tmpdir(), model: "sonnet" }),
+    ).resolves.toEqual({ controls: [] });
+    expect(isAvailableCalls).toEqual({ claude: 1, codex: 1 });
+
+    // Negative cache stays active across repeated probes until TTL expires or forceRefresh bypasses it.
+    codexAvailable = true;
+    await expect(manager.getProviderAvailability("codex")).resolves.toEqual({
+      provider: "codex",
+      available: false,
+      error: null,
+    });
+    expect(isAvailableCalls.codex).toBe(1);
+
+    await expect(manager.listProviderAvailability({ forceRefresh: true })).resolves.toEqual([
+      { provider: "claude", available: true, error: null },
+      { provider: "codex", available: true, error: null },
+    ]);
+    expect(isAvailableCalls).toEqual({ claude: 2, codex: 2 });
+
+    // registerClient / replaceClients immediately invalidates the cached provider.
+    claudeAvailable = false;
+    manager.registerClient("claude", claudeClient);
+    await expect(manager.getProviderAvailability("claude")).resolves.toEqual({
+      provider: "claude",
+      available: false,
+      error: null,
+    });
+    expect(isAvailableCalls.claude).toBe(3);
+
+    // Concurrent calls coalesce onto one single-flight probe.
+    claudeAvailable = true;
+    resolveClaudeProbe = () => {};
+    let finishConcurrent!: (available: boolean) => void;
+    const overriddenClient: AgentClient = {
+      ...claudeClient,
+      async isAvailable() {
+        isAvailableCalls.claude += 1;
+        return new Promise<boolean>((resolve) => {
+          finishConcurrent = resolve;
+        });
+      },
+    };
+    manager.registerClient("claude", overriddenClient);
+    const p1 = manager.getProviderAvailability("claude");
+    const p2 = manager.getProviderAvailability("claude");
+    expect(isAvailableCalls.claude).toBe(4);
+    finishConcurrent(true);
+    await expect(Promise.all([p1, p2])).resolves.toEqual([
+      { provider: "claude", available: true, error: null },
+      { provider: "claude", available: true, error: null },
+    ]);
+
+    // After TTL expiration, availability refreshes on next call.
+    vi.advanceTimersByTime(61_000);
+    manager.registerClient("claude", claudeClient);
+    resolveClaudeProbe = null;
+    await expect(manager.getProviderAvailability("claude")).resolves.toEqual({
+      provider: "claude",
+      available: true,
+      error: null,
+    });
+    vi.advanceTimersByTime(61_000);
+    claudeAvailable = false;
+    await expect(manager.getProviderAvailability("claude")).resolves.toEqual({
+      provider: "claude",
+      available: false,
+      error: null,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("exposes supportsActiveTurnSteering matching AgentManager.canSteer for steering and non-steering providers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-steering-capability-"));
+  const steeringSession = new SteeringTestSession({ provider: "codex", cwd: workdir });
+  const nonSteeringSession = new TestAgentSession({ provider: "copilot", cwd: workdir });
+  const steeringClient = new (class extends TestAgentClient {
+    override readonly provider = "codex" as const;
+    override async createSession(): Promise<AgentSession> {
+      return steeringSession;
+    }
+  })();
+  const nonSteeringClient = new (class extends TestAgentClient {
+    override readonly provider = "copilot" as const;
+    override async createSession(): Promise<AgentSession> {
+      return nonSteeringSession;
+    }
+  })();
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: steeringClient, copilot: nonSteeringClient },
+    registry: storage,
+    logger,
+  });
+
+  const steeringAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const nonSteeringAgent = await manager.createAgent(
+    { provider: "copilot", cwd: workdir },
+    undefined,
+    { workspaceId: undefined },
+  );
+  try {
+    expect(manager.canSteer(steeringAgent.id)).toBe(true);
+    expect(manager.getAgent(steeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
+    expect(
+      toAgentPayload(manager.getAgent(steeringAgent.id)!).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+
+    expect(manager.canSteer(nonSteeringAgent.id)).toBe(false);
+    expect(manager.getAgent(nonSteeringAgent.id)?.capabilities.supportsActiveTurnSteering).toBe(
+      false,
+    );
+    expect(
+      toAgentPayload(manager.getAgent(nonSteeringAgent.id)!).capabilities
+        .supportsActiveTurnSteering,
+    ).toBe(false);
+  } finally {
+    await manager.closeAgent(steeringAgent.id);
+    await manager.closeAgent(nonSteeringAgent.id);
+    await storage.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

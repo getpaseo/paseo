@@ -148,6 +148,11 @@ import {
   captureWorkspaceDraftCleanup,
   handOffDraftMetadata,
 } from "./new-workspace/background-handoff";
+import {
+  buildSubmissionSlot,
+  runSlotSubmission,
+  useIsSlotSubmissionInFlight,
+} from "./new-workspace/in-flight-submissions";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 import { useClientForgeHost } from "@/git/client-forge-registry";
 
@@ -553,15 +558,8 @@ function createChatLaunchJournal(launchDraftId: string | null) {
   };
 }
 
-const pendingWorkspaceSubmissions = new Map<string, Promise<SubmitOutcome>>();
 function runCreateChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
-  const key = JSON.stringify([input.serverId, input.draftId]);
-  const pending = pendingWorkspaceSubmissions.get(key);
-  if (pending) return pending;
-  const submission = Promise.resolve().then(() => createWorkspaceChatAgent(input));
-  pendingWorkspaceSubmissions.set(key, submission);
-  void submission.finally(() => pendingWorkspaceSubmissions.delete(key)).catch(() => undefined);
-  return submission;
+  return runSlotSubmission(buildSubmissionSlot(input), () => createWorkspaceChatAgent(input));
 }
 
 function editableLaunchMetadata(draftId: string | undefined) {
@@ -1086,6 +1084,12 @@ export function NewWorkspaceScreen({
   const isolationPickerAnchorRef = useRef<View>(null);
   const hostPickerAnchorRef = useRef<View | null>(null);
   const isDraftHandoffActive = useIsNewWorkspaceDraftHandoffActive({ draftId, selectedServerId });
+  const isSubmissionInFlight = useIsSlotSubmissionInFlight(
+    buildSubmissionSlot({
+      serverId: selectedServerId,
+      draftKey: buildNewWorkspaceDraftKey(draftId),
+    }),
+  );
   const isStillOnCreateScreen = useNewWorkspaceScreenPresence();
   const isScreenFocused = useIsFocused();
 
@@ -1840,6 +1844,7 @@ export function NewWorkspaceScreen({
       submitButtonTestID="workspace-create-submit"
       submitIcon="return"
       isSubmitLoading={isPending}
+      isSubmitBlocked={isSubmissionInFlight}
       readOnly={launchOutcome.readOnly}
       placeholder={launchOutcome.placeholder}
       waitForForgeAutoAttachOnSubmit

@@ -7,6 +7,7 @@ import type {
   PluginScreenParams,
 } from "@getpaseo/plugin/client";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { pluginScreensHostKey, rememberPluginContributionHost } from "./contribution-host";
 import { buildPluginSurfaceRoute } from "./routes";
@@ -27,11 +28,22 @@ function pushPluginScreenRoute(input: {
     pluginId,
     screenId,
     params,
-    navigate = router.push,
+    navigate,
     rememberHost = rememberPluginContributionHost,
   } = input;
   rememberHost(pluginScreensHostKey(pluginId), serverId);
-  navigate(buildPluginSurfaceRoute(serverId, pluginId, { kind: "surface", id: screenId }, params));
+  usePanelStore.getState().showMobileAgent();
+  const route = buildPluginSurfaceRoute(
+    serverId,
+    pluginId,
+    { kind: "surface", id: screenId },
+    params,
+  );
+  if (navigate) {
+    navigate(route);
+  } else {
+    router.push(route);
+  }
 }
 
 export function openPluginScreen(input: {
@@ -66,11 +78,21 @@ export function usePluginOpenScreen(
   );
 }
 
-export function createPluginNavigation(input: {
-  serverId: string;
-  workspaceId: string | null;
-}): PluginNavigation {
+export type PluginNavigationRoute = string | ReturnType<typeof buildPluginSettingsRoute>;
+
+export function createPluginNavigation(
+  input: {
+    serverId: string;
+    workspaceId: string | null;
+  },
+  deps?: {
+    navigate?: (route: PluginNavigationRoute) => void;
+    rememberHost?: (contributionId: string, serverId: string) => void;
+  },
+): PluginNavigation {
   const { serverId, workspaceId } = input;
+  const navigate = deps?.navigate;
+  const rememberHost = deps?.rememberHost;
   function placement(location: PluginPanelLocation) {
     if (location !== "explorer") return undefined;
     if (!workspaceId) throw new Error("No active workspace");
@@ -81,10 +103,23 @@ export function createPluginNavigation(input: {
   }
   return {
     openSettings(pluginId, screenId) {
-      router.push(buildPluginSettingsRoute(serverId, pluginId, screenId));
+      usePanelStore.getState().showMobileAgent();
+      const route = buildPluginSettingsRoute(serverId, pluginId, screenId);
+      if (navigate) {
+        navigate(route);
+      } else {
+        router.push(route);
+      }
     },
     openSurface(pluginId, surfaceId, params) {
-      pushPluginScreenRoute({ serverId, pluginId, screenId: surfaceId, params });
+      pushPluginScreenRoute({
+        serverId,
+        pluginId,
+        screenId: surfaceId,
+        params,
+        navigate,
+        rememberHost,
+      });
     },
     openWorkspacePanel(pluginId, panelId, location, resolved) {
       if (!workspaceId) throw new Error("No active workspace");

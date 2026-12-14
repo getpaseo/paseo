@@ -282,6 +282,21 @@ export function resolveRetainedSelection(
 }
 
 /**
+ * Whether plain Enter (or Mod+Enter) submits from the composer. Requires a runtime
+ * with configurable desktop send keys plus a hardware keyboard or Electron host,
+ * regardless of window width.
+ */
+export function resolveShouldSubmitOnEnter(input: {
+  supportsConfigurableComposerSendKeys: boolean;
+  hasHardwareKeyboard: boolean;
+  isElectron: boolean;
+}): boolean {
+  return (
+    input.supportsConfigurableComposerSendKeys && (input.hasHardwareKeyboard || input.isElectron)
+  );
+}
+
+/**
  * On non-web desktop runtimes (GPUI), setting `submitBehavior="submit"` sends on plain Return
  * while Shift+Return inserts a newline. Web handles Return in `onKeyPress` instead.
  */

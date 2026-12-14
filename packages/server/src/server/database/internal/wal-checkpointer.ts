@@ -4,7 +4,7 @@ import type { Logger } from "pino";
 const BUSY_TIMEOUT_MS = 5000;
 const CHECKPOINT_INTERVAL_MS = 1000;
 const MAX_BACKOFF_MS = 30_000;
-const MAX_CONSECUTIVE_FAILURES = 5;
+const DEGRADED_FAILURE_THRESHOLD = 5;
 const STOP_TIMEOUT_MS = 2000;
 const CHECKPOINTER_PRAGMAS = "PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = ON";
 
@@ -12,10 +12,29 @@ const RUNNING = 0;
 const STOPPING = 1;
 const STOPPED = 1;
 
+type WorkerMessage =
+  | {
+      kind: "failed";
+      error: string;
+      consecutiveFailures: number;
+      nextRetryMs: number;
+      degraded: boolean;
+      enteredDegraded: boolean;
+    }
+  | {
+      kind: "recovered";
+      previousFailures: number;
+      wasDegraded: boolean;
+    }
+  | {
+      kind: "fatal";
+      error: string;
+    };
+
 /**
  * Runs in the worker. It sleeps on the shared state, so `stop` wakes it at once, and needs no
- * event loop: a checkpoint is one synchronous call. Repeated checkpoint errors back off and then
- * exit so the daemon thread takes over WAL checkpoints instead of looping forever.
+ * event loop: a checkpoint is one synchronous call. Transient checkpoint errors back off up to
+ * `maxBackoffMs` and keep retrying instead of exiting permanently, resetting backoff on recovery.
  */
 const WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -27,6 +46,7 @@ try {
   });
   let pragmasApplied = false;
   let consecutiveFailures = 0;
+  let degraded = false;
   let waitMs = workerData.intervalMs;
   while (Atomics.wait(state, 0, ${RUNNING}, waitMs) === "timed-out") {
     try {
@@ -35,17 +55,45 @@ try {
         pragmasApplied = true;
       }
       connection.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
-      consecutiveFailures = 0;
-      waitMs = workerData.intervalMs;
+      if (consecutiveFailures > 0) {
+        const previousFailures = consecutiveFailures;
+        const wasDegraded = degraded;
+        consecutiveFailures = 0;
+        degraded = false;
+        waitMs = workerData.intervalMs;
+        parentPort.postMessage({
+          kind: "recovered",
+          previousFailures,
+          wasDegraded,
+        });
+      } else {
+        waitMs = workerData.intervalMs;
+      }
     } catch (error) {
       consecutiveFailures += 1;
-      parentPort.postMessage(String(error && error.message ? error.message : error));
-      if (consecutiveFailures >= workerData.maxConsecutiveFailures) break;
-      waitMs = Math.min(workerData.maxBackoffMs, workerData.intervalMs * 2 ** consecutiveFailures);
+      waitMs = Math.min(
+        workerData.maxBackoffMs,
+        workerData.intervalMs * 2 ** Math.min(consecutiveFailures, 20),
+      );
+      const enteredDegraded = !degraded && consecutiveFailures >= workerData.degradedThreshold;
+      if (enteredDegraded) {
+        degraded = true;
+      }
+      parentPort.postMessage({
+        kind: "failed",
+        error: String(error && error.message ? error.message : error),
+        consecutiveFailures,
+        nextRetryMs: waitMs,
+        degraded,
+        enteredDegraded,
+      });
     }
   }
 } catch (error) {
-  parentPort.postMessage(String(error && error.message ? error.message : error));
+  parentPort.postMessage({
+    kind: "fatal",
+    error: String(error && error.message ? error.message : error),
+  });
 } finally {
   try { connection && connection.close(); } catch {}
   Atomics.store(state, 1, ${STOPPED});
@@ -58,7 +106,8 @@ export interface WalCheckpointerInput {
   logger: Logger;
   onExit: () => void;
   intervalMs?: number;
-  maxConsecutiveFailures?: number;
+  maxBackoffMs?: number;
+  degradedThreshold?: number;
   busyTimeoutMs?: number;
 }
 
@@ -66,7 +115,9 @@ export interface WalCheckpointerInput {
  * Copies committed WAL pages into the database file from a worker thread. A checkpoint syncs the
  * file to disk, which takes up to a hundred milliseconds; on the daemon thread it would stall the
  * event loop on whichever write crossed SQLite's auto-checkpoint threshold. A passive checkpoint
- * takes no lock a writer needs, so it runs alongside the daemon's writes.
+ * takes no lock a writer needs, so it runs alongside the daemon's writes. While degraded and
+ * retrying with backoff, `DaemonDatabase`'s `OFF_THREAD_AUTOCHECKPOINT_BACKSTOP_PAGES` (10,000)
+ * bounds WAL growth without handing checkpoints permanently back to the daemon thread.
  */
 export class WalCheckpointer {
   private readonly state = new Int32Array(new SharedArrayBuffer(8));
@@ -77,14 +128,16 @@ export class WalCheckpointer {
   constructor(input: WalCheckpointerInput) {
     const { logger } = input;
     const intervalMs = input.intervalMs ?? CHECKPOINT_INTERVAL_MS;
+    const maxBackoffMs = Math.max(intervalMs, input.maxBackoffMs ?? MAX_BACKOFF_MS);
+    const degradedThreshold = Math.max(1, input.degradedThreshold ?? DEGRADED_FAILURE_THRESHOLD);
     this.worker = new Worker(WORKER_SOURCE, {
       eval: true,
       workerData: {
         path: input.path,
         state: this.state.buffer,
         intervalMs,
-        maxBackoffMs: Math.max(intervalMs, MAX_BACKOFF_MS),
-        maxConsecutiveFailures: input.maxConsecutiveFailures ?? MAX_CONSECUTIVE_FAILURES,
+        maxBackoffMs,
+        degradedThreshold,
         busyTimeoutMs: input.busyTimeoutMs ?? BUSY_TIMEOUT_MS,
         pragmas: CHECKPOINTER_PRAGMAS,
       },
@@ -93,8 +146,36 @@ export class WalCheckpointer {
       stderr: true,
     });
     this.worker.stderr.resume();
-    this.worker.on("message", (message: string) => {
-      logger.warn({ error: message }, "Database WAL checkpoint failed");
+    this.worker.on("message", (message: WorkerMessage) => {
+      if (message.kind === "recovered") {
+        logger.info(
+          {
+            previousFailures: message.previousFailures,
+            wasDegraded: message.wasDegraded,
+            degraded: false,
+          },
+          "Database WAL checkpointer recovered",
+        );
+        return;
+      }
+      if (message.kind === "fatal") {
+        logger.warn({ error: message.error }, "Database WAL checkpoint failed");
+        return;
+      }
+      const logFields = {
+        error: message.error,
+        consecutiveFailures: message.consecutiveFailures,
+        nextRetryMs: message.nextRetryMs,
+        degraded: message.degraded,
+      };
+      if (message.enteredDegraded) {
+        logger.warn(logFields, "Database WAL checkpointer degraded; continuing with backoff");
+      }
+      if (!message.degraded || message.enteredDegraded) {
+        logger.warn(logFields, "Database WAL checkpoint failed");
+      } else {
+        logger.info(logFields, "Database WAL checkpoint failed");
+      }
     });
     this.worker.on("error", (error) => {
       logger.warn({ err: error }, "Database WAL checkpointer failed");

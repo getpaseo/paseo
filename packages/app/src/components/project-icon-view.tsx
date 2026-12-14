@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { type StyleProp, Text, type TextStyle, View } from "react-native";
 import { ProjectIconImage } from "@/components/project-icon-image";
 import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
+import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 
 const WHITE_TEXT = { color: "#ffffff" } as const;
 const FALLBACK_LAYOUT = { alignItems: "center", justifyContent: "center" } as const;
@@ -23,6 +24,22 @@ export function projectIconRadius(size: number): number {
 }
 
 /**
+ * Clamps any caller-supplied initial string to a single uppercase character so multi-character
+ * project names can never wrap or overflow inside a small square icon tile.
+ */
+export function normalizeProjectIconInitial(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const first = Array.from(trimmed)[0] ?? "";
+  return Array.from(first.toUpperCase())[0] ?? "";
+}
+
+/** Extracts the single uppercase fallback initial for a project display name. */
+export function projectIconInitial(displayName: string): string {
+  return normalizeProjectIconInitial(projectIconPlaceholderLabelFromDisplayName(displayName));
+}
+
+/**
  * A project's icon: its chosen image, or a colored square carrying its initial.
  *
  * Geometry lives here, not at the call site. It used to be five copies of the same
@@ -36,13 +53,16 @@ export function ProjectIconView({
   projectViewKey,
   size,
   textStyle,
+  testID,
 }: {
   iconDataUri: string | null;
   initial: string;
   projectViewKey: string;
   size: number;
   textStyle: StyleProp<TextStyle>;
+  testID?: string;
 }) {
+  const normalizedInitial = normalizeProjectIconInitial(initial);
   // The uploaded image is sized but never clipped — see projectIconRadius.
   const box = useMemo(() => ({ width: size, height: size }), [size]);
   const fallbackStyles = useMemo(
@@ -58,15 +78,17 @@ export function ProjectIconView({
 
   const fallback = useMemo(
     () => (
-      <View style={fallbackStyles}>
-        <Text style={textStyles}>{initial}</Text>
+      <View style={fallbackStyles} testID={testID}>
+        <Text style={textStyles} numberOfLines={1}>
+          {normalizedInitial}
+        </Text>
       </View>
     ),
-    [fallbackStyles, initial, textStyles],
+    [fallbackStyles, normalizedInitial, testID, textStyles],
   );
 
   return iconDataUri ? (
-    <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} />
+    <ProjectIconImage dataUri={iconDataUri} fallback={fallback} style={box} testID={testID} />
   ) : (
     fallback
   );

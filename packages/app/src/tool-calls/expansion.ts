@@ -32,6 +32,13 @@ export function createToolCallExpansion() {
   return {
     isCallExpanded: (callId: string, defaultExpanded: boolean) =>
       calls.get(callId) ?? defaultExpanded,
+    /** Whether the reader has any of these calls, or the groups they head, open. */
+    hasOpenDisclosure: (callIds: Iterable<string>) => {
+      for (const callId of callIds) {
+        if (calls.get(callId) === true || groups.has(callId)) return true;
+      }
+      return false;
+    },
     subscribeCall(callId: string, listener: Listener) {
       let listeners = callListeners.get(callId);
       if (!listeners) {

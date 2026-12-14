@@ -1,11 +1,8 @@
 import { router, type Href } from "expo-router";
-import {
-  navigateToWorkspace,
-  navigateToLastWorkspace,
-} from "@/stores/navigation-active-workspace-store";
+import { navigateToLastWorkspace } from "@/stores/navigation-active-workspace-store";
 import {
   buildClientHostSettingsRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildProjectSettingsRoute,
   buildProjectsSettingsRoute,
   buildProviderSettingsRoute,
@@ -20,29 +17,48 @@ import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection
 import { usePanelStore } from "@/stores/panel-store";
 import {
   beginSettingsSidebarVisit,
-  requestSettingsSidebarClose,
+  presentSettingsSidebarVisit,
 } from "@/navigation/settings-presentation/session";
 
 export interface OpenSettingsFromSidebarDeps {
   push?: (route: Href) => void;
+  dismissTo?: (route: Href) => void;
 }
 
 export function openSettingsFromSidebar(
   input: {
     workspace: ActiveWorkspaceSelection | null;
     isCompact: boolean;
+    currentPathname?: string | null;
     route?: Href;
   },
   deps?: OpenSettingsFromSidebarDeps,
 ): void {
   const panels = usePanelStore.getState();
-  if (input.isCompact && input.workspace && panels.mobilePanel.target === "agent-list") {
+  const targetRoute = input.route ?? buildSettingsRoute();
+  const targetPathname = typeof targetRoute === "string" ? targetRoute : targetRoute.pathname;
+  if (input.isCompact && panels.mobilePanel.target === "agent-list") {
+    if (input.currentPathname === targetPathname) {
+      presentSettingsSidebarVisit();
+      panels.showMobileAgent();
+      return;
+    }
+    if (
+      targetPathname === buildSettingsRoute() &&
+      input.currentPathname?.startsWith("/settings/")
+    ) {
+      presentSettingsSidebarVisit();
+      panels.showMobileAgent();
+      const dismissTo = deps?.dismissTo ?? ((route: Href) => router.dismissTo(route));
+      dismissTo(targetRoute);
+      return;
+    }
     beginSettingsSidebarVisit(input.workspace);
   } else {
     panels.showMobileAgent();
   }
   const push = deps?.push ?? ((route: Href) => router.push(route));
-  push(input.route ?? buildSettingsRoute());
+  push(targetRoute);
 }
 
 export type SettingsView =
@@ -72,7 +88,8 @@ export function openProviderSettings(serverId: string, providerId: string): void
 }
 
 export interface ReturnFromSettingsDeps {
-  navigateToOrigin: (destination: ActiveWorkspaceSelection) => void;
+  canOpenSidebar: boolean;
+  openSidebar: () => void;
   navigateToLastWorkspace: () => boolean;
   canDismiss: () => boolean;
   dismissAll: () => void;
@@ -81,12 +98,8 @@ export interface ReturnFromSettingsDeps {
 }
 
 const DEFAULT_RETURN_FROM_SETTINGS_DEPS: ReturnFromSettingsDeps = {
-  navigateToOrigin: (destination) =>
-    navigateToWorkspace({
-      serverId: destination.serverId,
-      workspaceId: destination.workspaceId,
-      surface: "sidebar",
-    }),
+  canOpenSidebar: false,
+  openSidebar: () => usePanelStore.getState().showMobileAgentList(),
   navigateToLastWorkspace,
   canDismiss: () => router.canDismiss(),
   dismissAll: () => router.dismissAll(),
@@ -118,17 +131,15 @@ export function returnFromSettings(
     ? { ...DEFAULT_RETURN_FROM_SETTINGS_DEPS, ...deps }
     : DEFAULT_RETURN_FROM_SETTINGS_DEPS;
   if (view.kind === "root") {
-    const close = requestSettingsSidebarClose();
-    if (close.kind === "closing") return;
-    if (close.kind === "complete") {
-      resolved.navigateToOrigin(close.destination);
+    if (resolved.canOpenSidebar) {
+      resolved.openSidebar();
       return;
     }
     if (!resolved.navigateToLastWorkspace()) {
       // Detail pages such as a plugin's page are pushed onto Settings; replacing only the top
       // entry would leave the rest of Settings mounted underneath.
       if (resolved.canDismiss()) resolved.dismissAll();
-      resolved.replace(buildOpenProjectRoute());
+      resolved.replace(buildNewWorkspaceRoute());
     }
     return;
   }

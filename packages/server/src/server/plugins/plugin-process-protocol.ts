@@ -86,7 +86,7 @@ export const TunnelTargetSchema: z.ZodType<TunnelTarget> = z
     label: z.string().optional(),
     slug: z.string().optional(),
   })
-  .strict();
+  .strip();
 
 export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.discriminatedUnion(
   "status",
@@ -96,7 +96,7 @@ export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.dis
         status: z.literal("available"),
         detail: z.string().optional(),
       })
-      .strict(),
+      .strip(),
     z
       .object({
         status: z.literal("unavailable"),
@@ -104,7 +104,7 @@ export const TunnelProviderStatusSchema: z.ZodType<TunnelProviderStatus> = z.dis
         installUrl: z.string().optional(),
         fixHint: z.string().optional(),
       })
-      .strict(),
+      .strip(),
   ],
 );
 
@@ -114,7 +114,7 @@ export const TunnelEventSchema: z.ZodType<TunnelEvent> = z.discriminatedUnion("t
       type: z.literal("connecting"),
       detail: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("ready"),
@@ -122,26 +122,26 @@ export const TunnelEventSchema: z.ZodType<TunnelEvent> = z.discriminatedUnion("t
       stability: z.enum(["ephemeral", "stable"]).optional(),
       detail: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("reconnecting"),
       reason: z.string().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("error"),
       message: z.string().min(1),
       recoverable: z.boolean().optional(),
     })
-    .strict(),
+    .strip(),
   z
     .object({
       type: z.literal("closed"),
       reason: z.string().optional(),
     })
-    .strict(),
+    .strip(),
 ]);
 
 export type PluginProcessRequest =

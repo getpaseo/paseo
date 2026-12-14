@@ -119,4 +119,31 @@ describe("local file attachment store", () => {
     expect(second.storageKey).toBe(first.storageKey);
     expect(second.byteSize).toBe(5);
   });
+
+  it("finds an existing deterministic attachment and returns null when deleted", async () => {
+    const { store } = createStore();
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toBeNull();
+
+    const saved = await store.save({
+      id: "daemon-upload-srv-1-up-1",
+      mimeType: "image/png",
+      fileName: "a.png",
+      source: { kind: "bytes", bytes: new Uint8Array([1, 2, 3]) },
+    });
+
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toMatchObject({
+      id: "daemon-upload-srv-1-up-1",
+      storageKey: saved.storageKey,
+      byteSize: 3,
+    });
+
+    await store.delete({ attachment: saved });
+    await expect(
+      store.find?.({ id: "daemon-upload-srv-1-up-1", mimeType: "image/png", fileName: "a.png" }),
+    ).resolves.toBeNull();
+  });
 });

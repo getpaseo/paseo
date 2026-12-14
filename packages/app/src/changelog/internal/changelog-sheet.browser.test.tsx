@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DaemonClient, FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
@@ -55,10 +55,11 @@ const CHANGELOG_FIXTURE_STATE: ChangelogState = {
 function createFakeFileReader() {
   const reads: { cwd: string; path: string }[] = [];
   const client = {
-    async readFile(cwd: string, path: string): Promise<FileReadResult> {
+    async readFileConditional(cwd: string, path: string) {
       reads.push({ cwd, path });
       return {
-        kind: "image",
+        status: "modified" as const,
+        kind: "image" as const,
         path,
         mime: "image/png",
         size: 4,

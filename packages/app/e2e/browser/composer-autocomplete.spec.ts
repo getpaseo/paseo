@@ -18,11 +18,11 @@ import {
   waitForSidebarHydration,
 } from "../support/helpers/workspace-ui";
 import {
-  closeMobileAgentSidebar,
   expectMobileAgentSidebarHidden,
   expectMobileAgentSidebarVisible,
   openMobileAgentSidebar,
 } from "../support/helpers/sidebar";
+import { swipeTouchHorizontal } from "../support/helpers/settings";
 import {
   expectNewWorkspaceProjectSelected,
   openGlobalNewWorkspaceComposer,
@@ -978,9 +978,10 @@ test.describe("Composer autocomplete", () => {
         // sidebar is open and brings it back once the sidebar closes.
         await openMobileAgentSidebar(page);
         await expectMobileAgentSidebarVisible(page);
+        await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
         await expect(popover).toHaveCount(0);
 
-        await closeMobileAgentSidebar(page);
+        await swipeTouchHorizontal(page, { startX: 280, endX: 20 });
         await expectMobileAgentSidebarHidden(page);
         await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
       } finally {

@@ -8,6 +8,7 @@ import { gotoAppShell, openSettings } from "./app";
 import { goBackInSettings, openCompactSettings, openHostSection } from "./settings";
 import { getServerId } from "./server-id";
 import { expectAppRoute } from "./route-assertions";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import {
   backToPlugins,
@@ -107,7 +108,7 @@ export async function openDisplaySettings(page: Page) {
 export async function openCompactDisplaySettings(page: Page) {
   await gotoAppShell(page);
   await approveClientPluginsInUi(page, ["settings-example", TABBED_PLUGIN_ID]);
-  await openCompactSettings(page, new URL(page.url()).pathname);
+  await openCompactSettings(page, buildNewWorkspaceRoute({ serverId: getServerId() }));
   await openSettingsExamplePage(page);
 }
 async function openSettingsExamplePage(page: Page) {

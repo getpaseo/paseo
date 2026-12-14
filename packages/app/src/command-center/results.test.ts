@@ -231,7 +231,6 @@ describe("Command Center result projection", () => {
         band: PINNED_SECTION_BAND,
         rank: 0,
         title: "Workspaces",
-        footnote: "Showing 2 of 9",
         results: [workspace("workspace:best"), workspace("workspace:runner-up")],
       },
       {
@@ -251,7 +250,6 @@ describe("Command Center result projection", () => {
       "section:best",
       "workspace:best",
       "workspace:runner-up",
-      "footnote:best",
       "section:other +rule",
       "workspace:other",
     ]);
@@ -259,7 +257,6 @@ describe("Command Center result projection", () => {
     expect(describeRows("bottom-up")).toEqual([
       "workspace:best",
       "workspace:runner-up",
-      "footnote:best",
       "section:best +rule",
       "workspace:other",
       "section:other",
@@ -272,9 +269,8 @@ describe("Command Center result projection", () => {
       0,
       twoLine,
       2 * twoLine,
-      2 * twoLine + metrics.sectionTitle,
-      2 * twoLine + metrics.sectionTitle + bestLabel,
-      3 * twoLine + metrics.sectionTitle + bestLabel,
+      2 * twoLine + bestLabel,
+      3 * twoLine + bestLabel,
     ]);
     // The best match is the first selectable row and sits at the field's offset.
     expect(bottomUp.selectableResults[0].id).toBe("workspace:best");

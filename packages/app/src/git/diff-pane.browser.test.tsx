@@ -1,11 +1,13 @@
 import React, { act, useState } from "react";
-import type { Root } from "react-dom/client";
+import { PortalProvider } from "@gorhom/portal";
 import { createRegistriesRoot } from "@/core-actions/testing";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { cdp, page } from "vitest/browser";
+import { DiffDocument } from "@/git/diff-document";
 import { RetainedPanel } from "@/components/retained-panel";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-context";
@@ -30,6 +32,10 @@ import {
   getReviewDraftComments,
   resetReviewDraftStore,
 } from "@/review";
+import {
+  parseWorkspaceFileDragPayload,
+  WORKSPACE_FILE_DRAG_MIME,
+} from "@/attachments/workspace-file-drag";
 import { useSessionStore } from "@/stores/session-store";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -144,16 +150,20 @@ function TestProviders({
     <SafeAreaInsetsContext.Provider
       value={withBottomClearance ? BOTTOM_CLEARANCE_INSETS : ZERO_INSETS}
     >
-      <QueryClientProvider client={queryClient}>
-        <ToastApiProvider api={SILENT_TOASTS}>
-          <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
-        </ToastApiProvider>
-      </QueryClientProvider>
+      <ViewportProvider>
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={SILENT_TOASTS}>
+            <PortalProvider>
+              <DiffDocumentWorkspaceCacheProvider>{children}</DiffDocumentWorkspaceCacheProvider>
+            </PortalProvider>
+          </ToastApiProvider>
+        </QueryClientProvider>
+      </ViewportProvider>
     </SafeAreaInsetsContext.Provider>
   );
 }
 
-let root: Root | null = null;
+let root: ReturnType<typeof createRegistriesRoot> | null = null;
 let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
@@ -209,6 +219,90 @@ function seedWorkingDiffQueryClient(files: ParsedDiffFile[] = [SAMPLE_FILE]) {
     },
   );
   return queryClient;
+}
+
+const TOUCH_TEST_FILES: ParsedDiffFile[] = [TALL_SAMPLE_FILE];
+const TOUCH_TEST_DISPLAY_PREFERENCES = {
+  layout: "unified" as const,
+  wrapLines: false,
+  codeFontSize: 12,
+  monoFontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+};
+const TOUCH_TEST_OVERLAY_STYLE: React.CSSProperties = {
+  position: "fixed",
+  inset: 0,
+  zIndex: 100,
+};
+const EMPTY_COMMENTS_BY_TARGET = new Map();
+const NOOP = () => {};
+
+interface TouchOverlayLog {
+  startedKeys: string[];
+  overlayClicks: number;
+}
+
+function createTouchOverlayLog(): TouchOverlayLog {
+  return { startedKeys: [], overlayClicks: 0 };
+}
+
+function TouchReviewOverlayHarness({
+  queryClient,
+  log,
+}: {
+  queryClient: QueryClient;
+  log: TouchOverlayLog;
+}) {
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const [collapsedPaths, setCollapsedPaths] = useState<string[]>([]);
+  const showOverlayOnNextFrame = React.useCallback(() => {
+    setOverlayVisible(true);
+  }, []);
+  const handleOverlayClick = React.useCallback(() => {
+    log.overlayClicks += 1;
+  }, [log]);
+  const collapseState = React.useMemo(
+    () => ({ paths: collapsedPaths, onChange: setCollapsedPaths }),
+    [collapsedPaths],
+  );
+  const mode = React.useMemo(
+    () => ({
+      kind: "working" as const,
+      reviewActions: {
+        commentsByTarget: EMPTY_COMMENTS_BY_TARGET,
+        editor: null,
+        onChangeEditorBody: NOOP,
+        onStartComment: (target: { key: string }) => {
+          log.startedKeys.push(target.key);
+          requestAnimationFrame(showOverlayOnNextFrame);
+        },
+        onEditComment: NOOP,
+        onCancelEditor: NOOP,
+        onSaveEditor: NOOP,
+        onDeleteComment: NOOP,
+      },
+    }),
+    [log, showOverlayOnNextFrame],
+  );
+  return (
+    <TestProviders queryClient={queryClient}>
+      <DiffDocument
+        files={TOUCH_TEST_FILES}
+        displayPreferences={TOUCH_TEST_DISPLAY_PREFERENCES}
+        collapseState={collapseState}
+        mode={mode}
+      />
+      {overlayVisible ? (
+        <button
+          type="button"
+          data-testid="mounted-review-overlay"
+          onClick={handleOverlayClick}
+          style={TOUCH_TEST_OVERLAY_STYLE}
+        >
+          Overlay
+        </button>
+      ) : null}
+    </TestProviders>
+  );
 }
 
 describe("inactive DiffDocument unmounting", () => {
@@ -473,5 +567,268 @@ describe("inactive DiffDocument unmounting", () => {
     await expect.poll(() => restoredHScroller?.scrollLeft ?? 0).toBe(140);
     // Consumed focusPath must not re-expand src/second.ts on remount.
     expect(latestState.collapsedFilePaths).toEqual(["src/second.ts"]);
+  });
+
+  it("starts a review comment on touch tap without emitting a trailing click onto overlays", async () => {
+    await page.viewport(390, 844);
+    if (!container || !root) {
+      throw new Error("Expected beforeEach container and root");
+    }
+    container.style.cssText = "position: fixed; inset: 0; display: flex; flex-direction: column;";
+
+    const queryClient = seedWorkingDiffQueryClient([TALL_SAMPLE_FILE]);
+    const touchLog = createTouchOverlayLog();
+
+    act(() => root?.render(<TouchReviewOverlayHarness queryClient={queryClient} log={touchLog} />));
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-file-0-body"]') !== null)
+      .toBe(true);
+
+    const body = container.querySelector('[data-testid="diff-file-0-body"]');
+    const canvas = container.querySelector('[data-testid="git-diff-canvas"]');
+    if (!(body instanceof HTMLElement) || !(canvas instanceof HTMLElement)) {
+      throw new Error("Expected rendered diff body and canvas");
+    }
+    const bounds = body.getBoundingClientRect();
+    const fontSize = Number.parseFloat(getComputedStyle(canvas).fontSize);
+    const tapX = bounds.left + 120;
+    const tapY = bounds.top + Math.round(fontSize * 1.5) * 3.5;
+    const frame = window.frameElement?.getBoundingClientRect();
+    const scale = frame ? frame.width / window.innerWidth : 1;
+    const pageX = (frame?.left ?? 0) + tapX * scale;
+    const pageY = (frame?.top ?? 0) + tapY * scale;
+
+    let documentClicks = 0;
+    const onDocumentClick = () => {
+      documentClicks += 1;
+    };
+    document.addEventListener("click", onDocumentClick, { capture: true });
+
+    const session = cdp();
+    try {
+      await session.send("Emulation.setTouchEmulationEnabled", {
+        enabled: true,
+        maxTouchPoints: 1,
+      });
+      // Tapping an added line starts a review comment without emitting a ghost click onto the overlay.
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: pageX, y: pageY }],
+      });
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      await expect
+        .poll(() => document.querySelector('[data-testid="mounted-review-overlay"]') !== null)
+        .toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    } finally {
+      document.removeEventListener("click", onDocumentClick, { capture: true });
+      await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    }
+
+    expect(touchLog.startedKeys).toHaveLength(1);
+    expect(documentClicks).toBe(0);
+    expect(touchLog.overlayClicks).toBe(0);
+  });
+});
+
+describe("ChangesSurface worktree path translation", () => {
+  function seedWorktreeSession(duplicateFileEntry: ReturnType<typeof vi.fn>) {
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: {
+        ...state.sessions,
+        "srv-1": {
+          serverInfo: {
+            features: {
+              fsEntryDuplicate: true,
+            },
+          },
+          client: {
+            duplicateFileEntry,
+          },
+          workspaces: new Map(),
+        } as unknown as (typeof state.sessions)[string],
+      },
+    }));
+  }
+
+  function seedSurfaceQueries(input: {
+    cwd: string;
+    repoRoot: string;
+    worktreeRelativeCwd: string | null;
+    files: ParsedDiffFile[];
+  }) {
+    selectWorkingDiffComparison({
+      serverId: "srv-1",
+      workspaceId: "ws-1",
+      cwd: input.cwd,
+      comparison: "uncommitted",
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(checkoutStatusQueryKey("srv-1", input.cwd), {
+      requestId: "status-1",
+      cwd: input.cwd,
+      isGit: true,
+      hasRemote: false,
+      repoRoot: input.repoRoot,
+      worktreeRelativeCwd: input.worktreeRelativeCwd,
+      currentBranch: "main",
+      baseRef: "origin/main",
+      comparisonBaseRef: "origin/main",
+      remoteUrl: null,
+      error: null,
+    });
+    queryClient.setQueryData(
+      checkoutDiffQueryKey("srv-1", input.cwd, "uncommitted", undefined, false),
+      {
+        requestId: "diff-1",
+        cwd: input.cwd,
+        files: input.files,
+        error: null,
+      },
+    );
+    return queryClient;
+  }
+
+  function readDragPayload(element: Element): ReturnType<typeof parseWorkspaceFileDragPayload> {
+    const dataTransfer = new DataTransfer();
+    element.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer }),
+    );
+    return parseWorkspaceFileDragPayload(dataTransfer.getData(WORKSPACE_FILE_DRAG_MIME));
+  }
+
+  function createRecorderCallbacks() {
+    const openedFiles: string[] = [];
+    const addedToChat: string[] = [];
+    const onOpenFile = vi.fn((target: string) => {
+      openedFiles.push(target);
+    });
+    const onAddToChat = vi.fn((target: string) => {
+      addedToChat.push(target);
+    });
+    return { openedFiles, addedToChat, onOpenFile, onAddToChat };
+  }
+
+  function renderChangesSurfaceTree(input: {
+    queryClient: QueryClient;
+    cwd: string;
+    onOpenFile: (target: string) => void;
+    onAddToChat: (target: string) => void;
+  }) {
+    act(() =>
+      root?.render(
+        <TestProviders queryClient={input.queryClient}>
+          <ChangesSurface
+            serverId="srv-1"
+            workspaceId="ws-1"
+            cwd={input.cwd}
+            presentation="tree"
+            onOpenFile={input.onOpenFile}
+            onAddToChat={input.onAddToChat}
+          />
+        </TestProviders>,
+      ),
+    );
+  }
+
+  it("translates file, folder, and drag targets for a monorepo subdirectory workspace", async () => {
+    await page.viewport(1280, 800);
+    const duplicateFileEntry = vi.fn(async () => ({ success: true }));
+    seedWorktreeSession(duplicateFileEntry);
+
+    const cwd = "/symlink/repo/packages/app";
+    const repoRoot = "/real/repo";
+    const insideFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "packages/app/src/app.ts",
+    };
+    const outsideFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "README.md",
+    };
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repoRoot,
+      worktreeRelativeCwd: "packages/app",
+      files: [insideFile, outsideFile],
+    });
+    const { openedFiles, addedToChat, onOpenFile, onAddToChat } = createRecorderCallbacks();
+
+    renderChangesSurfaceTree({ queryClient, cwd, onOpenFile, onAddToChat });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-tree-file-0"]') !== null)
+      .toBe(true);
+
+    const insideRow = container!.querySelector('[data-testid="diff-tree-file-0"]')!;
+    const outsideRow = container!.querySelector('[data-testid="diff-tree-file-1"]')!;
+    const insideDragNode = insideRow.querySelector('[draggable="true"]')!;
+    const outsideDragNode = outsideRow.querySelector('[draggable="true"]')!;
+
+    expect(readDragPayload(insideDragNode)?.attachment.path).toBe("src/app.ts");
+    expect(readDragPayload(outsideDragNode)?.attachment.path).toBe("/real/repo/README.md");
+
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-open-file").click();
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-add-to-chat").click();
+
+    await page.getByTestId("diff-tree-file-1-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-1-open-file").click();
+    await page.getByTestId("diff-tree-file-1-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-1-add-to-chat").click();
+
+    await page.getByTestId("diff-folder-packages/app/src-toggle").click({ button: "right" });
+    await page.getByTestId("diff-folder-packages/app/src-duplicate").click();
+
+    expect(openedFiles).toEqual(["src/app.ts", "/real/repo/README.md"]);
+    expect(addedToChat).toEqual(["src/app.ts", "/real/repo/README.md"]);
+    expect(duplicateFileEntry).toHaveBeenCalledWith({
+      cwd: "/real/repo",
+      path: "packages/app/src",
+    });
+  });
+
+  it("keeps relative file and drag targets when the repo root is opened through a symlink", async () => {
+    await page.viewport(1280, 800);
+    seedWorktreeSession(vi.fn(async () => ({ success: true })));
+
+    const cwd = "/symlink/repo";
+    const repoRoot = "/real/repo";
+    const noteFile: ParsedDiffFile = {
+      ...SAMPLE_FILE,
+      path: "note.txt",
+    };
+    const queryClient = seedSurfaceQueries({
+      cwd,
+      repoRoot,
+      worktreeRelativeCwd: "",
+      files: [noteFile],
+    });
+    const { openedFiles, addedToChat, onOpenFile, onAddToChat } = createRecorderCallbacks();
+
+    renderChangesSurfaceTree({ queryClient, cwd, onOpenFile, onAddToChat });
+
+    await expect
+      .poll(() => container?.querySelector('[data-testid="diff-tree-file-0"]') !== null)
+      .toBe(true);
+
+    const noteRow = container!.querySelector('[data-testid="diff-tree-file-0"]')!;
+    const dragNode = noteRow.querySelector('[draggable="true"]')!;
+    expect(readDragPayload(dragNode)?.attachment.path).toBe("note.txt");
+
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-open-file").click();
+    await page.getByTestId("diff-tree-file-0-toggle").click({ button: "right" });
+    await page.getByTestId("diff-tree-file-0-add-to-chat").click();
+
+    expect(openedFiles).toEqual(["note.txt"]);
+    expect(addedToChat).toEqual(["note.txt"]);
   });
 });

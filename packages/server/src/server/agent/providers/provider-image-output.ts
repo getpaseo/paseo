@@ -219,6 +219,20 @@ interface RenderProviderImageOutputOptions {
     data: string;
     mimeType: string | null;
   }) => Promise<MaterializedProviderImage>;
+  toolCallId?: string | null;
+  imageIndex?: number;
+  messageId?: string | null;
+}
+
+export function createProviderImageMessageId(
+  toolCallId: string | null | undefined,
+  imageIndex = 0,
+): string | undefined {
+  const normalized = nonEmptyString(toolCallId);
+  if (!normalized) {
+    return undefined;
+  }
+  return `tool-image:${normalized}:${imageIndex}`;
 }
 
 function nonEmptyString(value: string | null | undefined): string | null {
@@ -280,27 +294,29 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   image: ProviderImageOutput,
   options: RenderProviderImageOutputOptions = {},
 ): Promise<AgentTimelineItem | null> {
+  const messageId =
+    nonEmptyString(options.messageId) ??
+    createProviderImageMessageId(options.toolCallId, options.imageIndex);
+  const assistantMessage = (text: string): AgentTimelineItem => ({
+    type: "assistant_message",
+    text,
+    ...(messageId ? { messageId } : {}),
+  });
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
   if (source && !isDataImageSource(source)) {
     const resolvedSource = markdownImageSource(source);
     if (resolvedSource) {
       const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-      return {
-        type: "assistant_message",
-        // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-        text: `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
-      };
+      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
+      return assistantMessage(
+        `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
+      );
     }
   }
 
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
   if (!data) {
-    return source
-      ? {
-          type: "assistant_message",
-          text: OMITTED_PROVIDER_IMAGE_MESSAGE,
-        }
-      : null;
+    return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
   }
 
   let materialized: MaterializedProviderImage | null = null;
@@ -316,15 +332,11 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
   }
   const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
   if (!materializedSource || isDataImageSource(materialized!.path)) {
-    return {
-      type: "assistant_message",
-      text: OMITTED_PROVIDER_IMAGE_MESSAGE,
-    };
+    return assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE);
   }
 
   const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-  return {
-    type: "assistant_message",
-    text: `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
-  };
+  return assistantMessage(
+    `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
+  );
 }
