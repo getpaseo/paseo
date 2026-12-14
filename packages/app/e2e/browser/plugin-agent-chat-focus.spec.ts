@@ -17,9 +17,11 @@ const PLUGIN_ID = "agent-chat-focus-e2e";
 const SCREEN_TITLE = "Embeds";
 const PHONE = { width: 390, height: 844 };
 
-interface EmbedComposer {
-  controls?: "all" | "none";
-}
+type EmbedComposer =
+  | false
+  | {
+      controls?: "all" | "none";
+    };
 
 /**
  * A screen with one `AgentChat` per agent under a header of its own, plus a client slash command
@@ -51,7 +53,7 @@ function Embeds() {
       <View style={{ flex: 1, flexDirection: "row" }}>
         {AGENT_IDS.map((agentId) => (
           <View key={agentId} style={{ flex: 1, minWidth: 0 }}>
-            <AgentChat agentId={agentId} composer={COMPOSER} testID={"embed-" + agentId} />
+            <AgentChat agentId={agentId} composer={COMPOSER} renderPreviewHeader={({ model }) => <Text testID="custom-header">{model}</Text>} testID={"embed-" + agentId} />
           </View>
         ))}
       </View>
@@ -185,6 +187,25 @@ async function expectEscapeInterruptsOnlyTheFocusedEmbed(
   });
 }
 
+test("a preview header replaces only the embedded facts line", async ({ page }) => {
+  await withEmbeds(
+    page,
+    {
+      agents: [{ title: "Preview", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: false,
+    },
+    async ({ agents: [agent], embed }) => {
+      const chat = embed(agent.agentId);
+      await expect(chat.getByTestId("custom-header")).not.toBeEmpty();
+      await expect(chat.getByTestId("agent-pane-subtitle")).toHaveCount(0);
+      await page.getByRole("button", { name: "Open in modal" }).click();
+      await expect(
+        page.getByTestId("modal-embed").getByTestId("agent-pane-subtitle"),
+      ).toContainText(await chat.getByTestId("custom-header").innerText());
+    },
+  );
+});
+
 test('controls: "none" sends a plugin slash command to the agent as typed', async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -196,6 +217,7 @@ test('controls: "none" sends a plugin slash command to the agent as typed', asyn
     },
     async ({ agents: [agent], embed }) => {
       await agent.client.waitForFinish(agent.agentId, 30_000);
+      await expect(embed(agent.agentId).getByTestId("custom-header")).toHaveCount(0);
       const box = embed(agent.agentId).getByRole("textbox", { name: "Message agent..." });
       await box.fill("/stamp the invoices");
       await box.press("Enter");

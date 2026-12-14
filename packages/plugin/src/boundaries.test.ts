@@ -1276,7 +1276,7 @@ describe("agent chat SDK boundary", () => {
             <AgentChat {...props} />
             <AgentChat agentId="agent-1" composer={plain} />
             <AgentChat agentId="agent-1" composer={{ controls: "all" }} />
-            <AgentChat agentId="agent-1" composer={false} testID="chat" />
+            <AgentChat agentId="agent-1" composer={false} renderPreviewHeader={({ model }) => <>{model}</>} testID="chat" />
             {/* @ts-expect-error agentId is required */}
             <AgentChat hostId={host.id} />
             {/* @ts-expect-error composer is false or options, never true */}
