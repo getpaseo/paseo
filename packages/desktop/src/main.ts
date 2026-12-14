@@ -123,7 +123,7 @@ import {
 import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit, startAppUpdateState } from "./features/auto-updater.js";
+import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
 import {
   buildInternalLinkRoute,
   parseInternalLink,
@@ -1200,7 +1200,7 @@ async function bootstrap(): Promise<void> {
   } catch (error) {
     log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
   }
-  void startAppUpdateState();
+  void startAppUpdatePacing();
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {

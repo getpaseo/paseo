@@ -1,5 +1,4 @@
 import type { DesktopUpdateMode } from "../settings/desktop-settings.js";
-import type { AppUpdateInstallAttempts } from "./app-update-install-attempt.js";
 import type { AppUpdatePacing } from "./app-update-pacing.js";
 import {
   isPacedRelease,
@@ -114,7 +113,6 @@ export interface AppUpdateServiceDeps {
   /** Position of this install in the rollout of `version`, in [0, 1). */
   bucket(version: string): Promise<number>;
   pacing: AppUpdatePacing;
-  installAttempts: AppUpdateInstallAttempts;
   updateMode?: () => DesktopUpdateMode | Promise<DesktopUpdateMode>;
   onDownloadProgress?(progress: AppUpdateDownloadProgress | null): void;
   reportSettingsError?(error: unknown): void;
@@ -122,8 +120,6 @@ export interface AppUpdateServiceDeps {
   reportAdmissionError?(error: unknown): void;
   reportRuntimeError?(error: unknown): void;
   reportInstallError?(message: string): void;
-  /** A silent install was skipped because the installer failed for this version too many times. */
-  reportInstallSuppressed?(targetVersion: string): void;
 }
 
 function buildCheckResult(input: {
@@ -158,45 +154,22 @@ function buildCheckResult(input: {
 async function performQuitAndInstall(
   runtime: AppUpdateRuntime,
   {
-    currentVersion,
     targetVersion,
     onBeforeQuit,
     restart,
-    installAttempts,
-    now,
   }: {
-    currentVersion: string;
     targetVersion: string;
     onBeforeQuit?: () => Promise<void>;
     restart: boolean;
-    installAttempts: AppUpdateInstallAttempts;
-    now: number;
   },
 ): Promise<void> {
   if (onBeforeQuit) await onBeforeQuit();
-  // The app quits right after the handoff, so the next launch is the one that finds out
-  // whether the installer worked.
-  await installAttempts.record({
-    fromVersion: currentVersion,
+  const launch = await runtime.quitAndInstall({
     targetVersion,
-    attemptedAt: now,
     isSilent: !restart,
     isForceRunAfter: restart,
   });
-  let launch: AppUpdateInstallLaunchResult;
-  try {
-    launch = await runtime.quitAndInstall({
-      targetVersion,
-      isSilent: !restart,
-      isForceRunAfter: restart,
-    });
-  } catch (error) {
-    await installAttempts.discard();
-    throw error;
-  }
   if (!launch.started) {
-    // No installer ran, so the next launch has nothing to account for.
-    await installAttempts.discard();
     throw new Error(launch.errorMessage ?? "Failed to launch update installer.");
   }
 }
@@ -279,17 +252,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * an install that is slow to restart does not download every release. The
    * hold covers only a run of paced releases seen one after the other: a gap
    * means a release was missed, and the missed one may have been the fix for
-   * the staged one. Emergency releases and manual checks always replace it. A staged
-   * update whose install already failed holds nothing: it will not be installed at quit.
+   * the staged one. Emergency releases and manual checks always replace it.
    */
-  async function stagedUpdateHoldsAgainst(
+  function stagedUpdateHoldsAgainst(
     info: RuntimeUpdateInfo,
     releaseChannel: AppReleaseChannel,
-  ): Promise<boolean> {
+  ): boolean {
     const staged = downloadedUpdateVersion;
     if (staged === null || stagedChainHead === null) return false;
     if (cachedUpdateInfo?.version !== staged || info.version === staged) return false;
-    if (await deps.installAttempts.hasExhaustedSilentInstalls(staged)) return false;
 
     const { rolloutHours } = rolloutManifestSchema.parse(info);
     if (!isPacedRelease({ channel: releaseChannel, rolloutHours })) return false;
@@ -309,7 +280,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     try {
       const { rolloutHours, releaseDate } = rolloutManifestSchema.parse(info);
       if (!isPacedRelease({ channel: releaseChannel, rolloutHours })) return true;
-      if (await stagedUpdateHoldsAgainst(info, releaseChannel)) return false;
+      if (stagedUpdateHoldsAgainst(info, releaseChannel)) return false;
       if (await deps.pacing.isInUpdateCooldown()) return false;
 
       return shouldAdmitAppUpdate({
@@ -487,23 +458,20 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * update admitted earlier survives only when the feed still names it, or
    * when it is staged and holds against the release the feed names now.
    */
-  async function resolveUnavailableUpdateResult(
+  function resolveUnavailableUpdateResult(
     check: {
       currentVersion: string;
       releaseChannel: AppReleaseChannel;
       intent: AppUpdateCheckIntent;
     },
     info: RuntimeUpdateInfo,
-  ): Promise<AppUpdateCheckResult> {
+  ): AppUpdateCheckResult {
     const admittedUpdate = buildPreviouslyAdmittedUpdateResult(check.currentVersion, info);
     if (admittedUpdate) {
       return admittedUpdate;
     }
 
-    if (
-      check.intent === "automatic" &&
-      (await stagedUpdateHoldsAgainst(info, check.releaseChannel))
-    ) {
+    if (check.intent === "automatic" && stagedUpdateHoldsAgainst(info, check.releaseChannel)) {
       stagedChainHead = info.version;
       return buildKnownUpdateResult(check.currentVersion);
     }
@@ -603,7 +571,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         }
 
         if (!result.isUpdateAvailable) {
-          return await resolveUnavailableUpdateResult(
+          return resolveUnavailableUpdateResult(
             { currentVersion, releaseChannel, intent },
             result.updateInfo,
           );
@@ -756,12 +724,9 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         }
       }
       await performQuitAndInstall(deps.runtime, {
-        currentVersion,
         targetVersion: readyVersion,
         onBeforeQuit,
         restart,
-        installAttempts: deps.installAttempts,
-        now: deps.now(),
       });
 
       return {
@@ -805,15 +770,6 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       { spaced: false },
     );
     if (signal.aborted || !check.hasUpdate) {
-      return false;
-    }
-    // Running the installer again at every quit would repeat a failure nobody sees. The user
-    // can still install by hand, and a newer release is a different target.
-    if (
-      cachedUpdateInfo &&
-      (await deps.installAttempts.hasExhaustedSilentInstalls(cachedUpdateInfo.version))
-    ) {
-      deps.reportInstallSuppressed?.(cachedUpdateInfo.version);
       return false;
     }
 
