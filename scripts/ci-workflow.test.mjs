@@ -833,6 +833,10 @@ test("fork Mac release verifies Apple Development signing, cert pin, and public 
   assert.match(mac, /disable-app-updates/);
   assert.match(mac, /app-update\.yml/);
   assert.doesNotMatch(mac, /xcrun stapler|spctl --assess|entitlements\.mac\.selfsign/);
+  assert.match(
+    mac,
+    /- name: Prepare packaged sources without signing credentials[\s\S]*?NODE_OPTIONS: --max-old-space-size=4096[\s\S]*?expo export --platform web --clear --max-workers 1[\s\S]*?- name: Sign with Apple Development/,
+  );
 
   const publish = jobs.get("publish").join("\n");
   assert.match(publish, /Apple Development signed \(TeamIdentifier: XWZC8G497C/);
