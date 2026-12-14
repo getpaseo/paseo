@@ -26,15 +26,6 @@ export interface AppUpdateInstallAttempts {
   hasFailedInstall(targetVersion: string): Promise<boolean>;
 }
 
-export interface AppUpdateInstallAttempt {
-  fromVersion: string;
-  targetVersion: string;
-  /** Epoch milliseconds. */
-  attemptedAt: number;
-  isSilent: boolean;
-  isForceRunAfter: boolean;
-}
-
 export interface AppUpdateInstallAttemptsDeps {
   filePath(): string;
   currentVersion(): string;
@@ -45,10 +36,13 @@ export interface AppUpdateInstallAttemptsDeps {
 const AttemptSchema = z.object({
   fromVersion: z.string().min(1),
   targetVersion: z.string().min(1),
+  /** Epoch milliseconds. */
   attemptedAt: z.number().finite().nonnegative(),
   isSilent: z.boolean(),
   isForceRunAfter: z.boolean(),
 });
+
+export type AppUpdateInstallAttempt = z.infer<typeof AttemptSchema>;
 
 function isMissingFileError(error: unknown): boolean {
   return error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT";

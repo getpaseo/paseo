@@ -40,14 +40,23 @@ describe.runIf(process.platform === "win32")("installer process detection in Pow
   const children: ChildProcess[] = [];
   const directories: string[] = [];
 
-  afterEach(() => {
-    for (const child of children.splice(0)) {
-      child.kill();
-    }
+  afterEach(async () => {
+    // Windows keeps an executable locked until its process has exited.
+    await Promise.all(children.splice(0).map(stopChild));
     for (const directory of directories.splice(0)) {
       rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  function stopChild(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      child.once("exit", () => resolve());
+      child.kill();
+    });
+  }
 
   async function installDirectoryWithRunning(count: number): Promise<string> {
     const directory = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-installer-")));
@@ -82,6 +91,16 @@ describe.runIf(process.platform === "win32")("installer process detection in Pow
     ).status;
   }
 
+  /** Spawned processes can take a moment to appear in the CIM process table. */
+  function findProcessExitCodeOnceItSettles(installDirectory: string, expected: number) {
+    const deadline = Date.now() + 15_000;
+    let actual = findProcessExitCode(installDirectory);
+    while (actual !== expected && Date.now() < deadline) {
+      actual = findProcessExitCode(installDirectory);
+    }
+    return actual;
+  }
+
   it.each([
     { running: 0, exitCode: 1 },
     { running: 1, exitCode: 0 },
@@ -91,14 +110,7 @@ describe.runIf(process.platform === "win32")("installer process detection in Pow
     async ({ running, exitCode }) => {
       const directory = await installDirectoryWithRunning(running);
 
-      // Spawned processes can take a moment to appear in the CIM process table.
-      const deadline = Date.now() + 15_000;
-      let actual = findProcessExitCode(directory);
-      while (actual !== exitCode && Date.now() < deadline) {
-        actual = findProcessExitCode(directory);
-      }
-
-      expect(actual).toBe(exitCode);
+      expect(findProcessExitCodeOnceItSettles(directory, exitCode)).toBe(exitCode);
     },
     60_000,
   );
