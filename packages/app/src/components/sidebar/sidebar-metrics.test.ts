@@ -1,5 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { iconSizeFor, type ControlSizing } from "@/components/ui/control-geometry";
+
+// Pin this platform's default interface size to the native default (15) so the single-argument
+// `sidebarScale` calls below pin the default parameter itself, not this environment's default.
+vi.mock("@/constants/presentation", async (importOriginal: () => Promise<unknown>) => {
+  const actual = (await importOriginal()) as typeof import("@/constants/presentation");
+  return { ...actual, initialUiBaseFontSize: 15 };
+});
 import {
   scaleSidebarLayout,
   scaleSidebarMetric,
@@ -114,16 +121,27 @@ describe("sidebar section spacing", () => {
 
 describe("sidebar rows scale with the interface size", () => {
   it("keeps the default dimensions and rounds larger dimensions", () => {
-    expect(sidebarScale(14)).toBe(1);
-    expect(sidebarScale(10)).toBe(1);
-    expect(sidebarScale(21)).toBe(1.5);
-    expect(scaleSidebarLayout({ xs: 44, md: 36 }, sidebarScale(14))).toEqual({ xs: 44, md: 36 });
-    expect(scaleSidebarLayout({ xs: 44, md: 36 }, sidebarScale(21))).toEqual({ xs: 66, md: 54 });
+    // Two-argument calls pin the denominator explicitly; the single-argument calls at the end
+    // rely on the mocked platform default above (15), not on this environment's default (14).
+    expect(sidebarScale(14, 14)).toBe(1);
+    expect(sidebarScale(10, 14)).toBe(1);
+    expect(sidebarScale(21, 14)).toBe(1.5);
+    expect(sidebarScale(15, 15)).toBe(1);
+    expect(sidebarScale(21, 15)).toBe(1.4);
+    expect(sidebarScale(15)).toBe(1);
+    expect(scaleSidebarLayout({ xs: 44, md: 36 }, sidebarScale(14, 14))).toEqual({
+      xs: 44,
+      md: 36,
+    });
+    expect(scaleSidebarLayout({ xs: 44, md: 36 }, sidebarScale(21, 14))).toEqual({
+      xs: 66,
+      md: 54,
+    });
     expect(
-      [36, 30, 24, 32, 20, 16, 13].map((n) => scaleSidebarMetric(n, sidebarScale(14))),
+      [36, 30, 24, 32, 20, 16, 13].map((n) => scaleSidebarMetric(n, sidebarScale(14, 14))),
     ).toEqual([36, 30, 24, 32, 20, 16, 13]);
     expect(
-      [36, 30, 24, 32, 20, 16, 13].map((n) => scaleSidebarMetric(n, sidebarScale(21))),
+      [36, 30, 24, 32, 20, 16, 13].map((n) => scaleSidebarMetric(n, sidebarScale(21, 14))),
     ).toEqual([54, 45, 36, 48, 30, 24, 20]);
   });
 });

@@ -7,8 +7,9 @@ import {
   type LayoutValue,
   type SizingValue,
 } from "@/components/ui/control-geometry";
+import { initialUiBaseFontSize } from "@/constants/presentation";
 import { ROW_HEIGHTS, TIGHT_ROW_HEIGHTS } from "@/styles/density";
-import { FONT_SIZE, SPACING } from "@/styles/theme";
+import { SPACING } from "@/styles/theme";
 
 /**
  * The sidebar list's shared measurements: how tall each kind of item is, where a section's
@@ -25,9 +26,16 @@ import { FONT_SIZE, SPACING } from "@/styles/theme";
  * there are no rules, and a folded bar ends its section like an open one.
  */
 
-/** Keep rows at their default size when text is made smaller. */
-export function sidebarScale(baseFontSize: number): number {
-  return Math.max(1, baseFontSize / FONT_SIZE.base);
+/**
+ * Keep rows at their default size when text is made smaller. Scale 1 is this platform's default
+ * interface size (`initialUiBaseFontSize`), so the sidebar matches the unscaled layout at every
+ * platform's default.
+ */
+export function sidebarScale(
+  baseFontSize: number,
+  defaultFontSize: number = initialUiBaseFontSize,
+): number {
+  return Math.max(1, baseFontSize / defaultFontSize);
 }
 
 export function scaleSidebarMetric(value: number, scale: number): number {
