@@ -24,6 +24,7 @@ import {
   parseAgentMessages,
 } from "../agent-messages/envelope.js";
 import {
+  AgentMessageWithdrawnError,
   agentMessageQueueSchema,
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -95,12 +96,15 @@ class Observation implements FinishObservation {
 }
 class Delivery implements FinishMessages {
   prompts: string[] = [];
+  calls: Array<Parameters<FinishMessages["enqueue"]>[0]> = [];
   behaviors: Array<string | undefined> = [];
   /** Prompts as the recipient's provider receives them, inside their envelope. */
   enqueued: string[] = [];
   acknowledgments: Array<ReturnType<typeof deferred<"steered">>> = [];
   enqueuedListeners = new Set<Parameters<FinishMessages["onEnqueued"]>[0]>();
+  dispatches = new Map<string, Promise<unknown>>();
   async enqueue(message: Parameters<FinishMessages["enqueue"]>[0]) {
+    this.calls.push(message);
     this.prompts.push(message.text);
     this.behaviors.push(message.activeTurnBehavior);
     this.enqueued.push(
@@ -126,8 +130,8 @@ class Delivery implements FinishMessages {
       dispatched: acknowledgment.promise,
     };
   }
-  dispatchOf() {
-    return undefined;
+  dispatchOf(recipientId: string, messageId: string) {
+    return this.dispatches.get(`${recipientId}:${messageId}`);
   }
   hasPending() {
     return false;
@@ -901,9 +905,12 @@ test("daemon-level agentMessages.withdraw cancels a pending FinishSubscription v
     pendingWork: (record) => observation.pendingWork(record),
   });
   services.push(finishSubscriptions);
-  const unsubscribeWithdrawn = agentMessages.onWithdrawn(({ id }) =>
-    finishSubscriptions.withdraw(id),
-  );
+  const unsubscribeWithdrawn = agentMessages.onWithdrawn(({ id, reason }) => {
+    if (reason === "withdrawn") {
+      return finishSubscriptions.withdraw(id);
+    }
+    return finishSubscriptions.recipientClosed(id, reason);
+  });
 
   try {
     await finishSubscriptions.start();
@@ -1384,7 +1391,12 @@ describe("reciprocal finish subscriptions and finish-notice origin tracking", ()
       ...observation,
     });
     manager.setAwaitedAgents(finishSubscriptions);
-    const unsubWithdrawn = delivery.onWithdrawn(({ id }) => finishSubscriptions.withdraw(id));
+    const unsubWithdrawn = delivery.onWithdrawn(({ id, reason }) => {
+      if (reason === "withdrawn") {
+        return finishSubscriptions.withdraw(id);
+      }
+      return finishSubscriptions.recipientClosed(id, reason);
+    });
     await delivery.start(
       options.waitForResume ? { waitForResume: options.waitForResume } : undefined,
     );
@@ -2196,5 +2208,311 @@ describe("agents a caller awaits", () => {
     expect(state.service.awaitedCount("parent")).toBe(1);
     await state.service.withdraw("queued");
     expect(state.service.awaitedCount("parent")).toBe(0);
+  });
+});
+
+describe("undelivered queued prompt closure notifications", () => {
+  async function storedMessageIds(store: {
+    list(): Promise<FinishSubscription[]>;
+  }): Promise<Array<string | undefined>> {
+    const records = await store.list();
+    return records.map((record) => record.messageId);
+  }
+
+  function createRestartedService(home: string, dispatches?: Record<string, Promise<unknown>>) {
+    const store = createJsonFinishSubscriptionStore(home);
+    const observation = new Observation();
+    const delivery = new Delivery();
+    for (const [entryKey, promise] of Object.entries(dispatches ?? {})) {
+      delivery.dispatches.set(entryKey, promise);
+    }
+    const service = createFinishSubscriptions({
+      store,
+      messages: () => delivery,
+      open: observation.open.bind(observation),
+      pendingWork: observation.pendingWork.bind(observation),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(service);
+    return { store, observation, delivery, service };
+  }
+
+  test("recipientClosed delivers closed notices for archived and deleted, ignores already-accepted watches, and suppresses archived callers", async () => {
+    const state = await scenario();
+    await state.service.register({ ...intent, messageId: "m-started" });
+    await until(() => state.observation.waits.length === 1);
+    await state.service.register({ ...intent, messageId: "m-archived" }, true);
+    await state.service.register(
+      { ...intent, childAgentId: "child-2", messageId: "m-deleted" },
+      true,
+    );
+
+    // Late signal for an already-accepted watch is ignored.
+    await state.service.recipientClosed("m-started", "archived");
+    await state.service.recipientClosed("m-archived", "archived");
+    await state.service.recipientClosed("m-deleted", "deleted");
+
+    await until(() => state.delivery.calls.length === 2);
+    expect(state.observation.waits).toHaveLength(1);
+    expect(state.delivery.calls.find((call) => call.text.includes("m-archived"))).toMatchObject({
+      recipientId: "parent",
+      unarchive: false,
+      activeTurnBehavior: "steer",
+      source: {
+        kind: "agent-notification",
+        agentId: "child",
+        serverId: "origin",
+        title: "child",
+        event: "closed",
+      },
+      text: "Agent child was archived before your queued message (m-archived) was delivered.\n\nServer: origin",
+    });
+    expect(state.delivery.calls.find((call) => call.text.includes("m-deleted"))).toMatchObject({
+      recipientId: "parent",
+      unarchive: false,
+      source: {
+        kind: "agent-notification",
+        agentId: "child-2",
+        serverId: "origin",
+        title: "child-2",
+        event: "closed",
+      },
+      text: "Agent child-2 was deleted before your queued message (m-deleted) was delivered.\n\nServer: origin",
+    });
+
+    for (const ack of state.delivery.acknowledgments) ack.resolve("steered");
+    await expect.poll(() => storedMessageIds(state.store)).toEqual(["m-started"]);
+
+    // Archived caller suppresses pending undelivered notice and removes the stored record.
+    state.archive();
+    await state.service.register(
+      { ...intent, childAgentId: "other", messageId: "m-suppressed" },
+      true,
+    );
+    await state.service.recipientClosed("m-suppressed", "archived");
+    await expect
+      .poll(async () => (await storedMessageIds(state.store)).includes("m-suppressed"))
+      .toBe(false);
+    expect(state.delivery.calls).toHaveLength(2);
+  });
+
+  test("reopen accept preserves in-flight undelivered notices, and restart restores active + multiple undelivered watches without coalescing", async () => {
+    const first = await scenario();
+    await first.service.register(intent);
+    await until(() => first.observation.waits.length === 1);
+    await first.service.register({ ...intent, messageId: "m-u1" }, true);
+    await first.service.register({ ...intent, messageId: "m-u2" }, true);
+    await first.service.recipientClosed("m-u1", "archived");
+    await first.service.recipientClosed("m-u2", "archived");
+    await until(() => first.delivery.calls.length === 2);
+
+    // Reopening with a new prompt before delivery acks must not supersede in-flight undelivered notices.
+    const reopened = await first.service.register({ ...intent, messageId: "m-reopened" }, true);
+    reopened.accept();
+    // Queue another prompt behind the reopened turn; startup purge will mark it deleted before start().
+    await first.service.register({ ...intent, messageId: "m-purged" }, true);
+    await first.service.close();
+
+    // Simulate startup purge before finishSubscriptions.start().
+    const restarted = createRestartedService(first.home);
+    await restarted.service.recipientClosed("m-purged", "deleted");
+    await restarted.service.start();
+
+    await until(() => restarted.delivery.calls.length === 3);
+    await until(() => restarted.observation.waits.length === 1);
+    expect(restarted.delivery.calls.map((call) => call.text).sort()).toEqual([
+      "Agent child was archived before your queued message (m-u1) was delivered.\n\nServer: origin",
+      "Agent child was archived before your queued message (m-u2) was delivered.\n\nServer: origin",
+      "Agent child was deleted before your queued message (m-purged) was delivered.\n\nServer: origin",
+    ]);
+
+    restarted.observation.waits[0]!.result.resolve(outcome("idle", "child", "Reopened turn done"));
+    await until(() => restarted.delivery.calls.length === 4);
+    expect(restarted.delivery.calls[3]!.text).toContain("Reopened turn done");
+    for (const ack of restarted.delivery.acknowledgments) ack.resolve("steered");
+    await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  });
+
+  test("followDispatch ignores queue removal errors so recipientClosed delivers, but rejects non-removal AbortErrors", async () => {
+    const first = await scenario();
+    await first.service.register({ ...intent, messageId: "m-removed" }, true);
+    await first.service.register(
+      { ...intent, childAgentId: "child-2", messageId: "m-aborted" },
+      true,
+    );
+    await first.service.close();
+
+    const removedDispatch = deferred<unknown>();
+    const failedDispatch = deferred<unknown>();
+    const restarted = createRestartedService(first.home, {
+      "child:m-removed": removedDispatch.promise,
+      "child-2:m-aborted": failedDispatch.promise,
+    });
+    await restarted.service.start();
+
+    // Non-removal AbortError from an actual dispatch discard rejects the subscription cleanly.
+    failedDispatch.reject(new DOMException("Out-of-band command aborted", "AbortError"));
+    await expect.poll(() => storedMessageIds(restarted.store)).toEqual(["m-removed"]);
+
+    // Queue removal error keeps the pending watch intact for onWithdrawn -> recipientClosed.
+    removedDispatch.reject(new AgentMessageWithdrawnError("archived"));
+    await restarted.service.recipientClosed("m-removed", "archived");
+    await until(() => restarted.delivery.calls.length === 1);
+    expect(restarted.delivery.calls[0]!.text).toBe(
+      "Agent child was archived before your queued message (m-removed) was delivered.\n\nServer: origin",
+    );
+    restarted.delivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+  });
+
+  test("storage failure during clearRecipient still settles queued and active predecessor watches without blocking", async () => {
+    const home = await mkdtemp(join(tmpdir(), "finish-clear-fail-"));
+    homes.push(home);
+    const baseQueueStore = createMemoryAgentMessageQueueStore();
+    const sentToCaller: string[] = [];
+    const agentMessages = createAgentMessageDelivery({
+      store: {
+        ...baseQueueStore,
+        async clearRecipient() {
+          throw new Error("SQLITE_BUSY");
+        },
+      },
+      isRunning: (recipientId) => recipientId === "child",
+      schedule: (_delayMs, callback) => {
+        const timer = setTimeout(callback, 0);
+        return () => clearTimeout(timer);
+      },
+      dispatch: async (request) => {
+        if (!request.admit()) throw new Error("not admitted");
+        if (request.recipientId === "parent") sentToCaller.push(String(request.prompt));
+        return "turn_started";
+      },
+      onError: () => {},
+    });
+    const subStore = createJsonFinishSubscriptionStore(home);
+    const obs = new Observation();
+    const subs = createFinishSubscriptions({
+      store: subStore,
+      messages: () => agentMessages,
+      open: obs.open.bind(obs),
+      pendingWork: obs.pendingWork.bind(obs),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(subs);
+    const unsub = agentMessages.onWithdrawn(({ id, reason }) =>
+      reason === "withdrawn" ? subs.withdraw(id) : subs.recipientClosed(id, reason),
+    );
+    try {
+      await subs.start();
+      await subs.register(intent);
+      await until(() => obs.waits.length === 1);
+      const reg = await subs.register({ ...intent, messageId: "m-clear-err" }, true);
+      const receipt = await agentMessages.enqueue({
+        recipientId: "child",
+        messageId: "m-clear-err",
+        text: "Queued follow-up",
+        source: { kind: "agent-message", agentId: "parent" },
+        activeTurnBehavior: "queue",
+        onDispatch: () => reg.accept(),
+      });
+      reg.followDispatch(receipt.dispatched);
+
+      obs.waits[0]!.result.resolve(outcome("closed", "child", "Active turn output"));
+      await expect(agentMessages.clearRecipient("child", "archived")).rejects.toThrow(
+        "SQLITE_BUSY",
+      );
+
+      await expect.poll(() => sentToCaller.join("\n")).toContain("Active turn output");
+      await expect.poll(() => sentToCaller.join("\n")).toContain("(m-clear-err)");
+      await expect.poll(async () => (await subStore.list()).length).toBe(0);
+    } finally {
+      unsub();
+      await agentMessages.close();
+    }
+  });
+
+  test("recipientClosed still delivers closed notices live and during startup recovery when persisting undeliveredReason fails", async () => {
+    // 1. Live failure: store.put throws when persisting undeliveredReason; caller still gets closed notice.
+    const liveHome = await mkdtemp(join(tmpdir(), "finish-closed-put-live-"));
+    homes.push(liveHome);
+    const liveBase = createJsonFinishSubscriptionStore(liveHome);
+    let failLivePut = false;
+    const liveStore = {
+      list: () => liveBase.list(),
+      remove: (id: string) => liveBase.remove(id),
+      put: async (record: FinishSubscription) => {
+        if (failLivePut && record.undeliveredReason) throw new Error("EIO_PUT_LIVE");
+        return liveBase.put(record);
+      },
+    };
+    const liveDelivery = new Delivery();
+    const liveObs = new Observation();
+    const liveSubs = createFinishSubscriptions({
+      store: liveStore,
+      messages: () => liveDelivery,
+      open: liveObs.open.bind(liveObs),
+      pendingWork: liveObs.pendingWork.bind(liveObs),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(liveSubs);
+    await liveSubs.start();
+    const reg = await liveSubs.register({ ...intent, messageId: "m-live-put-fail" }, true);
+    const liveDispatch = deferred<unknown>();
+    reg.followDispatch(liveDispatch.promise);
+    failLivePut = true;
+    liveDispatch.reject(new AgentMessageWithdrawnError("archived"));
+    await liveSubs.recipientClosed("m-live-put-fail", "archived");
+    await until(() => liveDelivery.calls.length === 1);
+    expect(liveDelivery.calls[0]!.text).toBe(
+      "Agent child was archived before your queued message (m-live-put-fail) was delivered.\n\nServer: origin",
+    );
+    expect(liveObs.waits).toHaveLength(0);
+    liveDelivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await liveBase.list()).length).toBe(0);
+
+    // 2. Startup recovery failure: store.put throws during recovering; start() still delivers closed notice.
+    const recHome = await mkdtemp(join(tmpdir(), "finish-closed-put-rec-"));
+    homes.push(recHome);
+    const recBase = createJsonFinishSubscriptionStore(recHome);
+    await recBase.put({ ...intent, id: "sub-rec", messageId: "m-rec-put-fail" });
+    const recStore = {
+      list: () => recBase.list(),
+      remove: (id: string) => recBase.remove(id),
+      put: async (record: FinishSubscription) => {
+        if (record.undeliveredReason) throw new Error("EIO_PUT_RECOVERY");
+        return recBase.put(record);
+      },
+    };
+    const recDelivery = new Delivery();
+    const recObs = new Observation();
+    const recSubs = createFinishSubscriptions({
+      store: recStore,
+      messages: () => recDelivery,
+      open: recObs.open.bind(recObs),
+      pendingWork: recObs.pendingWork.bind(recObs),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(recSubs);
+    await recSubs.recipientClosed("m-rec-put-fail", "deleted");
+    await recSubs.start();
+    await until(() => recDelivery.calls.length === 1);
+    expect(recDelivery.calls[0]!.text).toBe(
+      "Agent child was deleted before your queued message (m-rec-put-fail) was delivered.\n\nServer: origin",
+    );
+    expect(recObs.waits).toHaveLength(0);
+    recDelivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await recBase.list()).length).toBe(0);
   });
 });
