@@ -138,6 +138,7 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
   const watches = new Map<string, Set<Watch>>();
   let closed = false;
   let recovering = true;
+  const recoveredClosures = new Map<string, RecipientClosureReason>();
   let unsubscribeEnqueued: (() => void) | undefined;
   const registering = new Map<string, number>();
   const awaitedListeners = new Set<(callerAgentId: string) => void>();
@@ -620,11 +621,19 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
       serialize(async () => {
         ensureMessageSubscription();
         const groups = new Map<string, FinishSubscription[]>();
-        for (const record of await deps.store.list()) {
+        for (const stored of await deps.store.list()) {
+          const recoveredReason =
+            !stored.undeliveredReason && stored.messageId
+              ? recoveredClosures.get(stored.messageId)
+              : undefined;
+          const record: FinishSubscription = recoveredReason
+            ? { ...stored, undeliveredReason: recoveredReason }
+            : stored;
           const records = groups.get(key(record)) ?? [];
           records.push(record);
           groups.set(key(record), records);
         }
+        recoveredClosures.clear();
         for (const records of groups.values()) restore(records);
         recovering = false;
       }),
@@ -680,7 +689,14 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
         if (matchedWatches.length) {
           for (const { watch, record } of matchedWatches) {
             const updated: FinishSubscription = { ...record, undeliveredReason: reason };
-            await deps.store.put(updated);
+            try {
+              await deps.store.put(updated);
+            } catch (error) {
+              deps.logger.warn(
+                { err: error, subscription: record.id, messageId, reason },
+                "Could not persist closure reason for finish subscription; delivering live",
+              );
+            }
             const index = watch.records.indexOf(record);
             if (index >= 0) watch.records[index] = updated;
             watch.pending = false;
@@ -689,10 +705,18 @@ export function createFinishSubscriptions(deps: Dependencies): FinishSubscriptio
           return;
         }
         if (recovering) {
-          for (const record of await deps.store.list()) {
-            if (record.messageId === messageId && !record.undeliveredReason) {
-              await deps.store.put({ ...record, undeliveredReason: reason });
+          recoveredClosures.set(messageId, reason);
+          try {
+            for (const record of await deps.store.list()) {
+              if (record.messageId === messageId && !record.undeliveredReason) {
+                await deps.store.put({ ...record, undeliveredReason: reason });
+              }
             }
+          } catch (error) {
+            deps.logger.warn(
+              { err: error, messageId, reason },
+              "Could not persist recovered closure reason for finish subscription",
+            );
           }
         }
       }),

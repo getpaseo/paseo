@@ -2436,4 +2436,83 @@ describe("undelivered queued prompt closure notifications", () => {
       await agentMessages.close();
     }
   });
+
+  test("recipientClosed still delivers closed notices live and during startup recovery when persisting undeliveredReason fails", async () => {
+    // 1. Live failure: store.put throws when persisting undeliveredReason; caller still gets closed notice.
+    const liveHome = await mkdtemp(join(tmpdir(), "finish-closed-put-live-"));
+    homes.push(liveHome);
+    const liveBase = createJsonFinishSubscriptionStore(liveHome);
+    let failLivePut = false;
+    const liveStore = {
+      list: () => liveBase.list(),
+      remove: (id: string) => liveBase.remove(id),
+      put: async (record: FinishSubscription) => {
+        if (failLivePut && record.undeliveredReason) throw new Error("EIO_PUT_LIVE");
+        return liveBase.put(record);
+      },
+    };
+    const liveDelivery = new Delivery();
+    const liveObs = new Observation();
+    const liveSubs = createFinishSubscriptions({
+      store: liveStore,
+      messages: () => liveDelivery,
+      open: liveObs.open.bind(liveObs),
+      pendingWork: liveObs.pendingWork.bind(liveObs),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(liveSubs);
+    await liveSubs.start();
+    const reg = await liveSubs.register({ ...intent, messageId: "m-live-put-fail" }, true);
+    const liveDispatch = deferred<unknown>();
+    reg.followDispatch(liveDispatch.promise);
+    failLivePut = true;
+    liveDispatch.reject(new AgentMessageWithdrawnError("archived"));
+    await liveSubs.recipientClosed("m-live-put-fail", "archived");
+    await until(() => liveDelivery.calls.length === 1);
+    expect(liveDelivery.calls[0]!.text).toBe(
+      "Agent child was archived before your queued message (m-live-put-fail) was delivered.\n\nServer: origin",
+    );
+    expect(liveObs.waits).toHaveLength(0);
+    liveDelivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await liveBase.list()).length).toBe(0);
+
+    // 2. Startup recovery failure: store.put throws during recovering; start() still delivers closed notice.
+    const recHome = await mkdtemp(join(tmpdir(), "finish-closed-put-rec-"));
+    homes.push(recHome);
+    const recBase = createJsonFinishSubscriptionStore(recHome);
+    await recBase.put({ ...intent, id: "sub-rec", messageId: "m-rec-put-fail" });
+    const recStore = {
+      list: () => recBase.list(),
+      remove: (id: string) => recBase.remove(id),
+      put: async (record: FinishSubscription) => {
+        if (record.undeliveredReason) throw new Error("EIO_PUT_RECOVERY");
+        return recBase.put(record);
+      },
+    };
+    const recDelivery = new Delivery();
+    const recObs = new Observation();
+    const recSubs = createFinishSubscriptions({
+      store: recStore,
+      messages: () => recDelivery,
+      open: recObs.open.bind(recObs),
+      pendingWork: recObs.pendingWork.bind(recObs),
+      callerIsActive: async () => true,
+      serverId: "origin",
+      logger: createTestLogger(),
+      retryDelayMs: 1,
+    });
+    services.push(recSubs);
+    await recSubs.recipientClosed("m-rec-put-fail", "deleted");
+    await recSubs.start();
+    await until(() => recDelivery.calls.length === 1);
+    expect(recDelivery.calls[0]!.text).toBe(
+      "Agent child was deleted before your queued message (m-rec-put-fail) was delivered.\n\nServer: origin",
+    );
+    expect(recObs.waits).toHaveLength(0);
+    recDelivery.acknowledgments[0]!.resolve("steered");
+    await expect.poll(async () => (await recBase.list()).length).toBe(0);
+  });
 });
