@@ -76,7 +76,7 @@ export async function resolveManagedWorkspaceScopeAsync(
   const workspacesRoot = resolveManagedWorkspacesRoot(paseoHome);
   return toManagedWorkspaceScope(
     workspacesRoot,
-    await getRealpathAwareRelativePathAsync(workspacesRoot, resolve(cwd)),
+    await getRealpathAwareRelativePathAsync({ root: workspacesRoot, candidate: resolve(cwd) }),
   );
 }
 

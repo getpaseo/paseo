@@ -41,6 +41,18 @@ export async function copyDesktopAttachmentFile(input: {
   });
 }
 
+export async function findDesktopAttachmentFile(input: {
+  attachmentId: string;
+  extension?: string | null;
+  path?: string | null;
+}): Promise<AttachmentFileResult | null> {
+  return await invokeDesktopCommand<AttachmentFileResult | null>("find_attachment_file", {
+    attachmentId: input.attachmentId,
+    extension: input.extension ?? null,
+    path: input.path ?? null,
+  });
+}
+
 export async function deleteDesktopAttachmentFile(input: { path: string }): Promise<boolean> {
   return await invokeDesktopCommand<boolean>("delete_attachment_file", {
     path: input.path,

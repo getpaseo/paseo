@@ -90,7 +90,7 @@ export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
 
   return useCallback(() => {
     onBeforeNavigate?.();
-    router.push(
+    router.navigate(
       resolveOpenNewWorkspaceRoute(
         useSessionStore.getState(),
         activeWorkspaceServerId,

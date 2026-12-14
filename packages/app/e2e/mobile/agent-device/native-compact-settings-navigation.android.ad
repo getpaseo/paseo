@@ -7,7 +7,6 @@ wait "id=\"menu-button\"" 45000
 wait stable 1000 15000
 press "id=\"menu-button\""
 wait "id=\"sidebar-settings\"" 10000
-wait "id=\"sidebar-close\"" 10000
 wait stable 1000 15000
 
 # Open Settings from the sidebar; the sidebar slides away and Settings root appears.
@@ -26,7 +25,6 @@ wait stable 1000 15000
 
 # Header back on the Settings root returns to the open sidebar.
 press "id=\"header-back-button\""
-wait "id=\"sidebar-close\"" 10000
 wait "id=\"sidebar-settings\"" 10000
 wait stable 1000 15000
 
@@ -35,7 +33,6 @@ press "id=\"sidebar-settings\""
 wait "id=\"settings-section-general\"" 10000
 wait stable 1000 15000
 back
-wait "id=\"sidebar-close\"" 10000
 wait "id=\"sidebar-settings\"" 10000
 wait stable 1000 15000
 

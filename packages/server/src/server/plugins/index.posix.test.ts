@@ -1142,7 +1142,10 @@ export default function contribute(server: PluginServerContext) {
             target: { kind: "git", commit: latest },
           });
           const [updated] = await service.applyUpdates([preview!.proposal!]);
-          expect(updated).toMatchObject({
+          expect(
+            updated,
+            updated?.outcome === "error" ? `applyUpdates error: ${updated.error}` : undefined,
+          ).toMatchObject({
             outcome: "updated",
             plugin: {
               id,

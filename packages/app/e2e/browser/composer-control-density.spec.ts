@@ -21,15 +21,15 @@ import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 
-const SETTLE_MS = 1_000;
-const TRAILING_ACTION_SETTLE_MS = 500;
+const SETTLE_MS = 300;
+const TRAILING_ACTION_SETTLE_MS = 200;
 const VOICE_MODE = "Enable Voice mode";
 const SEND = "Send message";
 
 async function seedSettledMockAgent(workspace: SeededWorkspace, title: string) {
   const agent = await workspace.client.createAgent({
     provider: "mock",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
     modeId: "load-test",
     cwd: workspace.repoPath,
     workspaceId: workspace.workspaceId,
@@ -50,47 +50,51 @@ function visibleAgentTab(page: import("@playwright/test").Page, agentId: string)
 test.describe("Composer trailing action", () => {
   test.describe.configure({ timeout: 120_000 });
 
-  for (const viewport of [
-    { name: "wide", width: 1280, height: 800 },
-    { name: "compact", width: 390, height: 844 },
-  ]) {
-    test(`swaps in place between voice mode and Send at ${viewport.name} width`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width: viewport.width, height: viewport.height });
-      const agent = await seedMockAgentWorkspace({
-        repoPrefix: "composer-trailing-action-",
-        title: "Trailing action",
-      });
-      try {
-        await openAgentRoute(page, agent);
-        await expectComposerVisible(page);
-        await expect(page.getByRole("button", { name: VOICE_MODE, exact: true })).toBeVisible();
-        const composer = composerLocator(page);
-        await composer.focus();
-
-        await recordTrailingActionFrames(page);
-        await composer.press("x");
-        await expect(composer).toHaveValue("x");
-        await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
-        expectTrailingActionSwap(await readTrailingActionFrames(page), {
-          from: VOICE_MODE,
-          to: SEND,
-        });
-
-        await recordTrailingActionFrames(page);
-        await composer.press("Backspace");
-        await expect(composer).toHaveValue("");
-        await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
-        expectTrailingActionSwap(await readTrailingActionFrames(page), {
-          from: SEND,
-          to: VOICE_MODE,
-        });
-      } finally {
-        await agent.cleanup();
-      }
+  test("swaps in place between voice mode and Send at wide and compact widths", async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-trailing-action-",
+      title: "Trailing action",
     });
-  }
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await openAgentRoute(page, agent);
+      await expectComposerVisible(page);
+
+      for (const viewport of [
+        { name: "wide", width: 1280, height: 800 },
+        { name: "compact", width: 390, height: 844 },
+      ]) {
+        await test.step(`swap at ${viewport.name} width`, async () => {
+          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          await expect(page.getByRole("button", { name: VOICE_MODE, exact: true })).toBeVisible();
+          const composer = composerLocator(page);
+          await composer.focus();
+
+          await recordTrailingActionFrames(page);
+          await composer.press("x");
+          await expect(composer).toHaveValue("x");
+          await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
+          expectTrailingActionSwap(await readTrailingActionFrames(page), {
+            from: VOICE_MODE,
+            to: SEND,
+          });
+
+          await recordTrailingActionFrames(page);
+          await composer.press("Backspace");
+          await expect(composer).toHaveValue("");
+          await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
+          expectTrailingActionSwap(await readTrailingActionFrames(page), {
+            from: SEND,
+            to: VOICE_MODE,
+          });
+        });
+      }
+    } finally {
+      await agent.cleanup();
+    }
+  });
 });
 
 test.describe("Composer control density across tab switches", () => {
@@ -181,6 +185,63 @@ test.describe("Composer controls folding on a touch device", () => {
       await page.setViewportSize({ width: 1194, height: 834 });
       await expect(thinking).toBeVisible();
       await expect(thinkingMenu).toHaveCount(0);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("tapping folded controls on a wide tablet pane opens Agent settings with Model, Thinking, and Mode", async ({
+    page,
+  }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-tablet-folded-drawer-",
+      title: "Tablet folded chat",
+      model: "ten-second-stream",
+      thinkingOptionId: "low",
+    });
+    try {
+      // Wide viewport (>= 600pt, tablet/iPad) whose composer pane folds controls into one pill.
+      await page.setViewportSize({ width: 640, height: 960 });
+      await openAgentRoute(page, session);
+      await expectComposerVisible(page);
+
+      const trigger = page.getByTestId("combined-model-selector").filter({ visible: true }).first();
+      await expect(trigger).toBeVisible({ timeout: 30_000 });
+      await trigger.click();
+
+      const sheet = page.getByTestId("agent-controls-model-sheet");
+      const dialog = sheet.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Agent settings");
+
+      // Model row, Thinking slider, and Mode radio list are all rendered with non-zero layout.
+      const modelRow = dialog.getByTestId("agent-controls-model");
+      const thinkingSlider = dialog.getByTestId("agent-controls-thinking");
+      const modeCard = dialog.getByTestId("mode-control");
+      await expect(modelRow).toBeVisible();
+      await expect(thinkingSlider).toBeVisible();
+      await expect(modeCard).toBeVisible();
+      for (const locator of [modelRow, thinkingSlider, modeCard]) {
+        const box = await locator.boundingBox();
+        expect(box?.height ?? 0).toBeGreaterThan(0);
+      }
+
+      // Changing thinking effort from the slider selects High immediately (independent of whether
+      // the narrow folded pill has room to show the secondary thinking label beside the model name).
+      const highStop = dialog.getByTestId("agent-controls-thinking-high");
+      await highStop.click();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
+
+      // Drill into Model page and step back with Escape, then close with Escape.
+      await modelRow.getByRole("button").click();
+      await expect(dialog.getByTestId("mobile-model-page")).toBeVisible();
+      await expect(dialog.getByTestId("model-search-all-input")).toBeFocused();
+
+      await page.keyboard.press("Escape");
+      await expect(modelRow).toBeVisible();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
     } finally {
       await session.cleanup();
     }

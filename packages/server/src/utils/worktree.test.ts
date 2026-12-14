@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
@@ -17,6 +17,7 @@ import {
 import { execFileSync } from "child_process";
 import { rm } from "node:fs/promises";
 import {
+  cpSync,
   mkdtempSync,
   mkdirSync,
   rmSync,
@@ -85,20 +86,40 @@ describe("paseo worktree manager", () => {
   let repoDir: string;
   let paseoHome: string;
 
+  let templateRoot: string | null = null;
+  let templateRepoDir: string | null = null;
+
+  function getTemplateRepoDir(): string {
+    if (templateRepoDir) return templateRepoDir;
+    templateRoot = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-template-")));
+    templateRepoDir = join(templateRoot, "test-repo");
+    mkdirSync(templateRepoDir, { recursive: true });
+    execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+    execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
+    writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
+    execFileSync("git", ["add", "."], { cwd: templateRepoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
+      cwd: templateRepoDir,
+    });
+    return templateRepoDir;
+  }
+
+  afterAll(async () => {
+    if (templateRoot) {
+      await rm(templateRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      templateRoot = null;
+      templateRepoDir = null;
+    }
+  });
+
   beforeEach(() => {
     tempDir = realpathSync(mkdtempSync(join(tmpdir(), "worktree-manager-test-")));
     repoDir = join(tempDir, "test-repo");
     paseoHome = join(tempDir, "paseo-home");
-
-    mkdirSync(repoDir, { recursive: true });
-    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
-    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
-    writeFileSync(join(repoDir, "file.txt"), "hello\n");
-    execFileSync("git", ["add", "."], { cwd: repoDir });
-    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
-      cwd: repoDir,
-    });
+    cpSync(getTemplateRepoDir(), repoDir, { recursive: true });
   });
 
   afterEach(async () => {

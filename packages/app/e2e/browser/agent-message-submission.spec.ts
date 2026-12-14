@@ -566,7 +566,7 @@ async function expectCompletedSubmissionClearsAfterMissedRunningTransition(
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-missed-running-${testInfo.workerIndex}-`,
     title: "Submission missed running transition",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   try {
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
@@ -603,7 +603,7 @@ async function expectProviderAcknowledgementBeforeRpcAcceptanceSettlesSubmission
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-ack-before-rpc-${testInfo.workerIndex}-`,
     title: "Submission acknowledgement before RPC",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   const prompt = "Settle this provider-acknowledged submission.";
   try {
@@ -1014,8 +1014,13 @@ test.describe("Agent message submission", () => {
 
       await submitMessage(page, prompt);
       const submittedPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
-      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      // Wait for the turn to settle before scrolling back to the prompt: 205 assistant messages
+      // can scroll the prompt out of LegendList's virtualized viewport before the delayed echo arrives.
       await expectVisibleAgentSurfacesIdle(page);
+      await userScrollsTimelineToHistoryStart(page);
+      await expect(submittedPrompt).toBeVisible();
+      await expect(submittedPrompt).toHaveCount(1);
+      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
       await page.reload();
 
       // The complete turn arrives on reload; scrolling mounts its oldest rows

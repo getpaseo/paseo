@@ -51,6 +51,7 @@ import {
 import type { CheckoutReadSession } from "./checkout-read-session.js";
 import {
   areEquivalentPaths,
+  getRealpathAwareRelativePathAsync,
   isRealpathInsideRootAsync,
   normalizePathForComparison,
 } from "./path.js";
@@ -918,6 +919,7 @@ export interface CheckoutStatusGitNonPaseo {
   // Push has nowhere to send the branch.
   pushRemote: string | null;
   firstPushRemote: string | null;
+  worktreeRelativeCwd: string | null;
   remoteUrl: string | null;
   isPaseoOwnedWorktree: false;
 }
@@ -942,6 +944,7 @@ export interface CheckoutStatusGitPaseo {
   pullRemote: string | null;
   pushRemote: string | null;
   firstPushRemote: string | null;
+  worktreeRelativeCwd: string | null;
   remoteUrl: string | null;
   isPaseoOwnedWorktree: true;
 }
@@ -2601,6 +2604,26 @@ export type CheckoutIdentity =
     };
 
 /**
+ * Computes the POSIX-normalized relative path from `worktreeRoot` to `cwd`, resolving symlinks
+ * and Windows case variations asynchronously via `getRealpathAwareRelativePathAsync`. Returns
+ * `""` at the root, `"packages/foo"` inside a subdirectory, or `null` when `cwd` is outside
+ * `worktreeRoot`.
+ */
+export async function resolveWorktreeRelativeCwd({
+  worktreeRoot,
+  cwd,
+}: {
+  worktreeRoot: string;
+  cwd: string;
+}): Promise<string | null> {
+  const relative = await getRealpathAwareRelativePathAsync({
+    root: worktreeRoot,
+    candidate: cwd,
+  });
+  return relative === null ? null : relative.replace(/\\/g, "/");
+}
+
+/**
  * What a checkout is, without the state of its files. Reports the same identity fields as
  * `getCheckoutStatus` but never scans the working tree (`status`), compares against a base, or
  * counts commits, so reading many checkouts in the background stays cheap.
@@ -2685,11 +2708,14 @@ export async function getCheckoutStatus(
     firstPushRemote: pushRemote === PUBLISH_REMOTE ? pushRemote : null,
   };
 
+  const worktreeRelativeCwd = await resolveWorktreeRelativeCwd({ worktreeRoot, cwd });
+
   if (paseoWorktree.isPaseoOwnedWorktree && baseRef) {
     return {
       isGit: true,
       repoRoot: worktreeRoot,
       mainRepoRoot: mainRepoRoot ?? worktreeRoot,
+      worktreeRelativeCwd,
       currentBranch,
       isDirty,
       baseRef: displayBaseRef ?? baseRef,
@@ -2710,6 +2736,7 @@ export async function getCheckoutStatus(
     repoRoot: worktreeRoot,
     mainRepoRoot:
       mainRepoRoot && resolve(mainRepoRoot) !== resolve(worktreeRoot) ? mainRepoRoot : null,
+    worktreeRelativeCwd,
     currentBranch,
     isDirty,
     baseRef: displayBaseRef,

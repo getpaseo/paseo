@@ -46,7 +46,7 @@ import type {
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
-import { parsePluginThemeContribution } from "./themes";
+import { parsePluginThemeContribution } from "./themes/palette";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
 import { parseChordString } from "@/keyboard/shortcut-string";

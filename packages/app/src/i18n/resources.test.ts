@@ -215,6 +215,36 @@ describe("translation resources", () => {
     }
   });
 
+  it("resolves all Arabic and Russian plural forms for project removal count labels", async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: en },
+        ar: { translation: ar },
+        ru: { translation: ru },
+      },
+    });
+    const english = i18n.getFixedT("en");
+    const keys = [
+      "sidebar.project.confirmations.workspaceCount",
+      "sidebar.project.confirmations.agentCount",
+      "sidebar.project.confirmations.runningAgentCount",
+    ] as const;
+
+    const arabic = i18n.getFixedT("ar");
+    const russian = i18n.getFixedT("ru");
+    for (const key of keys) {
+      for (let count = 0; count <= 120; count++) {
+        expect(arabic(key, { count }), `ar ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(arabic(key, { count }), `ar ${key} ${count}`).toMatch(/[\u0600-\u06FF]/);
+        expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
+      }
+    }
+  });
+
   it("keeps non-English supported languages translated beyond fallback labels", () => {
     const totalStrings = Object.keys(flattenStrings(en)).length;
     const maxFallbackStrings = Math.floor(totalStrings * 0.25);
@@ -382,6 +412,8 @@ describe("translation resources", () => {
     expect(en.shell.commandCenter.workspaces).toBe("Workspaces");
     expect(en.shell.commandCenter.recentWorkspaces).toBe("Recent workspaces");
     expect(en.shell.commandCenter.tabs.all).toBe("All");
+    expect(en.shell.commandCenter.tabs.archived).toBe("Archived");
+    expect(en.shell.commandCenter.noArchivedWorkspaces).toBe("No archived workspaces");
     expect(en.shell.commandCenter.newAgent).toBe("New agent");
     expect(en.shell.commandCenter.addProject).toBe("Add project");
     expect(en.shell.commandCenter.home).toBe("Home");
@@ -465,9 +497,6 @@ describe("translation resources", () => {
     expect(en.workspace.browser.controls.enterUrl).toBe("Enter URL");
     expect(en.workspace.terminal.hostDisconnected).toBe("Host is not connected");
     expect(en.panels.file.directoryMissing).toBe("Workspace directory not found.");
-    expect(en.openProject.tiles.importSession.description).toBe(
-      "Open a Claude Code, Codex or other session you started in a terminal",
-    );
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
@@ -506,7 +535,6 @@ describe("translation resources", () => {
     );
     expect(en.newWorkspace.title).toBe("New workspace");
     expect(en.newWorkspace.refPicker.searchBranches).toBe("Search branches");
-    expect(en.openProject.tiles.addProject.title).toBe("Add a project");
   });
 
   it("includes provider selector and pairing keys for the Batch 4D migration", () => {
@@ -884,6 +912,17 @@ describe("translation resources", () => {
   it("registers the proper-noun Nikus theme label across all 9 locales", () => {
     for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
       expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
+    }
+  });
+
+  it("localizes project removal danger zone keys across all 9 locales", () => {
+    expect(en.settings.project.dangerZone).toBe("Danger zone");
+    expect(en.settings.project.removeHint).toBe(
+      "Removes this project from Paseo without deleting files on disk",
+    );
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
+      expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
     }
   });
 });

@@ -111,6 +111,7 @@ import type {
   PiAgentMessage,
   PiImageContent,
   PiModel,
+  PiPromptAck,
   PiRpcSlashCommand,
   PiRuntimeEvent,
   PiSessionState,
@@ -119,6 +120,7 @@ import type {
 import { PiUsagePoller, type PiUsagePollScheduler } from "./usage-poller.js";
 import { PiFirstTokenTimer, piReplyStep, piSessionMetrics } from "./metrics.js";
 import { type MeasuredStep, measuredTurnMetrics, TurnMeter } from "../turn-metrics.js";
+import { PASEO_MCP_SERVER_NAME } from "../../runtime-mcp-config.js";
 import { createSessionMetricsReporter } from "../metrics.js";
 import {
   mapToolDetail,
@@ -306,6 +308,7 @@ interface PiMcpServerConfig {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
+  toolExposure?: Record<string, "direct">;
 }
 
 // Pi's built-in MCP extension takes servers from Paseo's extension; pi-mcp-adapter replaces it
@@ -567,7 +570,10 @@ function toPiBuiltinMcpServers(
         `Pi's built-in MCP cannot register SSE server "${name}": use streamable HTTP or load pi-mcp-adapter.`,
       );
     }
-    piServers[name] = toPiMcpConfig(config);
+    piServers[name] =
+      name === PASEO_MCP_SERVER_NAME
+        ? { ...toPiMcpConfig(config), toolExposure: { speak: "direct" } }
+        : toPiMcpConfig(config);
   }
   return piServers;
 }
@@ -1207,7 +1213,8 @@ export class PiRpcAgentSession implements AgentSession {
   private readonly pendingNoTurnOutputs: Array<{ turnId: string; message: string }> = [];
   private activePromptRequestId: string | null = null;
   // Pi answers `prompt` only after extension preflight (input handlers, the compaction check and
-  // before_agent_start), so events can arrive for a turn whose prompt is still unanswered.
+  // before_agent_start), and a prompt is sent only after manual compaction ends, so events can
+  // arrive for a turn whose prompt is still unanswered.
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
@@ -1355,20 +1362,25 @@ export class PiRpcAgentSession implements AgentSession {
 
     void (async () => {
       try {
-        if (this.compactionPromise) {
-          // Pi RPC rejects prompts until the manual compaction request settles.
-          await this.compactionPromise.catch(() => undefined);
-          const turnCanceled =
-            this.closed || this.activeTurnId !== turnId || this.interruptingTurn?.turnId === turnId;
-          if (turnCanceled) {
-            return;
-          }
-        }
         const preflight = { turnId, sawCustomMessage: false };
         this.promptPreflight = preflight;
-        const ack = await this.runtimeSession.prompt(payload.text, payload.images).finally(() => {
+        let ack: PiPromptAck;
+        try {
+          if (this.compactionPromise) {
+            // Pi RPC rejects prompts until the manual compaction request settles.
+            await this.compactionPromise.catch(() => undefined);
+            const turnCanceled =
+              this.closed ||
+              this.activeTurnId !== turnId ||
+              this.interruptingTurn?.turnId === turnId;
+            if (turnCanceled) {
+              return;
+            }
+          }
+          ack = await this.runtimeSession.prompt(payload.text, payload.images);
+        } finally {
           if (this.promptPreflight === preflight) this.promptPreflight = null;
-        });
+        }
         this.activePromptRequestId = ack.requestId ?? null;
         const correlatedResult = ack.requestId
           ? this.pendingPromptResults.get(ack.requestId)
@@ -2521,17 +2533,20 @@ export class PiRpcAgentSession implements AgentSession {
     this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
     if (images.length === 0) return;
     const turnId = this.currentTurnIdForEvent();
-    this.emitAsync(() => this.renderToolResultImages(images, turnId));
+    this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
   }
 
   private async renderToolResultImages(
     images: ProviderImageOutput[],
     turnId: string | undefined,
+    toolCallId: string,
   ): Promise<AgentStreamEvent[]> {
     const events: AgentStreamEvent[] = [];
-    for (const image of images) {
+    for (const [imageIndex, image] of images.entries()) {
       const imageItem = await renderProviderImageOutputAsAssistantMarkdown(image, {
         materialize: materializeProviderImage,
+        toolCallId,
+        imageIndex,
       });
       if (imageItem && !this.closed) {
         events.push({

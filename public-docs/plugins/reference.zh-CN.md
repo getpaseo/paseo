@@ -955,7 +955,7 @@ export default function contribute(client: PluginClientContext) {
 
 | 字段         | 含义                                                                                                                                                                                                                                                                                   |
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色令牌。                                                                                                                                                                                                                                       |
+| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色和字体大小令牌。                                                                                                                                                                                                                             |
 | `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
 | `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
 | `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
@@ -1461,6 +1461,19 @@ client.addWorkspacePanel({ id: "review", title: "Review", icon: { svg: reviewIco
 
 未知的 Provider 会渲染 Paseo 的标准 Provider 回退图标。
 
+`ProjectIcon` 用于渲染项目配置的图标或其确定性首字母占位符。请与 `ProviderIcon` 一同从 `@getpaseo/plugin/client/ui` 导入。
+
+```tsx
+<ProjectIcon project={project} size={18} />
+```
+
+| 属性          | 类型         | 是否必填 | 行为                                                           |
+| ------------- | ------------ | -------- | -------------------------------------------------------------- |
+| `project`     | `ProjectRef` | 是       | 目标项目引用（包含 `hostId` 与 `id`，从 Paseo 宿主状态解析）。 |
+| `size`        | `number`     | 否       | 图标的宽度和高度（单位 px）。默认为 16。                       |
+| `displayName` | `string`     | 否       | 首字母占位符的回退名称。默认使用宿主上的项目名称。             |
+| `testID`      | `string`     | 否       | 透传给图标容器的可选测试标识符。                               |
+
 ## 聊天底部栏项 {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` 会在插件所在主机上每个可交互的滚动聊天底部注册一个按 Agent 渲染的组件，并返回一个清理函数。适用于随对话一起滚动、而不是固定悬停在 Composer 上方的实时 Agent 状态、后续提示或操作卡片。
@@ -1616,7 +1629,7 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 
 插件 UI 运行在桌面、浏览器、iOS 和 Android 上，适用于每一个 Paseo 主题。`theme` 是由当前宿主主题映射而来的带类型 `PluginTheme`。颜色和间距必须来自这些属性。写死的颜色和没有样式的 `Text` 会在宿主主题变化时出问题。
 
-当 `theme` 或 `layout.compact` 变化时，请重新创建样式。
+当 `theme` 或 `layout.compact` 变化时，请重新创建样式。`theme.fontSize` 提供 `PluginFontSizes` 令牌（`sm`、`base`、`lg`、`xl`、`"2xl"`、`"3xl"`、`"4xl"`、`content` 与 `code`），会随 设置 > 外观 中的界面、内容与代码字号设置响应式缩放。由于在较旧的 Paseo 应用中 `theme.fontSize` 为可选字段，请提供数值回退（例如 `theme.fontSize?.base ?? 14`）。
 
 | 键                              | 必须用于           | 用于                            |
 | ------------------------------- | ------------------ | ------------------------------- |
@@ -1631,6 +1644,15 @@ daemon 会根据发起调用的插件会话写入 `pluginId`，并拒绝来自�
 | `theme.colors.statusSuccess`    | 成功反馈           | 成功消息和指示器                |
 | `theme.colors.statusWarning`    | 警告反馈           | 警告消息和指示器                |
 | `theme.colors.statusDanger`     | 失败文字           | 错误消息和破坏性操作的文字      |
+| `theme.fontSize?.sm`            | 小号标签           | 说明文字与紧凑元数据            |
+| `theme.fontSize?.base`          | 正文字号           | 默认标签、列表项与按钮          |
+| `theme.fontSize?.lg`            | 子标题             | 分区标题                        |
+| `theme.fontSize?.xl`            | 界面标题           | 面板与界面标题                  |
+| `theme.fontSize?.["2xl"]`       | 大号标题           | 大号分区标题                    |
+| `theme.fontSize?.["3xl"]`       | 醒目标题           | 超大号标题                      |
+| `theme.fontSize?.["4xl"]`       | 主视觉数值         | 大号指标或主视觉标题            |
+| `theme.fontSize?.content`       | 阅读正文           | 随“内容”字号设置缩放            |
+| `theme.fontSize?.code`          | 等宽代码块         | 随“代码”字号设置缩放            |
 | `layout.compact`                | 内边距和堆叠       | 在移动端和较窄的窗口中为 `true` |
 | `layout.platform`               | 特定于平台的行为   | `ios`、`android` 或 `web`       |
 

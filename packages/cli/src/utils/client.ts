@@ -259,16 +259,19 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
           })
         ).listen;
   const home = resolveClientPaseoHome(options.target);
+  const password = resolveDaemonPassword(host);
   const credential = resolveDaemonCredential(host, home, {
     preferLocalCredential: options.preferLocalCredential,
   });
+  const effectivePassword =
+    password ?? (credential?.kind === "password" ? credential.password : undefined);
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
     capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
-    ...(credential?.kind === "password" ? { password: credential.password } : {}),
+    ...(effectivePassword ? { password: effectivePassword } : {}),
     ...(credential?.kind === "localCredential"
       ? { localCredential: () => readLocalCredentialForTarget(home, host) ?? undefined }
       : {}),

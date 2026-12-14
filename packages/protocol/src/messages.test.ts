@@ -8,6 +8,7 @@ import {
   AgentTimelineItemPayloadSchema,
   SendAgentMessageRequestSchema,
   FileExplorerRequestSchema,
+  FileExplorerResponseSchema,
   PaseoWorktreeArchiveRequestSchema,
   parseServerInfoStatusPayload,
   SessionInboundMessageSchema,
@@ -435,11 +436,55 @@ describe("file explorer request compatibility", () => {
         mode: "file",
         requestId: "req-new",
         acceptBinary: true,
+        ifRevision: "1:2:3:4",
       }),
     ).toMatchObject({
       type: "file_explorer_request",
       requestId: "req-new",
       acceptBinary: true,
+      ifRevision: "1:2:3:4",
+    });
+  });
+
+  test("file_explorer_response conditional metadata is optional for old daemons and accepted for new daemons", () => {
+    const legacy = FileExplorerResponseSchema.parse({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/repo/app",
+        path: "image.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-legacy",
+      },
+    });
+    expect(legacy.payload.notModified).toBeUndefined();
+
+    const conditional = FileExplorerResponseSchema.parse({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/repo/app",
+        path: "image.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-cond",
+        notModified: true,
+        revision: "1:2:3:4",
+        modifiedAt: "2026-12-10T00:00:00.000Z",
+        size: 123,
+        mimeType: "image/png",
+        kind: "image",
+      },
+    });
+    expect(conditional.payload).toMatchObject({
+      notModified: true,
+      revision: "1:2:3:4",
+      size: 123,
+      mimeType: "image/png",
+      kind: "image",
     });
   });
 });
