@@ -849,18 +849,17 @@ async function assemblePaseoDaemon({
     next();
   });
 
-  // External MCP endpoint (/mcp, with /mcp/agents aliased on the main daemon port):
-  // mounted after Host allowlist (DNS-rebinding check) and before global CORS, Web UI, and
-  // daemon bearer auth so browser requests carrying Origin are always refused with 403 and
-  // External MCP uses its own auth independent of daemon credentials.
-  let mcpHttpHandler: express.RequestHandler | null = null;
-  // COMPAT(legacyExternalMcpPath): added in v0.21.4, remove after 2027-06-14.
-  app.all(["/mcp", "/mcp/agents"], (req, res, next) => {
-    if (!mcpHttpHandler) {
-      res.status(404).setHeader("Cache-Control", "no-store").json({ error: "not_found" });
+  // MCP Server routes (/mcp with its /mcp/agents alias, OAuth discovery, /oauth/*): mounted after
+  // the Host allowlist (DNS-rebinding check) and before global CORS, Web UI, and daemon bearer
+  // auth, so browser requests carrying Origin to /mcp are refused with 403 and the MCP Server uses
+  // its own auth independent of daemon credentials. Other paths fall through.
+  let mcpServerRoutes: express.RequestHandler | null = null;
+  app.use((req, res, next) => {
+    if (!mcpServerRoutes) {
+      next();
       return;
     }
-    mcpHttpHandler(req, res, next);
+    mcpServerRoutes(req, res, next);
   });
 
   // CORS - allow same-origin + configured origins
@@ -1896,7 +1895,7 @@ async function assemblePaseoDaemon({
       ),
     logger: logger.child({ module: "mcp-server" }),
   });
-  mcpHttpHandler = mcpServer.httpHandler;
+  mcpServerRoutes = mcpServer.routes;
   let mcpEnabled = config.mcpEnabled ?? true;
   const setAgentProviderToolsEnabled = (enabled: boolean) => {
     agentProviderRuntime.setPaseoToolCatalogFactory(
