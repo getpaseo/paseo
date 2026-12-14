@@ -127,7 +127,7 @@ function fakeClient(currentModeId: string | null) {
   };
 }
 const catalog = (d: string) => async () => ({
-  entries: [{ provider: "claude", defaultModeId: d }],
+  entries: [{ provider: "claude", status: "ready", defaultModeId: d }],
 });
 describe("run mode fallback warning", () => {
   let stderr: string[] = [];
@@ -148,6 +148,31 @@ describe("run mode fallback warning", () => {
   it("still runs without warning when the reply has no entries", async () => {
     await runWithCatalog(async () => ({}));
     expect(modeWarnings()).toEqual([]);
+  });
+  it("stays quiet when the catalog entry is not ready yet", async () => {
+    await runWithCatalog(async () => ({
+      entries: [{ provider: "claude", status: "loading", defaultModeId: "auto" }],
+    }));
+    expect(modeWarnings()).toEqual([]);
+  });
+  it("queries the workspace catalog for the agent cwd", async () => {
+    const seen: Array<{ cwd?: string } | undefined> = [];
+    runDaemon.client = {
+      ...fakeClient("default"),
+      getProvidersSnapshot: async (options?: { cwd?: string }) => {
+        seen.push(options);
+        return { entries: [{ provider: "claude", status: "ready", defaultModeId: "auto" }] };
+      },
+    };
+    await runRunCommand(
+      "do something",
+      { provider: "claude", workspace: "ws-1", wait: false, daemonTarget },
+      {} as never,
+    );
+    expect(seen).toEqual([{ cwd: "/tmp/ws" }]);
+    expect(modeWarnings()).toEqual([
+      "Warning: claude started in mode 'default' (its launch fallback), not the catalog default 'auto'. Pass --mode auto to start in that mode.",
+    ]);
   });
   const quiet: Array<{ name: string; options: Partial<AgentRunOptions>; mode: string }> = [
     { name: "--mode is explicit", options: { mode: "default" }, mode: "default" },
