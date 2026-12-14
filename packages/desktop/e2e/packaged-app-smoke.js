@@ -170,12 +170,20 @@ function createDefaultDaemonEnv(extraEnv) {
 }
 
 function createIsolatedDesktopEnv({ home, listen, userData, cdpPort }) {
+  // Isolated HOME has no macOS login keychain; Chromium's --use-mock-keychain
+  // avoids headless SecurityAgent prompts during Electron safeStorage calls
+  // without triggering Paseo's CLI passthrough on process.argv.
+  const electronFlags = [
+    "--remote-debugging-address=127.0.0.1",
+    `--remote-debugging-port=${cdpPort}`,
+    ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
+  ].join(" ");
   return {
     ...createDefaultDaemonEnv({ HOME: home, USERPROFILE: home }),
     PASEO_HOME: home,
     PASEO_LISTEN: listen,
     PASEO_ELECTRON_USER_DATA_DIR: userData,
-    PASEO_ELECTRON_FLAGS: `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${cdpPort}`,
+    PASEO_ELECTRON_FLAGS: electronFlags,
   };
 }
 
