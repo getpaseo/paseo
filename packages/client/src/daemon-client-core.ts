@@ -4340,6 +4340,15 @@ export class DaemonClientCore {
     }
   }
 
+  async getAgentSessionFile(agentId: string): Promise<string | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.get_session_file.response">({
+        message: { type: "agent.get_session_file.request", agentId },
+        timeout: 15000,
+      });
+    return payload.path;
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {

@@ -3002,7 +3002,7 @@ export class Session {
     record: StoredAgentRecord,
     registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
   ): AgentSnapshotPayload {
-    return buildStoredAgentPayload(
+    const payload = buildStoredAgentPayload(
       record,
       registeredProviderIds,
       (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
@@ -3012,6 +3012,10 @@ export class Session {
         ? this.agentManager.getAgentLocalWaitingOn(record.id)
         : this.agentManager.getAgentWaitingOn(record.id),
     );
+    if (payload.persistence && this.agentManager.supportsSessionFilePath(payload.provider)) {
+      payload.capabilities.supportsSessionFilePath = true;
+    }
+    return payload;
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -3968,6 +3972,8 @@ export class Session {
       }
       case "agent.timeline.set_subscription.request":
         return this.handleAgentTimelineSubscription(msg, source);
+      case "agent.get_session_file.request":
+        return this.handleAgentGetSessionFile(msg);
       case "agent.fork_context.request":
         return this.handleAgentForkContextRequest(msg);
       default:
@@ -11146,6 +11152,36 @@ export class Session {
         source,
       );
     }
+  }
+
+  private async handleAgentGetSessionFile(
+    msg: Extract<SessionInboundMessage, { type: "agent.get_session_file.request" }>,
+  ): Promise<void> {
+    const { requestId, agentId } = msg;
+    let path: string | null = null;
+    try {
+      const live = this.agentManager.getAgent(agentId);
+      const stored = await this.agentStorage.get(agentId);
+      const agent = live ?? stored;
+      if (
+        agent &&
+        !agent.internal &&
+        !stored?.internal &&
+        !stored?.archivedAt &&
+        this.isProviderVisibleToClient(agent.provider)
+      ) {
+        const handle = toAgentPersistenceHandle(
+          this.providerSnapshotManager.listRegisteredProviderIds(),
+          agent.persistence,
+        );
+        if (handle)
+          path = await this.agentManager.resolveSessionFile(agent.provider, handle, agent.cwd);
+      }
+    } catch {
+      // A provider can lose its file between menu display and selection.
+      this.sessionLogger.debug({ agentId }, "Session file unavailable");
+    }
+    this.emit({ type: "agent.get_session_file.response", payload: { requestId, agentId, path } });
   }
 
   private async handleAgentForkContextRequest(

@@ -77,6 +77,8 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   let clipboardFails = false;
   // Keyed `${serverId}/${agentId}` so a lookup on the wrong server finds nothing.
   const resumeSources = new Map<string, { provider: string; sessionId: string }>();
+  // Keyed like resumeSources; an Error entry makes the host lookup reject.
+  const sessionFiles = new Map<string, string | Error>();
   let browserSupported = true;
   let nextBrowserNumber = 1;
   const browserCreations: Array<{ url?: string; sourceBrowserId?: string }> = [];
@@ -220,6 +222,11 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     },
     agents: {
       resumeSource: (serverId, agentId) => resumeSources.get(`${serverId}/${agentId}`) ?? null,
+      async sessionFile(serverId, agentId) {
+        const file = sessionFiles.get(`${serverId}/${agentId}`) ?? null;
+        if (file instanceof Error) throw file;
+        return file;
+      },
     },
     terminals: {
       create(input) {
@@ -328,6 +335,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     copyOutcomes,
     clipboardWrites,
     resumeSources,
+    sessionFiles,
     browserCreations,
     explorerCalls,
     openTargetCalls,
@@ -1135,6 +1143,25 @@ describe("WorkspaceScreenModel copy commands", () => {
       { kind: "unavailable", subject: "resumeCommand" },
       { kind: "unavailable", subject: "resumeSession" },
       { kind: "copied", subject: "resumeCommand" },
+    ]);
+  });
+});
+
+describe("WorkspaceScreenModel session file copy", () => {
+  it("copies the host's session file path, or explains why it cannot", async () => {
+    const { ws, fake, model } = createBoundModel("wks-1", createTestLayoutStore());
+
+    await model.commands.copy.sessionFile("agent-missing");
+    fake.sessionFiles.set(`${ws.serverId}/agent-offline`, new Error("Host disconnected"));
+    await model.commands.copy.sessionFile("agent-offline");
+    fake.sessionFiles.set(`${ws.serverId}/agent-1`, "/home/me/.codex/sessions/rollout.jsonl");
+    await model.commands.copy.sessionFile("agent-1");
+
+    expect(fake.clipboardWrites).toEqual(["/home/me/.codex/sessions/rollout.jsonl"]);
+    expect(fake.copyOutcomes).toEqual([
+      { kind: "unavailable", subject: "sessionFile" },
+      { kind: "failed" },
+      { kind: "copied", subject: "sessionFile" },
     ]);
   });
 });

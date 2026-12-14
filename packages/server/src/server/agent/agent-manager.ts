@@ -24,7 +24,7 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { basename, isAbsolute, resolve } from "node:path";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -2369,6 +2369,30 @@ export class AgentManager {
   usageSession(id: string) {
     const agent = this.agents.get(id);
     return agent?.session?.usageSession?.() ?? null;
+  }
+
+  supportsSessionFilePath(provider: AgentProvider): boolean {
+    return (
+      this.providerEnabled.get(provider) !== false &&
+      !!this.clients.get(provider)?.resolveSessionFile
+    );
+  }
+
+  async resolveSessionFile(
+    provider: AgentProvider,
+    handle: AgentPersistenceHandle,
+    cwd: string,
+  ): Promise<string | null> {
+    const client = this.clients.get(provider);
+    if (
+      !client?.resolveSessionFile ||
+      this.providerEnabled.get(provider) === false ||
+      provider !== handle.provider
+    )
+      return null;
+    const file = await client.resolveSessionFile(handle, cwd);
+    if (!file || !isAbsolute(file)) return null;
+    return (await stat(file).catch(() => null))?.isFile() ? file : null;
   }
 
   getAgent(id: string): ManagedAgent | null {

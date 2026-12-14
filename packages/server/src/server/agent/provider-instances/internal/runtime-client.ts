@@ -69,6 +69,7 @@ const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   archiveNativeSession: "runtime",
   unarchiveNativeSession: "runtime",
   requireLaunchWrap: "runtime",
+  resolveSessionFile: "runtime",
   shutdown: "static",
   provider: "static",
   capabilities: "negotiated",

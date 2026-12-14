@@ -862,6 +862,7 @@ export const ru: TranslationResources = {
       },
       menu: {
         openFor: "Открыть меню для {{label}}",
+        copySessionFile: "Копировать путь к файлу сеанса",
         copyResumeCommand: "Копировать команду продолжения",
         copyAgentId: "Скопировать идентификатор агента",
         copyTerminalId: "Скопировать идентификатор терминала",
@@ -910,6 +911,8 @@ export const ru: TranslationResources = {
         copyFailed: "Не удалось скопировать",
         agentIdCopiedLabel: "ID агента",
         terminalIdCopiedLabel: "Идентификатор терминала",
+        sessionFileCopiedLabel: "путь к файлу сеанса",
+        sessionFileUnavailable: "На этом хосте нет доступного файла сеанса.",
         resumeCommandCopiedLabel: "команда продолжения",
         resumeIdUnavailable: "ID возобновления недоступен",
         resumeCommandUnavailable: "Команда возобновления недоступна",

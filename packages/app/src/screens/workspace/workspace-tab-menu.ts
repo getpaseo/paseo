@@ -6,6 +6,7 @@ import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 export type WorkspaceTabMenuSurface = "desktop" | "mobile";
 
 export interface WorkspaceTabMenuLabels {
+  copySessionFile: string;
   copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
@@ -21,6 +22,7 @@ export interface WorkspaceTabMenuLabels {
 }
 
 export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
+  copySessionFile: i18n.t("workspace.tabs.menu.copySessionFile"),
   copyResumeCommand: i18n.t("workspace.tabs.menu.copyResumeCommand"),
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
@@ -76,6 +78,7 @@ interface BuildWorkspaceTabMenuEntriesInput {
   index: number;
   tabCount: number;
   menuTestIDBase: string;
+  onCopySessionFile?: () => Promise<void> | void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
@@ -92,6 +95,7 @@ interface BuildWorkspaceDesktopTabActionsInput {
   tab: WorkspaceTabDescriptor;
   index: number;
   tabCount: number;
+  onCopySessionFile?: () => Promise<void> | void;
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
@@ -205,6 +209,16 @@ export function buildWorkspaceTabMenuEntries(
         void onCopyResumeCommand(agentId);
       },
     });
+    if (input.onCopySessionFile) {
+      entries.push({
+        kind: "item",
+        key: "copy-session-file",
+        label: labels.copySessionFile,
+        icon: "copy",
+        testID: `${menuTestIDBase}-copy-session-file`,
+        onSelect: input.onCopySessionFile,
+      });
+    }
     entries.push({
       kind: "item",
       key: "copy-agent-id",
@@ -329,6 +343,7 @@ export function buildWorkspaceDesktopTabActions(
       index: input.index,
       tabCount: input.tabCount,
       menuTestIDBase: contextMenuTestId,
+      onCopySessionFile: input.onCopySessionFile,
       onCopyResumeCommand: input.onCopyResumeCommand,
       onCopyAgentId: input.onCopyAgentId,
       onCopyTerminalId: input.onCopyTerminalId,

@@ -618,6 +618,7 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
   .object({
     supportsStreaming: z.boolean(),
     supportsSessionPersistence: z.boolean(),
+    supportsSessionFilePath: z.boolean().optional(),
     supportsSessionListing: z.boolean().optional(),
     supportsDynamicModes: z.boolean(),
     supportsMcpServers: z.boolean(),
@@ -2564,6 +2565,12 @@ export const SetAgentTimelineSubscriptionRequestMessageSchema = z.object({
   cursors: z.record(z.string(), AgentTimelineCursorSchema).optional(),
 });
 
+export const AgentGetSessionFileRequestMessageSchema = z.object({
+  type: z.literal("agent.get_session_file.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
 export const AgentForkContextRequestMessageSchema = z.object({
   type: z.literal("agent.fork_context.request"),
   agentId: z.string(),
@@ -4392,6 +4399,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueuePromoteRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
+  AgentGetSessionFileRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
   SetAgentModeRequestMessageSchema,
   SetAgentModelRequestMessageSchema,
@@ -4891,6 +4899,7 @@ export const ServerInfoStatusPayloadSchema = z
         daemonSelfUpdate: z.boolean().optional(),
         // COMPAT(terminalsSurviveRestart): added in v0.12.0, remove gate after 2027-04-21.
         terminalsSurviveRestart: z.boolean().optional(),
+        agentSessionFile: z.boolean().optional(),
         // COMPAT(agentForkContext): added in v0.1.102, remove gate after 2026-12-28.
         agentForkContext: z.boolean().optional(),
         // COMPAT(agentForkContextCursor): added in v0.1.108, remove gate after 2027-01-14.
@@ -6313,6 +6322,15 @@ export const AgentAttentionRequiredMessageSchema = z.object({
         }),
       })
       .optional(),
+  }),
+});
+
+export const AgentGetSessionFileResponseMessageSchema = z.object({
+  type: z.literal("agent.get_session_file.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    path: z.string().nullable(),
   }),
 });
 
@@ -8959,6 +8977,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArchivedAgentHeadUpdateMessageSchema,
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,
+  AgentGetSessionFileResponseMessageSchema,
   AgentForkContextResponseMessageSchema,
   CancelAgentResponseMessageSchema,
   ClearAgentAttentionResponseMessageSchema,

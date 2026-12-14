@@ -857,6 +857,7 @@ export const ptBR: TranslationResources = {
       },
       menu: {
         openFor: "Abrir menu de {{label}}",
+        copySessionFile: "Copiar caminho do arquivo de sessão",
         copyResumeCommand: "Copiar comando de retomada",
         copyAgentId: "Copiar ID do agente",
         copyTerminalId: "Copiar ID do terminal",
@@ -905,6 +906,8 @@ export const ptBR: TranslationResources = {
         copyFailed: "Falha ao copiar",
         agentIdCopiedLabel: "ID do agente",
         terminalIdCopiedLabel: "ID do terminal",
+        sessionFileCopiedLabel: "caminho do arquivo de sessão",
+        sessionFileUnavailable: "Nenhum arquivo de sessão disponível neste host.",
         resumeCommandCopiedLabel: "comando de retomada",
         resumeIdUnavailable: "ID de retomada indisponível",
         resumeCommandUnavailable: "Comando de retomada indisponível",

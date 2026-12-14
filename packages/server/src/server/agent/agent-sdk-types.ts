@@ -1065,6 +1065,9 @@ export async function checkClientAvailability(
 }
 
 export interface AgentClient {
+  /** Absolute transcript path on the host, resolved only on explicit user request. */
+  resolveSessionFile?(handle: AgentPersistenceHandle, cwd: string): Promise<string | null>;
+
   /** Internal identity of a native session store shared across provider profiles. */
   nativeSessionStoreKey?(): string;
 

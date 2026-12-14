@@ -72,6 +72,7 @@ export interface WorkspaceCommandCenterLabels {
   renameAgent: string;
   renameTerminal: string;
   reloadAgent: string;
+  copySessionFile: string;
   copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
@@ -149,6 +150,7 @@ export interface WorkspaceCommandCenterSource {
     /** The workspace has setup commands or a setup error — same gate as the header menu. */
     canShowSetup: boolean;
   };
+  canCopySessionFile: boolean;
   activeTabKind: WorkspaceTabTarget["kind"] | null;
   activeTabIndex: number;
   activeTabCount: number;
@@ -356,6 +358,18 @@ function buildActiveTabContributions(
         actionId: "paseo/workspace.tab.copy-resume-command",
       }),
     );
+    if (source.canCopySessionFile) {
+      contributions.push(
+        buildQueryAction(source, {
+          id: "tab:copy-session-file",
+          rank: 37,
+          title: source.labels.copySessionFile,
+          keywords: ["tab", "agent", "copy", "session", "transcript", "path"],
+          icon: source.icons.copy,
+          actionId: "paseo/workspace.tab.copy-session-file",
+        }),
+      );
+    }
   }
   if (source.activeTabKind === "file") {
     contributions.push(

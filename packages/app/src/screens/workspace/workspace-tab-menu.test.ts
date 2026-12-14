@@ -118,6 +118,36 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(entries.some((entry) => entry.kind === "separator")).toBe(false);
   });
 
+  it.each(["desktop", "mobile"] as const)(
+    "resolves the session file only on selection (%s)",
+    (surface) => {
+      const onCopySessionFile = vi.fn();
+      const entries = buildWorkspaceTabMenuEntries({
+        surface,
+        onCopySessionFile,
+        tab: createAgentTab(),
+        index: 0,
+        tabCount: 1,
+        menuTestIDBase: "workspace-tab-context-agent_123",
+        onCopyResumeCommand: vi.fn(),
+        onCopyAgentId: vi.fn(),
+        onCopyTerminalId: vi.fn(),
+        onReloadAgent: vi.fn(),
+        onRenameTab: vi.fn(),
+        onCloseTab: vi.fn(),
+        onCloseTabsBefore: vi.fn(),
+        onCloseTabsAfter: vi.fn(),
+        onCloseOtherTabs: vi.fn(),
+      });
+
+      const item = entries.find((entry) => entry.key === "copy-session-file");
+      expect(onCopySessionFile).not.toHaveBeenCalled();
+      if (item?.kind !== "item") throw new Error("Missing file action");
+      item.onSelect();
+      expect(onCopySessionFile).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("adds reload tooltip copy for agent tabs", () => {
     const entries = buildWorkspaceTabMenuEntries({
       surface: "desktop",
