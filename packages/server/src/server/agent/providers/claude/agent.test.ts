@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { PermissionResult, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { ClaudeQueryFactory } from "./query.js";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import * as executableUtils from "../../../../executable-resolution/executable-resolution.js";
@@ -24,7 +25,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import { listImportableProviderSessions } from "../../import-sessions.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeProjectDirSync } from "./project-dir.js";
-import { streamSession } from "../test-utils/session-stream-adapter.js";
+import { collectSessionTurnEvents, streamSession } from "../test-utils/session-stream-adapter.js";
 import type {
   ImportableProviderSession,
   AgentPromptInput,
@@ -699,6 +700,26 @@ describe("ClaudeAgentClient binary resolution", () => {
   });
 });
 
+function createRejectedSdkQueryFactory(error: Error): ClaudeQueryFactory {
+  const reject = async (): Promise<never> => {
+    throw error;
+  };
+  return vi.fn(() => {
+    const iterator: AsyncIterator<SDKMessage, void> = { next: reject };
+    return {
+      close: vi.fn(),
+      return: async () => undefined,
+      applyFlagSettings: reject,
+      setModel: reject,
+      setPermissionMode: reject,
+      supportedCommands: reject,
+      supportedModels: async () => [],
+      getContextUsage: async () => undefined,
+      [Symbol.asyncIterator]: () => iterator,
+    } as unknown as ReturnType<ClaudeQueryFactory>;
+  });
+}
+
 describe("ClaudeAgentSession features", () => {
   const logger = createTestLogger();
 
@@ -1287,6 +1308,62 @@ describe("ClaudeAgentSession features", () => {
     } as const;
     await expect(launch(withMcp)).rejects.toThrow("Update Claude Code to 2.1.326 or later");
   });
+
+  test.each([
+    {
+      reportedVersion: "2.1.300",
+      expectedError:
+        "Update Claude Code to 2.1.326 or later to use MCP servers with Paseo (found 2.1.300).",
+    },
+    {
+      reportedVersion: undefined,
+      expectedError: "Update Claude Code to 2.1.326 or later to use MCP servers with Paseo.",
+    },
+  ])(
+    "translates the SDK old-version MCP initialize error into Paseo's update message (version=$reportedVersion)",
+    async ({ reportedVersion, expectedError }) => {
+      const versionPart = reportedVersion ? ` (version ${reportedVersion})` : "";
+      const sdkError = new Error(
+        `This Claude Code${versionPart} is too old to read MCP servers from the initialize request, so it started without them. The session was ended and no further prompt was sent. Use the Claude Code bundled with this SDK, update the one you start (pathToClaudeCodeExecutable or spawnClaudeCodeProcess) to at least the bundled version, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them.`,
+      );
+      const queryFactory = createRejectedSdkQueryFactory(sdkError);
+
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        resolveVersion: async () => {
+          throw new Error("Unable to parse Claude Code version from --version output");
+        },
+      });
+      const session = await client.createSession({
+        provider: "claude",
+        cwd: process.cwd(),
+        mcpServers: {
+          paseo: {
+            type: "http",
+            url: "http://127.0.0.1:6767/mcp/agents",
+            headers: { Authorization: "Bearer secret-token" },
+          },
+        },
+      });
+
+      try {
+        const events = await collectSessionTurnEvents(session, "hello");
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "turn_failed",
+            error: expectedError,
+          }),
+        );
+        await expect(session.listCommands?.()).rejects.toThrow(expectedError);
+        await expect(session.setModel?.("claude-sonnet-4-6")).rejects.toThrow(expectedError);
+        await expect(session.setMode?.("plan")).rejects.toThrow(expectedError);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
     const { queryFactory, launches } = createQueryMock();
