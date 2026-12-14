@@ -543,7 +543,13 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
    * active for another child and the transcript exposes the new child before its ACP call arrives.
    */
   private reconcileAcpInvocation(invocation: AcpInvokeInvocation): void {
-    if (invocation.matchedChildId === null) {
+    // A failed attempt never spawned a child, so it must not claim one created by a retry that
+    // used the same role and prompt.
+    if (
+      invocation.matchedChildId === null &&
+      invocation.status !== "failed" &&
+      invocation.status !== "canceled"
+    ) {
       const child = this.findUnlinkedChild(invocation);
       if (child) {
         invocation.matchedChildId = child.id;
@@ -609,7 +615,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         for (const id of ids) this.killChildTree(id);
       });
     } else if (parsed?.action === "kill_all") {
-      this.enqueueAfterPoll(() => this.killChildrenOf(this.rootOwner.id));
+      // The tool call's own position in the transcript decides what it kills. Snapshot the
+      // children that exist now: a spawn that lands before the queued poll drains is a later
+      // record and must survive.
+      const targets = [...(this.childrenByParent.get(this.rootOwner.id) ?? [])].map(
+        (child) => child.id,
+      );
+      this.enqueueAfterPoll(() => {
+        for (const id of targets) this.killChildTree(id);
+      });
     } else if (parsed?.action === "list") {
       this.schedulePoll();
     }
@@ -1320,6 +1334,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     let bestScore = -1;
     for (const candidate of this.acpInvocations.values()) {
       if (candidate.matchedChildId !== null) continue;
+      if (candidate.status === "failed" || candidate.status === "canceled") continue;
       const score = invokeMatchScore(candidate, args);
       if (score > bestScore) {
         best = candidate;

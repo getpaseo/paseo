@@ -5,10 +5,7 @@ import { pathToFileURL } from "node:url";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  antigravityLoadReplayEndsAtResponse,
-  createAntigravityProvider,
-} from "./provider.js";
+import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 import { resolveAntigravityAppDataDir } from "./subagents.js";
 import { mapToolCall } from "./tool-calls.js";
 
@@ -53,6 +50,10 @@ function timelineAssistantText(sessionId: string, text: string): ProviderEventPr
     event.sessionId === sessionId &&
     event.item.type === "assistant_message" &&
     event.item.text === text;
+}
+
+function sessionOpenedFor(sessionId: string): ProviderEventPredicate {
+  return (event) => event.type === "session.opened" && event.sessionId === sessionId;
 }
 
 function sessionClosed(sessionId: string): ProviderEventPredicate {
@@ -2767,6 +2768,205 @@ describe("subagents", () => {
             },
           },
         });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("links a retry's child to the successful invoke_subagent rather than the failed attempt", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-retry-1", update } });
+      let prompted = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-retry-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          prompted += 1;
+          if (prompted === 1) {
+            update({ sessionUpdate: "tool_call", toolCallId: "call-fail", name: "invoke_subagent",
+              title: "Invoke subagent", kind: "other", status: "failed",
+              rawInput: { Role: "Scout", Prompt: "Retry task" }, rawOutput: { error: "spawn failed" } });
+            update({ sessionUpdate: "tool_call", toolCallId: "call-ok", name: "invoke_subagent",
+              title: "Invoke subagent", kind: "other", status: "in_progress",
+              rawInput: { Role: "Scout", Prompt: "Retry task" } });
+            update({ sessionUpdate: "tool_call_update", toolCallId: "call-ok", status: "completed" });
+          }
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-retry",
+        sessionId: "retry-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-retry-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Scout"', Prompt: '"Retry task"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T05:00:00Z\nCreated the following subagent:\n{"conversationId":"retry-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "retry-child", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Retry child reply" },
+      ]);
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "retry-parent",
+        prompt: {
+          clientMessageId: "retry-turn-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() => events.find(sessionOpenedFor("retry-child")))
+        .toMatchObject({ toolCallId: "call-ok" });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("scopes kill_all to the children that exist when its tool call runs", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-kill-1", update } });
+      let prompted = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-kill-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          prompted += 1;
+          if (prompted === 2) {
+            update({ sessionUpdate: "tool_call", toolCallId: "call-kill", name: "manage_subagents",
+              title: "Manage subagents", status: "completed", rawInput: { Action: "kill_all" } });
+          }
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = (clientMessageId: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "kill-parent",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-kill",
+        sessionId: "kill-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-kill-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"First"', Prompt: '"A task"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T05:00:00Z\nCreated the following subagent:\n{"conversationId":"child-a"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "child-a", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "A done" },
+      ]);
+      await prompt("kill-turn-1");
+      await expect.poll(() => events.some(sessionOpenedFor("child-a"))).toBe(true);
+
+      await writeTranscriptLines(appDataDir, "agy-kill-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"First"', Prompt: '"A task"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T05:00:00Z\nCreated the following subagent:\n{"conversationId":"child-a"}\n',
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Second"', Prompt: '"B task"' } }],
+        },
+        {
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T05:00:01Z\nCreated the following subagent:\n{"conversationId":"child-b"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "child-b", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "B done" },
+      ]);
+      await prompt("kill-turn-2");
+      await expect.poll(() => events.some(sessionClosed("child-a"))).toBe(true);
+      await prompt("kill-turn-3");
+      await expect.poll(() => events.some(timelineAssistantText("child-b", "B done"))).toBe(true);
+      expect(events.some(sessionClosed("child-b"))).toBe(false);
     } finally {
       await connection.close();
     }

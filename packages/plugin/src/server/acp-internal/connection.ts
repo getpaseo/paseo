@@ -18,7 +18,6 @@ import {
   type CreateElicitationRequest,
   type CreateElicitationResponse,
   type NewSessionResponse,
-  type McpServer,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SessionConfigOption,
@@ -954,27 +953,35 @@ class AcpRuntime {
       cwd: input.config.cwd,
     });
     this.emitConfig();
-    if (sessionCapabilities.includes("session.subsession")) {
-      this.initializeObservers(input);
-      if (isLoadedReplay && this.observers.length > 0) this.replayToolCallsToObservers();
-    }
+    this.startSessionObservers(input, sessionCapabilities, isLoadedReplay);
     this.orderedLoad?.releaseLive(true);
     this.orderedLoad = null;
     await this.finishSessionOpen(isConnectionClosed);
-    if (
-      isLoadedReplay &&
-      this.observers.length > 0 &&
-      !this.closing &&
-      !this.processFailed &&
-      !isConnectionClosed()
-    ) {
-      await Promise.all(this.observers.map((observer) => observer.onReplayEnd?.()));
-    }
+    await this.settleObserverReplay(isLoadedReplay, isConnectionClosed);
     this.canReopen =
       input.config.persist &&
       this.agentCapabilities.loadSession === true &&
       sessionCapabilities.includes("session.persistence");
     return sessionCapabilities;
+  }
+
+  private startSessionObservers(
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    sessionCapabilities: readonly ProviderCapability[],
+    isLoadedReplay: boolean,
+  ): void {
+    if (!sessionCapabilities.includes("session.subsession")) return;
+    this.initializeObservers(input);
+    if (isLoadedReplay && this.observers.length > 0) this.replayToolCallsToObservers();
+  }
+
+  private async settleObserverReplay(
+    isLoadedReplay: boolean,
+    isConnectionClosed: () => boolean,
+  ): Promise<void> {
+    if (!isLoadedReplay || this.observers.length === 0) return;
+    if (this.closing || this.processFailed || isConnectionClosed()) return;
+    await Promise.all(this.observers.map((observer) => observer.onReplayEnd?.()));
   }
 
   private replayToolCallsToObservers(): void {
@@ -2319,7 +2326,13 @@ class AcpRuntime {
     }
     const active = this.observers.splice(0);
     this.closeObserversPromise = (async () => {
-      await Promise.allSettled(active.map((observer) => observer.onClose?.()));
+      // Async wrappers turn a synchronous throw from onClose into a rejection, so one observer
+      // cannot abort the others or leave this promise rejected with observers unclosed.
+      await Promise.allSettled(
+        active.map(async (observer) => {
+          await observer.onClose?.();
+        }),
+      );
       this.observersClosed = true;
     })();
     return this.closeObserversPromise;

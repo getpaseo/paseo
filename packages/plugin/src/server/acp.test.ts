@@ -10450,6 +10450,75 @@ lines.on("line", (line) => {
     }
   });
 
+  it("closes every observer when one onClose throws synchronously", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-throw" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const closed: string[] = [];
+    const throwing: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("throwing");
+            throw new Error("observer close failed");
+          },
+        };
+      },
+    };
+    const recording: AcpTransformer = {
+      createSessionObserver() {
+        return {
+          onClose() {
+            closed.push("recording");
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-throw",
+      label: "Observer Throw",
+      command: [process.execPath, executable],
+      transformers: [throwing, recording],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: {
+          cwd: process.cwd(),
+          env: {},
+          mcpServers: {},
+          settings: {},
+          persist: true,
+        },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+    } finally {
+      await connection.close();
+    }
+    expect(closed.sort()).toEqual(["recording", "throwing"]);
+  });
+
   it("awaits onReplayEnd before emitting session.ready and feeds pre-opened replayed tool calls", async () => {
     const executable = await fakeAcp(`
 const readline = require("node:readline");
