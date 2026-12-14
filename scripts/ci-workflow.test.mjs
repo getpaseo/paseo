@@ -820,6 +820,7 @@ test("fork Mac release verifies Apple Development signing, cert pin, and public 
   assert.match(mac, /find-identity -v -p codesigning/);
   assert.match(mac, /CSC_KEYCHAIN="\$keychain_path"/);
   assert.match(mac, /CSC_NAME="\$cert_sha1"/);
+  assert.match(mac, /-c\.mac\.icon=assets\/icon\.icns/);
   assert.match(mac, /-c\.mac\.type=development/);
   assert.match(mac, /-c\.mac\.notarize=false/);
   assert.match(mac, /-c\.mac\.hardenedRuntime=true/);
