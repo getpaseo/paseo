@@ -78,6 +78,46 @@ voice-only `speak` tool is separate from this policy.
 This setting limits the catalog presented to an agent. It is not a security boundary for an agent
 that can access the host through a shell.
 
+## Connect other MCP clients
+
+The MCP Server gives clients outside Paseo, such as Claude Code, Codex, Cursor, or a script, the same top-level tools over HTTP. It is off by default.
+
+1. In the app, open **Settings → Host → MCP Server** and turn on **Enable MCP Server**.
+2. Choose **Connect an app**, then pick the client. The guide creates a token and shows the command or config entry with the token filled in.
+
+The server mounts on the daemon's HTTP address at `/mcp` (`http://127.0.0.1:6767/mcp` by default). On the daemon port, `/mcp/agents` aliases `/mcp` with the same authentication and tools for existing client configurations. Add a public HTTPS address with **Tunnel**, or set **Public URL** when your own reverse proxy forwards to the daemon. If your reverse proxy forwards its own `Host` header, add that hostname to `daemon.hostnames` in `config.json`. Tunnels expose only `/mcp` and require token authentication.
+
+A client sees only the tools its access allows:
+
+| Access      | Adds                                                      |
+| ----------- | --------------------------------------------------------- |
+| Read-only   | Hosts, workspaces, and agents.                            |
+| Orchestrate | Starting agents and sending them prompts.                 |
+| Full        | Creating and archiving workspaces and managing schedules. |
+
+**Enable tools** under Tools & prompts does not change this list. Tools meant only for Paseo's own agents, such as heartbeats, voice, and browser tools, never appear.
+
+### Tokens
+
+**Require tokens** is on by default. Each client sends a token created in Paseo, `Authorization: Bearer <token>`, and gets that token's access. Paseo shows a token once and keeps only its hash. **Revoke** ends a token's access on the next request.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http paseo http://127.0.0.1:6767/mcp --header 'Authorization: Bearer <token>'
+```
+
+Codex reads the token from an environment variable, so it never lands in `config.toml`:
+
+```bash
+export PASEO_MCP_TOKEN='<token>'
+codex mcp add paseo --url http://127.0.0.1:6767/mcp --bearer-token-env-var PASEO_MCP_TOKEN
+```
+
+Set `PASEO_MCP_TOKEN` in your shell profile too. When it is missing, Codex reports only `MCP server unavailable … initialization failed`.
+
+When **Require tokens** is off, every client that can reach an MCP URL gets **Default access**, with or without a token. Tokens neither add to nor narrow it. **Default access** starts at None, which exposes no tools. Tunnels cannot run while **Require tokens** is off.
+
 ## Mental model
 
 Workspaces decide where work happens; agent parentage decides who owns the work.

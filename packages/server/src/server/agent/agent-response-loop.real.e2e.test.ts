@@ -132,9 +132,9 @@ async function startAgentMcpServer(logger: pino.Logger): Promise<AgentMcpServerH
     void runAgentMcpRequest(req, res);
   };
 
-  app.post("/mcp/agents", handleAgentMcpRequest);
-  app.get("/mcp/agents", handleAgentMcpRequest);
-  app.delete("/mcp/agents", handleAgentMcpRequest);
+  app.post("/_internal/mcp/agents", handleAgentMcpRequest);
+  app.get("/_internal/mcp/agents", handleAgentMcpRequest);
+  app.delete("/_internal/mcp/agents", handleAgentMcpRequest);
 
   const port = await new Promise<number>((resolve) => {
     httpServer.listen(0, () => {
@@ -144,7 +144,7 @@ async function startAgentMcpServer(logger: pino.Logger): Promise<AgentMcpServerH
   });
 
   mcpAllowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-  const url = `http://127.0.0.1:${port}/mcp/agents`;
+  const url = `http://127.0.0.1:${port}/_internal/mcp/agents`;
 
   return {
     url,

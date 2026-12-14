@@ -24,7 +24,7 @@ async function createAgentAs(
   callerAgentId: string,
   args: Record<string, unknown>,
 ) {
-  const url = new URL(`http://127.0.0.1:${port}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
   const token = readLocalCredential(paseoHome)!;
   const mcp = await experimental_createMCPClient({

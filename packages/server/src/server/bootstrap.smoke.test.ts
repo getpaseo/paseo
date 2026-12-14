@@ -6,7 +6,7 @@ import type { ChildProcess } from "node:child_process";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeAgentClient } from "./agent/providers/claude/agent.js";
 import http from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import path from "node:path";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import pino from "pino";
@@ -64,6 +64,42 @@ interface BlockedDaemonShutdown {
 type WebSocketProbeResult =
   | { status: "connected" }
   | { status: "rejected"; statusCode: number | null };
+
+function listenOn(server: NetServer, port: number, host: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+/**
+ * Listens on ::1 at a port nothing holds on 127.0.0.1. The daemon probes 127.0.0.1 first, so
+ * another test listening there on the same port would be picked instead. The port sits below the
+ * ephemeral range, where other tests' port 0 listeners never land.
+ */
+async function listenOnIpv6LoopbackOnly(): Promise<{ server: NetServer; port: number }> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const port = 20_000 + Math.floor(Math.random() * 12_000);
+    const ipv4 = createNetServer();
+    try {
+      await listenOn(ipv4, port, "127.0.0.1");
+    } catch {
+      continue;
+    }
+    await new Promise<void>((resolve) => ipv4.close(() => resolve()));
+    const server = createNetServer((socket) => socket.destroy());
+    try {
+      await listenOn(server, port, "::1");
+      return { server, port };
+    } catch {
+      server.close();
+    }
+  }
+  throw new Error("No port is free on both loopback addresses");
+}
 
 describe("paseo daemon bootstrap", () => {
   afterEach(() => {
@@ -582,7 +618,7 @@ describe("paseo daemon bootstrap", () => {
       );
       const localToken = readLocalCredential(paseoHome);
       expect(localToken).toBeTruthy();
-      const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
+      const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
         method: "POST",
         headers: { Authorization: `Bearer ${localToken!}` },
       });
@@ -654,7 +690,7 @@ describe("paseo daemon bootstrap", () => {
       ).resolves.toEqual({ status: "rejected", statusCode: 403 });
       expect(
         (
-          await fetch(`http://127.0.0.1:${target.port}/mcp/agents`, {
+          await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
             method: "POST",
             headers: { Authorization: `Bearer ${localToken!}` },
           })
@@ -803,18 +839,7 @@ describe("paseo daemon bootstrap", () => {
     const closedExposureIds: string[] = [];
     const openedTargets: Array<{ host: string; port: number }> = [];
     // An IPv6-only service: the daemon must target ::1, not a fixed 127.0.0.1.
-    const service = createNetServer((socket) => socket.destroy());
-    const servicePort = await new Promise<number>((resolve, reject) => {
-      service.once("error", reject);
-      service.listen(0, "::1", () => {
-        const address = service.address();
-        if (address === null || typeof address === "string") {
-          reject(new Error("Service has no TCP address"));
-          return;
-        }
-        resolve(address.port);
-      });
-    });
+    const { server: service, port: servicePort } = await listenOnIpv6LoopbackOnly();
 
     daemonHandle.daemon.tunnelManager.registerProvider({
       id: "cloudflared",
@@ -1242,7 +1267,7 @@ export default function contribute(plugin: unknown) {
     try {
       const localToken = readLocalCredential(daemonHandle.paseoHome);
       expect(localToken).toBeTruthy();
-      const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/mcp/agents`, {
+      const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${localToken!}`,
