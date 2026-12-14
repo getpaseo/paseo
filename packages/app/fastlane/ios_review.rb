@@ -166,10 +166,18 @@ module IosReview
         sort: "-uploadedDate",
         limit: fetch_limit,
       )
-      resp.models_up_to(limit) do |b|
-        b.pre_release_version&.platform == PLATFORM_IOS &&
-          (!exclude_nightly || !IosReview.nightly_app_version?(b.pre_release_version&.version))
+      builds = []
+      until resp.nil?
+        resp.to_models.each do |b|
+          next unless b.pre_release_version&.platform == PLATFORM_IOS
+          next if exclude_nightly && IosReview.nightly_app_version?(b.pre_release_version&.version)
+
+          builds << b
+          return builds if builds.length >= limit
+        end
+        resp = resp.next_page
       end
+      builds
     end
 
     def find_nightly_builds(app, version: NIGHTLY_APP_VERSION, limit: 100)

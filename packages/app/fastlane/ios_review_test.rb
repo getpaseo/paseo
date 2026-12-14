@@ -933,20 +933,6 @@ class IosReviewTest < Minitest::Test
 
       FakeConnectApiResponse.new(@pages, @index + 1)
     end
-
-    def models_up_to(max, &filter)
-      models = []
-      resp = self
-      until resp.nil?
-        page_models = resp.to_models
-        page_models = page_models.select(&filter) if filter
-        models.concat(page_models)
-        return models.first(max) if max && models.count >= max
-
-        resp = resp.next_page
-      end
-      models
-    end
   end
 
   def test_spaceship_client_find_ios_builds_filters_nightly_before_limiting_behind_60_nightlies
