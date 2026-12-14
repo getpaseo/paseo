@@ -188,7 +188,8 @@ export class VoiceSession {
 
   private isVoiceMode = false;
   /** Set from the moment the detector hears the user until their turn ends. */
-  private userTurn: { ended: Promise<void>; end: () => void } | null = null;
+  private userTurn: { ended: Promise<boolean>; end: (playHeldSpeech: boolean) => void } | null =
+    null;
 
   private readonly dictationStreamManager: DictationStreamManager;
   private readonly resolveVoiceTurnDetection: () => TurnDetectionProvider | null;
@@ -699,7 +700,7 @@ export class VoiceSession {
     const controller = this.voiceTurnController;
     this.voiceTurnController = null;
     await controller.stop();
-    this.clearSpeechInProgress("voice turn controller stopped");
+    this.clearSpeechInProgress("voice turn controller stopped", false);
   }
 
   private handleVoiceSpeechStopped(): void {
@@ -1091,7 +1092,7 @@ export class VoiceSession {
       );
       // The user is talking: play once their turn ends, not over them and not never.
       while (this.userTurn) {
-        await this.userTurn.ended;
+        if (!(await this.waitForUserTurnEnd(signal))) return;
       }
       const abortSignal = signal
         ? AbortSignal.any([signal, this.abortController.signal])
@@ -1189,8 +1190,8 @@ export class VoiceSession {
     const phaseBeforeAbort = this.processingPhase;
     const hadActiveStream = this.host.hasActiveAgentRun(this.voiceModeAgentId);
 
-    let end!: () => void;
-    const ended = new Promise<void>((resolve) => {
+    let end!: (playHeldSpeech: boolean) => void;
+    const ended = new Promise<boolean>((resolve) => {
       end = resolve;
     });
     this.userTurn = { ended, end };
@@ -1225,15 +1226,32 @@ export class VoiceSession {
     );
   }
 
+  /** Resolves true when held speech may play; false when it was cancelled or voice stopped. */
+  private async waitForUserTurnEnd(signal?: AbortSignal): Promise<boolean> {
+    if (!this.userTurn) return true;
+    if (!signal) return this.userTurn.ended;
+    if (signal.aborted) return false;
+    let onAbort: (() => void) | undefined;
+    const cancelled = new Promise<boolean>((resolve) => {
+      onAbort = () => resolve(false);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([this.userTurn.ended, cancelled]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+
   /**
    * Clear speech-in-progress flag once the user turn has completed
    */
-  private clearSpeechInProgress(reason: string): void {
+  private clearSpeechInProgress(reason: string, playHeldSpeech = true): void {
     if (!this.userTurn) {
       return;
     }
 
-    this.userTurn.end();
+    this.userTurn.end(playHeldSpeech);
     this.userTurn = null;
     this.sessionLogger.debug({ reason }, `Speech turn complete (${reason}) – resuming TTS`);
   }
@@ -1358,7 +1376,7 @@ export class VoiceSession {
     if (this.closed) return;
     this.closed = true;
     this.abortController.abort();
-    this.clearSpeechInProgress("session closed");
+    this.clearSpeechInProgress("session closed", false);
     this.clearBufferTimeout();
     this.pendingAudioSegments = [];
     this.audioBuffer = null;
