@@ -1,5 +1,6 @@
-// Runs the shell of the Nightly workflow's publish job against a fake `gh`, so
-// partial failures and retries are checked without touching a real release.
+// Runs the shell of the Nightly workflow's steps against a fake `gh` and local git
+// remotes, so planning, partial failures and retries are checked without touching a
+// real release.
 // Workflows are parsed with Ruby's Psych, like release-triggers.test.mjs.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -21,7 +22,7 @@ const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const VERSION = "0.21.4-nightly.20261215.1";
 const PREVIOUS = "0.21.4-nightly.20261214.1";
 
-function publishSteps() {
+function workflowStep(job, name) {
   const workflow = JSON.parse(
     execFileSync(
       "ruby",
@@ -35,12 +36,7 @@ function publishSteps() {
       { cwd: repoRoot, encoding: "utf8" },
     ),
   );
-  const steps = workflow.jobs.publish.steps;
-  const run = (name) => steps.find((step) => step.name === name).run;
-  return {
-    download: run("Download the record and the desktop builds"),
-    publish: run("Publish each platform"),
-  };
+  return workflow.jobs[job].steps.find((step) => step.name === name).run;
 }
 
 const FAKE_GH = `#!/usr/bin/env bash
@@ -154,8 +150,11 @@ function publish({ record, platforms, npmResult = "success", failUpload }) {
       NPM_RESULT: npmResult,
       FAIL_UPLOAD: failUpload ?? "",
     };
-    const steps = publishSteps();
-    for (const script of [steps.download, steps.publish]) {
+    const steps = [
+      workflowStep("publish", "Download the record and the desktop builds"),
+      workflowStep("publish", "Publish each platform"),
+    ];
+    for (const script of steps) {
       const result = spawnSync("bash", ["-c", script], { cwd: sim, env, encoding: "utf8" });
       assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     }
@@ -231,4 +230,75 @@ test("a retry publishes only the platforms its Nightly is missing and leaves liv
       upload === "nightly-linux.yml",
   );
   assert.deepEqual(touched, []);
+});
+
+test("a scheduled run plans from main's head, not the older commit GitHub queued it at", () => {
+  const sim = mkdtempSync(path.join(tmpdir(), "paseo-nightly-plan-"));
+  const git = (cwd, ...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Nightly Test", "-c", "user.email=nightly@example.com", ...args],
+      { cwd, encoding: "utf8" },
+    ).trim();
+  try {
+    const origin = path.join(sim, "origin.git");
+    const maintainer = path.join(sim, "maintainer");
+    const runner = path.join(sim, "runner");
+    git(sim, "init", "--quiet", "--bare", "--initial-branch=main", origin);
+    git(sim, "clone", "--quiet", origin, maintainer);
+    git(maintainer, "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Release v0.21.3");
+    git(maintainer, "tag", "--no-sign", "v0.21.3");
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Add a tab (#301)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main", "--tags");
+    const queued = git(maintainer, "rev-parse", "HEAD");
+    git(sim, "clone", "--quiet", origin, runner);
+
+    // Lands while the scheduled run waits in GitHub's queue.
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Fix a crash (#302)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main");
+    const mainHead = git(maintainer, "rev-parse", "HEAD");
+
+    cpSync(path.join(repoRoot, "scripts"), path.join(runner, "scripts"), {
+      recursive: true,
+      filter: (source) => !source.includes("node_modules"),
+    });
+    mkdirSync(path.join(runner, "nightly"));
+    writeFileSync(path.join(runner, "nightly", "nightly.json"), "");
+    const result = spawnSync("bash", ["-c", workflowStep("plan", "Plan")], {
+      cwd: runner,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_SHA: queued,
+        RETRY_VERSION: "",
+        STABLE_TAG: "v0.21.3",
+        GH_REPO: "getpaseo/paseo",
+        GITHUB_OUTPUT: path.join(sim, "output"),
+        GITHUB_STEP_SUMMARY: path.join(sim, "summary"),
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+
+    const plan = readFileSync(path.join(runner, "nightly", "plan.txt"), "utf8");
+    assert.match(plan, new RegExp(`^commit=${mainHead}$`, "m"));
+    assert.match(readFileSync(path.join(sim, "summary"), "utf8"), /#302/);
+  } finally {
+    rmSync(sim, { recursive: true, force: true });
+  }
 });

@@ -366,8 +366,9 @@ which build is newest, what to delete); the workflow only moves files.
   publish. npm publishes under the `nightly` dist-tag.
 - **Provenance.** The build runs attest the desktop files, and npm attaches provenance to the
   packages. Both name the commit of the run that built them. Each build run fails when its commit
-  is not the Nightly's commit. A merge that lands between planning and dispatch therefore fails
-  that night's builds, and the next run includes the commit.
+  is not the Nightly's commit. The run plans from `main`'s head, not the older commit a scheduled
+  run was queued at, so only a merge in the minute or two between planning and dispatch fails
+  that night's builds. The next run includes the commit.
 - **Retry.** Run the workflow with `retry_version` to publish a recorded Nightly on the platforms
   that never got it. Platforms that already offer it keep their files. A retry reuses the builds
   of the Nightly's first run while GitHub keeps its artifacts (7 days). Otherwise it rebuilds,

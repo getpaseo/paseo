@@ -91,7 +91,12 @@ jobs:
           if [[ -n "$RETRY_VERSION" ]]; then
             node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" > nightly/plan.txt
           else
-            node scripts/nightly-release.mjs plan --state nightly/nightly.json --source "$GITHUB_SHA" --stable-tag "$STABLE_TAG" > nightly/plan.txt
+            # The builds run on main's head when they are dispatched and refuse any other
+            # commit. A scheduled run's own commit is main when GitHub queued it, which can
+            # be many minutes old, so plan from main's head now.
+            source="$(git ls-remote origin refs/heads/main | cut -f1)"
+            git fetch --quiet origin "$source"
+            node scripts/nightly-release.mjs plan --state nightly/nightly.json --source "$source" --stable-tag "$STABLE_TAG" > nightly/plan.txt
           fi
           cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
           version="$(sed -n 's/^version=//p' nightly/plan.txt)"
