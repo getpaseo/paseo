@@ -127,15 +127,16 @@ export interface WorkspaceDescriptor {
   createdAt: Date | null;
   lastUserMessageAt: Date | null;
   id: string;
-  projectId: string;
-  projectDisplayName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectDisplayName: string | null;
   projectCustomName?: string | null;
   projectCustomIconRevision?: string | null;
-  projectRootPath: string;
+  projectRootPath: string | null;
   workspaceDirectory: string;
   worktreeSlug?: WorkspaceDescriptorPayload["worktreeSlug"];
   setupStatus?: WorkspaceDescriptorPayload["setupStatus"];
-  projectKind: WorkspaceProjectDescriptorPayload["projectKind"];
+  projectKind: WorkspaceProjectDescriptorPayload["projectKind"] | null;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
   name: string;
@@ -171,13 +172,11 @@ export function normalizeWorkspaceDescriptor(
     createdAt: parseOptionalIsoDate(payload.createdAt),
     lastUserMessageAt: parseOptionalIsoDate(payload.lastUserMessageAt),
     id: normalizeWorkspaceOpaqueId(payload.id) ?? payload.id,
-    // COMPAT(projectlessWorkspaces): Phase 1 app does not opt into projectless workspaces;
-    // Phase 2 widens WorkspaceDescriptor once "No project" sidebar grouping and /new picker land.
-    projectId: payload.projectId ?? "",
-    projectDisplayName: payload.projectDisplayName ?? "",
+    projectId: payload.projectId,
+    projectDisplayName: payload.projectDisplayName,
     projectCustomName: payload.projectCustomName ?? null,
     projectCustomIconRevision: payload.projectCustomIconRevision ?? null,
-    projectRootPath: payload.projectRootPath ?? "",
+    projectRootPath: payload.projectRootPath,
     // Canonicalize the workspace directory once, at the store boundary, so every
     // consumer can read workspace.workspaceDirectory directly. Empty means "no
     // usable directory" (older daemons may omit it; the wire field is optional).
@@ -185,7 +184,7 @@ export function normalizeWorkspaceDescriptor(
     worktreeSlug: payload.worktreeSlug,
     // COMPAT(workspaceSetupObservation): added in v0.12.0, old hosts omit metadata; remove after 2027-04-19.
     setupStatus: payload.setupStatus ?? null,
-    projectKind: payload.projectKind ?? "directory",
+    projectKind: payload.projectKind,
     workspaceKind: payload.workspaceKind,
     background: payload.background ?? false,
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,

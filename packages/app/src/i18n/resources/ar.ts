@@ -1408,6 +1408,9 @@ export const ar: TranslationResources = {
     pinned: {
       title: "المثبتة",
     },
+    noProject: {
+      title: "بلا مشروع",
+    },
     plugins: {
       title: "الإضافات",
     },

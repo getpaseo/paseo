@@ -1423,6 +1423,9 @@ export const ru: TranslationResources = {
     pinned: {
       title: "Закреплённые",
     },
+    noProject: {
+      title: "Без проекта",
+    },
     plugins: {
       title: "Плагины",
     },

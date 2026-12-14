@@ -1430,6 +1430,9 @@ export const ptBR: TranslationResources = {
     pinned: {
       title: "Fixados",
     },
+    noProject: {
+      title: "Sem projeto",
+    },
     plugins: {
       title: "Plugins",
     },

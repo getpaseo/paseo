@@ -169,12 +169,15 @@ export class WorkspaceReconciliationService {
   private readonly debounceMs: number;
   private readonly watchers: Array<{ rootPath: string; watcher: ProjectRootWatcher }> = [];
   private unsubscribeRegistry: (() => void) | null = null;
+  private unsubscribeWorkspaceRegistry: (() => void) | null = null;
+  private rootWatchSync: Promise<void> | null = null;
+  private rootWatchSyncRequested = false;
   private rescanTimer: ReconciliationTimer | null = null;
   private debounceTimer: ReconciliationTimer | null = null;
   private disposed = false;
   private started = false;
   private reconciling = false;
-  // Project roots whose `.git` changed since the last observed pass. A metadata
+  // Watched roots whose `.git` changed since the last observed pass. A metadata
   // pass reads only these; the periodic full pass covers everything else.
   private readonly changedRoots = new Set<string>();
   private reconcileQueuedMode: "metadata" | "full" | null = null;
@@ -208,7 +211,7 @@ export class WorkspaceReconciliationService {
         try {
           // Project creation does not resolve until its root watch is installed,
           // closing the git-init race for newly added empty projects.
-          await this.syncProjectRootWatches();
+          await this.syncRootWatches();
           if (this.disposed) return;
           if (mutation.kind === "upsert" && mutation.project && !mutation.project.archivedAt) {
             this.onProjectUpdate?.({ kind: "upsert", project: mutation.project });
@@ -219,7 +222,19 @@ export class WorkspaceReconciliationService {
           this.logger.warn({ err: error }, "Project reconciliation mutation handling failed");
         }
       }) ?? null;
-    await this.syncProjectRootWatches();
+    // A workspace with no project has no project root to watch, so its own directory is the
+    // root that sees `git init`. Creating, archiving or removing one changes the watched roots.
+    this.unsubscribeWorkspaceRegistry =
+      this.workspaceRegistry.subscribeToMutations?.(async (mutation) => {
+        // A mutation that does not say which workspace changed may have been one with no project.
+        if (mutation.workspace && mutation.workspace.projectId !== null) return;
+        try {
+          await this.syncRootWatches();
+        } catch (error) {
+          this.logger.warn({ err: error }, "Workspace reconciliation mutation handling failed");
+        }
+      }) ?? null;
+    await this.syncRootWatches();
     this.rescanTimer = this.clock.setInterval(
       () => this.reconcileObservedGitMetadata("full"),
       this.rescanIntervalMs,
@@ -232,6 +247,8 @@ export class WorkspaceReconciliationService {
     this.wakeInspectionWaiters();
     this.unsubscribeRegistry?.();
     this.unsubscribeRegistry = null;
+    this.unsubscribeWorkspaceRegistry?.();
+    this.unsubscribeWorkspaceRegistry = null;
     if (this.rescanTimer) this.clock.clearInterval(this.rescanTimer);
     if (this.debounceTimer) this.clock.clearTimeout(this.debounceTimer);
     for (const { watcher } of this.watchers) watcher.close();
@@ -626,57 +643,85 @@ export class WorkspaceReconciliationService {
     }
   }
 
-  private async syncProjectRootWatches(): Promise<void> {
+  /**
+   * Watches every active project root and the directory of every active workspace with no project.
+   * Passes run one at a time, and each caller waits for a pass that read the registries after it
+   * asked, so a pass reading before an archive can never apply after the pass reading after it.
+   */
+  private syncRootWatches(): Promise<void> {
+    this.rootWatchSyncRequested = true;
+    this.rootWatchSync ??= this.runRootWatchSyncs();
+    return this.rootWatchSync;
+  }
+
+  private async runRootWatchSyncs(): Promise<void> {
+    try {
+      while (this.rootWatchSyncRequested) {
+        this.rootWatchSyncRequested = false;
+        await this.applyRootWatches();
+      }
+    } finally {
+      this.rootWatchSync = null;
+    }
+  }
+
+  private async applyRootWatches(): Promise<void> {
     if (this.disposed) return;
-    const projects = await this.projectRegistry.list();
+    const [projects, workspaces] = await Promise.all([
+      this.projectRegistry.list(),
+      this.workspaceRegistry.listActive(),
+    ]);
     if (this.disposed) return;
-    const activeProjects = projects.filter((project) => !project.archivedAt);
+    const rootPaths = [
+      ...projects.filter((project) => !project.archivedAt).map((project) => project.rootPath),
+      ...workspaces
+        .filter((workspace) => workspace.projectId === null && !workspace.archivedAt)
+        .map((workspace) => workspace.cwd),
+    ];
 
     for (let index = this.watchers.length - 1; index >= 0; index -= 1) {
       const target = this.watchers[index]!;
-      const stillActive = activeProjects.some((project) =>
-        areEquivalentPaths(project.rootPath, target.rootPath),
+      const stillActive = rootPaths.some((rootPath) =>
+        areEquivalentPaths(rootPath, target.rootPath),
       );
       if (stillActive) continue;
       target.watcher.close();
       this.watchers.splice(index, 1);
     }
 
-    for (const project of activeProjects) {
+    for (const rootPath of rootPaths) {
       const alreadyWatching = this.watchers.some((target) =>
-        areEquivalentPaths(target.rootPath, project.rootPath),
+        areEquivalentPaths(target.rootPath, rootPath),
       );
       if (alreadyWatching) continue;
-      try {
-        let watcher: ProjectRootWatcher;
-        watcher = this.watchProjectRoot(
-          project.rootPath,
-          { recursive: false },
-          (_event, filename) => {
-            if (filename === null || filename.toString() === ".git") {
-              this.changedRoots.add(project.rootPath);
-              this.scheduleObservedReconciliation();
-            }
-          },
-          (error) => {
-            watcher.close();
-            const index = this.watchers.findIndex((target) => target.watcher === watcher);
-            if (index >= 0) this.watchers.splice(index, 1);
-            this.logger.warn(
-              { err: error, rootPath: project.rootPath },
-              "Project root watch failed",
-            );
-          },
-        );
-        this.watchers.push({ rootPath: project.rootPath, watcher });
-      } catch (error) {
-        // The periodic reconciliation is the convergence path for roots that
-        // are temporarily missing or unwatchable.
-        this.logger.debug(
-          { err: error, rootPath: project.rootPath },
-          "Project root is not watchable yet",
-        );
-      }
+      this.watchRoot(rootPath);
+    }
+  }
+
+  private watchRoot(rootPath: string): void {
+    try {
+      let watcher: ProjectRootWatcher;
+      watcher = this.watchProjectRoot(
+        rootPath,
+        { recursive: false },
+        (_event, filename) => {
+          if (filename === null || filename.toString() === ".git") {
+            this.changedRoots.add(rootPath);
+            this.scheduleObservedReconciliation();
+          }
+        },
+        (error) => {
+          watcher.close();
+          const index = this.watchers.findIndex((target) => target.watcher === watcher);
+          if (index >= 0) this.watchers.splice(index, 1);
+          this.logger.warn({ err: error, rootPath }, "Root watch failed");
+        },
+      );
+      this.watchers.push({ rootPath, watcher });
+    } catch (error) {
+      // The periodic reconciliation is the convergence path for roots that
+      // are temporarily missing or unwatchable.
+      this.logger.debug({ err: error, rootPath }, "Root is not watchable yet");
     }
   }
 
@@ -705,7 +750,7 @@ export class WorkspaceReconciliationService {
     if (mode === "metadata" && rootPaths.length === 0) return;
     this.reconciling = true;
     try {
-      await this.syncProjectRootWatches();
+      await this.syncRootWatches();
       const result =
         mode === "full" ? await this.runOnce() : await this.reconcileGitMetadata({ rootPaths });
       await this.publishChangedWorkspaces(result);

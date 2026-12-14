@@ -10,6 +10,7 @@ import {
   buildSidebarShortcutModel,
   buildSidebarStructuralProjection,
   buildSidebarWorkspaceGroups,
+  NO_PROJECT_GROUP_KEY,
 } from "./sidebar-projection";
 import type { SidebarSort } from "./sidebar-sort";
 
@@ -84,6 +85,7 @@ function projectionInput(options?: {
   const unpinned = makeWorkspace("unpinned", "needs_input");
   return {
     projects: [makeProject([pinned.placement, unpinned.placement])],
+    unownedWorkspaces: [] as SidebarWorkspacePlacement[],
     pinnedKeys: {
       pinnedWorkspaceKeys: [pinned.placement.workspaceKey],
       pinnedAtByKey: { [pinned.placement.workspaceKey]: "2026-07-12T12:00:00.000Z" },
@@ -131,6 +133,14 @@ function rowIds(rows: readonly { workspaceId: string }[] | undefined): string[] 
   return (rows ?? []).map((entry) => entry.workspaceId);
 }
 
+function iconTargetViewKeys(projection: ReturnType<typeof buildSidebarProjection>): string[] {
+  return projection.projectIconTargets.map((target) => target.projectViewKey);
+}
+
+function groupedRowIds(projection: ReturnType<typeof buildSidebarProjection>): string[] {
+  return projection.workspaceGroups.flatMap((group) => rowIds(group.rows));
+}
+
 describe("buildSidebarProjection", () => {
   // The rule that outlived the bug it was written for: a project icon is fetched per project, so
   // whatever a mode groups by, the rows it produces can only reference projects already covered.
@@ -141,7 +151,7 @@ describe("buildSidebarProjection", () => {
 
       // Every leading visual the sidebar can paint from this projection: pinned rows, grouped
       // rows, project headers and the rows under them.
-      const renderedProjectViewKeys = new Set<string>();
+      const renderedProjectViewKeys = new Set<string | null>();
       for (const entry of projection.pinnedGroups.pinnedChats) {
         renderedProjectViewKeys.add(entry.projectViewKey);
       }
@@ -154,7 +164,9 @@ describe("buildSidebarProjection", () => {
       }
 
       expect([...renderedProjectViewKeys].sort()).toEqual(["other-project", "project"]);
-      expect([...renderedProjectViewKeys].filter((viewKey) => !covered.has(viewKey))).toEqual([]);
+      expect(
+        [...renderedProjectViewKeys].filter((viewKey) => viewKey === null || !covered.has(viewKey)),
+      ).toEqual([]);
     });
   }
 
@@ -205,6 +217,87 @@ describe("buildSidebarProjection", () => {
       ]);
     });
   }
+
+  describe("workspaces with no project", () => {
+    function unowned(id: string) {
+      const { placement, entry } = makeWorkspace(id, "done");
+      const fields = {
+        projectViewKey: null,
+        projectName: null,
+        projectKind: null,
+        workspaceKind: "directory" as const,
+      };
+      return { placement: { ...placement, ...fields }, entry: { ...entry, ...fields } };
+    }
+
+    function withUnowned(
+      options: Parameters<typeof projectionInput>[0] & { collapsedNoProject?: boolean },
+    ) {
+      const base = projectionInput(options);
+      const scratch = unowned("scratch");
+      return {
+        ...base,
+        unownedWorkspaces: [scratch.placement],
+        workspaceEntriesByKey: new Map([
+          ...base.workspaceEntriesByKey,
+          [scratch.entry.workspaceKey, scratch.entry],
+        ]),
+        collapsedWorkspaceGroupKeys: new Set<string>(
+          options?.collapsedNoProject ? [NO_PROJECT_GROUP_KEY] : [],
+        ),
+      };
+    }
+
+    it("numbers them after pinned chats and before the projects", () => {
+      const projection = buildSidebarProjection(withUnowned({ groupMode: "project" }));
+
+      expect(rowIds(projection.pinnedGroups.unpinnedUnownedWorkspaces)).toEqual(["scratch"]);
+      expect(projection.shortcutModel.shortcutTargets).toEqual([
+        { serverId: "srv", workspaceId: "pinned" },
+        { serverId: "srv", workspaceId: "scratch" },
+        { serverId: "srv", workspaceId: "unpinned" },
+      ]);
+    });
+
+    it("takes no number while the No project group is folded", () => {
+      const projection = buildSidebarProjection(
+        withUnowned({ groupMode: "project", collapsedNoProject: true }),
+      );
+
+      expect(projection.shortcutModel.shortcutTargets).toEqual([
+        { serverId: "srv", workspaceId: "pinned" },
+        { serverId: "srv", workspaceId: "unpinned" },
+      ]);
+    });
+
+    it("moves a pinned one into Pinned and out of the No project group", () => {
+      const input = withUnowned({ groupMode: "project" });
+      const projection = buildSidebarProjection({
+        ...input,
+        pinnedKeys: {
+          pinnedWorkspaceKeys: ["srv:scratch"],
+          pinnedAtByKey: { "srv:scratch": "2026-07-12T12:00:00.000Z" },
+        },
+      });
+
+      expect(rowIds(projection.pinnedGroups.pinnedChats)).toEqual(["scratch"]);
+      expect(projection.pinnedGroups.unpinnedUnownedWorkspaces).toEqual([]);
+    });
+
+    it("asks for no project icon", () => {
+      const projection = buildSidebarProjection(withUnowned({ groupMode: "project" }));
+
+      expect(iconTargetViewKeys(projection)).toEqual(["project"]);
+    });
+
+    for (const groupMode of ["status", "none"] as const) {
+      it(`lists them among the rows in ${groupMode} grouping`, () => {
+        const projection = buildSidebarProjection(withUnowned({ groupMode }));
+
+        expect(groupedRowIds(projection)).toContain("scratch");
+      });
+    }
+  });
 
   describe("ungrouped", () => {
     function ungroupedInput(workspaceSort: SidebarSort) {
@@ -312,6 +405,7 @@ describe("buildSidebarProjection", () => {
       const input = projectionInput({ groupMode: "project" });
       const structural = buildSidebarStructuralProjection({
         projects: input.projects,
+        unownedWorkspaces: input.unownedWorkspaces,
         pinnedKeys: input.pinnedKeys,
         pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
       });

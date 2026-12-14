@@ -158,7 +158,8 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
   [CLIENT_CAPS.workspaceWaitingStatus]: true,
-  // COMPAT(projectlessWorkspaces): Phase 1 keeps this opt-in until Phase 2 lands in packages/app.
+  // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.
+  // The app and CLI opt in; other SDK consumers keep receiving project-owned workspaces only.
 } satisfies Record<
   Exclude<
     ClientCapability,

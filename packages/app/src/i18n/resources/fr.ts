@@ -1433,6 +1433,9 @@ export const fr: TranslationResources = {
     pinned: {
       title: "Épinglés",
     },
+    noProject: {
+      title: "Sans projet",
+    },
     plugins: {
       title: "Plugins",
     },

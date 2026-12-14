@@ -1941,9 +1941,23 @@ export class Session {
         const workspace = await this.workspaceRegistry.get(workspaceId);
         if (workspace && !workspace.archivedAt) {
           await this.syncWorkspaceGitObserverForWorkspace(workspace);
+          // Reconciliation read Git before this session started observing, so the observer has
+          // no change to report. A directory that just became Git still needs its status.
+          await this.publishCurrentCheckoutStatus(workspace, { force: false });
         }
       }),
     );
+  }
+
+  private async publishCurrentCheckoutStatus(
+    workspace: PersistedWorkspaceRecord,
+    options: { force: boolean },
+  ): Promise<void> {
+    if (workspace.kind === "directory" || !this.wantsEvent("checkout_status_update")) return;
+    const snapshot = await this.workspaceGitService.getSnapshot(workspace.cwd, {
+      includeForge: false,
+    });
+    this.checkoutSession.emitStatusUpdate(workspace.cwd, snapshot, options);
   }
 
   async warmWorkspaceGitDataForWorkspace(workspace: PersistedWorkspaceRecord): Promise<void> {
@@ -1957,14 +1971,9 @@ export class Session {
     try {
       await this.agentUpdates.flushPendingUpdates();
       await this.syncWorkspaceGitObserverForWorkspace(workspace);
-      if (workspace.kind !== "directory" && this.wantsEvent("checkout_status_update")) {
-        // Recovery can refresh Git before this session starts observing again.
-        // Publish the current status to replace any read made while archived.
-        const snapshot = await this.workspaceGitService.getSnapshot(workspace.cwd, {
-          includeForge: false,
-        });
-        this.checkoutSession.emitStatusUpdate(workspace.cwd, snapshot, { force: true });
-      }
+      // Recovery can refresh Git before this session starts observing again.
+      // Publish the current status to replace any read made while archived.
+      await this.publishCurrentCheckoutStatus(workspace, { force: true });
       await this.emitWorkspaceUpdateForWorkspaceId(workspace.workspaceId);
     } catch (error) {
       this.sessionLogger.warn(

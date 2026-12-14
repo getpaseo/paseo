@@ -61,25 +61,26 @@ export function resolveOpenNewWorkspaceRoute(
   }
 
   const activeWorkspace = selectWorkspace(sessionState, serverId, workspaceId);
+  // A workspace with no project has no project to start the next one in.
+  if (!activeWorkspace?.projectId || !activeWorkspace.projectRootPath) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
   const supportsWorkspaceMultiplicity = selectHostFeature(
     sessionState,
     serverId,
     "workspaceMultiplicity",
   );
-  const canUseActiveWorkspaceContext = Boolean(
-    activeWorkspace &&
-    (supportsWorkspaceMultiplicity || canCreateWorktreeForProjectKind(activeWorkspace.projectKind)),
-  );
-
-  return buildNewWorkspaceRoute(
-    activeWorkspace && canUseActiveWorkspaceContext
-      ? {
-          serverId,
-          sourceDirectory: activeWorkspace.projectRootPath,
-          projectId: activeWorkspace.projectId,
-        }
-      : { serverId },
-  );
+  if (
+    !supportsWorkspaceMultiplicity &&
+    !canCreateWorktreeForProjectKind(activeWorkspace.projectKind)
+  ) {
+    return buildNewWorkspaceRoute({ serverId });
+  }
+  return buildNewWorkspaceRoute({
+    serverId,
+    sourceDirectory: activeWorkspace.projectRootPath,
+    projectId: activeWorkspace.projectId,
+  });
 }
 
 /** Opens New workspace, in the active workspace's project when its host can make another one. */

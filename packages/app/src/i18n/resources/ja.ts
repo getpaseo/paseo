@@ -1417,6 +1417,9 @@ export const ja: TranslationResources = {
     pinned: {
       title: "固定済み",
     },
+    noProject: {
+      title: "プロジェクトなし",
+    },
     plugins: {
       title: "プラグイン",
     },

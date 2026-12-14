@@ -99,7 +99,8 @@ export function summarizeProjectRemoveImpact(
 
     const matchedWorkspaceIds = new Set<string>();
     for (const workspace of session.workspaces.values()) {
-      if (workspace.archivingAt != null || !projectIds.has(workspace.projectId)) continue;
+      if (workspace.archivingAt != null || workspace.projectId === null) continue;
+      if (!projectIds.has(workspace.projectId)) continue;
       const workspaceId = normalizeWorkspaceOpaqueId(workspace.id);
       if (workspaceId) {
         matchedWorkspaceIds.add(workspaceId);
