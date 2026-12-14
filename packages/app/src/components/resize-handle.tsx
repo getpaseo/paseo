@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { View, type PointerEvent as RNPointerEvent } from "react-native";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { View, type PointerEvent as RNPointerEvent, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
@@ -13,6 +14,7 @@ import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
 } from "@/components/sidebar-resize-handle-layout";
+import { getOverlayRoot } from "@/lib/overlay-root";
 
 export interface ResizeHandleProps {
   testID?: string;
@@ -30,6 +32,29 @@ interface PointerState {
   containerSize: number;
   pointerStart: number;
   drag: ResizeHandleDrag;
+}
+
+// A browser page paints above the app root and takes the presses over it, so the wider hit area
+// moves to the overlay plane: above browser surfaces, below menus.
+function overlayHitAreaStyle(
+  bounds: DOMRect,
+  direction: ResizeHandleProps["direction"],
+  hitAreaAlignment: NonNullable<ResizeHandleProps["hitAreaAlignment"]>,
+) {
+  const vertical = direction === "horizontal";
+  // Keep the same side as the in-row hit area: centred on the line, or flush to its trailing edge.
+  const leading = hitAreaAlignment === "end" ? 0 : -5;
+  return {
+    position: "absolute",
+    left: vertical ? bounds.left + leading : bounds.left,
+    top: vertical ? bounds.top : bounds.top + leading,
+    width: vertical ? 10 : bounds.width,
+    height: vertical ? bounds.height : 10,
+    zIndex: 0,
+    touchAction: "none",
+    pointerEvents: "auto",
+    cursor: vertical ? "col-resize" : "row-resize",
+  } as unknown as ViewStyle;
 }
 
 function resetWindowHorizontalScroll() {
@@ -54,6 +79,24 @@ export function ResizeHandle({
   const { theme } = useUnistyles();
   const { finePointer } = usePointerCapabilities();
   const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
+  const trackOverlayHitArea = isWeb && interaction === "web-pointer";
+  const [handleAnchor, setHandleAnchor] = useState<HTMLElement | null>(null);
+  const [handleBounds, setHandleBounds] = useState<DOMRect | null>(null);
+  // Panes resize without resizing their divider: the flex lives in an animated style, so follow
+  // every sibling box instead of only this one-pixel element.
+  useLayoutEffect(() => {
+    if (!trackOverlayHitArea || !handleAnchor) return;
+    const measure = () => setHandleBounds(handleAnchor.getBoundingClientRect());
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.documentElement);
+    for (const node of handleAnchor.parentElement?.children ?? []) observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [trackOverlayHitArea, handleAnchor, containerSize]);
+  const overlayHitArea =
+    trackOverlayHitArea && handleBounds
+      ? overlayHitAreaStyle(handleBounds, direction, hitAreaAlignment)
+      : null;
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
   const cursorBeforeDragRef = useRef<string | null>(null);
@@ -270,7 +313,7 @@ export function ResizeHandle({
       <View
         role="separator"
         aria-orientation={ariaOrientation}
-        style={hitAreaStyle}
+        style={overlayHitArea ?? hitAreaStyle}
         onPointerDown={handlePointerDown}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
@@ -291,7 +334,7 @@ export function ResizeHandle({
     );
 
   return (
-    <View style={handleStyle} testID={testID}>
+    <View ref={setHandleAnchor as never} style={handleStyle} testID={testID}>
       {highlighted && (
         <View
           pointerEvents="none"
@@ -299,7 +342,7 @@ export function ResizeHandle({
           testID={testID ? `${testID}-highlight` : undefined}
         />
       )}
-      {separatorHitArea}
+      {overlayHitArea ? createPortal(separatorHitArea, getOverlayRoot()) : separatorHitArea}
     </View>
   );
 }
