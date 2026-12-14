@@ -530,6 +530,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private readonly baseline: Promise<void> | null;
   private readonly handledTerminalCalls = new Set<string>();
   private inReplay: boolean;
+  private suppressTranscriptWakes = false;
   private closed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lane: Promise<void> = Promise.resolve();
@@ -733,7 +734,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   async onReplayEnd(): Promise<void> {
     if (this.closed) return;
     this.inReplay = false;
-    await this.enqueue(() => this.pollAll(true));
+    await this.enqueue(async () => {
+      this.suppressTranscriptWakes = true;
+      try {
+        await this.pollAll(true);
+      } finally {
+        this.suppressTranscriptWakes = false;
+      }
+    });
   }
 
   onReady(): Promise<void> | undefined {
@@ -1294,7 +1302,13 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     pending: PendingTranscriptToolCall | undefined,
     status: "completed" | "canceled" | "failed",
   ): void {
-    if (!childOwner || !emit || pending?.name !== "send_message" || status !== "completed") {
+    if (
+      !childOwner ||
+      !emit ||
+      this.suppressTranscriptWakes ||
+      pending?.name !== "send_message" ||
+      status !== "completed"
+    ) {
       return;
     }
     const recipient = parseSendMessageInput(pending.args)?.recipient;
@@ -1519,7 +1533,20 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       ancestors.push(parent);
       parentId = parent.parentId;
     }
-    for (const ancestor of ancestors.toReversed()) this.ensureChildOpened(ancestor);
+    for (const ancestor of ancestors.toReversed()) {
+      if (ancestor.opened || ancestor.closed || this.closed) continue;
+      this.ensureChildOpened(ancestor);
+      if (!ancestor.running) {
+        // Opening a child makes the host mark it running; ancestors only restore topology, so
+        // publish a terminal turn or they stay running until the session closes.
+        this.emitEvent({
+          type: "session.turn",
+          sessionId: ancestor.id,
+          turnId: `${ancestor.id}:turn:${ancestor.turnNumber}`,
+          state: "completed",
+        });
+      }
+    }
   }
 
   private ensureChildOpened(child: ChildState): void {

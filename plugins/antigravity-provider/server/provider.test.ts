@@ -3854,6 +3854,103 @@ describe("subagents", () => {
         }),
       );
       await expect.poll(() => events.some(turnEvent("nest-b", "completed"))).toBe(true);
+      await expect.poll(() => events.some(turnEvent("nest-a", "completed"))).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("does not queue historical send wakes during replay", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-replay-nested-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/load") {
+          send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscriptLines(appDataDir, "agy-replay-nested-1", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Outer"', Prompt: '"A task"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T19:00:00Z\nCreated the following subagent:\n{"conversationId":"rep-a"}\n',
+      },
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "Root done" },
+    ]);
+    await writeTranscriptLines(appDataDir, "rep-a", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Inner"', Prompt: '"B task"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T19:00:01Z\nCreated the following subagent:\n{"conversationId":"rep-b"}\n',
+      },
+      {
+        step_index: 2,
+        type: "SYSTEM_MESSAGE",
+        status: "DONE",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T19:00:02Z sender=system content=Subagent rep-b has gone idle.\n</SYSTEM_MESSAGE>",
+      },
+      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "A reply" },
+    ]);
+    await writeTranscriptLines(appDataDir, "rep-b", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "send_message", args: { Recipient: "rep-a", Message: "Follow up" } }],
+      },
+      { step_index: 1, type: "GENERIC", status: "DONE", content: "Message sent" },
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", content: "B reply" },
+    ]);
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-nested",
+        sessionId: "replay-nested-parent",
+        persistence: { version: 1, data: { sessionId: "agy-replay-nested-1" } },
+        history: "replay",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect
+        .poll(() => events.find(isSettledEvent), { timeout: 4_000 })
+        .toMatchObject({ type: "session.ready" });
+      await expect
+        .poll(() => events.some(turnEvent("rep-a", "completed", "rep-a:turn:1")))
+        .toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(events.some(turnEvent("rep-a", "started", "rep-a:turn:2"))).toBe(false);
     } finally {
       await connection.close();
     }
