@@ -3139,10 +3139,17 @@ export const fr: TranslationResources = {
       versionDiffers: "Version différente de celle de cet appareil",
       releaseChannel: {
         label: "Canal de publication",
-        description:
-          "Passez à la Bêta pour recevoir les mises à jour plus tôt et contribuer à les façonner",
+        description: "Des builds Nightly sont disponibles les jours où main change",
+        nightlyDescription: "Compilée depuis main les jours où elle change. Des choses peuvent casser.",
+        leavingNightly: "Cette Nightly reste installée jusqu'à ce que Stable la rattrape",
         stable: "Stable",
-        beta: "Bêta",
+        nightly: "Nightly",
+        reportIssue: "Signaler un problème",
+        viewChanges: "Voir les modifications",
+        confirmTitle: "Passer à Nightly ?",
+        confirmMessage:
+          "Une nouvelle Nightly est compilée depuis main les jours où elle change. Des choses peuvent casser. Choisissez Stable si vous comptez sur Paseo au quotidien.",
+        confirmLabel: "Utiliser Nightly",
       },
       autoUpdate: {
         label: "Mises à jour automatiques",

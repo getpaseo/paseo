@@ -3124,9 +3124,17 @@ export const ar: TranslationResources = {
       versionDiffers: "الإصدار يختلف عن هذا الجهاز",
       releaseChannel: {
         label: "الافراج عن القناة",
-        description: "قم بالتبديل إلى Beta للحصول على التحديثات عاجلاً والمساعدة في تشكيلها",
+        description: "تتوفر إصدارات Nightly في الأيام التي يتغير فيها main",
+        nightlyDescription: "يُبنى من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء.",
+        leavingNightly: "يبقى إصدار Nightly هذا مثبتًا حتى يلحق به Stable",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "الإبلاغ عن مشكلة",
+        viewChanges: "عرض التغييرات",
+        confirmTitle: "التبديل إلى Nightly؟",
+        confirmMessage:
+          "يُبنى إصدار Nightly جديد من main في الأيام التي يتغير فيها. قد تتعطل بعض الأشياء. اختر Stable إذا كنت تعتمد على Paseo في عملك اليومي.",
+        confirmLabel: "استخدام Nightly",
       },
       autoUpdate: {
         label: "التحديثات التلقائية",

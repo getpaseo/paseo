@@ -19,6 +19,7 @@ import {
   type RuntimeUpdateCheckResult,
   type RuntimeUpdateInfo,
 } from "./app-update-service.js";
+import { resolveAppUpdateFeed } from "./app-update-feed.js";
 import { createAppUpdatePacing } from "./app-update-pacing.js";
 import {
   rolloutBucket,
@@ -291,8 +292,13 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
     // Electron's built-in handler would install an older download without checking
     // whether a newer release has superseded it.
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = input.releaseChannel === "beta";
-    autoUpdater.channel = input.releaseChannel === "beta" ? "beta" : "latest";
+    const feed = resolveAppUpdateFeed(input.releaseChannel);
+    autoUpdater.setFeedURL(feed.provider);
+    // A Nightly build counts as a prerelease, which would make the GitHub reader
+    // pick prereleases. Stable reads only the latest release.
+    autoUpdater.allowPrerelease = false;
+    // Setting the channel allows downgrades, so turn them off afterwards.
+    autoUpdater.channel = feed.channel;
     autoUpdater.allowDowngrade = false;
     autoUpdater.isUserWithinRollout = async (info) => {
       try {

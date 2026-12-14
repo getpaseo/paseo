@@ -428,7 +428,36 @@ describe("settings row adaptive layout", () => {
     expect(accessoryRect.top).toBeLessThan(titleRect.bottom);
     expect(accessoryRect.bottom).toBeGreaterThan(titleRect.top);
   });
+
+  it("draws each link under the hint, side by side on the hint's left rail", () => {
+    mountAtInnerWidth(
+      414,
+      <SettingsRow
+        label="Release channel"
+        hint="Built from main on days it changes. Things may break."
+        links={ROW_LINKS}
+        testID="links-row"
+      />,
+    );
+
+    assertNoOverlapOrOverflow("links-row");
+    const hintRect = textNode(
+      "links-row",
+      "Built from main on days it changes. Things may break.",
+    ).getBoundingClientRect();
+    const reportRect = element("row-link-report").getBoundingClientRect();
+    const changesRect = element("row-link-changes").getBoundingClientRect();
+    expect(reportRect.top).toBeGreaterThanOrEqual(hintRect.bottom);
+    expect(Math.abs(reportRect.left - hintRect.left)).toBeLessThanOrEqual(1);
+    expect(changesRect.left).toBeGreaterThan(reportRect.right);
+    expect(Math.abs(changesRect.top - reportRect.top)).toBeLessThanOrEqual(1);
+  });
 });
+
+const ROW_LINKS = [
+  { href: "https://example.com/report", label: "Report an issue", testID: "row-link-report" },
+  { href: "https://example.com/changes", label: "View changes", testID: "row-link-changes" },
+];
 
 const INLINE_GROUP_STYLE = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const ICON_BOX_STYLE = { width: 16, height: 16 } as const;
