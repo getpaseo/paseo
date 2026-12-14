@@ -6916,6 +6916,16 @@ export class DaemonClientCore {
     }
   }
 
+  private requireMcpServerOAuth(): void {
+    this.requireMcpServer();
+    // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+    if (this.getLastServerInfoMessage()?.features?.mcpServerOAuth !== true) {
+      throw Object.assign(new Error("Update the daemon to let apps sign in over MCP"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
   async getMcpServerStatus(): Promise<McpServerStatus> {
     this.requireMcpServer();
     return (
@@ -6958,11 +6968,11 @@ export class DaemonClientCore {
 
   async listMcpServerAccess(): Promise<McpServerAccess> {
     this.requireMcpServer();
-    const { credentials } = await this.sendCorrelatedSessionRequest({
+    const { credentials, approvals } = await this.sendCorrelatedSessionRequest({
       message: { type: "mcp_server.access.list.request" },
       responseType: "mcp_server.access.list.response",
     });
-    return { credentials };
+    return { credentials, approvals };
   }
 
   observeMcpServerAccess(): OwnedSubscription<McpServerAccess> {
@@ -6975,6 +6985,7 @@ export class DaemonClientCore {
       if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
       const snapshot = {
         credentials: result.credentials,
+        approvals: result.approvals,
         subscriptionId: result.subscriptionId,
       };
       accept(snapshot);
@@ -7004,6 +7015,31 @@ export class DaemonClientCore {
         responseType: "mcp_server.credentials.revoke.response",
       })
     ).revoked;
+  }
+
+  /** Approves an app's waiting sign-in with `permissions`, or denies it. */
+  async decideMcpServerApproval(
+    input:
+      | { approvalId: string; decision: "approve"; permissions: DaemonPermission[] }
+      | { approvalId: string; decision: "deny" },
+  ): Promise<void> {
+    this.requireMcpServerOAuth();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.approvals.decide.request", ...input },
+      responseType: "mcp_server.approvals.decide.response",
+    });
+  }
+
+  /** A one-time code the owner types into an app's sign-in page to approve it with `permissions`. */
+  async createMcpServerApprovalCode(
+    permissions: DaemonPermission[],
+  ): Promise<{ code: string; expiresAt: string }> {
+    this.requireMcpServerOAuth();
+    const { code, expiresAt } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.approval_codes.create.request", permissions },
+      responseType: "mcp_server.approval_codes.create.response",
+    });
+    return { code, expiresAt };
   }
 
   async requestProjectIcon(
