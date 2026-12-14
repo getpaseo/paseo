@@ -99,6 +99,7 @@ import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
+import { SidebarActivity } from "@/components/sidebar/sidebar-activity";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -2513,6 +2514,7 @@ function ProjectModeList({
     (
       workspace: SidebarWorkspacePlacement,
       input?: {
+        activity?: boolean;
         drag?: () => void;
         isDragging?: boolean;
         dragHandleProps?: DraggableListDragHandleProps;
@@ -2528,7 +2530,7 @@ function ProjectModeList({
           projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null
         }
         shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
-        showShortcutBadge={showShortcutBadges}
+        showShortcutBadge={!input?.activity && showShortcutBadges}
         canCopyBranchName={workspace.projectKind === "git"}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
@@ -2555,6 +2557,16 @@ function ProjectModeList({
       entriesStore,
     ],
   );
+
+  const renderActivityRow = useCallback(
+    (workspace: SidebarWorkspaceEntry) => renderLabelledRow(workspace, { activity: true }),
+    [renderLabelledRow],
+  );
+  const showActivity = useSidebarViewStore((state) => state.showActivity);
+  const compact = useIsCompactFormFactor();
+  const activity = showActivity ? (
+    <SidebarActivity entriesStore={entriesStore} compact={compact} renderRow={renderActivityRow} />
+  ) : null;
 
   const renderPinnedChat = useCallback(
     ({
@@ -2669,7 +2681,20 @@ function ProjectModeList({
 
   return (
     <View style={styles.container}>
-      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
+      {compact ? null : activity}
+      <SidebarListScroll
+        leading={
+          compact && activity ? (
+            <>
+              {leading}
+              {activity}
+            </>
+          ) : (
+            leading
+          )
+        }
+        testID="sidebar-project-workspace-list-scroll"
+      >
         {content}
       </SidebarListScroll>
     </View>

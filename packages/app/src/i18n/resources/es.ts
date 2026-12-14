@@ -1375,6 +1375,8 @@ export const es: TranslationResources = {
       done: "Terminado",
     },
     display: {
+      activityTitle: "Actividad",
+      showActivity: "Mostrar actividad",
       showBackground: "Mostrar espacios en segundo plano",
       trigger: "Preferencias de visualización",
       heading: "Visualización",

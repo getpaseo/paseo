@@ -1358,6 +1358,8 @@ export const ru: TranslationResources = {
       done: "Готово",
     },
     display: {
+      activityTitle: "Активность",
+      showActivity: "Показать активность",
       showBackground: "Показать фоновые пространства",
       trigger: "Настройки отображения",
       heading: "Отображение",
