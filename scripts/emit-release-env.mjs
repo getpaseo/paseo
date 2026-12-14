@@ -1,5 +1,4 @@
-import { getNightlyBuildInfo } from "./nightly-release.mjs";
-import { getReleaseInfoFromSourceTag } from "./release-version-utils.mjs";
+import { getNightlyBuildInfo, getReleaseInfoFromSourceTag } from "./release-version-utils.mjs";
 
 function usageAndExit(code = 1) {
   process.stderr.write(

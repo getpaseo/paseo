@@ -6,15 +6,15 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import { HttpError } from "builder-util-runtime";
 import { AppUpdater } from "electron-updater";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { resolveAppUpdateFeed } from "./app-update-feed";
+import { configureAppUpdateFeed } from "./app-update-feed";
 import type { AppReleaseChannel } from "./app-update-rollout";
 
 const RELEASES_PATH = "/getpaseo/paseo/releases";
-const NIGHTLY_RELEASE_TAG = "0.0.0-nightly";
 // GitHub's releases.atom lists this many of the newest releases.
 const ATOM_FEED_SIZE = 10;
 
@@ -156,11 +156,7 @@ function shippedReader(channel: "stable" | "beta"): Reader {
 /** The configuration ElectronAppUpdateRuntime applies in this version. */
 function currentReader(channel: AppReleaseChannel): Reader {
   return (updater) => {
-    const feed = resolveAppUpdateFeed(channel);
-    updater.setFeedURL(feed.provider);
-    updater.allowPrerelease = false;
-    updater.channel = feed.channel;
-    updater.allowDowngrade = false;
+    configureAppUpdateFeed(updater, channel);
   };
 }
 

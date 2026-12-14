@@ -3,33 +3,22 @@ import { gotoAppShell, openSettings } from "./app";
 
 /**
  * Poses as the desktop app so Settings shows its update controls. The bridge
- * keeps the desktop settings in memory, answers the Nightly confirmation with
- * `confirmNightly`, and records the channel each update check asked for.
+ * keeps the desktop settings in memory and answers the Nightly confirmation
+ * with `confirmNightly`.
  */
 export async function openDesktopUpdateSettings(
   page: Page,
   {
     confirmNightly = true,
     releaseChannel = "stable",
-    theme = "dark",
-  }: { confirmNightly?: boolean; releaseChannel?: string; theme?: string } = {},
+  }: { confirmNightly?: boolean; releaseChannel?: string } = {},
 ): Promise<void> {
   const serverId = process.env.E2E_SERVER_ID;
   if (!serverId) {
     throw new Error("E2E_SERVER_ID is not set");
   }
   await page.addInitScript(
-    (input: {
-      serverId: string;
-      confirmNightly: boolean;
-      releaseChannel: string;
-      theme: string;
-    }) => {
-      const stored = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({ ...stored, theme: input.theme }),
-      );
+    (input: { serverId: string; confirmNightly: boolean; releaseChannel: string }) => {
       const state = {
         settings: {
           releaseChannel: input.releaseChannel,
@@ -38,7 +27,6 @@ export async function openDesktopUpdateSettings(
           daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: true },
         } as Record<string, unknown>,
         questions: [] as string[],
-        checkedChannels: [] as string[],
       };
       (window as unknown as { __desktopUpdates: typeof state }).__desktopUpdates = state;
       const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -58,10 +46,11 @@ export async function openDesktopUpdateSettings(
           state.settings = { ...state.settings, ...patch };
           return state.settings;
         },
-        check_app_update: (args) => {
-          state.checkedChannels.push(String(args.releaseChannel));
-          return { hasUpdate: false, readyToInstall: false, currentVersion: "0.21.3" };
-        },
+        check_app_update: () => ({
+          hasUpdate: false,
+          readyToInstall: false,
+          currentVersion: "0.21.3",
+        }),
         desktop_get_runtime_info: () => ({ appVersion: "0.21.3" }),
       };
       commands.start_desktop_daemon = commands.desktop_daemon_status;
@@ -79,7 +68,7 @@ export async function openDesktopUpdateSettings(
         events: { on: async () => () => undefined },
       };
     },
-    { serverId, confirmNightly, releaseChannel, theme },
+    { serverId, confirmNightly, releaseChannel },
   );
   await gotoAppShell(page);
   await openSettings(page);

@@ -101,10 +101,10 @@ const variants = {
 };
 
 const variant = variants[appVariant] ?? variants.production;
-const appConfigVersion = getAppConfigVersion(pkg.version);
 
-export default {
-  expo: {
+module.exports = ({ config } = {}) => {
+  const appConfigVersion = getAppConfigVersion(config?.version ?? pkg.version);
+  return {
     name: variant.name,
     slug: "voice-mobile",
     version: appConfigVersion.version,
@@ -220,5 +220,5 @@ export default {
       },
     },
     owner: "getpaseo",
-  },
+  };
 };

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+const loadAppConfig = require("./app.config");
 const {
   FDROID_ABI_VERSION_CODE_SUFFIXES,
   getAppConfigVersion,
@@ -67,8 +68,28 @@ describe("native release version", () => {
     expect(() => getAppConfigVersion("0.21.4-nightly.1")).toThrow(
       "Cannot derive native release version from unsupported version",
     );
+    expect(() => getAppConfigVersion("0.21.4-nightly.20261214.0")).toThrow(
+      "Cannot derive native release version from unsupported version",
+    );
     expect(() => getNativeReleaseVersion("0.21.4-nightly.20261214.1")).toThrow(
       "Cannot derive native release version from unsupported version",
     );
+  });
+
+  it("builds app.config.js with native numbers for Stable and Beta and omits them for Nightly", () => {
+    const stable = loadAppConfig({ config: { version: "0.21.4" } });
+    expect(stable.version).toBe("0.21.4");
+    expect(stable.ios.buildNumber).toBe("21004999");
+    expect(stable.android.versionCode).toBe(21004);
+
+    const beta = loadAppConfig({ config: { version: "0.21.4-beta.2" } });
+    expect(beta.version).toBe("0.21.4");
+    expect(beta.ios.buildNumber).toBe("21004002");
+    expect(beta.android.versionCode).toBe(21004);
+
+    const nightly = loadAppConfig({ config: { version: "0.21.4-nightly.20261214.1" } });
+    expect(nightly.version).toBe("0.21.4-nightly.20261214.1");
+    expect(nightly.ios.buildNumber).toBeUndefined();
+    expect(nightly.android.versionCode).toBeUndefined();
   });
 });

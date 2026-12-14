@@ -1,12 +1,6 @@
+import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import type { AppReleaseChannel } from "./app-update-rollout.js";
 
-/**
- * Every Nightly is published to this one rolling GitHub prerelease. It matches
- * NIGHTLY_RELEASE_TAG in scripts/nightly-release.mjs and @getpaseo/protocol. The tag is semver-shaped
- * with a custom prerelease channel, so the Beta updater shipped before Nightly
- * skips it and keeps finding Stable releases in the GitHub feed.
- */
-const NIGHTLY_RELEASE_TAG = "0.0.0-nightly";
 const REPOSITORY = { owner: "getpaseo", repo: "paseo" } as const;
 
 /** Where an installed app looks for its next update. */
@@ -17,6 +11,14 @@ export interface AppUpdateFeed {
     | { provider: "generic"; url: string };
   /** The electron-updater channel. It names the manifest the app reads, like `nightly-mac.yml`. */
   channel: "latest" | "nightly";
+}
+
+/** The subset of electron-updater's AppUpdater surface needed to configure a feed. */
+export interface ConfigurableAppUpdater {
+  setFeedURL(options: AppUpdateFeed["provider"]): void;
+  allowPrerelease: boolean;
+  channel: string | null;
+  allowDowngrade: boolean;
 }
 
 /**
@@ -39,4 +41,23 @@ export function resolveAppUpdateFeed(releaseChannel: AppReleaseChannel): AppUpda
     provider: { provider: "github", ...REPOSITORY },
     channel: "latest",
   };
+}
+
+/**
+ * Configures an electron-updater instance for `releaseChannel`.
+ * Applies properties in the required order: setting `channel` enables
+ * downgrades inside electron-updater, so `allowDowngrade = false` must follow.
+ */
+export function configureAppUpdateFeed(
+  updater: ConfigurableAppUpdater,
+  releaseChannel: AppReleaseChannel,
+): void {
+  const feed = resolveAppUpdateFeed(releaseChannel);
+  updater.setFeedURL(feed.provider);
+  // A Nightly build counts as a prerelease, which would make the GitHub reader
+  // pick prereleases. Stable reads only the latest release.
+  updater.allowPrerelease = false;
+  // Setting the channel allows downgrades, so turn them off afterwards.
+  updater.channel = feed.channel;
+  updater.allowDowngrade = false;
 }

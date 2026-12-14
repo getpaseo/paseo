@@ -134,22 +134,18 @@ jobs:
         run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
-            exit 1
-          fi
-
-      # Provenance names this run's commit, so a Nightly builds only that commit.
-      # A rebuild after main has moved stops here instead of attesting the wrong source.
-      - name: Verify Nightly source
-        if: env.RELEASE_CHANNEL == 'nightly'
-        shell: bash
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
             exit 1
           fi
 
@@ -168,6 +164,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'
@@ -295,22 +292,18 @@ jobs:
         run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
-            exit 1
-          fi
-
-      # Provenance names this run's commit, so a Nightly builds only that commit.
-      # A rebuild after main has moved stops here instead of attesting the wrong source.
-      - name: Verify Nightly source
-        if: env.RELEASE_CHANNEL == 'nightly'
-        shell: bash
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
             exit 1
           fi
 
@@ -329,6 +322,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'
@@ -445,22 +439,18 @@ jobs:
         run: node scripts/emit-release-env.mjs --source-tag "$SOURCE_TAG" --nightly-version "$NIGHTLY_VERSION" >> "$GITHUB_ENV"
 
       - name: Verify attestation source
-        if: env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true'
+        if: (env.SHOULD_PUBLISH == 'true' && env.IS_SMOKE_TAG != 'true') || env.RELEASE_CHANNEL == 'nightly'
         shell: bash
         run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
+          if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
+            # Provenance names this run's commit, so a Nightly builds only that commit.
+            # A rebuild after main has moved stops here instead of attesting the wrong source.
+            if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+              echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
+              exit 1
+            fi
+          elif [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(git rev-parse "refs/tags/${SOURCE_TAG#refs/tags/}^{commit}")" != "$GITHUB_SHA" ]]; then
             echo "::error::Run this workflow from the checked-out release ref so provenance names the built commit."
-            exit 1
-          fi
-
-      # Provenance names this run's commit, so a Nightly builds only that commit.
-      # A rebuild after main has moved stops here instead of attesting the wrong source.
-      - name: Verify Nightly source
-        if: env.RELEASE_CHANNEL == 'nightly'
-        shell: bash
-        run: |
-          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
-            echo "::error::This run is at $GITHUB_SHA but the Nightly is $(git rev-parse HEAD). main has moved, so the next Nightly will include this commit."
             exit 1
           fi
 
@@ -479,6 +469,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set desktop package version from tag
+        if: env.RELEASE_CHANNEL != 'nightly'
         shell: bash
         run: |
           node <<'NODE'

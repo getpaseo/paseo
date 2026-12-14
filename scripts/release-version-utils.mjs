@@ -1,3 +1,8 @@
+// Semver-shaped with a custom prerelease channel and no `v`, so neither the
+// v* tag filters nor the Beta updater shipped before Nightly treat it as a
+// release: electron-updater skips prerelease channels other than alpha/beta.
+export const NIGHTLY_RELEASE_TAG = "0.0.0-nightly";
+
 const versionPattern =
   /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<prerelease>[0-9A-Za-z.-]+))?$/;
 const sourceTagPattern =
@@ -11,6 +16,7 @@ function assertInteger(value, label) {
 
 const betaPrereleasePattern = /^beta\.(?<beta>\d+)$/;
 const nightlyPrereleasePattern = /^nightly\.(?<date>\d{8})\.(?<build>[1-9]\d*)$/;
+export const NIGHTLY_VERSION_SOURCE = String.raw`\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*`;
 
 function parseNightlyPrerelease(prerelease) {
   const groups = prerelease?.match(nightlyPrereleasePattern)?.groups;
@@ -186,6 +192,31 @@ export function getReleaseInfoFromSourceTag(sourceTag) {
     releaseType: parsed.isPrerelease ? "prerelease" : "release",
     releaseChannel: parsed.isBeta ? "beta" : "latest",
     isSmokeTag: sourceTag.includes("gha-smoke"),
+  };
+}
+
+/**
+ * Release metadata for a desktop build of a Nightly, in the exact shape
+ * `getReleaseInfoFromSourceTag` gives a tagged release. The build reads the
+ * `nightly` update channel and its files belong to the rolling release.
+ */
+export function getNightlyBuildInfo(version) {
+  const parsed = parseReleaseVersion(version);
+  if (!parsed.isNightly) {
+    throw new Error(`${version} is not a Nightly version.`);
+  }
+  return {
+    sourceTag: NIGHTLY_RELEASE_TAG,
+    releaseTag: NIGHTLY_RELEASE_TAG,
+    version: parsed.version,
+    baseVersion: parsed.baseVersion,
+    prerelease: parsed.prerelease,
+    isPrerelease: true,
+    isBeta: false,
+    betaNumber: null,
+    releaseType: "prerelease",
+    releaseChannel: "nightly",
+    isSmokeTag: false,
   };
 }
 

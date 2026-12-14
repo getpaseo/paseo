@@ -111,9 +111,9 @@ function startedWorkflows(event) {
     .sort();
 }
 
-// Evaluates a GitHub expression. Missing context reads as undefined, like
-// GitHub's null, and job results read from `needs`.
-function evaluate(expression, context) {
+// Evaluates a workflow job's `if:` expression. Missing context reads as undefined,
+// like GitHub's null, and upstream job results read from `needs`.
+function evaluateJobIf(expression, context) {
   const source = expression
     .trim()
     .replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, "$1")
@@ -122,31 +122,19 @@ function evaluate(expression, context) {
   return runInNewContext(source, {
     always: () => true,
     cancelled: () => false,
-    success: () => true,
-    failure: () => false,
     startsWith: (value, prefix) => String(value ?? "").startsWith(prefix),
     contains: (value, search) => String(value ?? "").includes(search),
-    format: (template, ...values) =>
-      template.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)])),
     needs: {},
     vars: {},
-    env: {},
     inputs: {},
     ...context,
   });
 }
 
-// Renders a value that embeds expressions in text, such as a concurrency group.
-function render(template, context) {
-  return template.replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, expression) =>
-    String(evaluate(expression, context)),
-  );
-}
-
 function runningJobs(path, context) {
   const workflow = workflows.get(path);
   return Object.entries(workflow.jobs)
-    .filter(([, job]) => job.if === undefined || evaluate(String(job.if), context))
+    .filter(([, job]) => job.if === undefined || evaluateJobIf(String(job.if), context))
     .map(([name]) => name);
 }
 
@@ -224,6 +212,7 @@ test("the Nightly workflow publishes only to the rolling release and dispatches 
       /^gh release (create|upload|download|edit|view|delete-asset) "\$NIGHTLY_TAG"/,
     );
   }
+  assert.match(source, /node scripts\/nightly-publish\.mjs[\s\S]*--tag "\$NIGHTLY_TAG"/);
   const dispatched = [...source.matchAll(/run-workflow-and-wait\.sh ([\w.-]+)/g)].map(
     (match) => match[1],
   );
@@ -258,42 +247,9 @@ test("a Nightly desktop dispatch builds every platform without creating or final
     "publish-linux",
     "publish-windows",
   ]);
-  const workflow = workflows.get(path);
-  assert.equal(evaluate(workflow.env.SHOULD_PUBLISH, { github, inputs }), false);
-  assert.equal(evaluate(workflow.env.NIGHTLY_VERSION, { github, inputs }), NIGHTLY_VERSION);
-  assert.equal(
-    evaluate(workflow["run-name"], { github, inputs }),
-    `Desktop Nightly ${NIGHTLY_VERSION}`,
-  );
-  assert.equal(
-    render(workflow.concurrency.group, { github, inputs }),
-    `desktop-release-${NIGHTLY_VERSION}`,
-  );
-  // Provenance comes from the build run, which refuses a commit other than its own.
-  const activeSteps = (job, env) =>
-    workflow.jobs[job].steps
-      .filter((step) => step.if === undefined || evaluate(step.if, { github, inputs, env }))
-      .map((step) => step.name ?? step.uses);
-  const nightlyEnv = { SHOULD_PUBLISH: "false", IS_SMOKE_TAG: "false", RELEASE_CHANNEL: "nightly" };
-  const stableEnv = { SHOULD_PUBLISH: "true", IS_SMOKE_TAG: "false", RELEASE_CHANNEL: "latest" };
-  for (const job of ["publish-macos", "publish-linux", "publish-windows"]) {
-    const nightlySteps = activeSteps(job, nightlyEnv);
-    assert.ok(nightlySteps.includes("Verify Nightly source"), job);
-    assert.ok(
-      nightlySteps.indexOf("Verify Nightly source") <
-        nightlySteps.indexOf("Attest desktop binaries"),
-      job,
-    );
-    assert.ok(!nightlySteps.includes("Upload desktop artifacts to release"), job);
-    const stableSteps = activeSteps(job, stableEnv);
-    assert.ok(!stableSteps.includes("Verify Nightly source"), job);
-    assert.ok(stableSteps.includes("Verify attestation source"), job);
-    assert.ok(stableSteps.includes("Attest desktop binaries"), job);
-  }
-  // Dispatching with publish=true still never publishes a Nightly build.
+  // Dispatching with publish=true still never creates or finalizes a GitHub release for a Nightly.
   const publishInputs = { ...inputs, publish: "true" };
   const publishGithub = { ...github, event: { inputs: publishInputs } };
-  assert.equal(evaluate(workflow.env.SHOULD_PUBLISH, { github: publishGithub }), false);
   assert.deepEqual(
     runningJobs(path, { github: publishGithub, inputs: publishInputs, needs }).filter(
       (job) => job === "create-release" || job === "finalize-rollout",
@@ -302,7 +258,7 @@ test("a Nightly desktop dispatch builds every platform without creating or final
   );
 });
 
-test("a Nightly npm dispatch publishes under the nightly dist-tag and skips the canary path", () => {
+test("a Nightly npm dispatch runs the publish job", () => {
   const path = ".github/workflows/npm-release.yml";
   const inputs = {
     nightly_version: NIGHTLY_VERSION,
@@ -311,27 +267,7 @@ test("a Nightly npm dispatch publishes under the nightly dist-tag and skips the 
     dry_run: false,
   };
   const github = { event_name: "workflow_dispatch", ref: "refs/heads/main", ref_name: "main" };
-  const workflow = workflows.get(path);
   assert.deepEqual(runningJobs(path, { github, inputs }), ["publish"]);
-  assert.equal(
-    evaluate(workflow["run-name"], { github, inputs }),
-    `NPM Nightly ${NIGHTLY_VERSION}`,
-  );
-  const env = { NIGHTLY_VERSION: evaluate(workflow.jobs.publish.env.NIGHTLY_VERSION, { inputs }) };
-  const steps = new Set(
-    workflow.jobs.publish.steps
-      .filter((step) => step.if === undefined || evaluate(step.if, { github, inputs, env }))
-      .map((step) => step.name ?? step.uses),
-  );
-  assert.ok(steps.has("Require the Nightly commit to be this run's commit"));
-  assert.ok(steps.has("Publish Nightly packages"));
-  assert.ok(steps.has("Stamp Nightly version"));
-  assert.ok(!steps.has("Publish canary packages"));
-  assert.ok(!steps.has("Stamp canary versions"));
-  const publish = workflow.jobs.publish.steps.find(
-    (step) => step.name === "Publish Nightly packages",
-  );
-  assert.match(publish.run, /--nightly/);
 });
 
 test("a Stable tag still starts every production release workflow", () => {

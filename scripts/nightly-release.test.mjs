@@ -8,10 +8,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   createGit,
+  DESKTOP_PLATFORM_ARTIFACTS,
   emptyNightlyState,
+  findReusableDesktopRun,
   listRotatedAssets,
   NIGHTLY_RELEASE_TAG,
-  getNightlyBuildInfo,
   planNightly,
   platformHead,
   recordAvailability,
@@ -467,12 +468,110 @@ test("the rolling release tag is never a v* release tag", () => {
   assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
 });
 
-test("a Nightly desktop build reads the nightly channel and belongs to the rolling release", () => {
-  const info = getNightlyBuildInfo("0.21.4-nightly.20261216.1");
-  assert.equal(info.releaseTag, NIGHTLY_RELEASE_TAG);
-  assert.equal(info.releaseChannel, "nightly");
-  assert.equal(info.releaseType, "prerelease");
-  assert.equal(info.version, "0.21.4-nightly.20261216.1");
-  assert.throws(() => getNightlyBuildInfo("0.21.4"), /not a Nightly version/);
-  assert.throws(() => getNightlyBuildInfo("0.21.4-beta.1"), /not a Nightly version/);
+test("reusable desktop lookup ignores an early failed retry and finds an older run with valid artifacts", () => {
+  const version = "0.21.4-nightly.20261215.1";
+  const runs = [
+    // Newest retry failed early after main moved and uploaded zero artifacts.
+    { databaseId: 202, displayTitle: `Desktop Nightly ${version}` },
+    // Different Nightly version must be ignored.
+    { databaseId: 201, displayTitle: "Desktop Nightly 0.21.4-nightly.20261214.1" },
+    // Original run still has valid artifacts for 7 days.
+    { databaseId: 100, displayTitle: `Desktop Nightly ${version}` },
+  ];
+  const artifactsByRun = new Map([
+    [202, []],
+    [
+      100,
+      [
+        { name: "desktop-macos-arm64", expired: false },
+        { name: "desktop-macos-x64", expired: false },
+        { name: "desktop-windows", expired: false },
+        { name: "desktop-linux", expired: false },
+      ],
+    ],
+  ]);
+
+  assert.equal(
+    findReusableDesktopRun({
+      version,
+      platforms: ["windows", "npm"],
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    100,
+  );
+
+  // macOS requires both arm64 and x64 artifacts to be present and non-expired.
+  artifactsByRun.set(100, [
+    { name: "desktop-macos-arm64", expired: false },
+    { name: "desktop-macos-x64", expired: true },
+  ]);
+  assert.equal(
+    findReusableDesktopRun({
+      version,
+      platforms: ["macos"],
+      listRuns: () => runs,
+      listRunArtifacts: (runId) => artifactsByRun.get(runId) ?? [],
+    }),
+    null,
+  );
+
+  // Platform-to-artifact map covers all three desktop platforms.
+  assert.deepEqual(Object.keys(DESKTOP_PLATFORM_ARTIFACTS).sort(), ["linux", "macos", "windows"]);
+});
+
+test("plan without --source resolves origin main head instead of the runner's older checkout", () => {
+  const sim = mkdtempSync(path.join(tmpdir(), "paseo-nightly-main-head-"));
+  const git = (cwd, ...args) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=Nightly Test", "-c", "user.email=nightly@example.com", ...args],
+      { cwd, encoding: "utf8" },
+    ).trim();
+  try {
+    const origin = path.join(sim, "origin.git");
+    const maintainer = path.join(sim, "maintainer");
+    const runner = path.join(sim, "runner");
+    git(sim, "init", "--quiet", "--bare", "--initial-branch=main", origin);
+    git(sim, "clone", "--quiet", origin, maintainer);
+    git(maintainer, "commit", "--quiet", "--allow-empty", "--no-gpg-sign", "-m", "Release v0.21.3");
+    git(maintainer, "tag", "--no-sign", "v0.21.3");
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Add a tab (#301)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main", "--tags");
+    git(sim, "clone", "--quiet", origin, runner);
+
+    // Lands while the scheduled run waits in GitHub's queue.
+    git(
+      maintainer,
+      "commit",
+      "--quiet",
+      "--allow-empty",
+      "--no-gpg-sign",
+      "-m",
+      "Fix a crash (#302)",
+    );
+    git(maintainer, "push", "--quiet", "origin", "main");
+    const mainHead = git(maintainer, "rev-parse", "HEAD");
+
+    const statePath = path.join(runner, "nightly.json");
+    writeFileSync(statePath, "");
+    const planOutput = execFileSync(
+      "node",
+      [scriptPath, "plan", "--state", statePath, "--stable-tag", "v0.21.3"],
+      { cwd: runner, encoding: "utf8" },
+    );
+    assert.match(planOutput, new RegExp(`^commit=${mainHead}$`, "m"));
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    assert.ok(state.nightlies[0].notes.sinceStable.some((pr) => pr.number === 302));
+  } finally {
+    rmSync(sim, { recursive: true, force: true });
+  }
 });

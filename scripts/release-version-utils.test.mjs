@@ -8,7 +8,9 @@ import {
   compareReleaseVersions,
   computeNextReleaseVersion,
   computeNightlyVersion,
+  getNightlyBuildInfo,
   getReleaseInfoFromSourceTag,
+  NIGHTLY_RELEASE_TAG,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
@@ -128,6 +130,34 @@ test("refuses to treat a nightly tag as a release source", () => {
   assert.throws(
     () => getReleaseInfoFromSourceTag("v0.21.3-nightly.20261214.1"),
     /never released from a tag/,
+  );
+});
+
+test("emits nightly build info in the same shape as tagged release info", () => {
+  assert.doesNotMatch(NIGHTLY_RELEASE_TAG, /^v/);
+  const info = getNightlyBuildInfo("0.21.4-nightly.20261216.1");
+  assert.deepEqual(info, {
+    sourceTag: NIGHTLY_RELEASE_TAG,
+    releaseTag: NIGHTLY_RELEASE_TAG,
+    version: "0.21.4-nightly.20261216.1",
+    baseVersion: "0.21.4",
+    prerelease: "nightly.20261216.1",
+    isPrerelease: true,
+    isBeta: false,
+    betaNumber: null,
+    releaseType: "prerelease",
+    releaseChannel: "nightly",
+    isSmokeTag: false,
+  });
+  assert.deepEqual(
+    Object.keys(info).sort(),
+    Object.keys(getReleaseInfoFromSourceTag("v0.21.4")).sort(),
+  );
+  assert.throws(() => getNightlyBuildInfo("0.21.4"), /not a Nightly version/);
+  assert.throws(() => getNightlyBuildInfo("0.21.4-beta.1"), /not a Nightly version/);
+  assert.throws(
+    () => getNightlyBuildInfo("0.21.4-nightly.20261216.0"),
+    /Unsupported release version/,
   );
 });
 

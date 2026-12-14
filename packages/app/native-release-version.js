@@ -1,6 +1,6 @@
 const versionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
-// The version scripts/nightly-release.mjs stamps on a Nightly build of main.
-const nightlyVersionPattern = /^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$/;
+// Matches NIGHTLY_VERSION_SOURCE in scripts/release-version-utils.mjs.
+const nightlyVersionPattern = /^\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*$/;
 const stableIosBuildSlot = 999;
 const FDROID_ABI_VERSION_CODE_SUFFIXES = {
   "armeabi-v7a": 1,

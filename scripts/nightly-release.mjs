@@ -10,40 +10,20 @@ import { isMainModule } from "./is-main-module.mjs";
 import {
   compareReleaseVersions,
   computeNightlyVersion,
+  NIGHTLY_RELEASE_TAG,
+  NIGHTLY_VERSION_SOURCE,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
-// Semver-shaped with a custom prerelease channel and no `v`, so neither the
-// v* tag filters nor the Beta updater shipped before Nightly treat it as a
-// release: electron-updater skips prerelease channels other than alpha/beta.
-export const NIGHTLY_RELEASE_TAG = "0.0.0-nightly";
+export { NIGHTLY_RELEASE_TAG };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
 export const NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
+export const DESKTOP_PLATFORM_ARTIFACTS = {
+  macos: ["desktop-macos-arm64", "desktop-macos-x64"],
+  windows: ["desktop-windows"],
+  linux: ["desktop-linux"],
+};
 export const NIGHTLY_KEPT_BUILDS = 7;
-
-/**
- * Release metadata for a desktop build of a Nightly, in the shape
- * `getReleaseInfoFromSourceTag` gives a tagged release. The build reads the
- * `nightly` update channel and its files belong to the rolling release.
- */
-export function getNightlyBuildInfo(version) {
-  const parsed = parseReleaseVersion(version);
-  if (!parsed.isNightly) {
-    throw new Error(`${version} is not a Nightly version.`);
-  }
-  return {
-    sourceTag: NIGHTLY_RELEASE_TAG,
-    releaseTag: NIGHTLY_RELEASE_TAG,
-    version: parsed.version,
-    baseVersion: parsed.baseVersion,
-    prerelease: parsed.prerelease,
-    isPrerelease: true,
-    isBeta: false,
-    releaseType: "prerelease",
-    releaseChannel: "nightly",
-    isSmokeTag: false,
-  };
-}
 
 const STATE_SCHEMA_VERSION = 1;
 const PULL_REQUEST_SUBJECT = /^(?<title>.+?) \(#(?<number>\d+)\)$/;
@@ -88,6 +68,20 @@ function assertPlatform(platform) {
 
 export function createGit(cwd) {
   return (args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+}
+
+/**
+ * Resolves origin's current `main` head and fetches it locally. Scheduled runs
+ * check out the commit GitHub queued them at, which can lag behind `main`.
+ */
+export function resolveMainHead(git) {
+  const output = git(["ls-remote", "origin", "refs/heads/main"]).trim();
+  const sha = output.split(/\s+/)[0];
+  if (!sha) {
+    throw new Error("Could not resolve origin refs/heads/main.");
+  }
+  git(["fetch", "--quiet", "origin", sha]);
+  return sha;
 }
 
 /**
@@ -226,6 +220,37 @@ export function retryNightly(state, version) {
   return { action: "build", version: entry.version, commit: entry.commit, platforms };
 }
 
+/**
+ * Finds the newest `desktop-release.yml` run for `version` that still has
+ * non-expired artifacts for every missing desktop platform. Walks all matching
+ * runs newest-to-oldest so an early failed retry with zero artifacts does not
+ * mask an earlier run whose artifacts are still valid.
+ */
+export function findReusableDesktopRun({ version, platforms, listRuns, listRunArtifacts }) {
+  const requiredArtifacts = platforms
+    .filter((platform) => platform in DESKTOP_PLATFORM_ARTIFACTS)
+    .flatMap((platform) => DESKTOP_PLATFORM_ARTIFACTS[platform]);
+  if (requiredArtifacts.length === 0) {
+    return null;
+  }
+  const expectedTitle = `Desktop Nightly ${version}`;
+  const matchingRuns = listRuns()
+    .filter((run) => run.displayTitle === expectedTitle)
+    .sort((left, right) => right.databaseId - left.databaseId);
+
+  for (const run of matchingRuns) {
+    const available = new Set(
+      listRunArtifacts(run.databaseId)
+        .filter((artifact) => !artifact.expired)
+        .map((artifact) => artifact.name),
+    );
+    if (requiredArtifacts.every((artifact) => available.has(artifact))) {
+      return run.databaseId;
+    }
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Platform availability
 // ---------------------------------------------------------------------------
@@ -346,8 +371,9 @@ export function renderNightlyNotes(state, { repository, version }) {
 // Download rotation
 // ---------------------------------------------------------------------------
 
-const VERSIONED_ASSET =
-  /^(?:Paseo-(?:Setup-)?|SHA256SUMS-)(?<version>\d+\.\d+\.\d+-nightly\.\d{8}\.\d+)[-.]/;
+const VERSIONED_ASSET = new RegExp(
+  `^(?:Paseo-(?:Setup-)?|SHA256SUMS-)(?<version>${NIGHTLY_VERSION_SOURCE})[-.]`,
+);
 
 /**
  * Release assets to delete: downloads of Nightlies older than the newest
@@ -403,14 +429,16 @@ function writeOutputs(outputs) {
 }
 
 function runCommand(command, options) {
-  const statePath = requireOption(options, "state");
   switch (command) {
     case "plan": {
+      const statePath = requireOption(options, "state");
       const stableTag = requireOption(options, "stable-tag");
+      const git = createGit(options.cwd ?? process.cwd());
+      const source = options.source || resolveMainHead(git);
       const plan = planNightly({
         state: readState(statePath),
-        git: createGit(options.cwd ?? process.cwd()),
-        source: requireOption(options, "source"),
+        git,
+        source,
         stable: {
           tag: stableTag,
           version: parseReleaseVersion(stableTag.replace(/^v/, "")).version,
@@ -431,6 +459,7 @@ function runCommand(command, options) {
       return;
     }
     case "retry": {
+      const statePath = requireOption(options, "state");
       const retry = retryNightly(readState(statePath), requireOption(options, "version"));
       if (retry.action === "skip") {
         writeOutputs({ action: "skip", reason: retry.reason });
@@ -444,7 +473,48 @@ function runCommand(command, options) {
       });
       return;
     }
+    case "find-desktop-run": {
+      const repository = requireOption(options, "repository");
+      const version = requireOption(options, "version");
+      const platforms = requireOption(options, "platforms").split(/\s+/).filter(Boolean);
+      const runId = findReusableDesktopRun({
+        version,
+        platforms,
+        listRuns: () =>
+          JSON.parse(
+            execFileSync(
+              "gh",
+              [
+                "run",
+                "list",
+                "--repo",
+                repository,
+                "--workflow",
+                "desktop-release.yml",
+                "--event",
+                "workflow_dispatch",
+                "--limit",
+                "100",
+                "--json",
+                "databaseId,displayTitle",
+              ],
+              { encoding: "utf8" },
+            ),
+          ),
+        listRunArtifacts: (id) =>
+          JSON.parse(
+            execFileSync("gh", ["api", `repos/${repository}/actions/runs/${id}/artifacts`], {
+              encoding: "utf8",
+            }),
+          ).artifacts ?? [],
+      });
+      if (runId !== null) {
+        process.stdout.write(`${runId}\n`);
+      }
+      return;
+    }
     case "record": {
+      const statePath = requireOption(options, "state");
       const result = recordAvailability(readState(statePath), {
         version: requireOption(options, "version"),
         platform: requireOption(options, "platform"),
@@ -455,6 +525,7 @@ function runCommand(command, options) {
       return;
     }
     case "notes": {
+      const statePath = requireOption(options, "state");
       process.stdout.write(
         renderNightlyNotes(readState(statePath), {
           repository: requireOption(options, "repository"),
@@ -464,6 +535,7 @@ function runCommand(command, options) {
       return;
     }
     case "rotate": {
+      const statePath = requireOption(options, "state");
       const assetNames = readFileSync(requireOption(options, "assets"), "utf8")
         .split("\n")
         .map((name) => name.trim())
