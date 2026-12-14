@@ -312,7 +312,13 @@ async function createHarness(
       serverId: extra?.serverId,
       scheduleService: extra?.scheduleService,
       finishSubscriptions: () =>
-        ({ register: async () => ({ accept: () => {}, reject: async () => {} }) }) as never,
+        ({
+          register: async () => ({
+            accept: () => {},
+            reject: async () => {},
+            followDispatch: () => {},
+          }),
+        }) as never,
       agentMessages: () => agentMessages as never,
       ensureWorkspaceForCreate: async () => "wks_created",
       logger,
