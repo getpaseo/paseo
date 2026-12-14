@@ -308,6 +308,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
   let holdingTimelineAgentId: string | null = null;
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
+  let holdingPluginCatalogResponses = false;
+  const heldPluginCatalogResponses: Array<() => void> = [];
   let heldClientRequestType: string | null = null;
   let heldClientRequest: { server: WebSocketRoute; frames: Array<string | Buffer> } | null = null;
   let resolveHeldClientRequest: (() => void) | null = null;
@@ -449,6 +451,31 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     return true;
   };
 
+  const holdDelayedResponse = (
+    browser: WebSocketRoute,
+    frames: Array<string | Buffer>,
+    parsed: ClientRequest | null,
+  ): boolean => {
+    if (
+      parsed?.type === "fetch_agent_timeline_response" &&
+      holdingTimelineAgentId &&
+      parsed.payload &&
+      typeof parsed.payload === "object" &&
+      "agentId" in parsed.payload &&
+      parsed.payload.agentId === holdingTimelineAgentId
+    ) {
+      heldTimelineResponses.push(() => sendWsFrames(browser, frames));
+      for (const resolve of heldTimelineResponseWaiters) resolve();
+      heldTimelineResponseWaiters.clear();
+      return true;
+    }
+    if (parsed?.type === "plugin.catalog.get.response" && holdingPluginCatalogResponses) {
+      heldPluginCatalogResponses.push(() => sendWsFrames(browser, frames));
+      return true;
+    }
+    return false;
+  };
+
   const rewriteServerText = (
     text: string | null,
     serverMessage: ClientRequest | null,
@@ -553,17 +580,8 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
       const rewrittenText = rewriteServerText(assembled.text, serverMessage);
       const currentText = rewrittenText ?? assembled.text;
       const outboundFrames = rewrittenText !== null ? [rewrittenText] : assembled.frames;
-      const isTimelineResponse = serverMessage?.type === "fetch_agent_timeline_response";
       recordServerMessage(serverMessage);
-      if (isTimelineResponse && holdingTimelineAgentId) {
-        const payload = (serverMessage as { payload?: { agentId?: unknown } } | null)?.payload;
-        if (payload?.agentId === holdingTimelineAgentId) {
-          heldTimelineResponses.push(() => sendWsFrames(ws, outboundFrames));
-          for (const resolve of heldTimelineResponseWaiters) resolve();
-          heldTimelineResponseWaiters.clear();
-          return;
-        }
-      }
+      if (holdDelayedResponse(ws, outboundFrames, serverMessage)) return;
       if (
         holdServerMessage({
           browser: ws,
@@ -678,6 +696,16 @@ export async function installDaemonWebSocketGate(page: Page, options: { port?: n
     releaseHeldTimelineResponses(): void {
       holdingTimelineAgentId = null;
       for (const forward of heldTimelineResponses.splice(0)) forward();
+    },
+    holdPluginCatalogResponses(held = true): void {
+      holdingPluginCatalogResponses = held;
+    },
+    hasHeldPluginCatalogResponse(): boolean {
+      return heldPluginCatalogResponses.length > 0;
+    },
+    releaseHeldPluginCatalogResponses(): void {
+      holdingPluginCatalogResponses = false;
+      for (const forward of heldPluginCatalogResponses.splice(0)) forward();
     },
     restoreFresh(): void {
       reconnectWithFreshClient = true;

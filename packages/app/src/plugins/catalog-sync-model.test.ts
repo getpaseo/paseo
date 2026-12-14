@@ -589,6 +589,58 @@ it("keeps catalog loading before server_info arrives so cold-launch plugin taps 
   expect(openedRoutes).toEqual(["/h/host/plugin/ci-alerts/surface/alert?param.buildId=77"]);
 });
 
+it("coalesces the eager catalog fetch with a synchronous subscription snapshot and reports lifecycle callbacks", async () => {
+  const h = harness();
+  const events: string[] = [];
+  h.sync({
+    prepare: async () => {
+      events.push("prepare");
+    },
+    onCatalogInstalled: (installed) => {
+      events.push(`installed:${installed.length}`);
+    },
+    onCatalogFailed: () => {
+      events.push("failed");
+    },
+  });
+
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(h.client.fetches).toBe(1);
+  expect(events).toEqual(["prepare", "installed:1"]);
+
+  h.client.snapshot();
+  await expect.poll(() => h.client.fetches).toBe(2);
+  expect(events).toEqual(["prepare", "installed:1", "installed:1"]);
+});
+
+it("invokes onCatalogInstalled when a pending plugin is approved after catalog load", async () => {
+  const h = harness();
+  const approvalListeners = new Set<() => void>();
+  let installedCalls = 0;
+  h.sync({
+    approvals: {
+      load: async () => {},
+      reconcileHostPlugins: () => {},
+      clearHostPending: () => {},
+      subscribe: (listener) => {
+        approvalListeners.add(listener);
+        return () => {
+          approvalListeners.delete(listener);
+        };
+      },
+    },
+    onCatalogInstalled: () => {
+      installedCalls += 1;
+    },
+  });
+
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(installedCalls).toBe(1);
+
+  for (const listener of approvalListeners) listener();
+  expect(installedCalls).toBe(2);
+});
+
 function providerSnapshotPayload(
   provider: string,
   iconSvg: string,
