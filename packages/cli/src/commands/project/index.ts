@@ -4,6 +4,7 @@ import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { runCreateCommand } from "./create.js";
 import { runDeleteCommand } from "./delete.js";
 import { runLsCommand } from "./ls.js";
+import { runPruneCommand } from "./prune.js";
 import { runRenameCommand } from "./rename.js";
 
 export function createProjectCommand(): Command {
@@ -36,6 +37,14 @@ export function createProjectCommand(): Command {
       .description("Delete a project and its workspaces")
       .argument("<project-id>", "Project id"),
   ).action(withOutput(runDeleteCommand));
+
+  addJsonAndDaemonHostOptions(
+    project
+      .command("prune")
+      .description("Remove projects whose directory is gone and that have no workspaces")
+      .option("--dry-run", "List what would be removed without removing it")
+      .allowExcessArguments(false),
+  ).action(withOutput(runPruneCommand));
 
   return project;
 }

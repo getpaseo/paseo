@@ -36,6 +36,7 @@ paseo project ls
 paseo project rename <project-id> <name>
 paseo project rename <project-id> --reset
 paseo project delete <project-id>
+paseo project prune [--dry-run]   # drop projects with a missing directory and no workspaces
 ```
 
 For a local daemon, `project create` defaults to the current directory and resolves relative paths on the CLI machine. With `--host` or `PASEO_HOST`, always provide a path; the target daemon interprets it on its own machine. Deleting a project archives its active workspaces and removes the project from Paseo without deleting the project directory.
@@ -47,6 +48,8 @@ For a local daemon, `project create` defaults to the current directory and resol
 `background` hides the workspace from the UI. It inherits your visibility when omitted. Omit it unless the user asks for a specific value.
 
 Choose `baseBranch` explicitly: `origin/main` selects the remote-tracking branch; `refs/heads/main` selects local main. Bare `main` prefers local main when it exists, otherwise origin/main. Paseo retains the resolved ref for workspace comparisons, even after rebasing the branch or changing its PR target.
+
+To pin a workspace to the top of the sidebar there is only a CLI command: `paseo workspace pin <workspace-id>` (add `--unpin` to remove the pin).
 
 **`list_workspaces`** — list active workspaces as compact rows without inline `metadata` (up to `limit`, default `20`, max `100`, with `totalCount` and `hasMore`). Filter by `query`, `projectId`, or `cwd` (expands `~`); set `includeBackground: true` to include background workspaces.
 

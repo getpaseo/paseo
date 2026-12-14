@@ -4,6 +4,7 @@ import { resolveProjectPath, runCreateCommand } from "./create.js";
 import { runDeleteCommand } from "./delete.js";
 import { createProjectCommand } from "./index.js";
 import { runLsCommand } from "./ls.js";
+import { runPruneCommand } from "./prune.js";
 import { resolveProjectName, runRenameCommand } from "./rename.js";
 
 const project = {
@@ -20,6 +21,15 @@ const renameProject = vi.fn(async (_projectId: string, name: string | null) => (
 }));
 const removeProject = vi.fn(async () => ({ removedWorkspaceIds: ["workspace-1"] }));
 const close = vi.fn(async () => undefined);
+const pruned = { projectId: "project-2", rootPath: "/tmp/gone" };
+const kept = { projectId: "project-3", rootPath: "/tmp/locked", reason: "inaccessible" };
+const pruneProjects = vi.fn(async ({ dryRun }: { dryRun?: boolean }) => ({
+  removed: dryRun ? [] : [pruned],
+  wouldRemove: dryRun ? [pruned] : [],
+  skipped: [kept],
+}));
+const features = { projectPrune: true };
+const getLastServerInfoMessage = vi.fn(() => ({ features }));
 
 vi.mock("../../utils/client.js", () => ({
   buildDaemonConnectionCommandError: vi.fn(({ error }: { error: unknown }) => error),
@@ -28,6 +38,8 @@ vi.mock("../../utils/client.js", () => ({
     listProjects,
     renameProject,
     removeProject,
+    pruneProjects,
+    getLastServerInfoMessage,
     close,
   })),
 }));
@@ -43,6 +55,7 @@ describe("project commands", () => {
       "ls",
       "rename",
       "delete",
+      "prune",
     ]);
   });
 
@@ -107,6 +120,29 @@ describe("project commands", () => {
 
   it("rejects an empty project name", () => {
     expect(() => resolveProjectName({ name: "  " })).toThrow();
+  });
+
+  it("reports removed projects, or those a dry run would remove", async () => {
+    const options = { daemonTarget: { kind: "instance" as const, home: "/tmp/project-test" } };
+
+    const applied = await runPruneCommand(options, {} as never);
+    const previewed = await runPruneCommand({ ...options, dryRun: true }, {} as never);
+
+    expect(pruneProjects).toHaveBeenNthCalledWith(1, { dryRun: false });
+    expect(applied.data).toEqual({ removed: [pruned], skipped: [kept] });
+    expect(previewed.data).toEqual({ wouldRemove: [pruned], skipped: [kept] });
+  });
+
+  it("asks for a host update before pruning on an older daemon", async () => {
+    getLastServerInfoMessage.mockReturnValueOnce({ features: { projectPrune: false } });
+
+    await expect(
+      runPruneCommand(
+        { daemonTarget: { kind: "instance", home: "/tmp/project-test" } },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({ code: "DAEMON_UPDATE_REQUIRED" });
+    expect(pruneProjects).not.toHaveBeenCalled();
   });
 
   it("deletes a project", async () => {

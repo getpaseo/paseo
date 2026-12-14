@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { win32 } from "node:path";
 
 import type {
   ProjectCheckoutLitePayload,
   ProjectPlacementPayload,
 } from "@getpaseo/protocol/messages";
+import { looksLikeDefiniteWindowsPath } from "../utils/path.js";
 import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 
 export type PersistedProjectKind = "git" | "non_git";
@@ -76,6 +78,13 @@ export interface WorkspacePlacementUpdate {
   fields: Partial<MutableWorkspacePlacement>;
 }
 
+/** Git reports Windows paths with forward slashes; records use the native form, like `cwd`. */
+function toNativeWorktreeRoot(path: string): string {
+  const isWindowsPath =
+    looksLikeDefiniteWindowsPath(path) || (process.platform === "win32" && path.startsWith("//"));
+  return isWindowsPath ? win32.resolve(path) : path;
+}
+
 /** Defines the complete persisted placement for every new workspace. */
 export function initialWorkspacePlacement(
   input: InitialWorkspacePlacementInput,
@@ -94,12 +103,13 @@ export function initialWorkspacePlacement(
   }
 
   const branch = normalizeBranch(input.checkout.currentBranch);
+  const worktreeRoot = input.checkout.worktreeRoot ?? input.cwd;
   return {
     cwd: input.cwd,
     kind: deriveWorkspaceKind(input.checkout),
     displayName: deriveWorkspaceDisplayName(input),
     branch,
-    worktreeRoot: input.checkout.isGit ? (input.checkout.worktreeRoot ?? input.cwd) : null,
+    worktreeRoot: input.checkout.isGit ? toNativeWorktreeRoot(worktreeRoot) : null,
     baseBranch: null,
     isPaseoOwnedWorktree: input.checkout.isGit && input.checkout.isPaseoOwnedWorktree,
     mainRepoRoot: input.checkout.isGit ? input.checkout.mainRepoRoot : null,
