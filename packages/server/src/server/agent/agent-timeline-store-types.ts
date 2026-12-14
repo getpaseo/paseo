@@ -34,6 +34,8 @@ export type AgentTimelineFetchDirection = "tail" | "before" | "after";
 
 export interface AgentTimelineFetchOptions {
   wholeTurns?: boolean;
+  /** Expand the start of a whole-turn page without reading past the exclusive before cursor. */
+  strictBefore?: boolean;
   direction?: AgentTimelineFetchDirection;
   cursor?: AgentTimelineCursor;
   /**

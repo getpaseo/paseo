@@ -9505,6 +9505,8 @@ export class Session {
         cursor,
         limit: msg.limit,
         wholeTurns: msg.wholeTurns,
+        // A prepend must meet the loaded range exactly. A jump can overlap it.
+        strictBefore: direction === "before" && !msg.mergeWindow && msg.limit !== 0,
       });
       const selectedTimeline = {
         timeline: fetchedControlTimeline,

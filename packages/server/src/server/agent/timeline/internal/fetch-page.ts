@@ -55,6 +55,7 @@ export function fetchTimelinePage(input: {
     cursorSeq: cursor?.seq,
     limit: options.limit ?? DEFAULT_TIMELINE_FETCH_LIMIT,
     wholeTurns: options.wholeTurns,
+    strictBefore: options.strictBefore,
   });
   return {
     epoch: history.epoch,

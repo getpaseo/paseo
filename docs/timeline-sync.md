@@ -107,8 +107,9 @@ leave the chat on pre-rewind history while the new epoch streams.
 Initialization timeouts guard lack of catch-up progress, not the full multi-page sync. A successful page that queues the next `after` page refreshes the watchdog.
 
 Opening or resuming an agent fetches the latest available turns with a soft target of 40
-projected items. Backward pages and prompt-jump windows also include whole turns, including
-all currently available rows of an active run. There is no per-turn cap: a large run can
+projected items. When loading older history, the page can extend back to the start of a
+turn, but must end immediately before the loaded range. A prompt jump (`mergeWindow`)
+can extend both ends to include complete turns. There is no per-turn cap: a large run can
 exceed the target. Local history mounting uses the same boundaries so revealing older rows
 does not change the collapse state of a turn already displayed.
 
