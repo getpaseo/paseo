@@ -4,6 +4,7 @@ import {
   GITHUB_POLL_CHECK_CONTEXT_FIELDS,
   describeGitHubChangeRequest,
   githubChangeRequestHost,
+  githubCheckRunRecency,
   readGitHubChangeRequests,
   resolveGitHubChangeRequest,
 } from "./github-change-requests.js";
@@ -4764,7 +4765,7 @@ function buildPullRequestCheck(
         ? { workflowRunId: context.checkSuite.workflowRun.databaseId }
         : {}),
       ...formatCheckRunDuration(context, nowMs),
-      recency: getCheckRunRecency(context),
+      recency: githubCheckRunRecency(context),
     };
   }
   if (context.__typename === "StatusContext") {
@@ -4812,14 +4813,6 @@ function mapStatusContextState(state: unknown): PullRequestCheckStatus {
     default:
       return "pending";
   }
-}
-
-function getCheckRunRecency(context: PullRequestCheckRunNode): number {
-  const workflowRunId = context.checkSuite?.workflowRun?.databaseId;
-  if (typeof workflowRunId === "number") {
-    return workflowRunId;
-  }
-  return parseOptionalTime(context.completedAt ?? context.startedAt ?? null);
 }
 
 /**

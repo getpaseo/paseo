@@ -263,10 +263,18 @@ Paseo upgrades to it. The same flag does not cover the touch-deferred delete var
 
 ## F-Droid / source-only Android builds
 
-F-Droid builds should set `PASEO_FDROID_BUILD=1` for `npm ci` (or `npm install`), Expo prebuild, and Gradle:
+F-Droid prebuild edits `packages/app/package.json` in place to add `expo.autolinking.android` (`buildFromSource` and exclusions) so both Android builds share `packages/app` as the Expo autolinking root. Running `expo prebuild --clean` only regenerates `packages/app/android/` and does not undo those changes to `packages/app/package.json`.
+
+Run local F-Droid builds in a disposable copy of the repository so your working checkout stays clean even if the build fails mid-way (F-Droid's build server already uses a fresh checkout per build). `git clone --local --no-hardlinks` copies only committed files. When testing uncommitted tracked edits, apply them to the clone with `git diff HEAD | git -C "$BUILD_DIR" apply` (and copy any untracked files), or commit them on a temporary branch before cloning.
+
+Set `PASEO_FDROID_BUILD=1` for `npm ci` (or `npm install`), Expo prebuild, and Gradle:
 
 ```bash
+BUILD_DIR="$(mktemp -d)"
+git clone --local --no-hardlinks . "$BUILD_DIR"
+cd "$BUILD_DIR"
 PASEO_FDROID_BUILD=1 npm ci
+npm run build:app-deps
 cd packages/app
 PASEO_FDROID_BUILD=1 APP_VARIANT=production npx expo prebuild --platform android --clean --non-interactive
 cd android

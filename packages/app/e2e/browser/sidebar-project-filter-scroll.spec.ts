@@ -10,6 +10,12 @@ import {
   openCommandCenter,
   openCommandCenterWithShortcut,
 } from "../support/helpers/command-center";
+import {
+  connectNoProjectHost,
+  expectNoProjectGroupExpanded,
+  noProjectGroup,
+  toggleNoProjectGroup,
+} from "../support/helpers/no-project";
 import { openFilesPanel } from "../support/helpers/workspace-tabs";
 import { sidebarRow } from "../support/helpers/sidebar-sections";
 import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
@@ -344,5 +350,58 @@ test("Cmd-K in Settings offers matching workspaces and omits project jumps", asy
     await expect(page).toHaveURL(new RegExp(subject.workspaceId));
   } finally {
     await subject.cleanup();
+  }
+});
+
+test("Cmd-K reveals a workspace from a folded offscreen No project group", async ({
+  page,
+}, testInfo) => {
+  const host = await connectNoProjectHost();
+  const projects = await seedManyProjects();
+  const current = await seedWorkspace({
+    repoPrefix: "current-project-",
+    title: "Billing dashboard",
+  });
+  try {
+    const subject = await host.createWorkspace("Invoice notes");
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(buildHostWorkspaceRoute(getServerId(), current.workspaceId));
+
+    const scroll = page.getByTestId("sidebar-project-workspace-list-scroll");
+    await expect(scroll.locator('[data-testid^="sidebar-project-row-"]')).toHaveCount(
+      PROJECT_COUNT + 1,
+    );
+    await toggleNoProjectGroup(page, false);
+    // The web modal restores focus to its opener. Open it outside the scrolling list.
+    const panel = await openCommandCenter(page);
+    await panel.getByTestId("command-center-input").fill(subject.title);
+    await expect(
+      panel.getByTestId(`command-center-workspace-${getServerId()}:${subject.workspaceId}`),
+    ).toBeVisible();
+    await scroll.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
+    await expect(noProjectGroup(page)).not.toBeInViewport();
+    await page.keyboard.press("Enter");
+
+    await expect(panel).toBeHidden();
+    await expect(page).toHaveURL(new RegExp(subject.workspaceId));
+    const row = sidebarRow(page, subject.workspaceId);
+    await expect(row).toBeVisible({ timeout: 10_000 });
+    await expectNoProjectGroupExpanded(page, true);
+    await expect(async () => {
+      const target = await requireBox(row);
+      expect(Math.abs(target.y - (await requireBox(scroll)).y)).toBeLessThanOrEqual(1);
+    }).toPass({ timeout: 10_000 });
+    const screenshot = testInfo.outputPath("sidebar-jump-no-project.png");
+    await scroll.screenshot({ path: screenshot, animations: "disabled" });
+    await testInfo.attach("Sidebar jump to a workspace without a project", {
+      path: screenshot,
+      contentType: "image/png",
+    });
+  } finally {
+    await current.cleanup();
+    await projects.cleanup();
+    await host.close();
   }
 });

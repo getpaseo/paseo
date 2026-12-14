@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
@@ -1440,6 +1441,10 @@ export const es: TranslationResources = {
     pinned: {
       title: "Anclados",
     },
+    noProject: {
+      title: "Sin proyecto",
+      createWorkspace: "Crear un espacio de trabajo nuevo sin proyecto",
+    },
     plugins: {
       title: "Plugins",
     },
@@ -1602,6 +1607,7 @@ export const es: TranslationResources = {
       branch: "Rama",
       baseNotApplicable: "No aplicable",
       host: "Host",
+      noProject: "Sin proyecto",
     },
     titlePlaceholder: "Título (opcional)",
     errors: {
@@ -1613,6 +1619,7 @@ export const es: TranslationResources = {
         "{{branch}} está activa en el directorio del proyecto. Elige Directorio del proyecto para trabajar en ella, o crea una rama a partir de ella.",
       branchInWorktree:
         "{{branch}} está activa en {{path}}. Elige ese worktree en Worktree existente, o crea una rama a partir de ella.",
+      noProjectUnsupported: "Actualiza el host para empezar un espacio de trabajo sin proyecto.",
     },
     tooltips: {
       project: "Choose the project",
@@ -3138,9 +3145,17 @@ export const es: TranslationResources = {
       versionDiffers: "La versión difiere de este dispositivo.",
       releaseChannel: {
         label: "Canal de lanzamiento",
-        description: "Cambie aBetapara recibir actualizaciones antes y ayudar a darles forma",
+        description: "Hay builds Nightly los días en que main cambia",
+        nightlyDescription: "Se compila desde main los días en que cambia. Algo puede fallar.",
+        leavingNightly: "Esta Nightly sigue instalada hasta que Stable la alcance",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Informar de un problema",
+        viewChanges: "Ver cambios",
+        confirmTitle: "¿Cambiar a Nightly?",
+        confirmMessage:
+          "Se compila una nueva Nightly desde main los días en que cambia. Algo puede fallar. Elige Stable si dependes de Paseo para tu trabajo diario.",
+        confirmLabel: "Usar Nightly",
       },
       autoUpdate: {
         label: "Actualizaciones automáticas",
@@ -3946,4 +3961,5 @@ export const es: TranslationResources = {
       cancel: "cancelar",
     },
   },
+  mcpServer: mcpServer.es,
 };

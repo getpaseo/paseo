@@ -61,19 +61,26 @@ test("real OpenCode server advertises agent-scoped notification descriptions", a
     const response = await sdk.tool.list({ directory: root, provider: "openai", model: "gpt-5.4" });
     expect(response.error).toBeUndefined();
     const agentCatalog = createPaseoToolCatalog({ ...dependencies, callerAgentId: "caller" });
-    for (const name of ["create_agent", "send_agent_prompt"]) {
-      const actual = response.data!.find((tool) => tool.id === `paseo_${name}`)!;
-      expect(actual).toBeDefined();
-      const expected = serializePaseoToolInputParameters(agentCatalog.getTool(name)!);
-      expect(actual.parameters).toMatchObject({
-        properties: {
-          notifyOnFinish: {
-            description: (expected.properties as Record<string, { description: string }>)
-              .notifyOnFinish.description,
-          },
+    const createActual = response.data!.find((tool) => tool.id === "paseo_create_agent")!;
+    expect(createActual).toBeDefined();
+    const createExpected = serializePaseoToolInputParameters(agentCatalog.getTool("create_agent")!);
+    expect(createActual.parameters).toMatchObject({
+      properties: {
+        subscribe: {
+          description: (createExpected.properties as Record<string, { description: string }>)
+            .subscribe.description,
         },
-      });
-    }
+        detached: {
+          description: (createExpected.properties as Record<string, { description: string }>)
+            .detached.description,
+        },
+      },
+    });
+    const sendActual = response.data!.find((tool) => tool.id === "paseo_send_agent_prompt")!;
+    expect(sendActual).toBeDefined();
+    expect(sendActual.parameters).not.toMatchObject({
+      properties: { notifyOnFinish: expect.anything() },
+    });
   } finally {
     await inspection?.release();
     await manager.shutdown();

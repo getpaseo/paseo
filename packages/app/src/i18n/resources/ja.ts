@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
@@ -1417,6 +1418,10 @@ export const ja: TranslationResources = {
     pinned: {
       title: "固定済み",
     },
+    noProject: {
+      title: "プロジェクトなし",
+      createWorkspace: "プロジェクトなしで新しいワークスペースを作成",
+    },
     plugins: {
       title: "プラグイン",
     },
@@ -1579,6 +1584,7 @@ export const ja: TranslationResources = {
       branch: "ブランチ",
       baseNotApplicable: "該当なし",
       host: "ホスト",
+      noProject: "プロジェクトなし",
     },
     titlePlaceholder: "タイトル（任意）",
     errors: {
@@ -1590,6 +1596,8 @@ export const ja: TranslationResources = {
         "{{branch}} はプロジェクトディレクトリでチェックアウト済みです。そこで作業するにはプロジェクトディレクトリを選ぶか、そこから新しいブランチを作成してください。",
       branchInWorktree:
         "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
+      noProjectUnsupported:
+        "プロジェクトなしでワークスペースを始めるには、ホストを更新してください。",
     },
     tooltips: {
       project: "Choose the project",
@@ -3098,9 +3106,17 @@ export const ja: TranslationResources = {
       versionDiffers: "このデバイスとバージョンが異なります",
       releaseChannel: {
         label: "リリースチャンネル",
-        description: "ベータに切り替えると早期に更新を取得してフィードバックを提供できます",
+        description: "Nightly は main に変更があった日にビルドされます",
+        nightlyDescription: "main に変更があった日にビルドされます。不具合が起きる場合があります。",
+        leavingNightly: "安定版が追いつくまで、この Nightly はインストールされたままです",
         stable: "安定版",
-        beta: "ベータ",
+        nightly: "Nightly",
+        reportIssue: "問題を報告",
+        viewChanges: "変更を見る",
+        confirmTitle: "Nightly に切り替えますか？",
+        confirmMessage:
+          "Nightly は main に変更があった日に新しくビルドされます。不具合が起きる場合があります。日常の作業で Paseo を使うなら安定版を選んでください。",
+        confirmLabel: "Nightly を使う",
       },
       autoUpdate: {
         label: "自動更新",
@@ -3906,4 +3922,5 @@ export const ja: TranslationResources = {
       cancel: "キャンセル",
     },
   },
+  mcpServer: mcpServer.ja,
 } as const;

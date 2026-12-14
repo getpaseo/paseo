@@ -354,7 +354,9 @@ test(
       }
       await mcp.connect(
         new StreamableHTTPClientTransport(
-          new URL(`http://127.0.0.1:${localDaemon.port}/mcp/agents?callerAgentId=${liveCaller.id}`),
+          new URL(
+            `http://127.0.0.1:${localDaemon.port}/_internal/mcp/agents?callerAgentId=${liveCaller.id}`,
+          ),
           { requestInit: { headers: { Authorization: `Bearer ${localToken}` } } },
         ),
       );

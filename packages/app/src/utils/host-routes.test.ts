@@ -237,6 +237,15 @@ describe("global routes", () => {
       }),
     ).toBe("/new?serverId=local&dir=%2Frepo%2Fproject&draftId=draft-1");
   });
+
+  it("buildNewWorkspaceRoute starts with no project", () => {
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: true })).toBe(
+      "/new?serverId=local&noProject=1",
+    );
+    expect(buildNewWorkspaceRoute({ serverId: "local", noProject: false })).toBe(
+      "/new?serverId=local",
+    );
+  });
 });
 
 describe("host settings section slugs", () => {

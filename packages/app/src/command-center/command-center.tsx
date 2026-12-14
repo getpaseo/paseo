@@ -41,6 +41,7 @@ import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
 import Check from "lucide-react-native/icons/check";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
@@ -242,7 +243,11 @@ function archivedWorkspaceResult(input: {
   const project = workspace.projectKey
     ? getProjectSummaryForHostProject(input.projects, workspace.serverId, workspace.projectKey)
     : undefined;
-  const projectName = project?.projectName ?? workspace.projectName ?? workspace.name;
+  // A workspace that belongs to no project has no project to name or draw.
+  const projectName =
+    workspace.projectKey === null
+      ? null
+      : (project?.projectName ?? workspace.projectName ?? workspace.name);
   const openAgent = (agentId?: string) => {
     clearCommandCenterFocusRestoreElement();
     openArchivedWorkspace(workspace, agentId);
@@ -259,11 +264,16 @@ function archivedWorkspaceResult(input: {
     ]),
     serverId: workspace.serverId,
     workspaceId: workspace.workspaceId,
-    project: {
-      viewKey: project?.viewKey ?? `archived:${workspace.key}`,
-      name: projectName,
-      iconDataUri: project ? (input.iconDataByProjectViewKey.get(project.viewKey) ?? null) : null,
-    },
+    project:
+      projectName === null
+        ? null
+        : {
+            viewKey: project?.viewKey ?? `archived:${workspace.key}`,
+            name: projectName,
+            iconDataUri: project
+              ? (input.iconDataByProjectViewKey.get(project.viewKey) ?? null)
+              : null,
+          },
     changeRequestNumber: null,
     activityAt: workspace.archivedAt,
     agents: titledAgents(workspace.agents),
@@ -289,7 +299,11 @@ function useWorkspaceRows(open: boolean, canRevealProjects: boolean): WorkspaceR
   const { agents, isInitialLoad: agentsLoading } = useAggregatedAgents({ demand: open });
   const isCompact = useIsCompactFormFactor();
   const getLeadingPresentation = useGetLeadingPresentation();
-  const { projects, isLoading: projectsLoading } = useProjects({ enabled: open });
+  const {
+    projects,
+    unownedWorkspaces,
+    isLoading: projectsLoading,
+  } = useProjects({ enabled: open });
   const hosts = useHosts();
   const workspacesArriving = useWorkspacesArriving(open, hosts);
   const showHost = hosts.length > 1;
@@ -366,9 +380,32 @@ function useWorkspaceRows(open: boolean, canRevealProjects: boolean): WorkspaceR
         }
       }
     }
+    for (const { serverId, serverName, workspace } of unownedWorkspaces) {
+      if (workspace.archivingAt) continue;
+      const key = `${serverId}:${workspace.id}`;
+      rows.push(
+        preserve({
+          kind: "workspace",
+          id: `workspace:${key}`,
+          title: workspace.title ?? workspace.name,
+          subtitle: joinSubtitleParts([showHost ? serverName : null, workspace.currentBranch]),
+          serverId,
+          workspaceId: workspace.id,
+          project: null,
+          changeRequestNumber: workspace.changeRequestNumber,
+          activityAt: workspace.statusEnteredAt,
+          agents: agentsByWorkspace.get(key) ?? NO_WORKSPACE_AGENTS,
+          matchedAgent: null,
+          archived: false,
+          background: workspace.background,
+          run: createWorkspaceResultAction(serverId, workspace.id),
+          openAgent: createAgentResultAction(serverId),
+        }),
+      );
+    }
     previousRows.current = nextRows;
     return rows;
-  }, [agents, iconDataByProjectViewKey, open, projects, showHost]);
+  }, [agents, iconDataByProjectViewKey, open, projects, showHost, unownedWorkspaces]);
 
   const archivedResult = useMemo(() => {
     const hostLabels = new Map(hosts.map((host) => [host.serverId, host.label]));
@@ -1470,6 +1507,9 @@ function WorkspaceResultIcon({
  * Hidden from assistive tech so the fallback's initial does not prefix the row's name.
  */
 function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceResult["project"] }) {
+  if (project === null) {
+    return <NoProjectIcon />;
+  }
   const initial = projectIconPlaceholderLabelFromDisplayName(project.name).charAt(0).toUpperCase();
   return (
     <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden>
@@ -1480,6 +1520,22 @@ function DecorativeProjectIcon({ project }: { project: CommandCenterWorkspaceRes
         size={16}
         textStyle={styles.projectIconFallbackText}
       />
+    </View>
+  );
+}
+
+const ThemedNoProjectIcon = getCommandCenterIcon(NoProjectFolderIcon);
+
+/** The glyph the sidebar's No project group leads with, for a workspace that has no project. */
+function NoProjectIcon() {
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      aria-hidden
+      testID="command-center-no-project-icon"
+    >
+      <ThemedNoProjectIcon size={16} />
     </View>
   );
 }

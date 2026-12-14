@@ -433,7 +433,7 @@ function readLocalCredentialHeaders(paseoHome) {
 async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
@@ -684,7 +684,7 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
 
 async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
     { requestInit: readLocalCredentialHeaders(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
