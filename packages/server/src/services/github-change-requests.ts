@@ -103,6 +103,7 @@ function checkState(status: string | null): ChangeRequestSnapshot["checksState"]
 const activitySchema = z.object({ id: z.string(), url: z.string().url() });
 const reviewSchema = activitySchema.extend({ submittedAt: z.string().nullable() });
 const inlineSchema = activitySchema.extend({ publishedAt: z.string().nullable() });
+const mergeQueueRemovalSchema = z.object({ id: z.string(), reason: z.string().nullable() });
 const prStates = { OPEN: "open", CLOSED: "closed", MERGED: "merged" } as const;
 const prSchema = z.object({
   state: z.enum(["OPEN", "CLOSED", "MERGED"]),
@@ -112,7 +113,14 @@ const prSchema = z.object({
   comments: pageSchema,
   reviews: pageSchema,
   reviewThreads: pageSchema,
+  timelineItems: z.object({ nodes: z.array(mergeQueueRemovalSchema) }),
 });
+
+// Merge queue checks run on a queue branch, so their failures never reach the head commit's
+// rollup. A removal is the only signal; a poll never sees more than a few new ones.
+const mergeQueueRemovals = `timelineItems(last: 10, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+    nodes { ... on RemovedFromMergeQueueEvent { id reason } }
+  }`;
 
 function connection(name: string, fields: string, cursor?: string, size = PAGE_SIZE) {
   return `${name}(first: ${size}${cursor ? `, after: ${JSON.stringify(cursor)}` : ""}) {
@@ -223,6 +231,7 @@ export async function readGitHubChangeRequests(
         ${conversation()}
         ${connection("reviews", reviewFields)}
         ${connection("reviewThreads", threadFields, undefined, REVIEW_THREAD_PAGE_SIZE)}
+        ${mergeQueueRemovals}
       `,
       ),
       accept(result) {
@@ -234,7 +243,12 @@ export async function readGitHubChangeRequests(
           checksState: checkState(pr.statusCheckRollup?.state ?? null),
           checks: [],
           reviewDecision: pr.reviewDecision,
-          activity: [],
+          activity: pr.timelineItems.nodes.map(({ id, reason }) => ({
+            id,
+            url,
+            kind: "merge queue removal",
+            message: `Removed from the merge queue${reason ? ` (${reason})` : ""}.`,
+          })),
         };
         snapshots.set(url, snapshot);
         if (pr.statusCheckRollup) {

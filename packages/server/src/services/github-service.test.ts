@@ -5326,6 +5326,7 @@ describe("exact GitHub pull request observations", () => {
       comments: empty,
       reviews: empty,
       reviewThreads: empty,
+      timelineItems: { nodes: [] },
     };
     const paged = {
       pullRequest: {
@@ -5386,6 +5387,64 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  it("reports a removal from the merge queue as new activity", async () => {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const removal = { id: "RFMQE_1", reason: "failed_checks" };
+    const runner = createRunner([
+      JSON.stringify({
+        data: {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4900,
+            resetAt: new Date(Date.now() + 100_000).toISOString(),
+          },
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: null,
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+              timelineItems: { nodes: [removal] },
+            },
+          },
+        },
+      }),
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const snapshots: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          throw error;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+
+      expect(snapshots).toEqual([
+        expect.objectContaining({
+          activity: [
+            {
+              id: "RFMQE_1",
+              kind: "merge queue removal",
+              url: "https://github.com/acme/widgets/pull/41",
+              message: "Removed from the merge queue (failed_checks).",
+            },
+          ],
+        }),
+      ]);
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
@@ -5435,6 +5494,7 @@ it("batches co-due workspace discovery and exact PR reads with one check rollup"
           comments: { nodes: [], pageInfo },
           reviews: { nodes: [], pageInfo },
           reviewThreads: { nodes: [], pageInfo },
+          timelineItems: { nodes: [] },
         },
       },
     }),
@@ -5524,6 +5584,7 @@ it("skips pagination after the last exact observer releases its PR", async () =>
             comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
             reviews: empty,
             reviewThreads: empty,
+            timelineItems: { nodes: [] },
           },
         },
       }),
