@@ -2178,6 +2178,29 @@ describe("install attempts", () => {
     expect(second.runtime.installedVersions).toEqual(["1.2.5"]);
   });
 
+  it("takes a newer paced release after the failed target is staged again", async () => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    await installOnQuit(first);
+
+    const second = install.launch("1.2.3");
+    await second.installAttempts.start();
+    await stageUpdate(second);
+    const newer = { ...rolledOutUpdate, version: "1.2.5" };
+    second.runtime.nextCheck({ isUpdateAvailable: true, updateInfo: newer });
+    const check = await second.service.checkForAppUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+      intent: "automatic",
+    });
+    second.runtime.finishUpdateDownload(newer);
+
+    expect(check.latestVersion).toBe("1.2.5");
+    expect(await installOnQuit(second, newer)).toBe(true);
+    expect(second.runtime.installedVersions).toEqual(["1.2.5"]);
+  });
+
   it("still installs the failed target when the user asks for it", async () => {
     const install = await createAttemptsInstall();
     const first = install.launch("1.2.3");

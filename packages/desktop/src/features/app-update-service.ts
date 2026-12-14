@@ -279,15 +279,17 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * an install that is slow to restart does not download every release. The
    * hold covers only a run of paced releases seen one after the other: a gap
    * means a release was missed, and the missed one may have been the fix for
-   * the staged one. Emergency releases and manual checks always replace it.
+   * the staged one. Emergency releases and manual checks always replace it. A staged
+   * update whose install already failed holds nothing: it will not be installed at quit.
    */
-  function stagedUpdateHoldsAgainst(
+  async function stagedUpdateHoldsAgainst(
     info: RuntimeUpdateInfo,
     releaseChannel: AppReleaseChannel,
-  ): boolean {
+  ): Promise<boolean> {
     const staged = downloadedUpdateVersion;
     if (staged === null || stagedChainHead === null) return false;
     if (cachedUpdateInfo?.version !== staged || info.version === staged) return false;
+    if (await deps.installAttempts.hasFailedInstall(staged)) return false;
 
     const { rolloutHours } = rolloutManifestSchema.parse(info);
     if (!isPacedRelease({ channel: releaseChannel, rolloutHours })) return false;
@@ -307,7 +309,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
     try {
       const { rolloutHours, releaseDate } = rolloutManifestSchema.parse(info);
       if (!isPacedRelease({ channel: releaseChannel, rolloutHours })) return true;
-      if (stagedUpdateHoldsAgainst(info, releaseChannel)) return false;
+      if (await stagedUpdateHoldsAgainst(info, releaseChannel)) return false;
       if (await deps.pacing.isInUpdateCooldown()) return false;
 
       return shouldAdmitAppUpdate({
@@ -485,20 +487,23 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
    * update admitted earlier survives only when the feed still names it, or
    * when it is staged and holds against the release the feed names now.
    */
-  function resolveUnavailableUpdateResult(
+  async function resolveUnavailableUpdateResult(
     check: {
       currentVersion: string;
       releaseChannel: AppReleaseChannel;
       intent: AppUpdateCheckIntent;
     },
     info: RuntimeUpdateInfo,
-  ): AppUpdateCheckResult {
+  ): Promise<AppUpdateCheckResult> {
     const admittedUpdate = buildPreviouslyAdmittedUpdateResult(check.currentVersion, info);
     if (admittedUpdate) {
       return admittedUpdate;
     }
 
-    if (check.intent === "automatic" && stagedUpdateHoldsAgainst(info, check.releaseChannel)) {
+    if (
+      check.intent === "automatic" &&
+      (await stagedUpdateHoldsAgainst(info, check.releaseChannel))
+    ) {
       stagedChainHead = info.version;
       return buildKnownUpdateResult(check.currentVersion);
     }
@@ -598,7 +603,7 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         }
 
         if (!result.isUpdateAvailable) {
-          return resolveUnavailableUpdateResult(
+          return await resolveUnavailableUpdateResult(
             { currentVersion, releaseChannel, intent },
             result.updateInfo,
           );
