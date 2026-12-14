@@ -1,8 +1,12 @@
 import { constants as bufferConstants } from "node:buffer";
+import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+const execFileAsync = promisify(execFile);
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -245,7 +249,12 @@ describe("importing a renamed Claude session", () => {
     const transcript = path.join(projectDir, `${sessionId}.jsonl`);
     // A hole stands in for the long session this used to fail on: the file only
     // has to be longer than a string can be, and the rename sits at its end.
+    // On Windows NTFS, mark the file sparse before extending it so appending
+    // past the hole does not synchronously zero-fill 512 MiB on disk.
     await fs.writeFile(transcript, "");
+    if (process.platform === "win32") {
+      await execFileAsync("fsutil", ["sparse", "setflag", transcript]);
+    }
     await fs.truncate(transcript, bufferConstants.MAX_STRING_LENGTH + 1);
     await fs.appendFile(
       transcript,
