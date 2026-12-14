@@ -272,6 +272,7 @@ function buildAgentManagerSpies() {
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
     listAgentBackgroundWork: vi.fn().mockReturnValue([]),
     getAgentWaitingOn: vi.fn().mockReturnValue(0),
+    getAgentLocalWaitingOn: vi.fn().mockReturnValue(0),
     getLastAssistantMessage: vi.fn().mockResolvedValue(null),
     listAgents: vi.fn().mockReturnValue([]),
     getTimeline: vi.fn().mockReturnValue([]),

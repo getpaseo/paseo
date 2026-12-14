@@ -52,6 +52,7 @@ export function asAgentManager(stub: {
     effectiveOptionsFor: (_provider: string, own?: Record<string, unknown>) => own ?? {},
     getAgentBackgroundWorkSummary: () => undefined,
     getAgentWaitingOn: () => 0,
+    getAgentLocalWaitingOn: () => 0,
     ...stub,
   });
 }
