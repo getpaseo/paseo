@@ -757,11 +757,12 @@ describe("terminal worker reaper without process identity", () => {
     expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
   });
 
-  it("treats a live pid with nothing on the worker's socket as another process, signals it never, and retires the record", async () => {
+  it("treats a live unrelated pid with nothing on the worker's socket as another process, signals it never, and retires the record", async () => {
     const home = makeHome();
     const reusedWorkerPid = spawnIdle().pid!;
     const recordPath = writeRecord(home, {
       pid: reusedWorkerPid,
+      identity: undefined,
     });
 
     const result = await reapTerminalWorkers({ paseoHome: home, inspector: noIdentity });
@@ -769,6 +770,128 @@ describe("terminal worker reaper without process identity", () => {
     expect(result).toEqual({ records: 1, retired: 1, signaled: [] });
     expect(isAlive(reusedWorkerPid)).toBe(true);
     expect(existsSync(recordPath)).toBe(false);
+  });
+
+  it("force kills a live owned worker whose socket is refused instead of retiring it unsignaled", async () => {
+    const home = makeHome();
+    const worker = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1e9)", "--", "--paseo-terminal-worker", "record-under-test"],
+      { detached: true, stdio: "ignore" },
+    );
+    children.push(worker);
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\paseo-test-refused-${Date.now()}-record-under-test`
+        : path.join(home, "missing-record-under-test.sock");
+    const recordPath = writeRecord(home, {
+      pid: worker.pid!,
+      socketPath,
+      identity: undefined,
+    });
+
+    const result = await reapTerminalWorkers({
+      paseoHome: home,
+      inspector: noIdentity,
+      gracefulMs: 300,
+    });
+
+    expect(result.signaled).toContain(worker.pid);
+    await waitUntilGone(worker.pid!);
+    expect(isAlive(worker.pid!)).toBe(false);
+    expect(existsSync(recordPath)).toBe(false);
+    expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
+  });
+
+  it("force kills a live owned worker that closes its socket during authentication instead of retiring it unsignaled", async () => {
+    const home = makeHome();
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\paseo-test-close-on-auth-${Date.now()}-record-under-test`
+        : path.join(home, "close-on-auth-record-under-test.sock");
+    const worker = spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+          const net = require("node:net");
+          const server = net.createServer((socket) => {
+            socket.on("error", () => {});
+            socket.once("data", () => {
+              socket.destroy();
+              server.close();
+            });
+          });
+          server.listen(${JSON.stringify(socketPath)}, () => process.stdout.write("listening\\n"));
+          setInterval(() => {}, 1e9);
+        `,
+        "--",
+        "--paseo-terminal-worker",
+        "record-under-test",
+      ],
+      { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    children.push(worker);
+    await new Promise((resolve) => worker.stdout!.once("data", resolve));
+    const recordPath = writeRecord(home, {
+      pid: worker.pid!,
+      socketPath,
+      identity: undefined,
+    });
+
+    const result = await reapTerminalWorkers({
+      paseoHome: home,
+      inspector: noIdentity,
+      gracefulMs: 300,
+    });
+
+    expect(result.signaled).toContain(worker.pid);
+    await waitUntilGone(worker.pid!);
+    expect(isAlive(worker.pid!)).toBe(false);
+    expect(existsSync(recordPath)).toBe(false);
+    expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
+  });
+
+  it("keeps cleanup unconfirmed without signaling when a live pid with a refused socket cannot be verified", async () => {
+    const home = makeHome();
+    const live = spawnIdle();
+    const socketPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\paseo-test-unverified-${Date.now()}-record-under-test`
+        : path.join(home, "unverified-record-under-test.sock");
+    writeRecord(home, {
+      pid: live.pid!,
+      socketPath,
+      identity: undefined,
+    });
+    const unavailableInspector: TerminalWorkerProcessInspector = {
+      reportsSessions: false,
+      reportsBirthTimes: false,
+      inspect: async () => ({
+        status: "error",
+        error: new Error("process inspection unavailable"),
+      }),
+      listProcesses: async () => [],
+      readEnvironment: async () => null,
+    };
+
+    await expect(
+      reapTerminalWorkers({
+        paseoHome: home,
+        inspector: unavailableInspector,
+        gracefulMs: 200,
+        confirmMs: 100,
+      }),
+    ).rejects.toBeInstanceOf(TerminalCleanupNotConfirmedError);
+
+    expect(isAlive(live.pid!)).toBe(true);
+    expect(await readUnconfirmedTerminalCleanup(home)).toEqual([
+      expect.objectContaining({
+        pid: live.pid!,
+        role: "worker",
+        reason: "inspection failed",
+      }),
+    ]);
   });
 
   it.skipIf(isPlatform("win32"))(

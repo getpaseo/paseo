@@ -9,6 +9,7 @@ import {
   identifyTerminalWorker,
   authorizeTerminalWorkerTermination,
   type ProcessOwnership,
+  type WorkerOwnership,
 } from "./terminal-worker-ownership.js";
 import {
   collectDescendants,
@@ -255,7 +256,7 @@ async function reapRecord(
     return { signaled: [], unresolved: [] };
   }
 
-  const worker = await identifyTerminalWorker(record);
+  const worker = await identifyTerminalWorker(record, { inspector });
   const discovery = await collectCandidates(record, inspector, log);
   const tracked: TrackedProcesses = {
     record,
@@ -271,21 +272,23 @@ async function reapRecord(
   const shutdownMs = shutdownWindow(tracked.worker, input.gracefulMs);
   if (shutdownMs > 0) {
     await requestWorkerShutdown(record, shutdownMs, log);
+    await waitUntilSettled(tracked, Date.now() + shutdownMs);
   }
-  await waitUntilSettled(tracked, Date.now() + shutdownMs);
 
   let signaled: number[] = [];
   if (!isSettled(tracked)) {
     signaled = await forceKillOwned(tracked, recordPath, log);
-    await waitUntilSettled(tracked, Date.now() + input.confirmMs);
+    if (signaled.length > 0) {
+      await waitUntilSettled(tracked, Date.now() + input.confirmMs);
+    }
   }
 
   return await keepUnresolved(input, tracked, signaled, null);
 }
 
-// Only an accepting socket authorizes shutdown and eventual forced termination.
-function shutdownWindow(worker: ProcessOwnership, gracefulMs: number): number {
-  if (worker.status === "owned") return gracefulMs;
+// Only an accepting socket can receive a graceful shutdown request.
+function shutdownWindow(worker: WorkerOwnership, gracefulMs: number): number {
+  if (worker.status === "owned" && worker.proof === "socket") return gracefulMs;
 
   return 0;
 }
@@ -331,7 +334,7 @@ async function keepUnresolved(
 interface TrackedProcesses {
   record: TerminalWorkerRecord;
   inspector: TerminalWorkerProcessInspector;
-  worker: ProcessOwnership;
+  worker: WorkerOwnership;
   candidates: Candidate[];
 }
 
@@ -345,7 +348,9 @@ function isSettled(tracked: TrackedProcesses): boolean {
 
 async function refreshTracked(tracked: TrackedProcesses): Promise<void> {
   if (isOpen(tracked.worker)) {
-    tracked.worker = await identifyTerminalWorker(tracked.record);
+    tracked.worker = await identifyTerminalWorker(tracked.record, {
+      inspector: tracked.inspector,
+    });
   }
   for (const candidate of tracked.candidates) {
     if (isOpen(candidate.state)) {
@@ -374,7 +379,7 @@ async function forceKillOwned(
   const { record, inspector } = tracked;
   const signaled: number[] = [];
   if (tracked.worker.status === "owned") {
-    tracked.worker = await authorizeTerminalWorkerTermination(record);
+    tracked.worker = await authorizeTerminalWorkerTermination(record, { inspector });
     if (tracked.worker.status === "owned") {
       await forceKillWorker(record.pid);
       signaled.push(record.pid);
