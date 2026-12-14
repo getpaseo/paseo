@@ -29,6 +29,8 @@ describe("SQLite agent subscription store", () => {
       modules: [agentSubscriptionsSchema],
       logger,
     });
+    // Register dir removal before db.close() so toReversed() closes SQLite before unlinking on Windows.
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
     cleanups.push(() => {
       try {
         db.close();
@@ -36,7 +38,6 @@ describe("SQLite agent subscription store", () => {
         // already closed by test
       }
     });
-    cleanups.push(() => rm(dir, { recursive: true, force: true }));
     return { dir, dbPath, db, store: createSqliteAgentSubscriptionStore(db), logger };
   }
 

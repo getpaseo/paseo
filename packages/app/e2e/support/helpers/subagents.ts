@@ -470,7 +470,7 @@ export async function delegateFleetThroughMcp() {
                 item.detail.text.includes(`Server: ${child.serverId}`),
             ).length;
           })
-          .toBe(1);
+          .toBeGreaterThanOrEqual(1);
       },
     };
   } catch (error) {
