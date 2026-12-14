@@ -5386,6 +5386,106 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  async function observeChecks(rollup: { state: string; contexts: unknown[] }) {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const runner = createRunner([
+      JSON.stringify({
+        data: {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4900,
+            resetAt: new Date(Date.now() + 100_000).toISOString(),
+          },
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: {
+                state: rollup.state,
+                contexts: { ...empty, nodes: rollup.contexts },
+              },
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+            },
+          },
+        },
+      }),
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const snapshots: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          throw error;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      return snapshots;
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  }
+
+  function checkRun(input: { id: string; name: string; conclusion: string; workflowRun: number }) {
+    return {
+      __typename: "CheckRun",
+      id: input.id,
+      name: input.name,
+      status: "COMPLETED",
+      conclusion: input.conclusion,
+      checkSuite: { workflowRun: { databaseId: input.workflowRun } },
+    };
+  }
+
+  it("counts only the latest run of each check, so a superseded cancelled run does not block passing", async () => {
+    const snapshots = await observeChecks({
+      // GitHub's rollup state still counts the superseded cancelled run.
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "plan-1", name: "plan", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "plan-2", name: "plan", conclusion: "SUCCESS", workflowRun: 2 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "plan-2", state: "passed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a cancelled run that no newer run replaced as failed", async () => {
+    const snapshots = await observeChecks({
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "lint", name: "lint", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "failed",
+        checks: [
+          expect.objectContaining({ id: "lint", state: "failed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
