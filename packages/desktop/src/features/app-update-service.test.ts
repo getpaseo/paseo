@@ -195,6 +195,7 @@ function createService(input?: {
   now?: () => number;
   bucket?: (version: string) => Promise<number>;
   pacing?: AppUpdatePacing;
+  stagedUpdateFile?: () => string;
   updateMode?: () => DesktopUpdateMode | Promise<DesktopUpdateMode>;
   reportSettingsError?: (error: unknown) => void;
   onDownloadProgress?: (progress: AppUpdateDownloadProgress | null) => void;
@@ -206,6 +207,7 @@ function createService(input?: {
     now: input?.now ?? (() => Date.parse("2026-04-28T12:00:00.000Z")),
     bucket: input?.bucket ?? (async () => 0.99),
     pacing: input?.pacing ?? unpaced,
+    stagedUpdateFile: input?.stagedUpdateFile,
     updateMode: input?.updateMode,
     reportSettingsError: input?.reportSettingsError,
     onDownloadProgress: input?.onDownloadProgress,
@@ -1367,6 +1369,7 @@ function startApp(
     now?: () => number;
     bucket?: (version: string) => Promise<number>;
     pacing?: AppUpdatePacing;
+    stagedUpdateFile?: () => string;
     updateMode?: () => DesktopUpdateMode;
   },
 ): RunningApp {
@@ -1374,6 +1377,7 @@ function startApp(
     now: options?.now ?? (() => START),
     bucket: options?.bucket ?? (async () => 0),
     pacing: options?.pacing,
+    stagedUpdateFile: options?.stagedUpdateFile,
     updateMode: options?.updateMode,
   });
   const app: RunningApp = {
@@ -1440,7 +1444,12 @@ async function createInstall(): Promise<Install> {
         now: () => now,
       });
       await pacing.start();
-      return startApp(version, { ...options, now: () => now, pacing });
+      return startApp(version, {
+        ...options,
+        now: () => now,
+        pacing,
+        stagedUpdateFile: () => path.join(userData, "app-update-staged.txt"),
+      });
     },
   };
 }
@@ -1685,6 +1694,23 @@ describe("automatic check interval", () => {
     expect(await app.check()).toMatchObject({ hasUpdate: true, downloading: true });
     expect(app.runtime.checkCount).toBe(2);
   });
+});
+
+describe("staged update across launches", () => {
+  for (const failure of ["rejected", "unreadable"] as const) {
+    it(`keeps a staged update when quit-time revalidation is ${failure}`, async () => {
+      const install = await createInstall();
+      const app = await install.launch("1.2.3");
+      await app.stage(pacedRelease("1.2.4"));
+      if (failure === "rejected") app.runtime.failNextCheck(new Error("ERR_CONNECTION_RESET"));
+      else app.runtime.nextCheck(null);
+      expect(await app.quit()).toBe(false);
+      install.advance(7 * HOUR_MS);
+      const relaunched = await install.launch("1.2.3");
+      relaunched.publish(pacedRelease("1.2.4"));
+      expect(await relaunched.check()).toMatchObject({ hasUpdate: true, readyToInstall: true });
+    });
+  }
 });
 
 describe("update cooldown", () => {
