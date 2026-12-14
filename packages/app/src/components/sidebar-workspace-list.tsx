@@ -50,7 +50,11 @@ import Trash2 from "lucide-react-native/icons/trash";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
 import Plus from "lucide-react-native/icons/plus";
-import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import {
+  useHosts,
+  useHostRuntimeConnectionStatus,
+  useHostRuntimeConnectionStatuses,
+} from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -156,6 +160,7 @@ import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
+  resolveNoProjectNewWorkspaceServerId,
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
@@ -1768,8 +1773,8 @@ function ProjectBlock({
 
 /**
  * The workspaces that belong to no project, as one group above the projects. Built from the same
- * pieces as a project's block, without what only a project has: an icon, a menu, a drag handle and
- * a new-workspace action.
+ * pieces as a project's block, with the same '+' to start a workspace, and without what only a
+ * project has: its own icon, a menu and a drag handle.
  */
 function NoProjectBlock({
   workspaces,
@@ -1828,25 +1833,24 @@ function NoProjectBlock({
     toggleWorkspaceGroupCollapsed(NO_PROJECT_GROUP_KEY);
   }, [collapsed, groupReveal, toggleWorkspaceGroupCollapsed]);
 
-  // Like a project's '+': the host you are on when it can, otherwise a host already in the group.
-  const activeServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeHostStatus = useHostRuntimeConnectionStatus(activeServerId ?? "");
-  const preferredServerId = activeHostStatus === "online" ? activeServerId : null;
-  const candidateServerIds = useMemo(
-    () => [
-      ...new Set([
-        ...(preferredServerId ? [preferredServerId] : []),
-        ...workspaces.map((workspace) => workspace.serverId),
-      ]),
-    ],
-    [preferredServerId, workspaces],
+  const hosts = useHosts();
+  const groupServerIds = useMemo(
+    () => [...new Set(workspaces.map((workspace) => workspace.serverId))],
+    [workspaces],
   );
-  const supportsNoProjectByServerId = useHostFeatureMap(
-    candidateServerIds,
-    "projectlessWorkspaces",
+  const serverIds = useMemo(
+    () => [...new Set([...groupServerIds, ...hosts.map((host) => host.serverId)])],
+    [groupServerIds, hosts],
   );
-  const newWorkspaceServerId =
-    candidateServerIds.find((serverId) => supportsNoProjectByServerId.get(serverId)) ?? null;
+  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
+  const supportsNoProjectByServerId = useHostFeatureMap(serverIds, "projectlessWorkspaces");
+  const newWorkspaceServerId = resolveNoProjectNewWorkspaceServerId({
+    activeServerId: activeWorkspaceSelection?.serverId ?? null,
+    groupServerIds,
+    serverIds,
+    connectionStatusByServerId,
+    supportsNoProjectByServerId,
+  });
   const handleCreateWorkspace = useCallback(() => {
     if (!newWorkspaceServerId) return;
     onWorkspacePress?.();

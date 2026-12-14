@@ -113,12 +113,19 @@ export function resolveForkNewWorkspace(input: {
   serverId: string;
   agent: ForkAgentSource;
   draftId: string;
+  /** The host can create a workspace with no project. */
+  hostCreatesWithNoProject: boolean;
 }): { sourceDirectory: string | undefined; route: ReturnType<typeof buildNewWorkspaceRoute> } {
   const { agent } = input;
+  // The fork starts where the agent is: with no project when its workspace has none.
   if (agent.projectPlacement === null) {
     return {
       sourceDirectory: undefined,
-      route: buildNewWorkspaceRoute({ serverId: input.serverId, draftId: input.draftId }),
+      route: buildNewWorkspaceRoute({
+        serverId: input.serverId,
+        draftId: input.draftId,
+        noProject: input.hostCreatesWithNoProject,
+      }),
     };
   }
   const sourceDirectory =
@@ -156,6 +163,8 @@ export function useForkAgent(
   const router = useRouter();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsAgentForkContext = useHostFeature(serverId, "agentForkContext") && !readOnly;
+  // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
+  const hostCreatesWithNoProject = useHostFeature(serverId, "projectlessWorkspaces");
 
   return useStableEvent(async ({ agentId, agent, workspaceId, target, boundary }) => {
     try {
@@ -198,7 +207,12 @@ export function useForkAgent(
       }
 
       const draftId = await prepareForkDraft();
-      const fork = resolveForkNewWorkspace({ serverId, agent, draftId });
+      const fork = resolveForkNewWorkspace({
+        serverId,
+        agent,
+        draftId,
+        hostCreatesWithNoProject,
+      });
       if (draftSetup) {
         useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
           draftId,

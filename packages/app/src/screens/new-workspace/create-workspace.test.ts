@@ -2,6 +2,7 @@ import type {
   CreateWorkspaceRequestOptions,
   DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
+import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import type { HostProjectListItem } from "@/projects/host-projects";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
@@ -35,23 +36,54 @@ function workspacePayload(input: {
   };
 }
 
-function recordingClient(workspace: NonNullable<WorkspaceCreatePayload["workspace"]>) {
+const HOST_DISCONNECTED = "Host is not connected";
+const MESSAGES = {
+  createFailed: "Failed",
+  hostCannotCreateWithNoProject: "Update the host",
+  chooseProject: "Choose a project",
+};
+
+const NO_PROJECT_WORKSPACE = workspacePayload({
+  id: "ws-1",
+  projectId: null,
+  workspaceDirectory: "/home/me/.paseo/workspaces/ws-1",
+});
+
+function recordingClient(
+  workspace: NonNullable<WorkspaceCreatePayload["workspace"]>,
+  host: { connected: boolean; projectlessWorkspaces: boolean } = {
+    connected: true,
+    projectlessWorkspaces: true,
+  },
+) {
   const requests: CreateWorkspaceRequestOptions[] = [];
   return {
     requests,
-    client: {
-      async createWorkspace(request: CreateWorkspaceRequestOptions) {
-        requests.push(request);
-        const payload: WorkspaceCreatePayload = {
-          requestId: "r",
-          workspace,
-          setupTerminalId: null,
-          error: null,
-        };
-        return payload;
-      },
+    resolveClient: () => {
+      if (!host.connected) throw new Error(HOST_DISCONNECTED);
+      return {
+        getLastServerInfoMessage: (): ServerInfoStatusPayload => ({
+          status: "server_info",
+          serverId: SERVER_ID,
+          hostname: null,
+          version: null,
+          features: { projectlessWorkspaces: host.projectlessWorkspaces },
+        }),
+        createWorkspace,
+      };
     },
   };
+
+  async function createWorkspace(request: CreateWorkspaceRequestOptions) {
+    requests.push(request);
+    const payload: WorkspaceCreatePayload = {
+      requestId: "r",
+      workspace,
+      setupTerminalId: null,
+      error: null,
+    };
+    return payload;
+  }
 }
 
 function create(placement: NewWorkspacePlacement, client: ReturnType<typeof recordingClient>) {
@@ -64,7 +96,7 @@ function create(placement: NewWorkspacePlacement, client: ReturnType<typeof reco
     placement,
     idempotencyKey: "draft-1",
     launchTarget: { kind: "chat" },
-    client: client.client,
+    resolveClient: client.resolveClient,
     metadata: {},
     withInitialAgent: true,
     agent,
@@ -72,7 +104,7 @@ function create(placement: NewWorkspacePlacement, client: ReturnType<typeof reco
     attachments: [],
     mergeWorkspaces: (_serverId, workspaces) => merged.push(...workspaces),
     serverId: SERVER_ID,
-    createFailedMessage: "Failed",
+    messages: MESSAGES,
   });
   return { result, merged, agent };
 }
@@ -143,5 +175,40 @@ describe("createNewWorkspace", () => {
       path: "/work/api",
       projectId: "api",
     });
+  });
+
+  it("reports a host that is still connecting, not an old host, when creating with no project", async () => {
+    const recording = recordingClient(NO_PROJECT_WORKSPACE, {
+      connected: false,
+      projectlessWorkspaces: false,
+    });
+
+    await expect(create({ kind: "no-project" }, recording).result).rejects.toThrow(
+      HOST_DISCONNECTED,
+    );
+    expect(recording.requests).toEqual([]);
+  });
+
+  it("asks to update a connected host that cannot create a workspace with no project", async () => {
+    const oldHost = { connected: true, projectlessWorkspaces: false };
+    const noProject = recordingClient(NO_PROJECT_WORKSPACE, oldHost);
+    const nothingChosen = recordingClient(NO_PROJECT_WORKSPACE, oldHost);
+
+    await expect(create({ kind: "no-project" }, noProject).result).rejects.toThrow(
+      MESSAGES.hostCannotCreateWithNoProject,
+    );
+    await expect(create({ kind: "unset" }, nothingChosen).result).rejects.toThrow(
+      MESSAGES.hostCannotCreateWithNoProject,
+    );
+    expect([...noProject.requests, ...nothingChosen.requests]).toEqual([]);
+  });
+
+  it("asks for a project when nothing is chosen on a host that can create with no project", async () => {
+    const recording = recordingClient(NO_PROJECT_WORKSPACE);
+
+    await expect(create({ kind: "unset" }, recording).result).rejects.toThrow(
+      MESSAGES.chooseProject,
+    );
+    expect(recording.requests).toEqual([]);
   });
 });

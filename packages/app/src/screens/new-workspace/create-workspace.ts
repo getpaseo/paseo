@@ -11,6 +11,7 @@ import type {
 import { draftCreationKey } from "@/composer/draft/creation-key";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
 import { getHostProjectId, type HostProjectListItem } from "@/projects/host-projects";
+import { hostSupportsFeature } from "@/runtime/host-features";
 import { normalizeWorkspaceDescriptor } from "@/stores/session-store";
 import { startsNewBranch, type PickerCheckoutRequest } from "../new-workspace-picker-item";
 
@@ -27,7 +28,12 @@ export type NewWorkspacePlacement =
       checkoutRequest: PickerCheckoutRequest | undefined;
       /** Names the new branch of a worktree cut from a branch. */
       branchName: string | null;
-    };
+    }
+  /** Nothing chosen: the host had no project to offer, or the screen is still resolving one. */
+  | { kind: "unset" };
+
+type CreatingPlacement = Exclude<NewWorkspacePlacement, { kind: "unset" }>;
+type CreatingClient = Pick<DaemonClient, "createWorkspace" | "getLastServerInfoMessage">;
 
 type WorkspaceSource = CreateWorkspaceRequestOptions["source"];
 
@@ -36,7 +42,7 @@ export interface WorkspaceCreationResult {
   agent?: AgentSnapshotPayload;
 }
 
-function workspaceSourceFor(placement: NewWorkspacePlacement, serverId: string): WorkspaceSource {
+function workspaceSourceFor(placement: CreatingPlacement, serverId: string): WorkspaceSource {
   if (placement.kind === "no-project") {
     return { kind: "managed_directory" };
   }
@@ -72,12 +78,16 @@ function buildFirstAgentContext(input: {
   };
 }
 
-/** Creates the workspace on the host and puts it in the store before the screen navigates. */
+/**
+ * Creates the workspace on the host and puts it in the store before the screen navigates.
+ * `resolveClient` throws while the host is not connected. Only a connected client knows what its
+ * host can do, so a host that is still connecting is never reported as one to update.
+ */
 export async function createNewWorkspace(input: {
   placement: NewWorkspacePlacement;
   idempotencyKey: string;
   launchTarget: LaunchTarget;
-  client: Pick<DaemonClient, "createWorkspace">;
+  resolveClient: () => CreatingClient;
   /** Stored on the created workspace. */
   metadata: Readonly<Record<string, JsonValue>>;
   withInitialAgent: boolean;
@@ -90,19 +100,32 @@ export async function createNewWorkspace(input: {
     workspaces: ReturnType<typeof normalizeWorkspaceDescriptor>[],
   ) => void;
   serverId: string;
-  createFailedMessage: string;
+  messages: { createFailed: string; hostCannotCreateWithNoProject: string; chooseProject: string };
 }): Promise<WorkspaceCreationResult> {
+  const client = input.resolveClient();
+  const { placement } = input;
+  // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
+  const createsWithNoProject = hostSupportsFeature(
+    client.getLastServerInfoMessage(),
+    "projectlessWorkspaces",
+  );
+  if (placement.kind !== "project" && !createsWithNoProject) {
+    throw new Error(input.messages.hostCannotCreateWithNoProject);
+  }
+  if (placement.kind === "unset") {
+    throw new Error(input.messages.chooseProject);
+  }
   const firstAgentContext = buildFirstAgentContext({
     prompt: input.prompt,
     attachments: input.attachments,
   });
   const request: Omit<CreateWorkspaceRequestOptions, "idempotencyKey" | "onEvent"> = {
     agent: input.agent,
-    source: workspaceSourceFor(input.placement, input.serverId),
+    source: workspaceSourceFor(placement, input.serverId),
     ...(firstAgentContext ? { firstAgentContext } : {}),
     ...(Object.keys(input.metadata).length > 0 ? { metadata: { ...input.metadata } } : {}),
   };
-  const payload = await input.client.createWorkspace({
+  const payload = await client.createWorkspace({
     ...request,
     idempotencyKey: draftCreationKey(input.idempotencyKey, {
       request,
@@ -111,7 +134,7 @@ export async function createNewWorkspace(input: {
     onEvent: input.onEvent,
   });
   if (payload.error || !payload.workspace) {
-    throw new Error(payload.error ?? input.createFailedMessage);
+    throw new Error(payload.error ?? input.messages.createFailed);
   }
   const normalizedWorkspace = normalizeWorkspaceDescriptor(payload.workspace);
   const workspaceForInitialMerge = input.withInitialAgent

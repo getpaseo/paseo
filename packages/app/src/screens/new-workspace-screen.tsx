@@ -114,6 +114,7 @@ import {
   useNewWorkspaceSetupState,
   type NewWorkspaceSetup,
   type SetupInputs,
+  type SetupPlacement,
 } from "./new-workspace/setup-model";
 import type { IsolationChoice } from "./new-workspace/form";
 import { shortenPath } from "@/utils/shorten-path";
@@ -122,7 +123,10 @@ import {
   resolveNewWorkspaceInitialServerId,
 } from "./new-workspace-initial-context";
 import { buildNewWorkspaceProjectIconTargets } from "./new-workspace/project-icon-targets";
-import { useNewWorkspaceProjectPicker } from "./new-workspace/project-picker";
+import {
+  type NewWorkspaceProjectChoice,
+  useNewWorkspaceProjectPicker,
+} from "./new-workspace/project-picker";
 import { createNewWorkspace, type WorkspaceCreationResult } from "./new-workspace/create-workspace";
 import {
   useExistingWorktrees,
@@ -1031,6 +1035,7 @@ export function NewWorkspaceScreen({
   const { setup, pluginProject, canCreateWorktree, isPending } = usePluginSetup({
     serverId: selectedServerId,
     project: selectedProject,
+    choice: projectChoice.kind,
     worktrees: projectWorktrees,
     supportsMultiplicity: supportsWorkspaceMultiplicity,
     pendingAction,
@@ -1263,16 +1268,17 @@ export function NewWorkspaceScreen({
         onEvent: input.onEvent,
         mergeWorkspaces,
         serverId: selectedServerId,
-        createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
+        resolveClient: withConnectedClient,
+        messages: {
+          createFailed: t("newWorkspace.errors.createWorktreeFailed"),
+          hostCannotCreateWithNoProject: t("newWorkspace.errors.noProjectUnsupported"),
+          chooseProject: "Choose a project",
+        },
       };
-      if (projectChoice.kind !== "project" && !supportsNoProject) {
-        throw new Error(t("newWorkspace.errors.noProjectUnsupported"));
-      }
-      if (projectChoice.kind === "no-project") {
+      if (projectChoice.kind !== "project") {
         const normalizedWorkspace = await createNewWorkspace({
           ...creation,
-          placement: { kind: "no-project" },
-          client: withConnectedClient(),
+          placement: { kind: projectChoice.kind },
         });
         setCreationResult(normalizedWorkspace);
         return normalizedWorkspace;
@@ -1313,7 +1319,6 @@ export function NewWorkspaceScreen({
           checkoutRequest,
           branchName: setup.getSnapshot().branch,
         },
-        client: connectedClient,
       });
       setCreationResult(normalizedWorkspace);
       return normalizedWorkspace;
@@ -1331,7 +1336,6 @@ export function NewWorkspaceScreen({
       selectedServerId,
       selectedSourceDirectory,
       setup,
-      supportsNoProject,
       supportsWorkspaceMultiplicity,
       t,
       withConnectedClient,
@@ -1692,6 +1696,7 @@ export function NewWorkspaceScreen({
 function usePluginSetup(input: {
   serverId: string;
   project: Parameters<typeof getHostProjectId>[0] | null;
+  choice: NewWorkspaceProjectChoice["kind"];
   worktrees: SetupInputs["worktrees"];
   supportsMultiplicity: boolean;
   pendingAction: Parameters<typeof isNewWorkspacePending>[0]["pendingAction"];
@@ -1702,6 +1707,7 @@ function usePluginSetup(input: {
   const {
     serverId,
     project,
+    choice,
     worktrees,
     supportsMultiplicity,
     pendingAction,
@@ -1725,7 +1731,7 @@ function usePluginSetup(input: {
   const inputs: SetupInputs = {
     serverId,
     locked,
-    project: pluginProject,
+    placement: setupPlacementOf(choice, pluginProject),
     canCreateWorktree,
     supportsMetadata,
     supportsRefActions,
@@ -1742,6 +1748,15 @@ function usePluginSetup(input: {
   );
   useLayoutEffect(() => setup.syncInputs(inputs));
   return { setup, pluginProject, canCreateWorktree, isPending: locked };
+}
+
+function setupPlacementOf(
+  choice: NewWorkspaceProjectChoice["kind"],
+  project: { id: string; name: string } | null,
+): SetupPlacement {
+  if (project) return { kind: "project", ...project };
+  if (choice === "no-project") return { kind: "no-project" };
+  return { kind: "unset" };
 }
 
 /** Terminal and chat launches edit in separate sessions; the screen follows the mounted one. */
