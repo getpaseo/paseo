@@ -27,9 +27,9 @@ import {
 import { writeChecksums } from "./release-checksums.mjs";
 import { collectAssets, uploadWithRetry } from "./upload-release-assets.mjs";
 
-export const DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
+const DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 
-export const PLATFORM_MANIFESTS = {
+const PLATFORM_MANIFESTS = {
   macos: "nightly-mac.yml",
   windows: "nightly.yml",
   linux: "nightly-linux.yml",
@@ -160,6 +160,10 @@ async function stageDesktopBuilds({
   }
 }
 
+function formatError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 // The download page links one unversioned Linux AppImage so electron-updater
 // replaces it in place and preserves shortcuts and CLI symlinks. Delete the
 // stale checksum before uploading the new copy and checksum, so a failure
@@ -172,6 +176,7 @@ async function publishLinuxUnversionedDownload({
   downloadDir,
   runGh,
   uploadFiles,
+  warn,
 }) {
   try {
     mkdirSync(downloadDir, { recursive: true });
@@ -182,7 +187,10 @@ async function publishLinuxUnversionedDownload({
     await writeChecksums(downloadDir, LINUX_UNVERSIONED_CHECKSUM);
     runGh(["release", "delete-asset", tag, LINUX_UNVERSIONED_CHECKSUM, "--yes", "--repo", repo]);
     return (await uploadFiles([targetAppImage, targetChecksum])) === 0;
-  } catch {
+  } catch (error) {
+    warn(
+      `::warning::Failed to prepare or upload ${LINUX_UNVERSIONED_APPIMAGE}: ${formatError(error)}`,
+    );
     return false;
   }
 }
@@ -226,6 +234,7 @@ async function publishDesktopPlatform({
         downloadDir: dirs.download,
         runGh,
         uploadFiles,
+        warn,
       }))
     ) {
       warn(
@@ -315,7 +324,8 @@ async function publishAllDesktopPlatforms({
         now,
         warn,
       });
-    } catch {
+    } catch (error) {
+      warn(`::warning::${platform} publish threw an error: ${formatError(error)}`);
       nextState = null;
     }
     if (nextState) {
@@ -428,8 +438,21 @@ export async function publishNightlyRelease(options, deps = {}) {
         attempts: uploadAttempts,
         backoffMs: uploadBackoffMs,
         sleep,
-        upload: ({ release, file, repo: targetRepo }) =>
-          runGh(["release", "upload", release, file, "--clobber", "--repo", targetRepo]).status,
+        upload: ({ release, file, repo: targetRepo }) => {
+          const result = runGh([
+            "release",
+            "upload",
+            release,
+            file,
+            "--clobber",
+            "--repo",
+            targetRepo,
+          ]);
+          if (result.status !== 0 && result.stderr?.trim()) {
+            warn(`gh release upload ${path.basename(file)} failed: ${result.stderr.trim()}`);
+          }
+          return result.status;
+        },
       },
     );
 

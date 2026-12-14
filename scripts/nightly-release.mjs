@@ -513,17 +513,6 @@ function runCommand(command, options) {
       }
       return;
     }
-    case "record": {
-      const statePath = requireOption(options, "state");
-      const result = recordAvailability(readState(statePath), {
-        version: requireOption(options, "version"),
-        platform: requireOption(options, "platform"),
-        at: options.at ? new Date(options.at) : new Date(),
-      });
-      writeFileSync(statePath, serializeNightlyState(result.state));
-      writeOutputs({ becomes_head: String(result.becomesHead) });
-      return;
-    }
     case "notes": {
       const statePath = requireOption(options, "state");
       process.stdout.write(
@@ -532,18 +521,6 @@ function runCommand(command, options) {
           version: options.version,
         }),
       );
-      return;
-    }
-    case "rotate": {
-      const statePath = requireOption(options, "state");
-      const assetNames = readFileSync(requireOption(options, "assets"), "utf8")
-        .split("\n")
-        .map((name) => name.trim())
-        .filter(Boolean);
-      const keep = options.keep ? Number.parseInt(options.keep, 10) : NIGHTLY_KEPT_BUILDS;
-      for (const name of listRotatedAssets(readState(statePath), assetNames, { keep })) {
-        process.stdout.write(`${name}\n`);
-      }
       return;
     }
     default:

@@ -3,22 +3,16 @@ import type { AppReleaseChannel } from "./app-update-rollout.js";
 
 const REPOSITORY = { owner: "getpaseo", repo: "paseo" } as const;
 
+type AppUpdateFeedProvider =
+  | { provider: "github"; owner: string; repo: string }
+  | { provider: "generic"; url: string };
+
 /** Where an installed app looks for its next update. */
-export interface AppUpdateFeed {
+interface AppUpdateFeed {
   /** The electron-updater provider options to read from. */
-  provider:
-    | { provider: "github"; owner: string; repo: string }
-    | { provider: "generic"; url: string };
+  provider: AppUpdateFeedProvider;
   /** The electron-updater channel. It names the manifest the app reads, like `nightly-mac.yml`. */
   channel: "latest" | "nightly";
-}
-
-/** The subset of electron-updater's AppUpdater surface needed to configure a feed. */
-export interface ConfigurableAppUpdater {
-  setFeedURL(options: AppUpdateFeed["provider"]): void;
-  allowPrerelease: boolean;
-  channel: string | null;
-  allowDowngrade: boolean;
 }
 
 /**
@@ -27,7 +21,7 @@ export interface ConfigurableAppUpdater {
  * downgrade, so switching from Nightly to Stable keeps the installed build
  * until a newer Stable ships.
  */
-export function resolveAppUpdateFeed(releaseChannel: AppReleaseChannel): AppUpdateFeed {
+function resolveAppUpdateFeed(releaseChannel: AppReleaseChannel): AppUpdateFeed {
   if (releaseChannel === "nightly") {
     return {
       provider: {
@@ -49,7 +43,16 @@ export function resolveAppUpdateFeed(releaseChannel: AppReleaseChannel): AppUpda
  * downgrades inside electron-updater, so `allowDowngrade = false` must follow.
  */
 export function configureAppUpdateFeed(
-  updater: ConfigurableAppUpdater,
+  updater: {
+    setFeedURL(
+      options:
+        | { provider: "github"; owner: string; repo: string }
+        | { provider: "generic"; url: string },
+    ): void;
+    allowPrerelease: boolean;
+    channel: string | null;
+    allowDowngrade: boolean;
+  },
   releaseChannel: AppReleaseChannel,
 ): void {
   const feed = resolveAppUpdateFeed(releaseChannel);

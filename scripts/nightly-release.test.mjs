@@ -13,11 +13,13 @@ import {
   findReusableDesktopRun,
   listRotatedAssets,
   NIGHTLY_RELEASE_TAG,
+  parseNightlyState,
   planNightly,
   platformHead,
   recordAvailability,
   renderNightlyNotes,
   retryNightly,
+  serializeNightlyState,
 } from "./nightly-release.mjs";
 
 const scriptPath = fileURLToPath(new URL("./nightly-release.mjs", import.meta.url));
@@ -393,7 +395,7 @@ test("rotation keeps the newest builds and each platform's current build", () =>
   ]);
 });
 
-test("the command line plans, retries, records and renders from nightly.json", () => {
+test("the command line plans, retries and renders from nightly.json", () => {
   const repository = createRepository();
   const statePath = path.join(repository.directory, "nightly.json");
   const run = (args) =>
@@ -439,18 +441,14 @@ test("the command line plans, retries, records and renders from nightly.json", (
       /\*\*0\.21\.3-nightly\.20261214\.1\*\*/,
     );
 
-    assert.equal(
-      run([
-        "record",
-        "--state",
-        statePath,
-        "--version",
-        "0.21.3-nightly.20261214.1",
-        "--platform",
-        "linux",
-      ]),
-      "becomes_head=true\n",
-    );
+    const updated = recordAvailability(parseNightlyState(readFileSync(statePath, "utf8")), {
+      version: "0.21.3-nightly.20261214.1",
+      platform: "linux",
+      at: new Date("2026-12-14T23:30:00.000Z"),
+    });
+    assert.equal(updated.becomesHead, true);
+    writeFileSync(statePath, serializeNightlyState(updated.state));
+
     assert.equal(
       run(["plan", "--state", statePath, "--source", source, "--stable-tag", "v0.21.2"]),
       `action=skip\nreason=main is still at ${source.slice(0, 12)}, published as 0.21.3-nightly.20261214.1.\n`,

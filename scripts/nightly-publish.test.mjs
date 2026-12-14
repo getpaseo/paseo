@@ -190,6 +190,12 @@ test("a platform that fails to publish keeps its previous Nightly while the othe
   assert.ok(result.actions.includes("nightly-linux.yml"));
   // The record is saved after each platform, before the next one can fail.
   assert.ok(result.actions.indexOf("nightly.json") < result.actions.indexOf("nightly-linux.yml"));
+  // Failed upload stderr is surfaced rather than swallowed.
+  assert.ok(
+    result.warnings.some((warning) =>
+      warning.includes("simulated failure for manifests/nightly.yml"),
+    ),
+  );
 });
 
 test("the newest Linux Nightly is also published under one unversioned name with its checksum", async () => {
