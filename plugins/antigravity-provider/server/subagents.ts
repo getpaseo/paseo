@@ -34,6 +34,7 @@ const MANAGE_LIST_MARKER_RE = /^You have \d+ active subagent\(s\):\r?\n/;
 const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
 const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
 const SENDER_RE = /\bsender=([^\s\]]+)/;
+const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
 const SYSTEM_MESSAGE_CONTENT_RE =
   /content=([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|<\/SYSTEM_MESSAGE>|$)/;
 const USER_REQUEST_RE = /<USER_REQUEST>\r?\n?([\s\S]*?)\r?\n?<\/USER_REQUEST>/;
@@ -479,19 +480,48 @@ interface InvocationDescriptor {
 }
 
 function invokeMatchScore(candidate: InvocationDescriptor, args: InvocationDescriptor): number {
-  let score = 0;
+  if (args.role && candidate.role && candidate.role !== args.role) return 0;
+  if (args.typeName && candidate.typeName && candidate.typeName !== args.typeName) return 0;
   if (args.prompt && candidate.prompt) {
-    if (candidate.prompt === args.prompt) score += 8;
-    else if (
-      args.prompt.startsWith(candidate.prompt.slice(0, 64)) ||
-      candidate.prompt.startsWith(args.prompt.slice(0, 64))
+    if (
+      args.prompt !== candidate.prompt &&
+      !args.prompt.startsWith(candidate.prompt.slice(0, 64)) &&
+      !candidate.prompt.startsWith(args.prompt.slice(0, 64))
     ) {
-      score += 4;
+      return 0;
     }
   }
-  if (args.role && candidate.role && candidate.role === args.role) score += 4;
-  if (args.typeName && candidate.typeName && candidate.typeName === args.typeName) score += 2;
+  let score = 0;
+  if (args.prompt && candidate.prompt) {
+    score += candidate.prompt === args.prompt ? 8 : 4;
+  }
+  if (args.role && candidate.role) score += 4;
+  if (args.typeName && candidate.typeName) score += 2;
   return score;
+}
+
+function isIncomingMessageStep(step: RawTranscriptStep): boolean {
+  if (step.type !== "SYSTEM_MESSAGE" || typeof step.content !== "string") return false;
+  const sender = SENDER_RE.exec(step.content)?.[1];
+  return sender !== undefined && sender !== "system";
+}
+
+function messageTimestamp(content: unknown): number | null {
+  if (typeof content !== "string") return null;
+  const raw = MESSAGE_TIMESTAMP_RE.exec(content)?.[1];
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function isIdleFollowUpStep(
+  step: RawTranscriptStep,
+  noticeTimestamp: number | null,
+  crossed: boolean,
+): boolean {
+  if (noticeTimestamp === null || crossed || !isIncomingMessageStep(step)) return false;
+  const incomingTimestamp = messageTimestamp(step.content);
+  return incomingTimestamp !== null && noticeTimestamp < incomingTimestamp;
 }
 
 function isNonBlankString(value: unknown): value is string {
@@ -1015,7 +1045,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const idleMatch =
       sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
     if (idleMatch) {
-      await this.handleIdleNotice(idleMatch[1]!, ctx.emit);
+      await this.handleIdleNotice(idleMatch[1]!, ctx.emit, messageTimestamp(content));
       return;
     }
     if (!sender || sender === "system") return;
@@ -1023,11 +1053,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.handleParentMessage(ctx, sender, content);
   }
 
-  private async handleIdleNotice(childId: string, emit: boolean): Promise<void> {
+  private async handleIdleNotice(
+    childId: string,
+    emit: boolean,
+    noticeTimestamp: number | null,
+  ): Promise<void> {
     const target = this.children.get(childId);
     if (!target || target.closed || !target.opened || !emit) return;
-    await this.drainChildTranscript(target);
-    if (target.running) {
+    const crossed = await this.drainChildLines(target, noticeTimestamp);
+    if (!crossed && target.running) {
       this.finishChildTurn(target, plannerTerminalState(target), target.lastError);
     }
   }
@@ -1371,16 +1405,34 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async drainChildTranscript(child: ChildState): Promise<void> {
-    if (!child.opened || child.closed || this.closed) return;
+    await this.drainChildLines(child, null);
+  }
+
+  private async drainChildLines(
+    child: ChildState,
+    noticeTimestamp: number | null,
+  ): Promise<boolean> {
+    if (!child.opened || child.closed || this.closed) return false;
+    let crossed = false;
     let lines = await child.reader.readNewLines();
     while (lines.length > 0 && !this.closed && !child.closed) {
       for (const line of lines) {
+        if (this.closed || child.closed) break;
         const step = this.parseRawStep(line);
         if (!step) continue;
+        if (isIdleFollowUpStep(step, noticeTimestamp, crossed)) {
+          // The notice describes the turn before this later follow-up, so close that turn first
+          // and let the follow-up start its own turn instead of completing with the notice.
+          if (child.running) {
+            this.finishChildTurn(child, plannerTerminalState(child), child.lastError);
+          }
+          crossed = true;
+        }
         await this.processStep(child, step, { emit: true });
       }
       lines = await child.reader.readNewLines();
     }
+    return crossed;
   }
 
   private async drainChildTree(child: ChildState): Promise<void> {
