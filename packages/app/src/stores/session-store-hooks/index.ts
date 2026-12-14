@@ -5,7 +5,7 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
 import {
   composeWorkspaceStructure,
-  createWorkspaceStructureProjectsSelector,
+  createWorkspaceStructureSelector,
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectWorkspaceDirectoryServerIds,
@@ -100,13 +100,13 @@ export function useWorkspaceStructure(
   workspaceSort?: WorkspaceSort,
 ): WorkspaceStructure {
   const localProjectLinks = useLocalProjectLinksStore((state) => state.links);
-  const selectProjects = useMemo(
-    () => createWorkspaceStructureProjectsSelector(serverIds, workspaceSort, localProjectLinks),
+  const selectStructure = useMemo(
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort, localProjectLinks),
     [localProjectLinks, serverIds, workspaceSort],
   );
-  const projects = useStoreWithEqualityFn(
+  const structure = useStoreWithEqualityFn(
     useSessionStore,
-    selectProjects,
+    selectStructure,
     workspaceEqualityFns.deep,
   );
   const projectOrder = useStoreWithEqualityFn(
@@ -120,11 +120,11 @@ export function useWorkspaceStructure(
   return useMemo(
     () =>
       composeWorkspaceStructure({
-        projects,
+        structure,
         projectOrder,
         workspaceOrderByProject,
       }),
-    [projectOrder, projects, workspaceOrderByProject],
+    [projectOrder, structure, workspaceOrderByProject],
   );
 }
 

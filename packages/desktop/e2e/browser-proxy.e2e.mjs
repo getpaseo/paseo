@@ -1065,7 +1065,7 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
 }
 
 async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId }) {
-  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
+  const url = new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`);
   if (callerAgentId) {
     url.searchParams.set("callerAgentId", callerAgentId);
   }

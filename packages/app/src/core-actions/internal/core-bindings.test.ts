@@ -198,6 +198,24 @@ describe("keyboard-shortcuts", () => {
       action: "paseo/command-center.files",
     },
     {
+      name: "matches Cmd+Y to show archived on mac",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: false },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Cmd+Y to show archived while the command center is open",
+      event: { key: "y", code: "KeyY", metaKey: true },
+      context: { isMac: true, commandCenterOpen: true },
+      action: "paseo/command-center.archived",
+    },
+    {
+      name: "matches Ctrl+Y to show archived on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, commandCenterOpen: true, focusScope: "other" },
+      action: "paseo/command-center.archived",
+    },
+    {
       name: "matches question-mark shortcut to toggle the shortcuts dialog",
       event: { key: "?", code: "Slash", shiftKey: true },
       context: { focusScope: "other" },
@@ -502,8 +520,9 @@ describe("keyboard-shortcuts", () => {
       context: { isMac: true },
     },
     {
-      name: "does not keep old Alt+Shift+T binding",
+      name: "does not match web Alt+Shift+T binding on desktop",
       event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
     },
     {
       name: "does not keep old Cmd+Shift+O open-project binding after rebind to Cmd+O",
@@ -529,6 +548,11 @@ describe("keyboard-shortcuts", () => {
       name: "does not switch project with Cmd+P while the command center is open",
       event: { key: "p", code: "KeyP", metaKey: true },
       context: { isMac: true, commandCenterOpen: true },
+    },
+    {
+      name: "leaves Ctrl+Y to the terminal on non-mac",
+      event: { key: "y", code: "KeyY", ctrlKey: true },
+      context: { isMac: false, focusScope: "terminal" },
     },
     {
       name: "does not close tab with Ctrl+W on mac desktop (Cmd+W only)",
@@ -1350,13 +1374,19 @@ describe("unassigned shortcuts", () => {
     it("leaves other shortcuts firing when one is unassigned", () => {
       const overrides = { [TAB_NEW_BINDING]: UNASSIGNED_COMBO };
 
-      const result = resolveShortcut({
+      const reopenResult = resolveShortcut({
         event: { key: "t", code: "KeyT", ctrlKey: true, shiftKey: true },
         context: desktopNonMac,
         overrides,
       });
+      const terminalResult = resolveShortcut({
+        event: { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+        context: desktopNonMac,
+        overrides,
+      });
 
-      expect(result.match?.action).toBe("paseo/workspace.terminal.new");
+      expect(reopenResult.match?.action).toBe("paseo/workspace.tab.reopen-closed");
+      expect(terminalResult.match?.action).toBe("paseo/workspace.terminal.new");
     });
 
     it("restores the default when the override is removed", () => {
@@ -1757,5 +1787,88 @@ describe("shipped bindings collisions", () => {
       }
     }
     keybindings.dispose();
+  });
+});
+
+describe("tab recovery and terminal shortcuts", () => {
+  it("routes Cmd+Shift+T (Mac desktop), Ctrl+Shift+T (non-Mac desktop), and Alt+Shift+T (Web) to Reopen closed tab", () => {
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", metaKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectNoShortcutResolution({
+      event: { key: "T", code: "KeyT", ctrlKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: true, focusScope: "terminal" },
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: true, usesDesktopBindings: false, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+    expectShortcutResolution({
+      event: { key: "T", code: "KeyT", altKey: true, shiftKey: true },
+      context: { isMac: false, usesDesktopBindings: false, focusScope: "other" },
+      action: "paseo/workspace.tab.reopen-closed",
+    });
+  });
+
+  it("moves New terminal default chord to Ctrl+Shift+Backquote across Mac, non-Mac, and Web", () => {
+    for (const context of [
+      { isMac: true, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: true, usesDesktopBindings: true, focusScope: "terminal" as const },
+      { isMac: false, usesDesktopBindings: true, focusScope: "other" as const },
+      { isMac: false, usesDesktopBindings: true, focusScope: "terminal" as const },
+      { isMac: true, usesDesktopBindings: false, focusScope: "other" as const },
+      { isMac: false, usesDesktopBindings: false, focusScope: "other" as const },
+    ]) {
+      expectShortcutResolution({
+        event: { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+        context,
+        action: "paseo/workspace.terminal.new",
+      });
+    }
+  });
+
+  it("preserves custom user overrides under the existing New terminal binding IDs", () => {
+    const macOverride = resolveShortcut({
+      event: { key: "y", code: "KeyY", metaKey: true, altKey: true },
+      context: { isMac: true, usesDesktopBindings: true },
+      overrides: { "workspace-terminal-new-cmd-shift-t-mac": "Cmd+Alt+Y" },
+    });
+    const nonMacOverride = resolveShortcut({
+      event: { key: "y", code: "KeyY", ctrlKey: true, altKey: true },
+      context: { isMac: false, usesDesktopBindings: true },
+      overrides: { "workspace-terminal-new-ctrl-shift-t-non-mac": "Ctrl+Alt+Y" },
+    });
+
+    expect(macOverride.match?.action).toBe("paseo/workspace.terminal.new");
+    expect(nonMacOverride.match?.action).toBe("paseo/workspace.terminal.new");
+    expect(
+      resolveShortcut({
+        event: { key: "~", code: "Backquote", ctrlKey: true, shiftKey: true },
+        context: { isMac: true, usesDesktopBindings: true },
+        overrides: { "workspace-terminal-new-cmd-shift-t-mac": "Cmd+Alt+Y" },
+      }).match,
+    ).toBeNull();
+  });
+
+  it("places Reopen closed tab in the tabs-panes Settings section right after Close current tab", () => {
+    const sections = sectionsFor({ isMac: true, usesDesktopBindings: true });
+    const tabsSection = sections.find((section) => section.id === "tabs-panes");
+    expect(tabsSection).toBeDefined();
+    const rowIds = tabsSection!.rows.map((row) => row.id);
+    const closeIndex = rowIds.indexOf("paseo/workspace.tab.close-current");
+    const reopenIndex = rowIds.indexOf("paseo/workspace.tab.reopen-closed");
+    expect(closeIndex).toBeGreaterThanOrEqual(0);
+    expect(reopenIndex).toBe(closeIndex + 1);
+    const reopenRow = findRow(sections, "paseo/workspace.tab.reopen-closed");
+    expect(reopenRow?.label).toBe("t:settings.shortcuts.help.reopenClosedTab");
+    expect(reopenRow?.chord).toEqual([["mod", "shift", "T"]]);
   });
 });

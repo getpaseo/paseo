@@ -8,7 +8,7 @@ import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
  * Orders every unpinned workspace as one list.
  *
  * Created and Last prompt use the same times, with the same fallback, as the per-project sort in
- * `buildWorkspaceStructureProjects`. With no sort, rows go by name. Status uses the status
+ * `buildWorkspaceStructure`. With no sort, rows go by name. Status uses the status
  * grouping's bucket and within-bucket order (`compareWorkspacesByStatus`), without group headers.
  * Status change uses `compareStatusRows` directly across all statuses.
  */

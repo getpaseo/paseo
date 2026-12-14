@@ -92,7 +92,7 @@ describe("sidebar entity snapshots", () => {
     const second = createPluginWorkspaceSnapshot(workspace, "host-2");
     expect(first.ref).not.toBe(second.ref);
     expect(first.ref.hostId).toBe("host-1");
-    expect(first.project.id).toBe(workspace.projectId);
+    expect(first.project?.id).toBe(workspace.projectId);
     expect(Object.isFrozen(first.labels)).toBe(true);
     expect(createPluginWorkspaceSnapshot(workspace, "host-1")).toBe(first);
     expect(createPluginAgentSnapshot(agent, workspace.id).workspace).toBe(first.ref);
@@ -145,6 +145,26 @@ describe("sidebar entity snapshots", () => {
     );
     expect(parent.parentWorkspace).toBeNull();
     expect(child.parentWorkspace).toBe(parent.ref);
+  });
+
+  it("gives a workspace with no project a null project and null project fields", () => {
+    const snapshot = createPluginWorkspaceSnapshot(
+      {
+        ...workspace,
+        id: "scratch",
+        projectId: null,
+        projectDisplayName: null,
+        projectRootPath: null,
+        projectKind: null,
+        workspaceKind: "directory",
+      },
+      "host-1",
+    );
+    expect(snapshot.project).toBeNull();
+    expect(snapshot.projectId).toBeNull();
+    expect(snapshot.projectDisplayName).toBeNull();
+    expect(snapshot.projectRootPath).toBeNull();
+    expect(snapshot.projectKind).toBeNull();
   });
 
   it("carries deeply frozen workspace metadata through descriptor normalization", () => {

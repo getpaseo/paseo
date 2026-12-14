@@ -145,10 +145,10 @@ const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/pas
 
 function renderMarkdownWithProviders(
   text: string,
-  options: { workspaceRoot?: string; forgeShorthand?: boolean } = {},
+  options: { workspaceRoot?: string; forgeShorthand?: boolean; streaming?: boolean } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let content: ReactNode = <MarkdownRenderer text={text} />;
+  let content: ReactNode = <MarkdownRenderer text={text} streaming={options.streaming} />;
   if (options.workspaceRoot) {
     content = (
       <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
@@ -371,5 +371,89 @@ describe("web Markdown link tooltips", () => {
     await page.getByRole("link", { name: "phone", exact: true }).hover();
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("tel:5550100");
+  });
+});
+
+describe("web Markdown block spacing", () => {
+  const QUOTE = [
+    "> First paragraph of the quote.",
+    ">",
+    "> Second paragraph of the quote.",
+    ">",
+    "> Third paragraph of the quote.",
+  ].join("\n");
+
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+
+  function paragraphGaps(quote: Element) {
+    const rects = Array.from(quote.querySelectorAll(":scope > p")).map((p) =>
+      p.getBoundingClientRect(),
+    );
+    return rects.slice(1).map((rect, index) => rect.top - rects[index].bottom);
+  }
+
+  function renderedQuoteGaps(text: string, options: { streaming?: boolean } = {}) {
+    renderMarkdownWithProviders(text, options);
+    const quote = container.querySelector("blockquote");
+    if (!quote) {
+      throw new Error("Expected a rendered quote");
+    }
+    return paragraphGaps(quote);
+  }
+
+  // The reference is the quote as it renders once the reply is complete and the quote has a block
+  // after it, so the expected gap is whatever the document puts between blocks.
+  function completedQuoteGaps() {
+    const gaps = renderedQuoteGaps(`${QUOTE}\n\nA paragraph after the quote.`);
+    expect(gaps).toHaveLength(2);
+    expect(gaps.every((gap) => gap > 0)).toBe(true);
+    act(() => root.unmount());
+    root = createRoot(container);
+    return gaps;
+  }
+
+  it("keeps every paragraph gap in a quote while text streams below it", () => {
+    const expected = completedQuoteGaps();
+    const gaps = renderedQuoteGaps(
+      `${QUOTE}\n\nThe next paragraph has one complete line.\nAnd a second line still arriving`,
+      { streaming: true },
+    );
+    // The quote and the text below it are separate Markdown documents while streaming.
+    expect(container.querySelectorAll(".enrm-text").length).toBeGreaterThan(1);
+    expect(gaps).toEqual(expected);
+  });
+
+  it("keeps every paragraph gap in a quote that ends the message", () => {
+    const expected = completedQuoteGaps();
+    expect(renderedQuoteGaps(QUOTE)).toEqual(expected);
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(renderedQuoteGaps(QUOTE, { streaming: true })).toEqual(expected);
+  });
+
+  it.each([
+    ["paragraph", "A paragraph\n\nAnother paragraph"],
+    ["quote", QUOTE],
+    ["list", "- one\n- two\n  - nested"],
+    ["quote in a list item", "- one\n  > quoted\n  >\n  > again"],
+    ["list in a quote", "> intro\n>\n> - one\n> - two"],
+    ["quote in a quote", "> outer\n>\n> > inner\n> >\n> > again"],
+    ["code block", "```\nconst a = 1;\n```"],
+  ])("adds no space after a final %s", (_name, markdown) => {
+    renderMarkdownWithProviders(markdown);
+    const text = container.querySelector(".enrm-text");
+    if (!text) {
+      throw new Error("Expected rendered Markdown");
+    }
+    // A list or quote is its own formatting context, so a margin on its last descendant adds space
+    // below the document instead of collapsing out of it. Every element that ends the document is
+    // checked, down to the last leaf.
+    const trailingMargins: string[] = [];
+    for (let element = text.lastElementChild; element; element = element.lastElementChild) {
+      trailingMargins.push(`${element.tagName} ${getComputedStyle(element).marginBottom}`);
+    }
+    expect(trailingMargins.filter((margin) => !margin.endsWith(" 0px"))).toEqual([]);
   });
 });

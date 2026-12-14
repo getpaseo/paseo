@@ -229,4 +229,91 @@ assert.deepEqual(build("mcp__paseo__send_agent_prompt", { prompt: "Hello", agent
       rmSync(fixture, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("formats detached/subscribe create_agent fields and subscription management tools", () => {
+    expect(
+      buildPaseoToolDetailSections(
+        "mcp__paseo__create_agent",
+        {
+          title: "Independent Worker",
+          provider: "codex/gpt-5.4",
+          detached: true,
+          subscribe: true,
+        },
+        { agentId: "agt_999", status: "idle", detached: true, subscribed: true },
+      ),
+    ).toEqual([
+      {
+        kind: "fields",
+        title: "Details",
+        fields: [
+          { label: "Title", value: "Independent Worker" },
+          { label: "Provider", value: "codex/gpt-5.4" },
+          { label: "Detached", value: "Yes" },
+          { label: "Subscribe", value: "Yes" },
+        ],
+      },
+      {
+        kind: "fields",
+        title: "Result",
+        fields: [
+          { label: "Agent", value: "agt_999" },
+          { label: "Status", value: "idle" },
+          { label: "Detached", value: "Yes" },
+          { label: "Subscribed", value: "Yes" },
+        ],
+      },
+    ]);
+
+    expect(
+      buildPaseoToolDetailSections(
+        "mcp__paseo__subscribe_agent",
+        { agentId: "agt_999", serverId: "srv_remote" },
+        { targetStatus: "running", targetWaitingOn: 1 },
+      ),
+    ).toEqual([
+      {
+        kind: "fields",
+        title: "Details",
+        fields: [
+          { label: "Agent", value: "agt_999" },
+          { label: "Host", value: "srv_remote" },
+        ],
+      },
+      {
+        kind: "fields",
+        title: "Result",
+        fields: [
+          { label: "Status", value: "running" },
+          { label: "Waiting on", value: "1" },
+        ],
+      },
+    ]);
+
+    expect(
+      buildPaseoToolDetailSections(
+        "mcp__paseo__unsubscribe_agent",
+        { agentId: "agt_999", serverId: "srv_remote" },
+        { unsubscribed: true, agentId: "agt_999", serverId: "srv_remote" },
+      ),
+    ).toEqual([
+      {
+        kind: "fields",
+        title: "Details",
+        fields: [
+          { label: "Agent", value: "agt_999" },
+          { label: "Host", value: "srv_remote" },
+        ],
+      },
+      {
+        kind: "fields",
+        title: "Result",
+        fields: [
+          { label: "Agent", value: "agt_999" },
+          { label: "Host", value: "srv_remote" },
+          { label: "Unsubscribed", value: "Yes" },
+        ],
+      },
+    ]);
+  });
 });

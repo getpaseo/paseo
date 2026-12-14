@@ -18,6 +18,13 @@ import {
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  DaemonPermission,
+  McpServerAccess,
+  McpServerConfigureAuthPatch,
+  McpServerCredential,
+  McpServerStatus,
+} from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
@@ -4038,6 +4045,12 @@ export class DaemonClientCore {
     }
   }
 
+  private requireProjectlessWorkspaces(): void {
+    if (this.lastServerInfoMessage?.features?.projectlessWorkspaces !== true) {
+      throw new Error("Update the host to use projectless workspaces.");
+    }
+  }
+
   supportsBackgroundWorkspaces(): boolean {
     return this.lastServerInfoMessage?.features?.backgroundWorkspaces === true;
   }
@@ -4412,6 +4425,8 @@ export class DaemonClientCore {
       query?: string;
       workspaceId?: string;
       includeBackground?: boolean;
+      /** Rows archived before this one. Only a host with `features.archiveHeads` honours it. */
+      before?: { archivedAt: string; workspaceId: string };
       signal?: AbortSignal;
     },
     requestId?: string,
@@ -6301,12 +6316,15 @@ export class DaemonClientCore {
     requestId?: string,
   ): Promise<WorkspaceCreatePayload> {
     const resolvedRequestId = this.createRequestId(requestId ?? input.requestId);
+    if (input.source.kind === "managed_directory") this.requireProjectlessWorkspaces();
     if (input.background !== undefined || input.callerAgentId) this.requireBackgroundWorkspaces();
     if (input.agent?.background !== undefined)
       throw new Error("Configure background on the workspace, not its initial agent.");
     if (input.metadata !== undefined || input.agent?.metadata !== undefined)
       this.requireEntityMetadata();
-    let agentConfig = input.agent ? resolveAgentConfig(input.agent) : undefined;
+    let agentConfig = input.agent
+      ? resolveAgentConfig(input.agent, firstAgentCwdSource(input.source))
+      : undefined;
     this.requireToolPolicyEvaluation(agentConfig?.toolPolicy);
     if (agentConfig && this.carriesLegacyOptions(agentConfig)) {
       agentConfig = await this.routeLegacyCreateConfig(agentConfig);
@@ -6882,6 +6900,112 @@ export class DaemonClientCore {
     });
   }
 
+  // ============================================================================
+  // MCP Server
+  // ============================================================================
+
+  private requireMcpServer(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
+    if (this.getLastServerInfoMessage()?.features?.mcpServer !== true) {
+      throw Object.assign(new Error("Update the daemon to connect outside apps over MCP"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async getMcpServerStatus(): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.get_status.request" },
+        responseType: "mcp_server.get_status.response",
+      })
+    ).status;
+  }
+
+  observeMcpServerStatus(): OwnedSubscription<{ status: McpServerStatus }> {
+    this.requireMcpServer();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.get_status.request", observe: true },
+        responseType: "mcp_server.get_status.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = { status: result.status, subscriptionId: result.subscriptionId };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Changes only the fields given. `null` clears the tunnel provider or public URL. */
+  async configureMcpServer(patch: {
+    enabled?: boolean;
+    tunnelProviderId?: string | null;
+    publicUrl?: string | null;
+    auth?: McpServerConfigureAuthPatch;
+  }): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.configure.request", ...patch },
+        responseType: "mcp_server.configure.response",
+      })
+    ).status;
+  }
+
+  async listMcpServerAccess(): Promise<McpServerAccess> {
+    this.requireMcpServer();
+    const { credentials } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.access.list.request" },
+      responseType: "mcp_server.access.list.response",
+    });
+    return { credentials };
+  }
+
+  observeMcpServerAccess(): OwnedSubscription<McpServerAccess> {
+    this.requireMcpServer();
+    return this.owned.observe(async (accept) => {
+      const result = await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.access.list.request", observe: true },
+        responseType: "mcp_server.access.list.response",
+      });
+      if (!result.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = {
+        credentials: result.credentials,
+        subscriptionId: result.subscriptionId,
+      };
+      accept(snapshot);
+      return snapshot;
+    });
+  }
+
+  /** Creates a static bearer token. The token is returned once; the daemon keeps only a hash. */
+  async createMcpServerToken(input: {
+    label: string;
+    permissions: DaemonPermission[];
+    expiresAt?: string;
+  }): Promise<{ credential: McpServerCredential; token: string }> {
+    this.requireMcpServer();
+    const { credential, token } = await this.sendCorrelatedSessionRequest({
+      message: { type: "mcp_server.tokens.create.request", ...input },
+      responseType: "mcp_server.tokens.create.response",
+    });
+    return { credential, token };
+  }
+
+  async revokeMcpServerCredential(credentialId: string): Promise<boolean> {
+    this.requireMcpServer();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "mcp_server.credentials.revoke.request", credentialId },
+        responseType: "mcp_server.credentials.revoke.response",
+      })
+    ).revoked;
+  }
+
   async requestProjectIcon(
     cwd: string,
     requestId?: string,
@@ -7004,6 +7128,8 @@ export class DaemonClientCore {
   async getProvidersSnapshot(options?: {
     cwd?: string;
     ifNoneMatch?: string;
+    /** Hashes of snapshot bodies the caller holds; the daemon omits a body it names. */
+    knownHashes?: string[];
     requestId?: string;
   }): Promise<GetProvidersSnapshotPayload> {
     const payload = await this.requestProvidersSnapshot(options);
@@ -7013,6 +7139,7 @@ export class DaemonClientCore {
   private requestProvidersSnapshot(options?: {
     cwd?: string;
     ifNoneMatch?: string;
+    knownHashes?: string[];
     requestId?: string;
   }): Promise<GetProvidersSnapshotPayload> {
     return this.sendCorrelatedSessionRequest({
@@ -7021,6 +7148,7 @@ export class DaemonClientCore {
         type: "get_providers_snapshot_request",
         cwd: options?.cwd,
         ifNoneMatch: options?.ifNoneMatch,
+        knownHashes: options?.knownHashes,
       },
       responseType: "get_providers_snapshot_response",
     });
@@ -9371,7 +9499,20 @@ export class DaemonClientCore {
   }
 }
 
-function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionConfig {
+/**
+ * Where the agent runs. A `managed_directory` workspace's directory does not exist until the host
+ * creates it, so its first agent goes without a cwd and the host starts it in that directory.
+ */
+type AgentCwdSource = "caller" | "host";
+
+function firstAgentCwdSource(source: CreateWorkspaceRequestOptions["source"]): AgentCwdSource {
+  return source.kind === "managed_directory" ? "host" : "caller";
+}
+
+function resolveAgentConfig(
+  options: CreateAgentRequestOptions,
+  cwdSource: AgentCwdSource = "caller",
+): AgentSessionConfig {
   const {
     config,
     provider,
@@ -9406,14 +9547,14 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
 
   const merged = config ? { ...baseConfig, ...config } : baseConfig;
 
-  if (!merged.provider || !merged.cwd) {
+  if (!merged.provider || (cwdSource === "caller" && !merged.cwd)) {
     throw new Error("createAgent requires provider and cwd");
   }
 
   return {
     ...merged,
     provider: merged.provider,
-    cwd: merged.cwd,
+    cwd: merged.cwd ?? "",
   };
 }
 

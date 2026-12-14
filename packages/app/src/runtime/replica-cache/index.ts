@@ -310,7 +310,8 @@ const StoredAgentSchema = z.strictObject({
       }),
     ])
     .optional(),
-  projectPlacement: StoredProjectPlacementSchema.nullable(),
+  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
+  projectPlacement: StoredProjectPlacementSchema.nullable().optional(),
   lastActivityAt: IsoDateSchema,
 });
 
@@ -347,14 +348,15 @@ const StoredWorkspaceSchema = z.strictObject({
   createdAt: IsoDateSchema.nullable(),
   lastUserMessageAt: IsoDateSchema.nullable(),
   id: z.string(),
-  projectId: z.string(),
-  projectDisplayName: z.string(),
+  // Null on a workspace that belongs to no project.
+  projectId: z.string().nullable(),
+  projectDisplayName: z.string().nullable(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
-  projectRootPath: z.string(),
+  projectRootPath: z.string().nullable(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
-  projectKind: z.enum(["git", "non_git", "directory"]),
+  projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
   // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
   background: z.boolean(),
@@ -446,9 +448,14 @@ const DirectoryCheckpointSchema = z.strictObject({
   agents: DirectoryCursorSchema.optional(),
 });
 
-// Reject earlier checkpoints to revalidate the directory once while cached rows still paint.
-// Version 3 could resume a workspace directory whose checkout facts were never persisted.
-const DIRECTORY_CHECKPOINT_VERSION = 4;
+// A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
+// directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
+// after an eviction, version 2 after another tab evicted the host. Version 3 was written before
+// the app received workspaces with no project: the daemon left them out of those responses but
+// still advanced the cursor past them, so catching up from it would never send them. Rejecting
+// them revalidates directory contents once without evicting cached rows or timelines.
+// Version 4 was used independently for projectless workspaces and cached checkout facts.
+const DIRECTORY_CHECKPOINT_VERSION = 5;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -747,10 +754,6 @@ function deserializeAgentToolCall(
   };
 }
 
-function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {
-  return agent.projectPlacement ?? null;
-}
-
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
   if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
@@ -828,7 +831,7 @@ function serializeAgent(agent: Agent): StoredAgent {
   return {
     snapshot,
     turn: serializeAgentTurn(agent),
-    projectPlacement: serializeProjectPlacement(agent),
+    projectPlacement: agent.projectPlacement,
     lastActivityAt: agent.lastActivityAt.toISOString(),
   };
 }
@@ -1155,6 +1158,9 @@ export class ReplicaCache {
       return undefined;
     }
 
+    if (workspace.projectId === null) {
+      return { workspace };
+    }
     let project: ProjectDescriptor | undefined;
     const projectRow = (await this.readRows(serverId, ["project"], [workspace.projectId]))[0];
     if (projectRow) {

@@ -23,6 +23,7 @@ function trimOptional(value: string | undefined): string | undefined {
 export function canCreateWorktreeForProjectKind(
   projectKind: WorkspaceDescriptor["projectKind"],
 ): boolean {
+  // Null when the workspace belongs to no project, which has nothing to make a worktree of.
   return projectKind === "git";
 }
 
@@ -59,7 +60,7 @@ export function hostProjectFromWorkspace(input: {
     return null;
   }
   const projectId = input.workspace.projectId;
-  if (!projectId.trim()) {
+  if (!projectId?.trim()) {
     return null;
   }
   for (const project of input.projects) {
@@ -69,10 +70,11 @@ export function hostProjectFromWorkspace(input: {
     }
   }
   const iconWorkingDir = input.workspace.projectRootPath;
-  if (!iconWorkingDir.trim()) {
+  const projectKind = input.workspace.projectKind;
+  if (!iconWorkingDir?.trim() || !projectKind) {
     return null;
   }
-  const canCreate = canCreateWorktreeForProjectKind(input.workspace.projectKind);
+  const canCreate = canCreateWorktreeForProjectKind(projectKind);
   return {
     viewKey: createProjectViewKey({
       kind: "placement",
@@ -82,7 +84,7 @@ export function hostProjectFromWorkspace(input: {
     // Cross-host matching uses the projected key because the daemon key can predate a disabled link.
     projectKey: null,
     projectName: input.workspace.projectDisplayName || projectId,
-    projectKind: input.workspace.projectKind,
+    projectKind,
     iconWorkingDir,
     hosts: [
       {

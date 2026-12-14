@@ -21,7 +21,12 @@ import {
   type ProjectLinkSuggestion,
 } from "@/projects/local-project-links";
 import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
-import { buildProjects, type ProjectHost, type ProjectSummary } from "@/utils/projects";
+import {
+  buildProjects,
+  type ProjectHost,
+  type ProjectSummary,
+  type UnownedWorkspaceEntry,
+} from "@/utils/projects";
 
 export interface ProjectHostError {
   serverId: string;
@@ -50,6 +55,7 @@ export interface DerivedProjectsResult {
   projects: ProjectSummary[];
   projectLinkPlacements: ProjectLinkPlacement[];
   projectLinkSuggestions: ProjectLinkSuggestion[];
+  unownedWorkspaces: UnownedWorkspaceEntry[];
   hostErrors: ProjectHostError[];
   isLoading: boolean;
   isFetching: boolean;
@@ -60,6 +66,7 @@ export interface UseProjectsResult {
   /** Optional so legacy consumers can continue using the project list without local-link data. */
   projectLinkPlacements?: ProjectLinkPlacement[];
   projectLinkSuggestions?: ProjectLinkSuggestion[];
+  unownedWorkspaces: UnownedWorkspaceEntry[];
   hostErrors: ProjectHostError[];
   isLoading: boolean;
   isFetching: boolean;

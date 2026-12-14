@@ -5,7 +5,7 @@ import {
 import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { selectWorkspaceStructureProjects } from "@/stores/session-store-hooks/selectors";
+import { selectWorkspaceStructure } from "@/stores/session-store-hooks/selectors";
 import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
@@ -88,12 +88,12 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
     const serverIds = getHostRuntimeStore()
       .getHosts()
       .map((host) => host.serverId);
-    const directoryProjects = selectWorkspaceStructureProjects(
+    const directoryProjects = selectWorkspaceStructure(
       useSessionStore.getState(),
       serverIds,
       undefined,
       useLocalProjectLinksStore.getState().links,
-    );
+    ).projects;
     state.toggleProjectFilter(
       project,
       resolveSidebarProjectFilterHosts(project, directoryProjects),
