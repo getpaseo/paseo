@@ -1338,6 +1338,7 @@ export class AgentManager {
     { agent: ActiveManagedAgent; requestId: string; startup: AbortController }
   >();
   private readonly planReviewPreparations = new WeakSet<PendingForegroundRun>();
+  private readonly claudePlanApprovals = new WeakMap<ActiveManagedAgent, AbortController>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly replacementMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -5286,6 +5287,7 @@ export class AgentManager {
     }
 
     const agent = existingAgent;
+    this.abortClaudePlanApproval(agent);
     agent.lastError = undefined;
     agent.historySaveError = undefined;
 
@@ -6039,7 +6041,16 @@ export class AgentManager {
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
-    if (agent.pendingPermissions.get(requestId)?.kind === "plan") {
+    const request = agent.pendingPermissions.get(requestId);
+    if (request?.kind === "plan") {
+      if (request.provider === "claude" && response.behavior === "allow") {
+        // Claim the request inside the lane, allowing Stop to reach the native callback
+        // while Claude's mode control request is still pending.
+        const { approval } = await this.runForegroundMutation(agentId, async () => ({
+          approval: this.startClaudePlanApproval(agent, requestId, response),
+        }));
+        return await approval;
+      }
       return this.runForegroundMutation(agentId, () =>
         this.respondToPermissionNow(agent, requestId, response),
       );
@@ -6047,10 +6058,31 @@ export class AgentManager {
     return this.respondToPermissionNow(agent, requestId, response);
   }
 
+  private async startClaudePlanApproval(
+    agent: ActiveManagedAgent,
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
+    if (this.claudePlanApprovals.has(agent)) {
+      throw new Error("A plan approval is already being submitted.");
+    }
+    if (this.agents.get(agent.id) !== agent) {
+      throw new Error("The agent changed before the plan could be approved.");
+    }
+    const startup = new AbortController();
+    this.claudePlanApprovals.set(agent, startup);
+    try {
+      return await this.respondToPermissionNow(agent, requestId, response, startup.signal);
+    } finally {
+      this.claudePlanApprovals.delete(agent);
+    }
+  }
+
   private async respondToPermissionNow(
     agent: ActiveManagedAgent,
     requestId: string,
     response: AgentPermissionResponse,
+    planApprovalSignal?: AbortSignal,
   ): Promise<AgentPermissionResult | void> {
     const review = this.planReviewStarts.get(agent.id);
     if (review?.agent === agent && review.requestId === requestId) {
@@ -6061,8 +6093,11 @@ export class AgentManager {
     }
     agent.inFlightPermissionResponses.add(requestId);
 
+    let stateRefreshed = false;
     try {
-      const result = await agent.session.respondToPermission(requestId, response);
+      const result = planApprovalSignal
+        ? await agent.session.respondToPermission(requestId, response, { planApprovalSignal })
+        : await agent.session.respondToPermission(requestId, response);
       agent.pendingPermissions.delete(requestId);
 
       try {
@@ -6076,16 +6111,17 @@ export class AgentManager {
       await this.persistSnapshot(agent);
       this.emitState(agent);
 
-      const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
-      if (bufferedResolution) {
-        agent.bufferedPermissionResolutions.delete(requestId);
-        this.dispatchStream(agent.id, bufferedResolution, { timestamp: new Date().toISOString() });
-      }
-
+      stateRefreshed = true;
+      if (result?.followUpPrompt) planApprovalSignal?.throwIfAborted();
       return result;
     } finally {
       agent.inFlightPermissionResponses.delete(requestId);
-      agent.bufferedPermissionResolutions.delete(requestId);
+      const bufferedResolution = agent.bufferedPermissionResolutions.get(requestId);
+      if (bufferedResolution) {
+        agent.bufferedPermissionResolutions.delete(requestId);
+        if (!stateRefreshed) this.emitState(agent);
+        this.dispatchStream(agent.id, bufferedResolution, { timestamp: new Date().toISOString() });
+      }
     }
   }
 
@@ -6512,6 +6548,29 @@ export class AgentManager {
       ?.startup.abort(new AgentTurnStartCanceledError(PLAN_REVIEW_CANCELED_MESSAGE));
   }
 
+  private abortClaudePlanApproval(agent: ActiveManagedAgent): boolean {
+    const approval = this.claudePlanApprovals.get(agent);
+    approval?.abort(new AgentTurnStartCanceledError("The plan approval was canceled."));
+    return approval !== undefined;
+  }
+
+  private cancelWithoutActiveRun(
+    agent: ActiveManagedAgent,
+    cause: RunCancellationCause,
+    approvalCanceled: boolean,
+  ): AgentRunCancellationResult {
+    if (agent.pendingTurnClaim === "queued_follow_up") {
+      return this.cancelPendingFollowUpClaim(agent, cause);
+    }
+    if (approvalCanceled && cause === "stop") {
+      for (const listener of this.stopListeners) listener(agent.id);
+      return { status: "settled" };
+    }
+    return this.providerSwitchReservations.has(agent.id)
+      ? { status: "refused" }
+      : { status: "not_running" };
+  }
+
   private async cancelAgentRunNow({
     agentId,
     cause,
@@ -6523,17 +6582,11 @@ export class AgentManager {
   }): Promise<AgentRunCancellationResult> {
     this.abortPlanReviewStart(agentId);
     const agent = this.requireSessionAgent(agentId);
+    const approvalCanceled = this.abortClaudePlanApproval(agent);
     const run =
       this.runs.getRun(agentId) ??
       (agent.lifecycle === "running" ? this.runs.trackAutonomousRun(agentId, null) : null);
-    if (!run) {
-      if (agent.pendingTurnClaim === "queued_follow_up") {
-        return this.cancelPendingFollowUpClaim(agent, cause);
-      }
-      return this.providerSwitchReservations.has(agentId)
-        ? { status: "refused" }
-        : { status: "not_running" };
-    }
+    if (!run) return this.cancelWithoutActiveRun(agent, cause, approvalCanceled);
     if (cause === "stop") {
       for (const listener of this.stopListeners) listener(agentId);
       if (stopEntry && typeof agent.session.forceInterrupt === "function") {

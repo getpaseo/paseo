@@ -2059,6 +2059,153 @@ describe("ClaudeAgentSession features", () => {
     }
   });
 
+  test("Stop cancels plain plan approval before a late native mode response", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const replacementQuery = createQueryMock().queryMock;
+    queryFactory
+      .mockImplementationOnce(() => queryMock)
+      .mockImplementationOnce(() => replacementQuery);
+    const controlEntered = Promise.withResolvers<void>();
+    const controlResponse = Promise.withResolvers<void>();
+    const setPermissionMode = vi.fn(() => {
+      controlEntered.resolve();
+      return controlResponse.promise;
+    });
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const manager = new AgentManager({ logger, clients: { claude: client } });
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: process.cwd(), modeId: "plan" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = manager.subscribe(
+      (event) => {
+        if (event.type === "agent_stream") events.push(event.event);
+      },
+      { agentId: agent.id, replayState: false },
+    );
+    const planning = manager.streamAgent(agent.id, "Prepare a plan");
+    try {
+      await expect(planning.next()).resolves.toMatchObject({ value: { type: "turn_started" } });
+      const canUseTool = queryFactory.mock.calls[0]?.[0].options.canUseTool;
+      if (!canUseTool) throw new Error("Expected canUseTool callback");
+      const sdkDecision = canUseTool(
+        "ExitPlanMode",
+        { plan: "First plan" },
+        { signal: new AbortController().signal, toolUseID: "plain-plan" },
+      );
+      const nativeCanceled = expect(sdkDecision).rejects.toThrow("Permission request canceled");
+      await vi.waitFor(() => expect(manager.getPendingPermissions(agent.id)).toHaveLength(1));
+      const [request] = manager.getPendingPermissions(agent.id);
+      const approval = expect(
+        manager.respondToPermission(agent.id, request!.id, {
+          behavior: "allow",
+          selectedActionId: "implement",
+        }),
+      ).rejects.toThrow("The plan approval was canceled.");
+      await controlEntered.promise;
+      expect(setPermissionMode).toHaveBeenCalledExactlyOnceWith("acceptEdits");
+      await expect(
+        manager.respondToPermission(agent.id, request!.id, { behavior: "deny" }),
+      ).rejects.toThrow("already being submitted");
+      const drainPlanning = async () => {
+        for await (const _ of planning) {
+          // The manager broadcasts the full stream to subscribers.
+        }
+      };
+      await expect(
+        Promise.all([manager.cancelAgentRun(agent.id), drainPlanning()]),
+      ).resolves.toEqual([{ status: "settled" }, undefined]);
+      expect(events).toContainEqual(expect.objectContaining({ type: "turn_canceled" }));
+      await nativeCanceled;
+      await approval;
+      expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+      expect(events.filter(isPermissionResolvedEvent)).toEqual([
+        expect.objectContaining({
+          requestId: request!.id,
+          resolution: { behavior: "deny", message: "Permission request canceled" },
+        }),
+      ]);
+
+      const replacement = manager.streamAgent(agent.id, "Prepare another plan");
+      try {
+        await expect(replacement.next()).resolves.toMatchObject({
+          value: { type: "turn_started" },
+        });
+        expect(queryFactory).toHaveBeenCalledTimes(2);
+        expect(queryFactory.mock.calls[1]?.[0].options.permissionMode).toBe("plan");
+        expect(queryMock.close).toHaveBeenCalledOnce();
+      } finally {
+        await replacement.return(undefined);
+      }
+
+      controlResponse.resolve();
+      await controlResponse.promise;
+      expect(manager.getAgent(agent.id)?.currentModeId).toBe("plan");
+      await expect(agent.session.getCurrentMode()).resolves.toBe("plan");
+      expect(events).not.toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({ metadata: expect.objectContaining({ approved: true }) }),
+        }),
+      );
+    } finally {
+      controlResponse.resolve();
+      unsubscribe();
+      await planning.return(undefined);
+      await manager.closeAgent(agent.id);
+    }
+  });
+
+  test("a rejected native mode change leaves plain plan approval retryable", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    const setPermissionMode = vi
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new Error("Mode control failed"));
+    Object.assign(queryMock, { setPermissionMode });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      modeId: "plan",
+    });
+    try {
+      await session.startTurn("Prepare a plan");
+      const sdkDecision = queryFactory.mock.calls[0]![0].options.canUseTool!(
+        "ExitPlanMode",
+        { plan: "First plan" },
+        { signal: new AbortController().signal, toolUseID: "plain-plan" },
+      );
+      const approved = expect(sdkDecision).resolves.toMatchObject({ behavior: "allow" });
+      const [proposal] = session.getPendingPermissions();
+      const approve = () =>
+        session.respondToPermission(proposal!.id, {
+          behavior: "allow",
+          selectedActionId: "implement",
+        });
+      await expect(approve()).rejects.toThrow("Mode control failed");
+      expect(session.getPendingPermissions()).toEqual([proposal]);
+      await expect(session.getCurrentMode()).resolves.toBe("plan");
+      await approve();
+      await approved;
+      expect(setPermissionMode.mock.calls).toEqual([["acceptEdits"], ["acceptEdits"]]);
+      expect(session.getPendingPermissions()).toEqual([]);
+      await expect(session.getCurrentMode()).resolves.toBe("acceptEdits");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("a plan review steer preserves the proposal on failure and leaves tool permissions actionable", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

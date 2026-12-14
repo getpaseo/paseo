@@ -1055,6 +1055,13 @@ interface PendingPermission {
   resolve: (result: PermissionResult) => void;
   reject: (error: Error) => void;
   cleanup?: () => void;
+  signal?: AbortSignal;
+}
+
+interface PlanApprovalModeChange {
+  signal?: AbortSignal;
+  isPending: () => boolean;
+  complete: () => void;
 }
 
 type ToolUseClassification = "generic" | "command" | "file_change";
@@ -3230,6 +3237,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
+    await this.applyMode(modeId);
+  }
+
+  private async applyMode(modeId: string, approval?: PlanApprovalModeChange): Promise<void> {
     // Validate mode
     if (!VALID_CLAUDE_MODES.has(modeId)) {
       const validModesList = Array.from(VALID_CLAUDE_MODES).join(", ");
@@ -3241,13 +3252,25 @@ class ClaudeAgentSession implements AgentSession {
     const normalized = isPermissionMode(modeId) ? modeId : "default";
     const previousMode = this.currentMode;
     const previousQuery = this.query;
-    const activeQuery = await this.ensureQuery(normalized);
+    const activeQuery = await this.ensureQuery(approval ? previousMode : normalized);
     try {
-      await activeQuery.setPermissionMode(normalized);
+      await this.applyNativePermissionMode(activeQuery, normalized, approval?.signal);
     } catch (error) {
-      // The query was launched in the rejected mode; relaunch in the current mode next time.
-      if (activeQuery !== previousQuery) this.queryRestartNeeded = true;
+      // The query may have launched in the rejected mode.
+      if (this.query === activeQuery && activeQuery !== previousQuery)
+        this.queryRestartNeeded = true;
       throw error;
+    }
+    if (
+      approval &&
+      (this.closed ||
+        this.query !== activeQuery ||
+        approval.signal?.aborted ||
+        !approval.isPending())
+    ) {
+      // The SDK can withdraw a native permission independently of Paseo.
+      if (this.query === activeQuery) this.queryRestartNeeded = true;
+      throw new AgentTurnStartCanceledError("The plan approval was canceled.");
     }
     if (normalized === "plan") {
       if (previousMode !== "plan") {
@@ -3257,6 +3280,31 @@ class ClaudeAgentSession implements AgentSession {
       this.planResumeMode = normalized;
     }
     this.currentMode = normalized;
+    approval?.complete();
+  }
+
+  private async applyNativePermissionMode(
+    query: Query,
+    mode: PermissionMode,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!signal) return await query.setPermissionMode(mode);
+    signal.throwIfAborted();
+    let abort!: () => void;
+    const canceled = new Promise<never>((_resolve, reject) => {
+      abort = () => {
+        // A late control reply can still change this query. The next prompt must use a
+        // fresh query opened in the last committed mode.
+        if (this.query === query) this.queryRestartNeeded = true;
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      await Promise.race([canceled, query.setPermissionMode(mode)]);
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
   }
 
   async setModel(modelId: string | null): Promise<{ model: string | null }> {
@@ -3569,18 +3617,20 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private async setModeForPlanApproval(
-    actionId?: string,
-    resumeMode = this.planResumeMode,
+    actionId: string | undefined,
+    resumeMode: PermissionMode | null,
+    approval: PlanApprovalModeChange,
   ): Promise<void> {
     const resumePriorMode =
       actionId === "implement_resume" &&
       (resumeMode === "bypassPermissions" || resumeMode === "auto");
-    await this.setMode(resumePriorMode ? resumeMode : "acceptEdits");
+    await this.applyMode(resumePriorMode ? resumeMode : "acceptEdits", approval);
   }
 
   private async respondToDeferredPlanApproval(
     deferred: NonNullable<ClaudeAgentSession["deferredPlanApproval"]>,
     response: AgentPermissionResponse,
+    signal?: AbortSignal,
   ): Promise<AgentPermissionResult | void> {
     if (response.behavior === "deny") {
       this.resolveDeferredPlanApproval(response);
@@ -3590,8 +3640,11 @@ class ClaudeAgentSession implements AgentSession {
     if (typeof plan !== "string" || !plan.trim()) {
       throw new Error("This proposal has no plan text to implement.");
     }
-    await this.setModeForPlanApproval(response.selectedActionId, deferred.resumeMode);
-    this.resolveDeferredPlanApproval(response);
+    await this.setModeForPlanApproval(response.selectedActionId, deferred.resumeMode, {
+      signal,
+      isPending: () => this.deferredPlanApproval === deferred,
+      complete: () => this.resolveDeferredPlanApproval(response),
+    });
     return { followUpPrompt: "Implement the approved plan.\n\n" + plan };
   }
 
@@ -3603,7 +3656,11 @@ class ClaudeAgentSession implements AgentSession {
     if (this.deferredPlanApproval?.request.id === requestId) {
       // A retry can arrive before the original planning turn has finished settling.
       if (options?.deferPlanApproval && response.behavior === "deny") return;
-      return this.respondToDeferredPlanApproval(this.deferredPlanApproval, response);
+      return this.respondToDeferredPlanApproval(
+        this.deferredPlanApproval,
+        response,
+        options?.planApprovalSignal,
+      );
     }
     const pending = this.pendingPermissions.get(requestId);
     if (!pending) {
@@ -3615,42 +3672,69 @@ class ClaudeAgentSession implements AgentSession {
     // drops its own copy once this resolves, so both maps survive the throw.
     assertClaudeQuestionAnswerDeliverable(pending.request, response);
 
+    if (response.behavior === "allow") {
+      return this.approvePermission(pending, response, options?.planApprovalSignal);
+    }
+
     this.pendingPermissions.delete(requestId);
     pending.cleanup?.();
-
-    if (response.behavior === "allow") {
-      if (pending.request.kind === "plan") {
-        await this.setModeForPlanApproval(response.selectedActionId);
-        this.recordApprovedPlan(pending.request, response.selectedActionId ?? "implement");
-      }
-      const updatedInput =
-        pending.request.kind === "question"
-          ? normalizeClaudeAskUserQuestionUpdatedInput(
-              response.updatedInput,
-              pending.request.input ?? undefined,
-            )
-          : (response.updatedInput ?? pending.request.input ?? {});
-      const result: PermissionResult = {
-        behavior: "allow",
-        updatedInput,
-        updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
-      };
-      pending.resolve(result);
+    if (options?.deferPlanApproval && pending.request.kind === "plan") {
+      // Claude must leave the native callback to start a separate turn, but the user
+      // needs the same proposal if launching that turn fails before input is accepted.
+      this.deferredPlanApproval = { request: pending.request, resumeMode: this.planResumeMode };
+      pending.resolve({
+        behavior: "deny",
+        message: response.message ?? "Plan review in progress",
+        interrupt: true,
+      });
     } else {
-      if (options?.deferPlanApproval && pending.request.kind === "plan") {
-        // Claude must leave the native callback to start a separate turn, but the user
-        // needs the same proposal if launching that turn fails before input is accepted.
-        this.deferredPlanApproval = { request: pending.request, resumeMode: this.planResumeMode };
-        pending.resolve({
-          behavior: "deny",
-          message: response.message ?? "Plan review in progress",
-          interrupt: true,
-        });
-      } else {
-        pending.resolve(this.resolveDeniedPermission(pending.request, response));
-      }
+      pending.resolve(this.resolveDeniedPermission(pending.request, response));
+    }
+  }
+
+  private async approvePermission(
+    pending: PendingPermission,
+    response: Extract<AgentPermissionResponse, { behavior: "allow" }>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (pending.request.kind !== "plan") {
+      this.resolveAllowedPermission(pending, response);
       return;
     }
+
+    const approvalSignal =
+      signal && pending.signal
+        ? AbortSignal.any([signal, pending.signal])
+        : (signal ?? pending.signal);
+    await this.setModeForPlanApproval(response.selectedActionId, this.planResumeMode, {
+      signal: approvalSignal,
+      isPending: () => this.pendingPermissions.get(pending.request.id) === pending,
+      complete: () => {
+        this.recordApprovedPlan(pending.request, response.selectedActionId ?? "implement");
+        this.resolveAllowedPermission(pending, response);
+      },
+    });
+  }
+
+  private resolveAllowedPermission(
+    pending: PendingPermission,
+    response: Extract<AgentPermissionResponse, { behavior: "allow" }>,
+  ): void {
+    const requestId = pending.request.id;
+    this.pendingPermissions.delete(requestId);
+    pending.cleanup?.();
+    const updatedInput =
+      pending.request.kind === "question"
+        ? normalizeClaudeAskUserQuestionUpdatedInput(
+            response.updatedInput,
+            pending.request.input ?? undefined,
+          )
+        : (response.updatedInput ?? pending.request.input ?? {});
+    pending.resolve({
+      behavior: "allow",
+      updatedInput,
+      updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
+    });
 
     this.pushEvent({
       type: "permission_resolved",
@@ -6416,6 +6500,7 @@ class ClaudeAgentSession implements AgentSession {
         resolve,
         reject,
         cleanup,
+        signal: options.signal,
       });
     });
   };

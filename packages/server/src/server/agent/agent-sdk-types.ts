@@ -844,6 +844,8 @@ export interface AgentPermissionResult {
 export interface AgentPermissionResolutionOptions {
   /** Release a blocking native plan prompt while retaining the proposal for a separate turn. */
   deferPlanApproval?: true;
+  /** Withdraw a plain plan approval before the provider commits it. */
+  planApprovalSignal?: AbortSignal;
 }
 
 export interface AgentUsageSession {
