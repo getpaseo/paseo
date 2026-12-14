@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
 import {
   SidebarGroupChevron,
+  SidebarGroupNewWorkspaceButton,
   SidebarInlineChevron,
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
@@ -13,22 +14,27 @@ import { DensityIcon } from "@/components/ui/density-icon";
 import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { densityIconBox } from "@/styles/density";
 
 /**
  * The header of the group that holds workspaces belonging to no project. It sits among the project
- * headers and folds like them, but it is not a project: no project icon, no menu, no drag, and no
- * new-workspace action.
+ * headers, folds like them and has their '+', but it is not a project: no project icon, no menu
+ * and no drag.
  */
 export function NoProjectGroupHeader({
   collapsed,
   onToggleCollapsed,
+  onCreateWorkspace,
 }: {
   collapsed: boolean;
   onToggleCollapsed: () => void;
+  /** Null when no host in reach can start a workspace with no project. */
+  onCreateWorkspace: (() => void) | null;
 }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
+  const revealsWithoutHover = useRevealsWithoutHover();
   const isTouchSizing = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
   const handlePointerEnter = useCallback((event: PointerEvent) => {
     if (isHoverPointer(event)) setIsHovered(true);
@@ -61,7 +67,17 @@ export function NoProjectGroupHeader({
           </Text>
           {isTouchSizing ? <SidebarInlineChevron collapsed={collapsed} /> : null}
         </View>
-        {isTouchSizing ? null : <SidebarGroupChevron collapsed={collapsed} />}
+        <View style={sidebarGroupStyles.trailingActions}>
+          {onCreateWorkspace ? (
+            <SidebarGroupNewWorkspaceButton
+              accessibilityLabel={t("sidebar.noProject.createWorkspace")}
+              onPress={onCreateWorkspace}
+              visible={isHovered || revealsWithoutHover}
+              testID="sidebar-no-project-new-workspace"
+            />
+          ) : null}
+          {isTouchSizing ? null : <SidebarGroupChevron collapsed={collapsed} />}
+        </View>
       </PressHighlight>
     </View>
   );

@@ -2,12 +2,9 @@ import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_ROW_PADDING,
-  SIDEBAR_TRAILING_CONTROL_GAP,
-  TRAILING_GLYPH_INSET,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   View,
   Text,
@@ -49,11 +46,15 @@ import { useSidebarWorkspaceRename } from "@/workspace-rename";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Settings from "lucide-react-native/icons/settings";
-import Plus from "lucide-react-native/icons/plus";
 import Trash2 from "lucide-react-native/icons/trash";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list";
 import type { DraggableListDragHandleProps } from "./draggable-list.types";
-import { useHosts, useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import Plus from "lucide-react-native/icons/plus";
+import {
+  useHosts,
+  useHostRuntimeConnectionStatus,
+  useHostRuntimeConnectionStatuses,
+} from "@/runtime/host-runtime";
 import type { PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import {
   useSidebarWorkspacePinController,
@@ -92,6 +93,7 @@ import { NoProjectGroupHeader } from "@/components/sidebar/no-project-group-head
 import { NO_PROJECT_GROUP_KEY } from "@/components/sidebar/sidebar-projection";
 import {
   SidebarGroupChevron,
+  SidebarGroupNewWorkspaceButton,
   SidebarInlineChevron,
   sidebarGroupStyles,
 } from "@/components/sidebar/sidebar-group-header";
@@ -151,7 +153,6 @@ import {
   useSidebarWorkspaceTrailing,
 } from "@/components/sidebar/workspace-trailing";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useShortcutKeys } from "@/keyboard";
@@ -159,6 +160,7 @@ import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
+  resolveNoProjectNewWorkspaceServerId,
   resolveSidebarProjectLocalPath,
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
@@ -167,11 +169,7 @@ import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-ar
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useRemoveProject } from "@/projects/use-remove-project";
-import {
-  isWeb as platformIsWeb,
-  isNative as platformIsNative,
-  getIsElectron,
-} from "@/constants/platform";
+import { isNative as platformIsNative, getIsElectron } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -179,7 +177,7 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { bySizing, controlSizingForLayout, TOUCH_TARGET } from "@/components/ui/control-geometry";
+import { controlSizingForLayout } from "@/components/ui/control-geometry";
 
 const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspace.workspaceKey;
 
@@ -187,8 +185,6 @@ const projectViewKeyExtractor = (project: SidebarProjectEntry) => project.viewKe
 
 const WORKSPACE_STATUS_DOT_WIDTH = 14;
 const ThemedExternalLink = withUnistyles(ExternalLink);
-const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const ThemedPlus = withUnistyles(Plus);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
 
@@ -439,16 +435,19 @@ function ProjectRowTrailingActions({
   chevron: "expand" | "collapse" | null;
   onBeginWorkspaceSetup: () => void;
 }) {
+  const { t } = useTranslation();
   const revealsWithoutHover = useRevealsWithoutHover();
   const actionsVisible = isHovered || revealsWithoutHover;
   if (isTouchSizing && !worktreeTarget) {
     return null;
   }
   return (
-    <View style={styles.projectTrailingActions}>
+    <View style={sidebarGroupStyles.trailingActions}>
       {worktreeTarget ? (
-        <NewWorktreeButton
-          displayName={displayName}
+        <SidebarGroupNewWorkspaceButton
+          accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
+            projectName: displayName,
+          })}
           onPress={onBeginWorkspaceSetup}
           visible={actionsVisible}
           testID={`sidebar-project-new-worktree-${projectViewKey}`}
@@ -659,83 +658,6 @@ function WorkspaceRowRightGroup({
         </SidebarWorkspaceTrailingActionSlot>
       ) : null}
     </>
-  );
-}
-
-function NewWorktreeButton({
-  displayName,
-  onPress,
-  visible,
-  loading = false,
-  testID,
-}: {
-  displayName: string;
-  onPress: () => void;
-  visible: boolean;
-  loading?: boolean;
-  testID: string;
-}) {
-  const { t } = useTranslation();
-
-  const pressableStyle = useCallback(
-    () => [styles.projectIconActionButton, !visible && styles.projectIconActionButtonHidden],
-    [visible],
-  );
-
-  const handlePress = useCallback(
-    (event: GestureResponderEvent) => {
-      event.stopPropagation();
-      onPress();
-    },
-    [onPress],
-  );
-
-  return (
-    <View style={styles.projectTrailingControlSlot} pointerEvents={visible ? "auto" : "none"}>
-      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-        <TooltipTrigger asChild disabled={!visible}>
-          <Pressable
-            style={pressableStyle}
-            onPress={handlePress}
-            disabled={loading}
-            accessibilityRole={platformIsWeb ? undefined : "button"}
-            accessibilityLabel={t("sidebar.workspace.actions.createWorkspaceFor", {
-              projectName: displayName,
-            })}
-            testID={testID}
-          >
-            {({ hovered, pressed }) => (
-              <View
-                style={[
-                  styles.projectIconActionVisual,
-                  (Boolean(hovered) || pressed) &&
-                    !loading &&
-                    styles.projectIconActionButtonHovered,
-                ]}
-              >
-                {loading ? (
-                  <ThemedLoadingSpinner size={14} uniProps={foregroundMutedColorMapping} />
-                ) : (
-                  <ThemedPlus
-                    size={15}
-                    uniProps={
-                      hovered || pressed ? foregroundColorMapping : foregroundMutedColorMapping
-                    }
-                  />
-                )}
-              </View>
-            )}
-          </Pressable>
-        </TooltipTrigger>
-        <TooltipContent side="bottom" align="center" offset={8}>
-          <View style={styles.projectActionTooltipRow}>
-            <Text style={styles.projectActionTooltipText}>
-              {t("sidebar.workspace.actions.newWorkspace")}
-            </Text>
-          </View>
-        </TooltipContent>
-      </Tooltip>
-    </View>
   );
 }
 
@@ -1851,8 +1773,8 @@ function ProjectBlock({
 
 /**
  * The workspaces that belong to no project, as one group above the projects. Built from the same
- * pieces as a project's block, without what only a project has: an icon, a menu, a drag handle and
- * a new-workspace action.
+ * pieces as a project's block, with the same '+' to start a workspace, and without what only a
+ * project has: its own icon, a menu and a drag handle.
  */
 function NoProjectBlock({
   workspaces,
@@ -1911,6 +1833,32 @@ function NoProjectBlock({
     toggleWorkspaceGroupCollapsed(NO_PROJECT_GROUP_KEY);
   }, [collapsed, groupReveal, toggleWorkspaceGroupCollapsed]);
 
+  const hosts = useHosts();
+  const groupServerIds = useMemo(
+    () => [...new Set(workspaces.map((workspace) => workspace.serverId))],
+    [workspaces],
+  );
+  const serverIds = useMemo(
+    () => [...new Set([...groupServerIds, ...hosts.map((host) => host.serverId)])],
+    [groupServerIds, hosts],
+  );
+  const connectionStatusByServerId = useHostRuntimeConnectionStatuses(serverIds);
+  const supportsNoProjectByServerId = useHostFeatureMap(serverIds, "projectlessWorkspaces");
+  const newWorkspaceServerId = resolveNoProjectNewWorkspaceServerId({
+    activeServerId: activeWorkspaceSelection?.serverId ?? null,
+    groupServerIds,
+    serverIds,
+    connectionStatusByServerId,
+    supportsNoProjectByServerId,
+  });
+  const handleCreateWorkspace = useCallback(() => {
+    if (!newWorkspaceServerId) return;
+    onWorkspacePress?.();
+    router.navigate(
+      buildNewWorkspaceRoute({ serverId: newWorkspaceServerId, noProject: true }) as Href,
+    );
+  }, [newWorkspaceServerId, onWorkspacePress]);
+
   const renderWorkspaceRow = (item: SidebarWorkspacePlacement) => (
     <MemoWorkspaceRowItem
       key={item.workspaceKey}
@@ -1937,7 +1885,11 @@ function NoProjectBlock({
       style={sidebarGroupStyles.block}
       testID="sidebar-no-project-group"
     >
-      <NoProjectGroupHeader collapsed={collapsed} onToggleCollapsed={handleToggleCollapsed} />
+      <NoProjectGroupHeader
+        collapsed={collapsed}
+        onToggleCollapsed={handleToggleCollapsed}
+        onCreateWorkspace={newWorkspaceServerId ? handleCreateWorkspace : null}
+      />
       {leadingWorkspace || visibleWorkspaces.length > 0 ? (
         <View testID="sidebar-workspace-list-no-project" style={styles.workspaceListContainer}>
           {leadingWorkspace ? renderWorkspaceRow(leadingWorkspace) : null}
@@ -2903,49 +2855,6 @@ const styles = StyleSheet.create((theme) => ({
   projectActionButtonText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-  },
-  projectIconActionButton: {
-    width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    height: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  projectIconActionVisual: {
-    width: bySizing({ touch: 28, pointer: 24 }),
-    height: bySizing({ touch: 28, pointer: 24 }),
-    borderRadius: theme.borderRadius.md,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  projectIconActionButtonHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  projectIconActionButtonHidden: {
-    opacity: 0,
-  },
-  projectTrailingActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: SIDEBAR_TRAILING_CONTROL_GAP,
-    flexShrink: 0,
-  },
-  projectTrailingControlSlot: {
-    width: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    height: bySizing({ touch: TOUCH_TARGET, pointer: 24 }),
-    marginRight: bySizing({ touch: TRAILING_GLYPH_INSET - TOUCH_TARGET / 2, pointer: 0 }),
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0,
-  },
-  projectActionTooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  projectActionTooltipText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
   },
   projectShortcutBadgeOverlay: {
     position: "absolute",

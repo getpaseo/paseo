@@ -1396,6 +1396,7 @@ export const zhCN: TranslationResources = {
     },
     noProject: {
       title: "无项目",
+      createWorkspace: "新建无项目的 workspace",
     },
     plugins: {
       title: "插件",
@@ -1557,6 +1558,7 @@ export const zhCN: TranslationResources = {
       branch: "分支",
       baseNotApplicable: "不适用",
       host: "主机",
+      noProject: "无项目",
     },
     titlePlaceholder: "标题（可选）",
     errors: {
@@ -1568,6 +1570,7 @@ export const zhCN: TranslationResources = {
         "{{branch}} 已在项目目录中检出。选择“项目目录”以在其中工作，或从它创建新分支。",
       branchInWorktree:
         "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
+      noProjectUnsupported: "更新 host 以新建无项目的 workspace。",
     },
     tooltips: {
       project: "Choose the project",

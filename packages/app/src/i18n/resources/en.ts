@@ -1417,6 +1417,7 @@ export const en = {
     },
     noProject: {
       title: "No project",
+      createWorkspace: "Create a new workspace with no project",
     },
     plugins: {
       title: "Plugins",
@@ -1580,6 +1581,7 @@ export const en = {
       branch: "Branch",
       baseNotApplicable: "Not applicable",
       host: "Host",
+      noProject: "No project",
     },
     titlePlaceholder: "Title (optional)",
     errors: {
@@ -1591,6 +1593,7 @@ export const en = {
         "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
       branchInWorktree:
         "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
+      noProjectUnsupported: "Update the host to start a workspace with no project.",
     },
     tooltips: {
       project: "Choose the project",
