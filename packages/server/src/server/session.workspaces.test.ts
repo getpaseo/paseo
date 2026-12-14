@@ -12801,6 +12801,60 @@ test("legacy clients exclude projectless rows before pagination limits and count
   }
 });
 
+test("searching agent history finds an agent by the name of its workspace without a project", async () => {
+  const { tempHome, workspaces, createdAgents, emittedBySource, session, capableSource } =
+    setupProjectlessSessionHarness();
+
+  try {
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-create-managed",
+        source: { kind: "managed_directory" },
+      },
+      capableSource,
+    );
+    const createdWorkspace = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    )!.payload.workspace!;
+    const persisted = workspaces.get(createdWorkspace.id)!;
+    workspaces.set(createdWorkspace.id, { ...persisted, title: "Sort invoices" });
+    createdAgents.push(
+      makeAgent({
+        id: "ag-projectless-search",
+        cwd: persisted.cwd,
+        workspaceId: persisted.workspaceId,
+        status: "idle",
+        updatedAt: "2026-07-02T00:00:00.000Z",
+      }),
+    );
+
+    emittedBySource.set(capableSource, []);
+    await session.handleMessage(
+      {
+        type: "fetch_agent_history_request",
+        requestId: "req-hist-search",
+        search: "invoices",
+        sort: [{ key: "updated_at", direction: "desc" }],
+        page: { limit: 10 },
+      },
+      capableSource,
+    );
+
+    const response = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "fetch_agent_history_response",
+    );
+    expect(response?.payload.entries.map((entry) => entry.agent.id)).toEqual([
+      "ag-projectless-search",
+    ]);
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
 test("resume_agent_request keeps the stored Claude prompt snapshot receipt the wire left out", async () => {
   const receipt = { sessionId: "claude-session", detached: true };
   const stored: StoredAgentRecord = {

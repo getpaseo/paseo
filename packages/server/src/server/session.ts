@@ -6687,13 +6687,15 @@ export class Session {
         batch.map(async (agent) => {
           const resolved = await getPlacement(agent.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
-          return { agent, project: resolved.project };
+          const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
+          return { entry: { agent, project: resolved.project }, workspace };
         }),
       );
-      for (const entry of batchEntries) {
-        if (!entry) {
+      for (const candidate of batchEntries) {
+        if (!candidate) {
           continue;
         }
+        const { entry, workspace } = candidate;
         if (
           !matchesAgentUpdatesFilter({
             agent: entry.agent,
@@ -6705,7 +6707,11 @@ export class Session {
         }
         if (
           search &&
-          !matchesAgentHistoryQuery(search, entry, { oneWorkspace: Boolean(filter?.workspaceId) })
+          !matchesAgentHistoryQuery(
+            search,
+            { ...entry, workspace },
+            { oneWorkspace: Boolean(filter?.workspaceId) },
+          )
         ) {
           continue;
         }
@@ -6941,6 +6947,19 @@ export class Session {
     return matched;
   }
 
+  /** A workspace without a project has no placement, so a search reads its names from the record. */
+  private async workspaceForAgentSearch(
+    agent: AgentSnapshotPayload,
+    resolved: {
+      project: ProjectPlacementPayload | null;
+      workspace: PersistedWorkspaceRecord | null;
+    },
+  ): Promise<PersistedWorkspaceRecord | null> {
+    if (resolved.workspace) return resolved.workspace;
+    if (resolved.project || !agent.workspaceId) return null;
+    return this.workspaceRegistry.get(agent.workspaceId);
+  }
+
   private async matchesSortedAgentCandidate(input: {
     agent: AgentSnapshotPayload;
     projectKeys: ReadonlySet<string> | null;
@@ -6959,11 +6978,7 @@ export class Session {
       return false;
     }
     if (!queryText) return true;
-    const workspace =
-      resolved.workspace ??
-      (resolved.project || !agent.workspaceId
-        ? null
-        : await this.workspaceRegistry.get(agent.workspaceId));
+    const workspace = await this.workspaceForAgentSearch(agent, resolved);
     return Boolean(
       agentQueryMatchClass(queryText, agent, resolved.project, workspace ?? undefined),
     );
