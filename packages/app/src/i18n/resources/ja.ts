@@ -494,6 +494,7 @@ export const ja: TranslationResources = {
       retry: "音声入力を再試行",
       insert: "文字起こしを挿入",
       insertAndSend: "文字起こしを挿入して送信",
+      saveRecording: "録音を保存",
       transcriptionFailed: "文字起こしに失敗しました",
       transcriptionFailedReason: "文字起こしに失敗しました: {{reason}}",
       recordingInterrupted: "録音が中断されました",

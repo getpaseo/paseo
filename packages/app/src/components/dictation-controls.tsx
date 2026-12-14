@@ -3,6 +3,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Download from "lucide-react-native/icons/download";
 import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -19,6 +20,7 @@ interface DictationOverlayProps {
   onAccept: () => void;
   onAcceptAndSend: () => void;
   onRetry: () => void;
+  onSaveRecording?: () => void;
   onDiscard: () => void;
 }
 
@@ -40,6 +42,7 @@ export function DictationOverlay({
   onAccept,
   onAcceptAndSend,
   onRetry,
+  onSaveRecording,
   onDiscard,
 }: DictationOverlayProps) {
   const { t } = useTranslation();
@@ -80,6 +83,7 @@ export function DictationOverlay({
           onAccept={onAccept}
           onAcceptAndSend={onAcceptAndSend}
           onRetry={onRetry}
+          onSaveRecording={onSaveRecording}
         />
       </View>
     </View>
@@ -91,7 +95,11 @@ function DictationActions({
   onAccept,
   onAcceptAndSend,
   onRetry,
-}: Pick<DictationOverlayProps, "status" | "onAccept" | "onAcceptAndSend" | "onRetry">) {
+  onSaveRecording,
+}: Pick<
+  DictationOverlayProps,
+  "status" | "onAccept" | "onAcceptAndSend" | "onRetry" | "onSaveRecording"
+>) {
   const { t } = useTranslation();
 
   if (status.kind === "uploading") {
@@ -103,14 +111,27 @@ function DictationActions({
   }
   if (awaitsDictationDecision(status)) {
     return (
-      <Pressable
-        onPress={onRetry}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.retry")}
-        style={[styles.button, styles.primaryButton]}
-      >
-        <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
-      </Pressable>
+      <>
+        {onSaveRecording ? (
+          <Pressable
+            onPress={onSaveRecording}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.saveRecording")}
+            style={styles.button}
+          >
+            <View style={styles.secondaryFill} />
+            <ThemedDownload uniProps={onAccentIconMapping} strokeWidth={2.5} />
+          </Pressable>
+        ) : null}
+        <Pressable
+          onPress={onRetry}
+          accessibilityRole="button"
+          accessibilityLabel={t("message.dictation.retry")}
+          style={[styles.button, styles.primaryButton]}
+        >
+          <ThemedRefreshCcw uniProps={accentIconMapping} strokeWidth={2.5} />
+        </Pressable>
+      </>
     );
   }
   return (
@@ -138,6 +159,7 @@ function DictationActions({
 
 const ThemedX = withUnistyles(X);
 const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedDownload = withUnistyles(Download);
 const ThemedPencil = withUnistyles(Pencil);
 const ThemedRefreshCcw = withUnistyles(RefreshCcw);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);

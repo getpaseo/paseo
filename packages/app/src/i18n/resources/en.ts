@@ -487,6 +487,7 @@ export const en = {
       retry: "Retry dictation",
       insert: "Insert transcription",
       insertAndSend: "Insert transcription and send",
+      saveRecording: "Save recording",
       transcriptionFailed: "Transcription failed",
       transcriptionFailedReason: "Transcription failed: {{reason}}",
       recordingInterrupted: "Recording interrupted",

@@ -494,6 +494,7 @@ export const es: TranslationResources = {
       retry: "Reintentar el dictado",
       insert: "Insertar transcripción",
       insertAndSend: "Insertar transcripción y enviar",
+      saveRecording: "Guardar grabación",
       transcriptionFailed: "Falló la transcripción",
       transcriptionFailedReason: "Falló la transcripción: {{reason}}",
       recordingInterrupted: "Grabación interrumpida",

@@ -496,6 +496,7 @@ export const ru: TranslationResources = {
       retry: "Повторить диктовку",
       insert: "Вставить транскрипцию",
       insertAndSend: "Вставить транскрипцию и отправить",
+      saveRecording: "Сохранить запись",
       transcriptionFailed: "Ошибка транскрипции",
       transcriptionFailedReason: "Ошибка транскрипции: {{reason}}",
       recordingInterrupted: "Запись прервана",

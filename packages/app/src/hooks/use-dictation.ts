@@ -14,7 +14,9 @@ import {
   type TransportState,
 } from "@/dictation";
 import { createDictationMuteController } from "@/dictation/audio-source-mute";
+import { buildDictationRecordingWav, dictationRecordingFileName } from "@/dictation/recording-wav";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
+import { saveFileToDevice } from "@/stores/download-store";
 import { generateMessageId } from "@/types/stream";
 import { AttemptCancelledError, AttemptGuard } from "@/utils/attempt-guard";
 import {
@@ -519,6 +521,22 @@ export function useDictation(
     transport.requestFinalizeWithFreshRetryBudget();
   }, [isProcessingNow]);
 
+  const saveFailedDictation = useCallback(async () => {
+    const chunks = recordingRef.current?.getChunks() ?? [];
+    if (chunks.length === 0) {
+      return;
+    }
+    try {
+      await saveFileToDevice({
+        bytes: buildDictationRecordingWav(chunks),
+        fileName: dictationRecordingFileName(),
+        mimeType: "audio/wav",
+      });
+    } catch (err) {
+      console.error("[useDictation] Failed to save dictation recording", err);
+    }
+  }, []);
+
   const discardFailedDictation = useCallback(() => {
     attemptGuardRef.current.cancel();
     stopDurationTracking();
@@ -600,6 +618,7 @@ export function useDictation(
     cancelDictation,
     confirmDictation,
     retryFailedDictation,
+    saveFailedDictation,
     discardFailedDictation,
     reset,
   };

@@ -493,6 +493,7 @@ export const ptBR: TranslationResources = {
       retry: "Tentar ditado novamente",
       insert: "Inserir transcrição",
       insertAndSend: "Inserir transcrição e enviar",
+      saveRecording: "Salvar gravação",
       transcriptionFailed: "Falha na transcrição",
       transcriptionFailedReason: "Falha na transcrição: {{reason}}",
       recordingInterrupted: "Gravação interrompida",

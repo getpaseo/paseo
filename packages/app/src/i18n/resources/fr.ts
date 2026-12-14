@@ -494,6 +494,7 @@ export const fr: TranslationResources = {
       retry: "Relancer la dictée",
       insert: "Insérer la transcription",
       insertAndSend: "Insérer la transcription et envoyer",
+      saveRecording: "Enregistrer l’audio",
       transcriptionFailed: "Échec de la transcription",
       transcriptionFailedReason: "Échec de la transcription : {{reason}}",
       recordingInterrupted: "Enregistrement interrompu",
