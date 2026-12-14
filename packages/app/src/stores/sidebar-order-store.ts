@@ -56,6 +56,13 @@ function normalizeKeys(keys: string[]): string[] {
   return normalized;
 }
 
+function isBlankKey(key: string): boolean {
+  if (key.length === 0) return true;
+  const first = key.charCodeAt(0);
+  if (first > 32 && first < 127) return false;
+  return key.trim().length === 0;
+}
+
 /**
  * Drops blank keys and duplicates but keeps each key exactly as given. View
  * keys embed a project's path, so a directory whose name ends in a space
@@ -64,11 +71,13 @@ function normalizeKeys(keys: string[]): string[] {
  * writes it again, and the effect that reconciles the order never settles.
  */
 function dedupeKeys(keys: string[]): string[] {
+  if (keys.length === 0) return [];
   const seen = new Set<string>();
   const deduped: string[] = [];
 
-  for (const key of keys) {
-    if (!key.trim() || seen.has(key)) {
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (isBlankKey(key) || seen.has(key)) {
       continue;
     }
     seen.add(key);
@@ -78,14 +87,79 @@ function dedupeKeys(keys: string[]): string[] {
   return deduped;
 }
 
+function isStringArray(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false;
+  for (let index = 0; index < value.length; index++) {
+    if (typeof value[index] !== "string") return false;
+  }
+  return true;
+}
+
+function isStringArrayRecord(value: unknown): value is Record<string, string[]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  for (const key in value) {
+    if (!Object.hasOwn(value, key) || key === "__proto__") continue;
+    if (!isStringArray((value as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+const SIDEBAR_ORDER_PERSISTED_KEYS = new Set([
+  "projectOrder",
+  "pinnedWorkspaceOrder",
+  "workspaceOrderByProject",
+  "projectOrderByServerId",
+  "workspaceOrderByServerAndProject",
+  "__proto__",
+]);
+
+function validateSidebarOrderPersistedState(value: unknown): SidebarOrderPersistedState | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (!SIDEBAR_ORDER_PERSISTED_KEYS.has(key)) {
+      return null;
+    }
+  }
+
+  const projectOrder = record.projectOrder;
+  if (projectOrder !== undefined && !isStringArray(projectOrder)) return null;
+
+  const pinnedWorkspaceOrder = record.pinnedWorkspaceOrder;
+  if (pinnedWorkspaceOrder !== undefined && !isStringArray(pinnedWorkspaceOrder)) return null;
+
+  const workspaceOrderByProject = record.workspaceOrderByProject;
+  if (workspaceOrderByProject !== undefined && !isStringArrayRecord(workspaceOrderByProject)) {
+    return null;
+  }
+
+  const projectOrderByServerId = record.projectOrderByServerId;
+  if (projectOrderByServerId !== undefined && !isStringArrayRecord(projectOrderByServerId)) {
+    return null;
+  }
+
+  const workspaceOrderByServerAndProject = record.workspaceOrderByServerAndProject;
+  if (
+    workspaceOrderByServerAndProject !== undefined &&
+    !isStringArrayRecord(workspaceOrderByServerAndProject)
+  ) {
+    return null;
+  }
+
+  return record as SidebarOrderPersistedState;
+}
+
 function normalizeWorkspaceOrderByProject(
   workspaceOrderByProject: Record<string, string[]> | undefined,
 ): Record<string, string[]> {
   const normalized: Record<string, string[]> = {};
-  for (const [projectViewKey, order] of Object.entries(workspaceOrderByProject ?? {})) {
-    const scope = projectViewKey;
-    if (!scope.trim()) continue;
-    normalized[scope] = dedupeKeys(order);
+  if (!workspaceOrderByProject) return normalized;
+  for (const projectViewKey in workspaceOrderByProject) {
+    if (!Object.hasOwn(workspaceOrderByProject, projectViewKey) || projectViewKey === "__proto__") {
+      continue;
+    }
+    if (isBlankKey(projectViewKey)) continue;
+    normalized[projectViewKey] = dedupeKeys(workspaceOrderByProject[projectViewKey]);
   }
   return normalized;
 }
@@ -111,36 +185,45 @@ export function migrateSidebarOrderState(persistedState: unknown): {
   pinnedWorkspaceOrder: string[];
   workspaceOrderByProject: Record<string, string[]>;
 } {
-  const result = SidebarOrderPersistedStateSchema.safeParse(persistedState);
-  if (!result.success) {
+  const state = validateSidebarOrderPersistedState(persistedState);
+  if (!state) {
     return { projectOrder: [], pinnedWorkspaceOrder: [], workspaceOrderByProject: {} };
   }
-  const state: SidebarOrderPersistedState = result.data;
 
   const projectOrder = dedupeKeys(state.projectOrder ?? []);
-  const seenProjects = new Set(projectOrder);
-  for (const keys of Object.values(state.projectOrderByServerId ?? {})) {
-    for (const key of normalizeKeys(keys)) {
-      if (seenProjects.has(key)) continue;
-      seenProjects.add(key);
-      projectOrder.push(key);
+  const projectOrderByServerId = state.projectOrderByServerId;
+  if (projectOrderByServerId) {
+    const seenProjects = new Set(projectOrder);
+    for (const serverId in projectOrderByServerId) {
+      if (!Object.hasOwn(projectOrderByServerId, serverId) || serverId === "__proto__") continue;
+      for (const key of normalizeKeys(projectOrderByServerId[serverId])) {
+        if (seenProjects.has(key)) continue;
+        seenProjects.add(key);
+        projectOrder.push(key);
+      }
     }
   }
 
   const workspaceOrderByProject = normalizeWorkspaceOrderByProject(state.workspaceOrderByProject);
-  for (const [scopeKey, order] of Object.entries(state.workspaceOrderByServerAndProject ?? {})) {
-    const scope = extractWorkspaceOrderScope(scopeKey);
-    if (!scope) continue;
-    const existing = workspaceOrderByProject[scope.projectViewKey] ?? [];
-    const merged = [...existing];
-    const seen = new Set(merged);
-    for (const key of order) {
-      const workspaceKey = normalizeLegacyWorkspaceKey(scope.serverId, key);
-      if (!workspaceKey || seen.has(workspaceKey)) continue;
-      seen.add(workspaceKey);
-      merged.push(workspaceKey);
+  const workspaceOrderByServerAndProject = state.workspaceOrderByServerAndProject;
+  if (workspaceOrderByServerAndProject) {
+    for (const scopeKey in workspaceOrderByServerAndProject) {
+      if (!Object.hasOwn(workspaceOrderByServerAndProject, scopeKey) || scopeKey === "__proto__") {
+        continue;
+      }
+      const scope = extractWorkspaceOrderScope(scopeKey);
+      if (!scope) continue;
+      const existing = workspaceOrderByProject[scope.projectViewKey] ?? [];
+      const merged = [...existing];
+      const seen = new Set(merged);
+      for (const key of workspaceOrderByServerAndProject[scopeKey]) {
+        const workspaceKey = normalizeLegacyWorkspaceKey(scope.serverId, key);
+        if (!workspaceKey || seen.has(workspaceKey)) continue;
+        seen.add(workspaceKey);
+        merged.push(workspaceKey);
+      }
+      workspaceOrderByProject[scope.projectViewKey] = merged;
     }
-    workspaceOrderByProject[scope.projectViewKey] = merged;
   }
 
   return {
