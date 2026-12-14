@@ -84,6 +84,7 @@ const ADAPTER_CAPABILITIES = [
 ] as const;
 
 const WARM_PROBE_IDLE_MS = 5_000;
+const MAX_STARTUP_STDERR_CHARS = 4_096;
 
 function readPluginPackageVersion(): string {
   try {
@@ -696,6 +697,15 @@ class AcpRuntime {
     options.signal?.throwIfAborted();
     let child: ChildProcessWithoutNullStreams | null = null;
     let spawnFailure: Promise<never> | null = null;
+    let startupExitPromise: Promise<void> | null = null;
+    let startupExit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
+    let spawnErrored = false;
+    let capturingStartupStderr = false;
+    let startupStderr = "";
+    let formatStartupExitError:
+      | ((exit: { code: number | null; signal: NodeJS.Signals | null }) => Error)
+      | null = null;
+    let cleanupStartupListeners: (() => void) | null = null;
     let stream: Stream;
     let closeConnector: (options?: {
       force?: boolean;
@@ -718,8 +728,53 @@ class AcpRuntime {
         env: { ...launch.env, ...options.env },
         stdio: "pipe",
       });
-      spawnFailure = new Promise<never>((_resolve, reject) => child!.once("error", reject));
-      child.stderr.on("data", () => undefined);
+      capturingStartupStderr = true;
+      const onStderrData = (chunk: Buffer | string) => {
+        if (!capturingStartupStderr || startupStderr.length >= MAX_STARTUP_STDERR_CHARS) return;
+        const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+        const remaining = MAX_STARTUP_STDERR_CHARS - startupStderr.length;
+        startupStderr += text.length > remaining ? text.slice(0, remaining) : text;
+      };
+      child.stderr.on("data", onStderrData);
+      let rejectSpawnFailure!: (error: Error) => void;
+      spawnFailure = new Promise<never>((_resolve, reject) => {
+        rejectSpawnFailure = reject;
+      });
+      spawnFailure.catch(() => undefined);
+      let resolveStartupExit!: () => void;
+      startupExitPromise = new Promise<void>((resolve) => {
+        resolveStartupExit = resolve;
+      });
+      formatStartupExitError = (exit) => {
+        const reason = exit.signal
+          ? `signal ${exit.signal}`
+          : exit.code !== null
+            ? `exit code ${exit.code}`
+            : "unknown status";
+        const stderr = startupStderr.trim();
+        return new Error(
+          stderr
+            ? `ACP provider ${options.options.id} exited before initialization (${reason}): ${stderr}`
+            : `ACP provider ${options.options.id} exited before initialization (${reason})`,
+        );
+      };
+      const onSpawnError = (error: Error) => {
+        spawnErrored = true;
+        rejectSpawnFailure(error);
+      };
+      const onStartupClose = (code: number | null, signal: NodeJS.Signals | null) => {
+        startupExit = { code, signal };
+        resolveStartupExit();
+        rejectSpawnFailure(formatStartupExitError!(startupExit));
+      };
+      child.once("error", onSpawnError);
+      child.once("close", onStartupClose);
+      cleanupStartupListeners = () => {
+        capturingStartupStderr = false;
+        startupStderr = "";
+        child?.off("error", onSpawnError);
+        child?.off("close", onStartupClose);
+      };
       const output = Writable.toWeb(child.stdin) as unknown as NodeWritableStream;
       const rawInput = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
       const input = observePartialWireReads(rawInput, () => onPartialWireRead?.());
@@ -754,12 +809,32 @@ class AcpRuntime {
         : await initialize;
       options.signal?.throwIfAborted();
       runtime.agentCapabilities = initialized.agentCapabilities ?? {};
+      cleanupStartupListeners?.();
       return runtime;
     } catch (error) {
+      if (
+        child &&
+        !spawnErrored &&
+        !startupExit &&
+        !options.signal?.aborted &&
+        startupExitPromise &&
+        (child.exitCode !== null ||
+          child.signalCode !== null ||
+          child.stdout.readableEnded ||
+          child.stdout.destroyed)
+      ) {
+        await settlesWithin(startupExitPromise, 500);
+      }
+      const earlyExitError =
+        !spawnErrored && startupExit && formatStartupExitError
+          ? formatStartupExitError(startupExit)
+          : null;
+      cleanupStartupListeners?.();
       await runtime.close();
       options.signal?.throwIfAborted();
-      throw error;
+      throw earlyExitError ?? error;
     } finally {
+      cleanupStartupListeners?.();
       options.signal?.removeEventListener("abort", closeOnAbort);
     }
   }
