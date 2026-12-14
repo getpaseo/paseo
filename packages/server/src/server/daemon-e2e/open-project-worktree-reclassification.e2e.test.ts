@@ -112,7 +112,8 @@ test("openProject preserves a worktree's exact-root project without rehoming it"
 
     const response = await client.openProject(worktreeRoot);
     const persistedProjects = await readRegistry<PersistedProjectRecord>(projectsPath);
-    const persistedWorkspaces = await readRegistry<PersistedWorkspaceRecord>(persistedWorkspacesPath);
+    const persistedWorkspaces =
+      await readRegistry<PersistedWorkspaceRecord>(persistedWorkspacesPath);
 
     expect(response.error).toBeNull();
     expect(response.workspace?.projectId).toBe(worktreeRoot);

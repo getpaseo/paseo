@@ -5,7 +5,10 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
-import { existsWorkspaceRegistryOnDisk, loadWorkspaceRecords } from "./workspace-registry-storage.js";
+import {
+  existsWorkspaceRegistryOnDisk,
+  loadWorkspaceRecords,
+} from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
@@ -223,10 +226,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
-  protected readonly writeRecords: (
-    filePath: string,
-    records: readonly TRecord[],
-  ) => Promise<void>;
+  protected readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
   constructor(options: {
     filePath: string;

@@ -830,7 +830,10 @@ describe("workspace registry v2 file", () => {
   let v2Path: string;
 
   beforeEach(() => {
-    projectsDir = path.join(mkdtempSync(path.join(os.tmpdir(), "workspace-registry-v2-")), "projects");
+    projectsDir = path.join(
+      mkdtempSync(path.join(os.tmpdir(), "workspace-registry-v2-")),
+      "projects",
+    );
     mkdirSync(projectsDir, { recursive: true });
     v1Path = path.join(projectsDir, "workspaces.json");
     v2Path = path.join(projectsDir, "workspaces.v2.json");
@@ -1034,9 +1037,7 @@ describe("workspace registry v2 file", () => {
     failWrites = false;
     await registry.initialize();
 
-    expect((await registry.listAll()).map((record) => record.workspaceId)).toEqual([
-      "wks_active",
-    ]);
+    expect((await registry.listAll()).map((record) => record.workspaceId)).toEqual(["wks_active"]);
     expect(readJson(v2Path).map((record) => record.workspaceId)).toEqual(["wks_active"]);
     expect(readFileSync(v1Path, "utf8")).toBe(v1Before);
   });
