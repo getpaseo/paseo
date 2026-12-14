@@ -3042,6 +3042,249 @@ describe("subagents", () => {
     }
   });
 
+  it("starts an idle parent's turn when a nested child message wakes it", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-nested-wake-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-nested-wake-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = async (clientMessageId: string, text: string) => {
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "nested-wake-parent",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text }] },
+        },
+      });
+    };
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-nested-wake",
+        sessionId: "nested-wake-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-nested-wake-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Middle"', Prompt: '"Do work"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T12:00:00Z\nCreated the following subagent:\n{"conversationId":"wake-a"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T12:00:01Z sender=system content=Subagent wake-a has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      const parentAPath = await writeTranscriptLines(appDataDir, "wake-a", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Deep"', Prompt: '"Nested task"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T12:00:02Z\nCreated the following subagent:\n{"conversationId":"wake-b"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T12:00:03Z sender=system content=Subagent wake-b has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "wake-b", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Nested done" },
+      ]);
+      await prompt("nested-wake-turn-1", "Start");
+      await expect.poll(() => events.find(turnEvent("wake-b", "completed"))).toBeDefined();
+      await writeFile(
+        parentAPath,
+        (await readFile(parentAPath, "utf8")) +
+          JSON.stringify({
+            step_index: 3,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T12:00:04Z sender=wake-b content=Nested done\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await prompt("nested-wake-turn-2", "Wake");
+      await expect
+        .poll(() => events.find(turnEvent("wake-a", "started", "wake-a:turn:2")))
+        .toBeDefined();
+      await writeFile(
+        parentAPath,
+        (await readFile(parentAPath, "utf8")) +
+          JSON.stringify({
+            step_index: 4,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [{ name: "read_file", args: { Path: '"/wake.txt"' } }],
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 5,
+            type: "GENERIC",
+            status: "DONE",
+            content: "wake body",
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 6,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "Final A reply",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await prompt("nested-wake-turn-3", "Finish");
+      await expect
+        .poll(() => events.some(toolCallWithStatus("wake-a", "wake-a:call:4:0", "completed")))
+        .toBe(true);
+      await expect
+        .poll(() => events.some(timelineAssistantText("wake-a", "Final A reply")))
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels pending tool rows when the observer shuts down", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-shutdown-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-shutdown-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-shutdown",
+        sessionId: "shutdown-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-shutdown-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Doomed"', Prompt: '"Work"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T13:00:00Z\nCreated the following subagent:\n{"conversationId":"shutdown-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "shutdown-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "read_file", args: { Path: '"/shutdown.txt"' } }],
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "shutdown-parent",
+        prompt: {
+          clientMessageId: "shutdown-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.some(toolCallWithStatus("shutdown-child", "shutdown-child:call:0:0", "running")),
+        )
+        .toBe(true);
+      await connection.send({
+        type: "session.close",
+        requestId: "shutdown-close",
+        sessionId: "shutdown-parent",
+      });
+      await expect
+        .poll(() =>
+          events.some(toolCallWithStatus("shutdown-child", "shutdown-child:call:0:0", "canceled")),
+        )
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("degrades cleanly to expandable plain_text cards when wrapped, --remote-agent, or subsession is omitted", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

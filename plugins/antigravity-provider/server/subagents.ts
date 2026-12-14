@@ -998,6 +998,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     sentChild.parentReceivedMessageInTurn = true;
     await this.drainChildTranscript(sentChild);
     if (isTurnSettled(sentChild)) this.finishChildTurn(sentChild, "completed");
+    // The message woke this owner, so its next planner steps belong to a new turn.
+    const waking = this.children.get(owner.id);
+    if (waking && !waking.running) this.startChildTurn(waking);
     return true;
   }
 
@@ -1500,14 +1503,19 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private cancelPendingToolCalls(child: ChildState): void {
     for (const pending of child.pendingToolCalls) {
       if (!pending.emittedRunning) continue;
-      this.emitChildItem(child, {
-        type: "tool_call",
-        id: pending.callId,
-        callId: pending.callId,
-        name: pending.name,
-        status: "canceled",
-        error: null,
-        detail: mapTranscriptToolDetail(pending.name, pending.args),
+      // Teardown sets `closed` before this runs on shutdown, so it cannot go through emitChildItem.
+      this.context.emit({
+        type: "timeline.item",
+        sessionId: child.id,
+        item: {
+          type: "tool_call",
+          id: pending.callId,
+          callId: pending.callId,
+          name: pending.name,
+          status: "canceled",
+          error: null,
+          detail: mapTranscriptToolDetail(pending.name, pending.args),
+        },
       });
     }
   }
