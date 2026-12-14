@@ -61,6 +61,18 @@ function stampInlineImages(node) {
   node.children?.forEach(stampInlineImages);
 }
 
+/**
+ * The nodes that end the document: the last top-level block, its last child, that child's last
+ * child, and so on. Only these carry a trailing margin that would show as space after the document.
+ */
+export function trailingNodes(lastBlock) {
+  const nodes = new Set();
+  for (let node = lastBlock; node; node = node.children?.at(-1)) {
+    nodes.add(node);
+  }
+  return nodes;
+}
+
 /** Returns true when the parsed AST contains at least one LaTeX math node. */
 export function hasMathNode(node) {
   if (node.type === 'LatexMathInline' || node.type === 'LatexMathDisplay') {
