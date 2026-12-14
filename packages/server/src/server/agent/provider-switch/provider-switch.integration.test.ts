@@ -434,7 +434,11 @@ describe("AgentManager provider switching", () => {
 
   it("switches a closed agent directly from SQLite history without booting the old provider", async () => {
     const { cwd, manager, claude, codex } = createHarness();
-    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    const created = await manager.createAgent(
+      { provider: "claude", cwd, providerOptions: { fast_mode: true } },
+      randomUUID(),
+      {},
+    );
     await runAndWaitIdle(manager, created.id, "Stored turn", "msg-1");
     await manager.closeAgent(created.id);
     expect(manager.getAgent(created.id)).toBeNull();
@@ -443,9 +447,11 @@ describe("AgentManager provider switching", () => {
       toProvider: "codex",
       prompt: "Continue on Codex",
       messageId: "msg-2",
+      providerOptions: { plan_mode: false },
     });
 
     expect(switched.agent.provider).toBe("codex");
+    expect(manager.getAgent(created.id)?.config.providerOptions).toEqual({ plan_mode: false });
     expect(claude.resumeCalls).toBe(0);
     expect(renderProviderPromptText(switched.handoffPrompt)).toContain("Stored turn");
     expect(codex.createdSessions).toHaveLength(1);
