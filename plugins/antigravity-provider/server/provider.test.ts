@@ -3584,6 +3584,386 @@ describe("subagents", () => {
     }
   });
 
+  it("wakes a nested recipient from a successful transcript send_message result", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-nested-send-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-nested-send-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-nested-send",
+        sessionId: "nested-send-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-nested-send-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Sender"', Prompt: '"Send"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T17:00:00Z\nCreated the following subagent:\n{"conversationId":"send-a"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T17:00:01Z sender=system content=Subagent send-a has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      const senderPath = await writeTranscriptLines(appDataDir, "send-a", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Receiver"', Prompt: '"Initial"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T17:00:02Z\nCreated the following subagent:\n{"conversationId":"send-b"}\n',
+        },
+        {
+          step_index: 2,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T17:00:03Z sender=system content=Subagent send-b has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+        {
+          step_index: 3,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "send_message", args: { Recipient: "send-b", Message: "Follow up" } },
+          ],
+        },
+        { step_index: 4, type: "GENERIC", status: "DONE", content: "Message sent" },
+        { step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", content: "A done" },
+      ]);
+      const receiverPath = await writeTranscriptLines(appDataDir, "send-b", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Initial done" },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "nested-send-parent",
+        prompt: {
+          clientMessageId: "nested-send-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() => events.find(turnEvent("send-b", "started", "send-b:turn:2")))
+        .toBeDefined();
+      await writeFile(
+        receiverPath,
+        (await readFile(receiverPath, "utf8")) +
+          JSON.stringify({
+            step_index: 1,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T17:00:04Z sender=send-a content=Follow up\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "B follow-up reply",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await writeFile(
+        senderPath,
+        (await readFile(senderPath, "utf8")) +
+          JSON.stringify({
+            step_index: 6,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T17:00:05Z sender=system content=Subagent send-b has gone idle.\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await expect
+        .poll(() => events.some(timelineAssistantText("send-b", "B follow-up reply")), {
+          timeout: 4_000,
+        })
+        .toBe(true);
+      await expect
+        .poll(() => events.some(turnEvent("send-b", "completed", "send-b:turn:2")), {
+          timeout: 4_000,
+        })
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("preserves nested baseline topology and opens ancestors on wake", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-nest-base-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/load") {
+          send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          update({ sessionUpdate: "tool_call", toolCallId: "nested-wake-call", name: "send_message",
+            title: "Send message", kind: "other", status: "completed",
+            rawInput: { Recipient: "nest-b", Message: "Wake up" } });
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    await writeTranscriptLines(appDataDir, "agy-nest-base-1", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Outer"', Prompt: '"A task"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T18:00:00Z\nCreated the following subagent:\n{"conversationId":"nest-a"}\n',
+      },
+    ]);
+    const outerPath = await writeTranscriptLines(appDataDir, "nest-a", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Inner"', Prompt: '"B task"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T18:00:01Z\nCreated the following subagent:\n{"conversationId":"nest-b"}\n',
+      },
+    ]);
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-nest-base",
+        sessionId: "nested-baseline-parent",
+        persistence: { version: 1, data: { sessionId: "agy-nest-base-1" } },
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect
+        .poll(() => events.find(isSettledEvent), { timeout: 4_000 })
+        .toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "nest-b", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Nested follow-up" },
+      ]);
+      await writeFile(
+        outerPath,
+        (await readFile(outerPath, "utf8")) +
+          JSON.stringify({
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T18:00:02Z sender=system content=Subagent nest-b has gone idle.\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "nested-baseline-parent",
+        prompt: {
+          clientMessageId: "nested-baseline-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Wake nested" }] },
+        },
+      });
+      await expect
+        .poll(() => events.some(timelineAssistantText("nest-b", "Nested follow-up")))
+        .toBe(true);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "nest-a",
+          parentSessionId: "nested-baseline-parent",
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "nest-b",
+          parentSessionId: "nest-a",
+        }),
+      );
+      await expect.poll(() => events.some(turnEvent("nest-b", "completed"))).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("emits a terminal fallback for depth-limited subagent invocations", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-depth-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-depth-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-depth",
+        sessionId: "depth-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-depth-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Root"', Prompt: '"Root task"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T19:00:00Z\nCreated the following subagent:\n{"conversationId":"depth-child-1"}\n',
+        },
+      ]);
+      for (let level = 1; level <= 8; level += 1) {
+        await writeTranscriptLines(appDataDir, `depth-child-${level}`, [
+          {
+            step_index: 0,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "invoke_subagent",
+                args: { Role: `"Level ${level}"`, Prompt: `"Task ${level}"` },
+              },
+            ],
+          },
+          {
+            step_index: 1,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Created At: 2026-12-04T19:00:0${level}Z\nCreated the following subagent:\n{"conversationId":"depth-child-${level + 1}"}\n`,
+          },
+        ]);
+      }
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "depth-parent",
+        prompt: {
+          clientMessageId: "depth-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.some(toolCallWithStatus("depth-child-8", "depth-child-8:call:0:0", "completed")),
+        )
+        .toBe(true);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          sessionId: "depth-child-8",
+          item: expect.objectContaining({
+            type: "tool_call",
+            callId: "depth-child-8:call:0:0",
+            status: "completed",
+            detail: expect.objectContaining({ type: "plain_text" }),
+          }),
+        }),
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("degrades cleanly to expandable plain_text cards when wrapped, --remote-agent, or subsession is omitted", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");

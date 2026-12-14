@@ -654,8 +654,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const recipient = parseSendMessageInput(input)?.recipient;
     if (!recipient) return false;
     if (!isSafeSessionId(recipient)) return true;
-    void this.enqueue(() => this.wakeChild(recipient));
+    this.enqueueWake(recipient);
     return true;
+  }
+
+  private enqueueWake(childId: string): void {
+    void this.enqueue(() => this.wakeChild(childId));
   }
 
   private async wakeChild(childId: string): Promise<void> {
@@ -665,6 +669,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     let wasHidden = false;
     if (target && !target.opened) {
       wasHidden = true;
+      this.openChildAncestors(target);
       this.ensureChildOpened(target);
       this.startChildTurn(target);
     }
@@ -843,11 +848,22 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async seedBaseline(): Promise<void> {
-    const lines = await this.rootOwner.reader.readNewLines();
-    for (const line of lines) {
-      const step = this.parseRawStep(line);
-      if (!step) continue;
-      await this.processStep(this.rootOwner, step, { emit: false });
+    // Walk every historical transcript so nested descendants stay addressable; nothing is emitted.
+    const queue: TranscriptOwnerState[] = [this.rootOwner];
+    const visited = new Set<string>([this.rootOwner.id]);
+    for (let index = 0; index < queue.length; index += 1) {
+      const owner = queue[index]!;
+      const lines = await owner.reader.readNewLines();
+      for (const line of lines) {
+        const step = this.parseRawStep(line);
+        if (!step) continue;
+        await this.processStep(owner, step, { emit: false });
+      }
+      for (const child of this.childrenByParent.get(owner.id) ?? []) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        queue.push(child);
+      }
     }
     await Promise.all([...this.children.values()].map((child) => child.reader.seekToEnd()));
   }
@@ -1165,16 +1181,29 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const rawContent = typeof step.content === "string" ? stripTimestampHeaders(step.content) : "";
     const outputText = rawContent.trim().length > 0 ? rawContent : undefined;
 
+    const status = genericToolStatus(stepStatus);
     if (pending?.isInvokeSubagent && rawContent.includes(SUBAGENT_CREATED_MARKER)) {
       const created = parseCreatedSubagent(rawContent);
       if (created) {
-        this.handleDiscoveredChild(owner, pending, created, { emit, timestamp });
+        if (
+          !this.handleDiscoveredChild(owner, pending, created, { emit, timestamp }) &&
+          childOwner &&
+          emit
+        ) {
+          this.emitSuppressedInvocationResult(
+            childOwner,
+            pending,
+            created.conversationId,
+            timestamp,
+          );
+        }
         return;
       }
     }
-    if (pending?.name === "manage_subagents" && genericToolStatus(stepStatus) === "completed") {
+    if (pending?.name === "manage_subagents" && status === "completed") {
       await this.applyManageSubagentsResult(owner, pending.args, rawContent, emit);
     }
+    this.scheduleTranscriptSendWake(childOwner, emit, pending, status);
     if (childOwner && emit && pending) {
       this.emitGenericToolResult(childOwner, pending, ctx, outputText);
     }
@@ -1232,6 +1261,44 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (!target || !target.opened || target.closed || !target.running) return;
     await this.drainChildTranscript(target);
     if (target.running) this.finishChildTurn(target, "completed");
+  }
+
+  private emitSuppressedInvocationResult(
+    childOwner: ChildState,
+    pending: PendingTranscriptToolCall,
+    childId: string,
+    timestamp?: string,
+  ): void {
+    this.emitChildItem(
+      childOwner,
+      {
+        type: "tool_call",
+        id: pending.callId,
+        callId: pending.callId,
+        name: pending.name,
+        status: "completed",
+        error: null,
+        detail: {
+          type: "plain_text",
+          label: pending.name,
+          text: `Subagent ${childId} was not expanded`,
+        },
+      },
+      timestamp,
+    );
+  }
+
+  private scheduleTranscriptSendWake(
+    childOwner: ChildState | null,
+    emit: boolean,
+    pending: PendingTranscriptToolCall | undefined,
+    status: "completed" | "canceled" | "failed",
+  ): void {
+    if (!childOwner || !emit || pending?.name !== "send_message" || status !== "completed") {
+      return;
+    }
+    const recipient = parseSendMessageInput(pending.args)?.recipient;
+    if (recipient && isSafeSessionId(recipient)) this.enqueueWake(recipient);
   }
 
   private emitGenericToolResult(
@@ -1306,10 +1373,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     pending: PendingTranscriptToolCall,
     created: z.infer<typeof createdSubagentSchema>,
     options: { emit: boolean; timestamp?: string },
-  ): void {
+  ): boolean {
     const childId = created.conversationId;
-    if (childId === this.context.nativeSessionId || this.children.has(childId)) return;
-    if (owner.depth >= MAX_SUBAGENT_DEPTH) return;
+    if (childId === this.context.nativeSessionId || this.children.has(childId)) return false;
+    if (owner.depth >= MAX_SUBAGENT_DEPTH) return false;
 
     const invokeInput = parseInvokeSubagentInput(pending.args);
     const isRootOwner = owner.id === this.rootOwner.id;
@@ -1328,14 +1395,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     siblings.push(child);
     this.childrenByParent.set(owner.id, siblings);
 
-    if (!options.emit) return;
+    if (!options.emit) return true;
     this.ensureChildOpened(child);
     this.startChildTurn(child);
     if (matchedInvocation) {
       this.emitParentSubagentToolCall(matchedInvocation, child);
-      return;
+      return true;
     }
     this.announceUnmatchedChild(owner, pending, child, options.timestamp);
+    return true;
   }
 
   private claimAcpInvocation(
@@ -1440,6 +1508,18 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       }
     }
     return best;
+  }
+
+  private openChildAncestors(child: ChildState): void {
+    const ancestors: ChildState[] = [];
+    let parentId = child.parentId;
+    while (parentId !== this.rootOwner.id) {
+      const parent = this.children.get(parentId);
+      if (!parent) break;
+      ancestors.push(parent);
+      parentId = parent.parentId;
+    }
+    for (const ancestor of ancestors.toReversed()) this.ensureChildOpened(ancestor);
   }
 
   private ensureChildOpened(child: ChildState): void {
