@@ -2239,6 +2239,10 @@ async function assemblePaseoDaemon({
     try {
       const keepTerminals = options?.keepTerminals === true;
       let terminalShutdownError: unknown = null;
+      // Refuse new connections before withdrawing the local credential. A client that
+      // connects between the two is admitted as unauthenticated and told a password is
+      // required, instead of being refused as not ready and retrying the replacement.
+      wsServer?.prepareForShutdown();
       agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -2254,8 +2258,6 @@ async function assemblePaseoDaemon({
       scriptHealthMonitor.stop();
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
-      // Freeze both ingress and registration before taking the agent closure snapshot.
-      wsServer?.prepareForShutdown();
       await changeRequestWatches.close();
       await finishSubscriptions.close();
       // Queued messages stay saved. Only a dispatch already in flight is given time to commit.

@@ -259,6 +259,43 @@ describe.concurrent("daemon lifecycle", () => {
     }
   }, 60_000);
 
+  test("restart of a password-protected daemon succeeds with the local credential alone", async () => {
+    const f = await fixture();
+    const home = f.homes[0]!;
+    try {
+      await f.configure(home, ownPort);
+      const configPath = path.join(home, "config.json");
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      config.daemon.auth = { password: await hashDaemonPassword("secret") };
+      await writeFile(configPath, JSON.stringify(config));
+      // Synthetic: stretch the old worker's shutdown right after it withdraws its credential,
+      // as a slow idle-runtime cleanup or hub teardown does on a loaded machine.
+      const preload = path.join(f.root, "slow-shutdown.mjs");
+      await writeFile(
+        preload,
+        [
+          'import fsp from "node:fs/promises";',
+          'import { syncBuiltinESMExports } from "node:module";',
+          'if (process.argv[1]?.endsWith("daemon-worker.js")) {',
+          "  const unlink = fsp.unlink;",
+          "  fsp.unlink = async (target, ...rest) => {",
+          "    await unlink(target, ...rest);",
+          '    if (String(target).endsWith("local-credential")) await new Promise((r) => setTimeout(r, 4000));',
+          "  };",
+          "  syncBuiltinESMExports();",
+          "}",
+        ].join("\n"),
+      );
+      const slow = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+      await f.ok(["start", "--home", home, "--timeout", "30"], slow);
+      const before = await f.liveStatus(home);
+      const restarted = await f.ok(["restart", "--home", home, "--timeout", "30"]);
+      expect(restarted.workerPid).not.toBe(before.workerPid);
+    } finally {
+      await f.close();
+    }
+  }, 90_000);
+
   test("an occupied initial or replacement address fails without false readiness or killing its owner", async () => {
     const f = await fixture();
     const [a, b] = f.homes as [string, string];
