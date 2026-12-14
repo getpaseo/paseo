@@ -509,4 +509,22 @@ test("backfill-only publish promotes pending iOS builds on quiet days and is a n
   assert.deepEqual(promoted.actions, ["nightly.json"]);
   assert.equal(promoted.publishedRecord.nightlies[0].pendingPlatforms, undefined);
   assert.match(promoted.editedNotes, /\| iOS \| 0\.21\.4-nightly\.20261215\.1 \|/);
+
+  // Rejected or expired pending build clears pendingPlatforms.ios without marking iOS available.
+  const cleared = await runPublish({
+    version: "",
+    record: [pendingEntry],
+    platforms: "",
+    desktopRunId: "",
+    npmResult: "skipped",
+    iosResultJson: JSON.stringify({
+      status: "checked",
+      appVersion: "0.999.0",
+      approvedBuilds: [],
+      terminalBuilds: ["2026121501"],
+    }),
+  });
+  assert.equal(cleared.headOf("ios"), null);
+  assert.deepEqual(cleared.actions, ["nightly.json"]);
+  assert.equal(cleared.publishedRecord.nightlies[0].pendingPlatforms, undefined);
 });

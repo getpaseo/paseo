@@ -790,6 +790,7 @@ module IosReview
       )
     end
 
+    terminal_builds = (rejected_builds + existing_expired_builds + expired_builds).uniq
     review_in_flight = !pending_builds.empty?
     if target_build && approved_builds.include?(target_build)
       ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already approved on TestFlight; skipping duplicate build.")
@@ -800,6 +801,7 @@ module IosReview
         should_build: false,
         review_in_flight: review_in_flight,
         approved_builds: approved_builds,
+        terminal_builds: terminal_builds,
         pending_builds: pending_builds,
         expired_builds: expired_builds,
       }
@@ -815,6 +817,7 @@ module IosReview
         should_build: false,
         review_in_flight: true,
         approved_builds: approved_builds,
+        terminal_builds: terminal_builds,
         pending_builds: pending_builds,
         expired_builds: expired_builds,
       }
@@ -830,6 +833,7 @@ module IosReview
       should_build: should_build,
       review_in_flight: review_in_flight,
       approved_builds: approved_builds,
+      terminal_builds: terminal_builds,
       pending_builds: pending_builds,
       expired_builds: expired_builds,
     }

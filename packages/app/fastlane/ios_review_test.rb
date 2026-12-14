@@ -769,6 +769,7 @@ class IosReviewTest < Minitest::Test
     assert_equal true, result[:should_build]
     assert_equal false, result[:review_in_flight]
     assert_equal %w[2026121401 2026121301], result[:approved_builds]
+    assert_equal %w[2026121201], result[:terminal_builds]
     assert_empty result[:pending_builds]
     assert_empty result[:expired_builds]
   end

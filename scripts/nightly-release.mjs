@@ -378,39 +378,53 @@ export function hasPendingIosBuilds(state) {
 }
 
 /**
- * Promotes any recorded `pendingPlatforms.ios` entries whose build numbers now
- * appear in `approvedBuilds` into `platforms.ios` and clears their pending entry.
+ * Reconciles recorded `pendingPlatforms.ios` entries against App Store Connect:
+ * promotes build numbers in `approvedBuilds` into `platforms.ios` and clears
+ * rejected/expired build numbers in `terminalBuilds` so stale pending entries
+ * do not trigger endless quiet-day checks.
  */
-export function backfillApprovedIosBuilds(state, { approvedBuilds, at }) {
+export function backfillApprovedIosBuilds(state, { approvedBuilds, terminalBuilds = [], at }) {
   const approvedSet = new Set(
     (approvedBuilds ?? []).map((value) => String(value).trim()).filter(Boolean),
   );
-  if (approvedSet.size === 0) {
-    return { state, backfilledVersions: [] };
+  const terminalSet = new Set(
+    (terminalBuilds ?? []).map((value) => String(value).trim()).filter(Boolean),
+  );
+  if (approvedSet.size === 0 && terminalSet.size === 0) {
+    return { state, backfilledVersions: [], clearedVersions: [] };
   }
 
   let current = state;
   const backfilledVersions = [];
+  const clearedVersions = [];
   for (const nightly of state.nightlies) {
     const pending = nightly.pendingPlatforms?.ios;
     if (!pending || nightly.platforms.ios) {
       continue;
     }
-    if (!approvedSet.has(String(pending.buildNumber))) {
-      continue;
+    const buildNumber = String(pending.buildNumber);
+    if (approvedSet.has(buildNumber)) {
+      current = recordAvailability(current, {
+        version: nightly.version,
+        platform: "ios",
+        at,
+        metadata: {
+          appVersion: pending.appVersion,
+          buildNumber,
+        },
+      }).state;
+      backfilledVersions.push(nightly.version);
+    } else if (terminalSet.has(buildNumber)) {
+      current = {
+        ...current,
+        nightlies: current.nightlies.map((candidate) =>
+          candidate.version === nightly.version ? omitPendingPlatform(candidate, "ios") : candidate,
+        ),
+      };
+      clearedVersions.push(nightly.version);
     }
-    current = recordAvailability(current, {
-      version: nightly.version,
-      platform: "ios",
-      at,
-      metadata: {
-        appVersion: pending.appVersion,
-        buildNumber: String(pending.buildNumber),
-      },
-    }).state;
-    backfilledVersions.push(nightly.version);
   }
-  return { state: current, backfilledVersions };
+  return { state: current, backfilledVersions, clearedVersions };
 }
 
 function parseJsonOrNull(text) {
@@ -424,20 +438,20 @@ function parseJsonOrNull(text) {
   }
 }
 
-function collectApprovedBuilds(results) {
-  const approved = new Set();
+function collectUniqueBuildNumbers(results, field) {
+  const values = new Set();
   for (const source of results) {
-    for (const build of source?.approved_builds ?? []) {
+    for (const build of source?.[field] ?? []) {
       const text = String(build).trim();
       if (text) {
-        approved.add(text);
+        values.add(text);
       }
     }
   }
-  return [...approved];
+  return [...values];
 }
 
-function toBuildStatusResult(result, approvedBuilds) {
+function toBuildStatusResult(result, approvedBuilds, terminalBuilds) {
   if (!result?.build_number) {
     return null;
   }
@@ -449,12 +463,13 @@ function toBuildStatusResult(result, approvedBuilds) {
     appVersion: result.app_version || "0.999.0",
     buildNumber: String(result.build_number),
     approvedBuilds,
+    ...(terminalBuilds.length > 0 ? { terminalBuilds } : {}),
   };
 }
 
 /**
- * Extracts structured iOS Nightly workflow status and approved build backfill
- * list from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
+ * Extracts structured iOS Nightly workflow status and approved/terminal build
+ * backfill lists from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
  */
 export function parseEasIosWorkflowResult(rawOutput) {
   const parsed = parseJsonOrNull(String(rawOutput ?? ""));
@@ -467,11 +482,13 @@ export function parseEasIosWorkflowResult(rawOutput) {
     parseJsonOrNull(jobs.find((job) => job?.key === key)?.outputs?.result_json);
   const checkResult = jobResult("check_review");
   const verifyResult = jobResult("verify_beta_state");
-  const approvedBuilds = collectApprovedBuilds([checkResult, verifyResult]);
+  const approvedBuilds = collectUniqueBuildNumbers([checkResult, verifyResult], "approved_builds");
+  const terminalBuilds = collectUniqueBuildNumbers([checkResult, verifyResult], "terminal_builds");
+  const extra = terminalBuilds.length > 0 ? { terminalBuilds } : {};
 
   const direct =
-    toBuildStatusResult(verifyResult, approvedBuilds) ??
-    toBuildStatusResult(checkResult, approvedBuilds);
+    toBuildStatusResult(verifyResult, approvedBuilds, terminalBuilds) ??
+    toBuildStatusResult(checkResult, approvedBuilds, terminalBuilds);
   if (direct) {
     return direct;
   }
@@ -481,6 +498,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
       status: "skipped_pending_review",
       appVersion: checkResult.app_version || "0.999.0",
       approvedBuilds,
+      ...extra,
     };
   }
 
@@ -490,10 +508,11 @@ export function parseEasIosWorkflowResult(rawOutput) {
       status: "checked",
       appVersion: checkResult.app_version || "0.999.0",
       approvedBuilds,
+      ...extra,
     };
   }
 
-  return { status: "failed", approvedBuilds };
+  return { status: "failed", approvedBuilds, ...extra };
 }
 
 // ---------------------------------------------------------------------------
