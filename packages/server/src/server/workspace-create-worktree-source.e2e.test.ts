@@ -637,7 +637,7 @@ async function expectRestoredComparison(
   ]);
   expect((await client.getCommitFileDiff(cwd, head, "feature.txt")).file?.path).toBe("feature.txt");
   const records = JSON.parse(
-    readFileSync(path.join(daemon.paseoHome, "projects/workspaces.json"), "utf8"),
+    readFileSync(path.join(daemon.paseoHome, "projects/workspaces.v2.json"), "utf8"),
   );
   expect(
     records.find((record: { workspaceId: string }) => record.workspaceId === workspace.id)
@@ -712,9 +712,12 @@ test("setup details follow one workspace/source and restore after reconnect with
   try {
     const localToken = readLocalCredential(daemon.paseoHome);
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-        requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
-      }),
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+        {
+          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+        },
+      ),
     );
     writeFileSync(
       path.join(repoDir, "paseo.json"),
@@ -1054,9 +1057,12 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       throw new Error("Expected daemon local-credential to be written on startup");
     }
     await mcp.connect(
-      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
-        requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
-      }),
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
+        {
+          requestInit: { headers: { Authorization: `Bearer ${localToken}` } },
+        },
+      ),
     );
     const firstTip = advance("first.txt");
     const created = await mcp.callTool({

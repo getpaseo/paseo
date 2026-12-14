@@ -4698,7 +4698,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000103",
   });
 
@@ -4726,7 +4726,7 @@ test("createAgent injects paseo MCP server only into provider launch config", as
   expect(client.lastConfig?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -4947,7 +4947,7 @@ test("createAgent passes native Paseo tools through launch context without inter
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolCatalogFactory: () => paseoTools,
     idFactory: () => "00000000-0000-4000-8000-000000000106",
   });
@@ -5011,7 +5011,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -5028,7 +5028,7 @@ test("createAgent allows best-effort internal MCP when the provider session repo
   expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(client.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${token!}` },
   });
 
@@ -5076,7 +5076,7 @@ test("uses each provider's current policy for new sessions and snapshots it by a
     clients: { codex, claude },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: (provider) => policies.get(provider),
     paseoToolCatalogFactory: async (context) => {
       policyInputs.push(context);
@@ -5156,7 +5156,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: enabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
   });
   const enabledAgent = await enabledManager.createAgent(
@@ -5167,7 +5167,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
 
   expect(enabledClient.lastConfig?.mcpServers?.paseo).toEqual({
     type: "http",
-    url: "http://127.0.0.1:6767/mcp/agents",
+    url: "http://127.0.0.1:6767/_internal/mcp/agents",
     headers: { Authorization: `Bearer ${enabledManager.getAgentMcpToken(enabledAgent.id)}` },
   });
 
@@ -5177,7 +5177,7 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
     clients: { codex: disabledClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     resolvePaseoToolPolicy: () => ({ enabled: true }),
     paseoToolCatalogFactory: () => {
@@ -5288,7 +5288,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     clients: { claude: mcpClient, opencode: nativeClient },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: (agentId) => voiceActiveAgents.has(agentId),
     paseoToolCatalogFactory: (context) => {
@@ -5326,7 +5326,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
     expect(voiceToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(mcpClient.configs.at(-1)?.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${voiceToken!}` },
     });
 
@@ -5432,7 +5432,7 @@ test("reloadAgentSession rejects voice mode when the session cannot mount speak 
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     paseoToolsEnabled: false,
     hasActiveVoiceTools: () => voiceActive,
   });
@@ -5504,7 +5504,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6768/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6768/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000105",
   });
   const handle: AgentPersistenceHandle = {
@@ -5532,7 +5532,7 @@ test("resumeAgentFromPersistence replaces stored internal paseo MCP with current
   expect(client.resumeOverrides[0]?.mcpServers).toEqual({
     paseo: {
       type: "http",
-      url: "http://127.0.0.1:6768/mcp/agents",
+      url: "http://127.0.0.1:6768/_internal/mcp/agents",
       headers: { Authorization: `Bearer ${manager.getAgentMcpToken(snapshot.id)}` },
     },
     custom: {
@@ -5603,7 +5603,7 @@ test("createAgent preserves a user-provided paseo MCP config", async () => {
     },
     registry: storage,
     logger,
-    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
     idFactory: () => "00000000-0000-4000-8000-000000000104",
   });
 
@@ -12028,6 +12028,97 @@ test("fires onAgentArchived for stored-only snapshot archives", async () => {
 
   await manager.archiveSnapshot(storedOnly.id, new Date().toISOString());
   expect(archivedIds).toEqual([storedOnly.id]);
+});
+
+test("AgentManager owns archivedQueueIds across failed clear, racing reopen, and startup cleanup", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-archived-queue-ids-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  let clearAttempt = 0;
+  let releaseFailedClear!: () => void;
+  let clearStarted!: () => void;
+  const clearInFlight = new Promise<void>((resolve) => {
+    clearStarted = resolve;
+  });
+  manager.setArchivedQueueBoundary({
+    pendingIds: () => ["m-initial"],
+    clearArchived: async () => {
+      clearAttempt += 1;
+      if (clearAttempt === 1) {
+        clearStarted();
+        await new Promise<void>((resolve) => {
+          releaseFailedClear = resolve;
+        });
+        return { cleared: false, unclearedIds: ["m-initial", "m-racing"] };
+      }
+      return { cleared: true };
+    },
+  });
+
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Target" },
+    undefined,
+    { workspaceId: undefined },
+  );
+
+  // Start archive whose SQLite clear fails while an unarchiveSnapshot races behind it.
+  const archivePromise = manager.archiveAgent(agent.id);
+  await clearInFlight;
+  const unarchivePromise = manager.unarchiveSnapshot(agent.id);
+  releaseFailedClear();
+  await archivePromise;
+  expect(await unarchivePromise).toBe(true);
+
+  // Disk stays unarchived (archivedAt: null) while retaining both initial and racing uncleared IDs.
+  const afterReopen = await storage.get(agent.id);
+  expect(afterReopen?.archivedAt).toBeNull();
+  expect(afterReopen?.archivedQueueIds).toEqual(["m-initial", "m-racing"]);
+
+  // Startup purge cleanup removes only the confirmed purged IDs without clobbering active state.
+  await manager.removeArchivedQueueIds(agent.id, ["m-initial", "m-racing"]);
+  const afterStartupCleanup = await storage.get(agent.id);
+  expect(afterStartupCleanup?.archivedAt).toBeNull();
+  expect(afterStartupCleanup?.archivedQueueIds).toBeUndefined();
+
+  // Normal archive with successful clear leaves no lingering archivedQueueIds on disk.
+  await manager.archiveAgent(agent.id);
+  const afterCleanArchive = await storage.get(agent.id);
+  expect(afterCleanArchive?.archivedAt).not.toBeNull();
+  expect(afterCleanArchive?.archivedQueueIds).toBeUndefined();
+});
+
+test("startup purge cleanup removes only confirmed purged IDs and never wipes a concurrent failed archive", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-startup-purge-ids-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  manager.setArchivedQueueBoundary({
+    pendingIds: () => ["m-new-failed"],
+    clearArchived: async () => ({ cleared: false, unclearedIds: ["m-new-failed"] }),
+  });
+
+  const agent = await manager.createAgent(
+    { provider: "codex", cwd: workdir, title: "Concurrent Archive Target" },
+    undefined,
+    { workspaceId: undefined },
+  );
+  // Pre-restart stale ID sits on disk before startup; a post-start archive then fails to clear m-new-failed.
+  await storage.setArchivedQueueIds(agent.id, ["m-old-purged"]);
+  await manager.archiveAgent(agent.id);
+  expect((await storage.get(agent.id))?.archivedQueueIds).toEqual(["m-old-purged", "m-new-failed"]);
+
+  // Startup cleanup for the old purged ID must remove only m-old-purged and preserve m-new-failed.
+  await manager.removeArchivedQueueIds(agent.id, ["m-old-purged"]);
+  expect((await storage.get(agent.id))?.archivedQueueIds).toEqual(["m-new-failed"]);
 });
 
 test("native archive and restore release the loaded session writer", async () => {
@@ -20219,7 +20310,7 @@ test("wired AgentManager + AgentMessageDelivery keeps user_message before queue 
     expect((await delivery.list(agent.id)).items.map((item) => item.id)).toEqual(["notif-collect"]);
 
     // 2. withdrawPending releases an active queued_follow_up claim deterministically.
-    await delivery.clearRecipient(agent.id);
+    await delivery.clearRecipient(agent.id, "archived");
     const turn3 = manager.streamAgent(agent.id, "Turn 3", { clientMessageId: "t3" });
     const started3 = await turn3.next();
     await delivery.enqueue({

@@ -11,7 +11,7 @@ import { type CollectionRead, VersionedCollection } from "../sync/versioned-coll
 
 interface AgentDirectoryEntry {
   agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
 }
 
 interface DirectorySyncCursor {

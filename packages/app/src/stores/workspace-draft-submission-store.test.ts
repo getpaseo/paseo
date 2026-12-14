@@ -185,7 +185,7 @@ test("restores admitted placement and ref action by host and draft after reload"
   const inputs = {
     serverId: "host-a",
     locked: false,
-    project: { id: "project", name: "Repo" },
+    placement: { kind: "project" as const, id: "project", name: "Repo" },
     canCreateWorktree: true,
     supportsMetadata: true,
     supportsRefActions: true,
@@ -227,7 +227,11 @@ test("restores admitted placement and ref action by host and draft after reload"
     await reload.hydrate();
     const recovered = restored.getState().getPlacement(identity);
     expect(recovered).toEqual(placement);
-    const form = createNewWorkspaceSetup({ ...inputs, project: null }, effects, recovered);
+    const form = createNewWorkspaceSetup(
+      { ...inputs, placement: { kind: "unset" } },
+      effects,
+      recovered,
+    );
     form.syncInputs(inputs);
     expect(form.getSnapshot()).toEqual(setup.getSnapshot());
     expect(form.checkoutRequestFor(form.getSnapshot().pickerSelection.selectedItem)).toEqual({
@@ -242,7 +246,10 @@ test("restores admitted placement and ref action by host and draft after reload"
     expect(restored.getState().getPlacement({ ...identity, serverId: "host-b" })?.creationId).toBe(
       "creation-b",
     );
-    form.syncInputs({ ...inputs, project: { id: "another-project", name: "Another" } });
+    form.syncInputs({
+      ...inputs,
+      placement: { kind: "project", id: "another-project", name: "Another" },
+    });
     expect(form.getSnapshot().pickerSelection.selectedItem).toBeNull();
     expect(form.getSnapshot().refActions).toEqual({});
     const otherHost = createNewWorkspaceSetup(
@@ -271,7 +278,7 @@ test("peer setup writes preserve admitted placement, inherited options and consu
   const inputs = {
     serverId: "host",
     locked: false,
-    project: { id: "project", name: "Repo" },
+    placement: { kind: "project" as const, id: "project", name: "Repo" },
     canCreateWorktree: true,
     supportsMetadata: true,
     supportsRefActions: true,

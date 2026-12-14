@@ -14,7 +14,8 @@ const TerminalWorkerTerminalEntrySchema = z.object({
 });
 
 // The birth time and command line workers up to 0.15.1 recorded about themselves. Still read
-// from their records, never written, and never consulted: the socket identifies a worker.
+// from their records and consulted as an additional birth-time guard when a live worker's
+// socket is refused; never written by new workers.
 const LegacyTerminalWorkerIdentitySchema = z.object({
   startedAt: z.string().min(1),
   commandLine: z.string().min(1),

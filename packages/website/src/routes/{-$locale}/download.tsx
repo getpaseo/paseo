@@ -10,7 +10,6 @@ import {
   downloadUrls,
   appStoreUrl,
   playStoreUrl,
-  testFlightBetaUrl,
   thanksPageHref,
   webAppUrl,
   AppleIcon,
@@ -20,19 +19,25 @@ import {
   TerminalIcon,
   GlobeIcon,
 } from "~/downloads";
-import { useBetaRelease, useRelease } from "~/routes/__root";
+import {
+  NIGHTLY_CHANGES_URL,
+  NIGHTLY_ISSUE_URL,
+  nightlyDownloadUrls,
+  type NightlyRelease,
+} from "~/nightly-release";
+import { useNightlyRelease, useRelease } from "~/routes/__root";
 import "~/styles.css";
 
 interface DownloadSearch {
-  channel?: "beta";
+  channel?: "nightly";
 }
 
 const STABLE_SEARCH: DownloadSearch = {};
-const BETA_SEARCH: DownloadSearch = { channel: "beta" };
+const NIGHTLY_SEARCH: DownloadSearch = { channel: "nightly" };
 
 export const Route = createFileRoute("/{-$locale}/download")({
   validateSearch: (search: Record<string, unknown>): DownloadSearch =>
-    search.channel === "beta" ? { channel: "beta" } : {},
+    search.channel === "nightly" ? { channel: "nightly" } : {},
   head: ({ params }) => {
     const locale = routeLocale(params);
     const t = getTranslator(locale);
@@ -61,16 +66,17 @@ function Download() {
   const { t } = useTranslation();
   const locale = useLocale();
   const stable = useRelease();
-  const beta = useBetaRelease();
+  const nightly = useNightlyRelease();
   const { channel } = Route.useSearch();
 
-  // A ?channel=beta link outlives the beta it was shared for, so the release
-  // decides the channel, not the URL.
-  const activeBeta = channel === "beta" ? beta : null;
-  const onBeta = activeBeta !== null;
-  const release = activeBeta ?? stable;
-  const { version } = release;
-  const urls = downloadUrls(release);
+  // Before the first Nightly publishes, a ?channel=nightly link shows Stable.
+  const activeNightly = channel === "nightly" ? nightly : null;
+  if (activeNightly) {
+    return <NightlyDownload nightly={activeNightly} />;
+  }
+
+  const { version } = stable;
+  const urls = downloadUrls(stable);
   const thanks = (fileUrl: string) => thanksPageHref(fileUrl, locale);
 
   return (
@@ -91,10 +97,8 @@ function Download() {
             </Link>
           </p>
         </div>
-        {beta && <ChannelSwitch onBeta={onBeta} />}
+        {nightly && <ChannelSwitch onNightly={false} />}
       </div>
-
-      {onBeta && <BetaNotice />}
 
       {/* Desktop */}
       <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">
@@ -117,11 +121,9 @@ function Download() {
             </div>
           </PlatformRow>
 
-          {!onBeta && (
-            <PlatformRow icon={TerminalIcon} label="Homebrew">
-              <CodeBlock size="sm">brew install --cask paseo</CodeBlock>
-            </PlatformRow>
-          )}
+          <PlatformRow icon={TerminalIcon} label="Homebrew">
+            <CodeBlock size="sm">brew install --cask paseo</CodeBlock>
+          </PlatformRow>
 
           <PlatformRow icon={WindowsIcon} label="Windows">
             <PillGroup>
@@ -155,43 +157,37 @@ function Download() {
         <div className="divide-y divide-border">
           <PlatformRow icon={AndroidIcon} label="Android">
             <PillGroup>
-              {!onBeta && <DownloadPill href={playStoreUrl} label="Play Store" external />}
+              <DownloadPill href={playStoreUrl} label="Play Store" external />
               <DownloadPill href={thanks(urls.androidApk)} label="APK" />
             </PillGroup>
           </PlatformRow>
 
           <PlatformRow icon={AppleIcon} label="iOS">
             <PillGroup>
-              {onBeta ? (
-                <DownloadPill href={testFlightBetaUrl} label="TestFlight" external />
-              ) : (
-                <DownloadPill href={appStoreUrl} label="App Store" external />
-              )}
+              <DownloadPill href={appStoreUrl} label="App Store" external />
             </PillGroup>
           </PlatformRow>
         </div>
       </section>
 
       {/* Web */}
-      {!onBeta && (
-        <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">
-          <div className="flex items-start justify-between mb-8">
-            <div>
-              <h2 className="text-2xl font-semibold">{t("download.web")}</h2>
-              <p className="text-sm text-muted-foreground mt-1">{t("download.webDescription")}</p>
-            </div>
-            <GlobeIcon className="h-5 w-5 text-muted-foreground mt-1.5" />
+      <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">
+        <div className="flex items-start justify-between mb-8">
+          <div>
+            <h2 className="text-2xl font-semibold">{t("download.web")}</h2>
+            <p className="text-sm text-muted-foreground mt-1">{t("download.webDescription")}</p>
           </div>
+          <GlobeIcon className="h-5 w-5 text-muted-foreground mt-1.5" />
+        </div>
 
-          <div className="divide-y divide-border">
-            <PlatformRow icon={GlobeIcon} label={t("download.webApp")}>
-              <PillGroup>
-                <DownloadPill href={webAppUrl} label={t("download.open")} external />
-              </PillGroup>
-            </PlatformRow>
-          </div>
-        </section>
-      )}
+        <div className="divide-y divide-border">
+          <PlatformRow icon={GlobeIcon} label={t("download.webApp")}>
+            <PillGroup>
+              <DownloadPill href={webAppUrl} label={t("download.open")} external />
+            </PillGroup>
+          </PlatformRow>
+        </div>
+      </section>
 
       {/* Server */}
       <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8">
@@ -205,19 +201,11 @@ function Download() {
 
         <div className="divide-y divide-border">
           <PlatformRow icon={TerminalIcon} label="npm">
-            <CodeBlock size="sm">
-              {onBeta
-                ? "npm install -g @getpaseo/cli@beta && paseo"
-                : "npm install -g @getpaseo/cli && paseo"}
-            </CodeBlock>
+            <CodeBlock size="sm">npm install -g @getpaseo/cli && paseo</CodeBlock>
           </PlatformRow>
 
           <PlatformRow icon={TerminalIcon} label="Nix">
-            <CodeBlock size="sm">
-              {onBeta
-                ? `nix run github:getpaseo/paseo/v${version}`
-                : "nix run github:getpaseo/paseo"}
-            </CodeBlock>
+            <CodeBlock size="sm">nix run github:getpaseo/paseo</CodeBlock>
           </PlatformRow>
         </div>
       </section>
@@ -229,15 +217,121 @@ function Download() {
   );
 }
 
-function ChannelSwitch({ onBeta }: { onBeta: boolean }) {
+/**
+ * Nightly is desktop and npm only. Each platform offers its own newest Nightly,
+ * because a platform whose build failed keeps the previous one.
+ */
+function NightlyDownload({ nightly }: { nightly: NightlyRelease }) {
+  const { t } = useTranslation();
+  const locale = useLocale();
+  const urls = nightlyDownloadUrls(nightly);
+  const pill = (fileUrl: string | null, label: string) =>
+    fileUrl ? <DownloadPill href={thanksPageHref(fileUrl, locale)} label={label} /> : null;
+  const unavailable = (
+    <span className="text-sm text-muted-foreground">{t("download.nightlyUnavailable")}</span>
+  );
+
+  return (
+    <SiteShell width="default">
+      <div className="mb-10 flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+        <div>
+          <h1 className="text-3xl md:text-4xl font-semibold tracking-tight mb-2">
+            {t("download.title")}
+          </h1>
+          <p className="text-muted-foreground">v{nightly.newest}</p>
+        </div>
+        <ChannelSwitch onNightly />
+      </div>
+
+      <NightlyNotice />
+
+      <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">
+        <div className="flex items-start justify-between mb-8">
+          <div>
+            <h2 className="text-2xl font-semibold">{t("download.desktop")}</h2>
+            <p className="text-sm text-muted-foreground mt-1">{t("download.desktopDescription")}</p>
+          </div>
+          <MonitorIcon className="h-5 w-5 text-muted-foreground mt-1.5" />
+        </div>
+
+        <div className="divide-y divide-border">
+          <PlatformRow icon={AppleIcon} label="macOS" version={nightly.macos}>
+            {nightly.macos ? (
+              <div className="flex flex-col items-start gap-2 sm:items-end">
+                <PillGroup>
+                  {pill(urls.macAppleSilicon, "Apple Silicon")}
+                  {pill(urls.macIntel, "Intel")}
+                </PillGroup>
+                <span className="text-xs text-muted-foreground">
+                  {t("download.macRequirement")}
+                </span>
+              </div>
+            ) : (
+              unavailable
+            )}
+          </PlatformRow>
+
+          <PlatformRow icon={WindowsIcon} label="Windows" version={nightly.windows}>
+            {nightly.windows ? (
+              <PillGroup>
+                {pill(urls.windowsExeX64, "Intel / x64")}
+                {pill(urls.windowsExeArm64, "ARM64")}
+              </PillGroup>
+            ) : (
+              unavailable
+            )}
+          </PlatformRow>
+
+          <PlatformRow icon={LinuxIcon} label="Linux" version={nightly.linux}>
+            {nightly.linux ? (
+              <PillGroup>
+                {pill(urls.linuxAppImage, "AppImage")}
+                {pill(urls.linuxDeb, "DEB")}
+                {pill(urls.linuxRpm, "RPM")}
+              </PillGroup>
+            ) : (
+              unavailable
+            )}
+          </PlatformRow>
+        </div>
+      </section>
+
+      <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8">
+        <div className="flex items-start justify-between mb-8">
+          <div>
+            <h2 className="text-2xl font-semibold">{t("download.server")}</h2>
+            <p className="text-sm text-muted-foreground mt-1">{t("download.serverDescription")}</p>
+          </div>
+          <TerminalIcon className="h-5 w-5 text-muted-foreground mt-1.5" />
+        </div>
+
+        <div className="divide-y divide-border">
+          <PlatformRow icon={TerminalIcon} label="npm" version={nightly.npm}>
+            {nightly.npm ? (
+              <CodeBlock size="sm">npm install -g @getpaseo/cli@nightly && paseo</CodeBlock>
+            ) : (
+              unavailable
+            )}
+          </PlatformRow>
+        </div>
+      </section>
+
+      <p className="text-center text-xs text-muted-foreground mt-8">
+        {t("download.nightlyMobile")}
+      </p>
+    </SiteShell>
+  );
+}
+
+function ChannelSwitch({ onNightly }: { onNightly: boolean }) {
   const { t } = useTranslation();
   return (
     <div
       aria-label={t("download.releaseChannel")}
       className="inline-flex items-center gap-1 rounded-full border border-border bg-card/60 p-1"
     >
-      <ChannelOption label={t("download.stable")} active={!onBeta} search={STABLE_SEARCH} />
-      <ChannelOption label={t("download.beta")} active={onBeta} search={BETA_SEARCH} />
+      <ChannelOption label={t("download.stable")} active={!onNightly} search={STABLE_SEARCH} />
+      <ChannelOption label={t("download.nightly")} active={onNightly} search={NIGHTLY_SEARCH} />
     </div>
   );
 }
@@ -270,15 +364,35 @@ function ChannelOption({
   );
 }
 
-const BETA_SETTINGS_COMPONENTS = { setting: <span className="text-foreground" /> };
+const NIGHTLY_SETTINGS_COMPONENTS = { setting: <span className="text-foreground" /> };
+const NOTICE_LINK_CLASS =
+  "underline underline-offset-4 decoration-border hover:text-foreground hover:decoration-current transition-colors";
 
-function BetaNotice() {
+function NightlyNotice() {
   const { t } = useTranslation();
   return (
     <div className="mb-6 rounded-xl border border-primary/25 bg-primary/5 p-5 md:px-8 md:py-6">
-      <p className="text-sm">{t("download.betaWarning")}</p>
+      <p className="text-sm">{t("download.nightlyWarning")}</p>
       <p className="mt-1.5 text-sm text-muted-foreground">
-        <Trans i18nKey="download.betaSettings" components={BETA_SETTINGS_COMPONENTS} />
+        <Trans i18nKey="download.nightlySettings" components={NIGHTLY_SETTINGS_COMPONENTS} />
+      </p>
+      <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
+        <a
+          href={NIGHTLY_ISSUE_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={NOTICE_LINK_CLASS}
+        >
+          {t("download.reportIssue")}
+        </a>
+        <a
+          href={NIGHTLY_CHANGES_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={NOTICE_LINK_CLASS}
+        >
+          {t("download.viewChanges")}
+        </a>
       </p>
     </div>
   );
@@ -287,10 +401,13 @@ function BetaNotice() {
 function PlatformRow({
   icon: Icon,
   label,
+  version,
   children,
 }: {
   icon: (props: React.SVGProps<SVGSVGElement>) => ReactNode;
   label: string;
+  /** Shown when the row's build differs from the page's, as Nightly platforms can. */
+  version?: string | null;
   children: ReactNode;
 }) {
   return (
@@ -298,6 +415,7 @@ function PlatformRow({
       <div className="flex items-center gap-3">
         <Icon className="h-5 w-5 text-foreground" />
         <span className="font-medium">{label}</span>
+        {version && <span className="text-xs text-muted-foreground">v{version}</span>}
       </div>
       {children}
     </div>

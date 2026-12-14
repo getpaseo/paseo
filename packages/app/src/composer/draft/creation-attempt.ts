@@ -169,7 +169,7 @@ function matchesWorkspaceAgentIntent(record: Record, request: object): boolean {
 
 function agentIntent(request: object, root: string): string | undefined {
   const { workspaceId: _workspaceId, ...agent } = request as CreateAgentRequestOptions;
-  if (!agent.config?.cwd) return undefined;
+  if (!agent.config || (!agent.config.cwd && root)) return undefined;
   const cwd = agent.config.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
   const base = root.replace(/\\/g, "/").replace(/\/+$/, "");
   if (cwd !== base && !cwd.startsWith(`${base}/`)) return undefined;
@@ -186,6 +186,7 @@ function agentIntent(request: object, root: string): string | undefined {
 function workspaceAgentIntent(request: object): string | undefined {
   const input = workspaceRequest(request);
   if (!input.agent || !input.source) return undefined;
+  if (input.source.kind === "managed_directory") return agentIntent(input.agent, "");
   const root = input.source.kind === "directory" ? input.source.path : input.source.cwd;
   return root ? agentIntent(input.agent, root) : undefined;
 }

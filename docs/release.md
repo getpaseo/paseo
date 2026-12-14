@@ -24,7 +24,7 @@ Preparation is reversible and runs on the release branch before the user authori
 
 Ship starts after the user says "go ahead". All tag-triggered GitHub Actions workflows and EAS workflows build from the checked-out tag commit with local workspace packages, so none of them install `@getpaseo/*` from the public npm registry.
 
-1. Run `npm run release:push` first to verify the clean release branch and push `vX.Y.Z` or `vX.Y.Z-beta.N`. Pushing the tag takes a few seconds and starts `NPM Release`, `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and (for stable tags) `Deploy App` on GitHub Actions, plus `Release Mobile` (stable) or `Release iOS Beta` (beta) on EAS. (`Deploy Website` runs later on the `release: published` event when `Desktop Release` publishes the stable GitHub Release.)
+1. Run `npm run release:push` first to verify the clean release branch and push `vX.Y.Z` or `vX.Y.Z-beta.N`. Pushing the tag takes a few seconds and starts `NPM Release` (stable tags only), `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and (for stable tags) `Deploy App` on GitHub Actions, plus `Release Mobile` (stable) or `Release iOS Beta` (beta) on EAS. (`Deploy Website` runs later on the `release: published` event when `Desktop Release` publishes the stable GitHub Release.)
 2. Watch `NPM Release`. It publishes the seven `@getpaseo/*` packages through Trusted Publishing and checks npm visibility after publishing all packages.
 3. Check the green [reconcile `main`](#reconcile-main) PR against the pushed tag, then merge it right after `npm run release:push` finishes, in parallel with npm publication and the release builds. Wait for its checks only if the tag check produced changes.
 4. Create the release heartbeat immediately with `create_heartbeat` to track every ship step to completion.
@@ -33,7 +33,7 @@ Ship starts after the user says "go ahead". All tag-triggered GitHub Actions wor
 
 Wait until every gate below passes before deleting the remote release branch or reporting the release as shipped:
 
-- All seven `@getpaseo/*` npm packages are visible on `latest` (stable) or `beta` (beta), and on stable the `beta` dist-tag points to the shipped version unless an active newer beta exists.
+- All seven `@getpaseo/*` npm packages are visible on `latest` (stable). A beta publishes no npm packages.
 - All tag-triggered GitHub Actions workflows are green (`NPM Release`, `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` for stable), and `Deploy Website` ran after stable publication.
 - The GitHub Release is published and non-draft (marked prerelease for beta) with the synced changelog body, all macOS, Linux, and Windows assets, the Android APK asset, and all three channel manifests (`latest-mac.yml`, `latest-linux.yml`, `latest.yml` for stable; `beta-mac.yml`, `beta-linux.yml`, `beta.yml` for beta).
 - The matching EAS workflow is green (`Release Mobile` with all six build, distribution, screenshot, and review-submission jobs for stable; `Release iOS Beta` for beta).
@@ -86,9 +86,10 @@ The user decides when the changes on `main` warrant a release and how much risk 
 1. **Direct stable release** for a low-risk batch of polish and bug fixes. Stable desktop updates
    start with a 5% canary and ramp over 18 hours (see [Staged rollout](#staged-rollout-stable-channel)), and store
    review often takes about a day, with no guaranteed timing.
-2. **Beta flow**, the default for changes that need testing. Release candidates on the `beta`
-   channel. Each beta folds into the series' single changelog entry, publishes npm only on the
-   explicit `beta` dist-tag, and stays behind the Stable/Beta switch on `/download`.
+2. **[Nightly](#nightly)**, the way testers get changes early. It publishes `main` to desktop and npm
+   each night `main` has changed, with no release decision.
+3. **Beta flow**, only for an iOS TestFlight build until mobile Nightlies ship. Nightly replaced
+   Beta for desktop and npm: do not cut a beta to get a change to desktop or npm testers.
 
 A beta follows these defaults, which the user can explicitly override:
 
@@ -106,12 +107,11 @@ A beta follows these defaults, which the user can explicitly override:
 
 npm dist-tags are independent pointers:
 
-- A beta release publishes with `--tag beta` and moves only `beta`; `latest` remains on the
-  newest stable.
-- A stable release publishes to `latest`. Move `beta` to it as well when the stable version is
-  newer than the version `beta` points to, which covers promotions and direct stable releases, so
-  `@getpaseo/cli@beta` users never sit behind stable. A stable hotfix on an older line leaves
-  `beta` on the active newer beta.
+- A stable release publishes to `latest`.
+- A Nightly publishes to `nightly`.
+- `beta` stays at the last beta it pointed to. `NPM Release` skips beta tags, and stable releases
+  no longer move it. `public-docs/updates.md` tells `beta` users to reinstall with `@latest` or
+  `@nightly`.
 
 ## Release base and source
 
@@ -302,11 +302,11 @@ npm run release:push
 4. Wave 4: `@getpaseo/server` (depends on `@getpaseo/client`, `@getpaseo/highlight`, `@getpaseo/plugin`, `@getpaseo/protocol`, and `@getpaseo/relay`).
 5. Wave 5: `@getpaseo/cli` (depends on `@getpaseo/client`, `@getpaseo/protocol`, and `@getpaseo/server`).
 
-After publishing all packages, the script checks their direct version endpoints in parallel for up to 10 minutes. This avoids stale packument caches delaying the publish wave. On stable releases, the script also checks `npm view @getpaseo/cli dist-tags` and moves npm's `beta` dist-tag to the new stable version across all seven packages whenever the stable version is newer than `beta` (leaving `beta` untouched during a stable hotfix on an older line).
+After publishing all packages, the script checks their direct version endpoints in parallel for up to 20 minutes. This avoids stale packument caches delaying the publish wave.
 
 The tag push triggers `NPM Release`, `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` (`app.paseo.sh`, stable tags only) on GitHub Actions. `Desktop Release` and `Release Notes Sync` create the GitHub Release as a draft while builds and release-note sync run. `Deploy Website` triggers later on `release: published` when `Desktop Release` publishes the non-draft stable GitHub Release. EAS picks up the same tag through the EAS GitHub app and starts `Release Mobile` (iOS and Android store builds) in parallel, with no mobile-release workflow under `.github/workflows`. None of these workflows install `@getpaseo/*` from the public npm registry because all of them build from the checked-out tag commit and workspace packages.
 
-Confirm that `npm view @getpaseo/cli dist-tags` shows `latest` at the shipped version, and `beta` at the shipped version or an active newer beta, before considering the stable release complete.
+Confirm that `npm view @getpaseo/cli dist-tags` shows `latest` at the shipped version before considering the stable release complete.
 
 The Docker workflow builds images from the checked-out source tree on `main` as non-publishing checks (a running check finishes, and a newer merge replaces the pending one). Stable `vX.Y.Z` tag pushes publish `ghcr.io/getpaseo/paseo:X.Y.Z` and `ghcr.io/getpaseo/paseo:latest`; beta `vX.Y.Z-beta.N` tag pushes publish only `ghcr.io/getpaseo/paseo:X.Y.Z-beta.N` and never move `latest`.
 
@@ -330,6 +330,60 @@ npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts releas
 # In parallel right after release:push:
 # Merge the green reconcile/vX.Y.Z PR and create the release heartbeat.
 ```
+
+## Nightly
+
+`.github/workflows/nightly.yml` builds `main` at 05:00 UTC and publishes it for desktop and npm.
+Mobile has no Nightly yet. `scripts/nightly-release.mjs` makes every decision (version, notes,
+which build is newest, what to delete); the workflow only moves files.
+
+- **Off until enabled.** The cron runs only when the repository variable `NIGHTLY_PUBLISH` is
+  `true`. A manual run defaults to `dry_run`, which plans the Nightly and writes its notes to the
+  run summary without building or publishing.
+- **Skips unchanged days.** When the newest Nightly that reached a platform already has `main`'s
+  commit, the run publishes nothing. A Nightly that failed on every platform does not count: the
+  next run builds again under a new version.
+- **Version.** The next Stable patch plus `-nightly.YYYYMMDD.N`, for example
+  `0.21.4-nightly.20261214.1`. It sorts after the Stable it follows and before the next Stable.
+  `N` increases when a second build runs on the same UTC day.
+- **One rolling release.** Every Nightly lives on the GitHub prerelease `0.0.0-nightly`. No `v*`
+  tag is pushed, so the tag-triggered release workflows and the mobile EAS workflow never start.
+  The app config of a Nightly declares its own version and no iOS build number or Android version
+  code, which stay reserved for Stable and Beta.
+  Desktop builds from before Nightly ignore it because electron-updater skips prerelease channels
+  other than `alpha` and `beta`. Current desktop builds read the `nightly*.yml` manifests on that
+  release through a generic feed.
+- **Record.** `nightly.json` on the release lists every Nightly with its commit, the Stable it
+  follows, its notes, and when each platform published. The run saves a planned Nightly before it
+  builds and uploads the record again after each platform publishes, so the record matches the
+  update feeds. The download page and the release notes read it.
+- **Notes.** Each Nightly lists the pull requests since the previous Nightly that reached a
+  platform and since the Stable it follows. A pull request cherry-picked onto the Stable line
+  matches by PR number, so it is not listed as new. "First in Nightly" is the first time a
+  platform offered a Nightly with that pull request. The notes link the exact source commit,
+  because GitHub's "Source code" archives on the rolling release follow its tag.
+- **Platforms publish on their own.** `nightly.yml` dispatches `Desktop Release` and `NPM Release`
+  with the Nightly version (npm trusted publishing is bound to `npm-release.yml`). A platform whose
+  build or upload failed keeps offering its previous Nightly, and the other platforms still
+  publish. npm publishes under the `nightly` dist-tag.
+- **Provenance.** The build runs attest the desktop files, and npm attaches provenance to the
+  packages. Both name the commit of the run that built them. Each build run fails when its commit
+  is not the Nightly's commit. The run plans from `main`'s head, not the older commit a scheduled
+  run was queued at, so only a merge in the minute or two between planning and dispatch fails
+  that night's builds. The next run includes the commit.
+- **Retry.** Run the workflow with `retry_version` to publish a recorded Nightly on the platforms
+  that never got it. Platforms that already offer it keep their files. A retry reuses the builds
+  of the Nightly's first run while GitHub keeps its artifacts (7 days). Otherwise it rebuilds,
+  which works only while `main` is still at the Nightly's commit. A retried or late build never
+  replaces the files of a newer Nightly.
+- **Linux download.** The download page links `Paseo-nightly-x86_64.AppImage`, a copy of the
+  newest Linux Nightly. electron-updater keeps an installed AppImage's path only when its name
+  has no version, so desktop shortcuts and the CLI link survive updates. The copy uploads after
+  the Linux feed. If it fails, the download serves the previous Nightly, which updates on first
+  launch, and `SHA256SUMS-nightly-linux.txt` is missing until the next Linux Nightly.
+- **Rotation.** The release keeps the files of the newest 7 Nightlies.
+- **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
+  Automatic updates setting still decides whether it downloads and installs.
 
 ## Beta flow
 
@@ -359,13 +413,13 @@ npm run release:push
 ```
 
 - Beta tags are published GitHub prereleases like `v0.1.41-beta.1`
-- Betas publish npm packages with `--tag beta`, so `npm install @getpaseo/cli@beta` opts in while plain `npm install @getpaseo/cli` stays on `latest`
-- The user-facing beta instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a beta path is added or removed.
+- Betas publish no npm packages. `NPM Release` skips beta tags.
+- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a release track is added or removed.
 - Betas publish desktop assets and APKs for testing. They also build iOS, upload it to TestFlight, add it to the `Paseo Beta` external group, and submit it for Beta App Review. They do not submit mobile builds to the production stores.
 - `release:prep:promote` + `release:ship` creates a fresh stable tag like `v0.1.41`; the final release never reuses the beta tag
 - Desktop assets now come from the Electron package at `packages/desktop`
 - Require the Linux artifact CI checks with both restricted and usable user namespaces to pass before publication; see [packaged desktop smoke](testing.md#packaged-desktop-smoke). Keep the installed-package and AppImage checks together.
-- Beta releases use Electron's `beta` update channel. Users on the stable channel only receive stable releases; users on the beta channel receive beta releases and the final stable release when it is published.
+- Betas still publish desktop assets with `beta*.yml` manifests. Desktop builds from before Nightly that are set to Beta read them. Without those manifests a beta prerelease would make those installs fail their update check. Current desktop builds read a stored Beta preference as Stable.
 - **A beta series has one changelog entry.** Each beta folds into it and renames its heading to the new `## X.Y.Z-beta.N`, which `Release Notes Sync` mirrors into that prerelease body. Promotion renames it to the stable heading. See the Changelog policy section.
 
 Use the beta path when you need to:

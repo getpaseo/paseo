@@ -2364,6 +2364,138 @@ describe("workspace-layout-store actions", () => {
     expect(pane.focusedTabId).toBe(parentTabId);
   });
 
+  describe("closing a tab in a split that still has tabs", () => {
+    function openSplitWorkspace() {
+      const workspaceKey = createWorkspaceKey();
+      const store = workspaceLayoutStore.getState();
+      const agentTabId = store.openTab({
+        workspaceKey,
+        target: { kind: "draft", draftId: "left-agent" },
+        intent: "reveal",
+      })!;
+      const newChatTabId = store.openTab({
+        workspaceKey,
+        target: { kind: "draft", draftId: "left-new-chat" },
+        intent: "reveal",
+      })!;
+      const rightPaneId = store.splitPaneEmpty(workspaceKey, {
+        targetPaneId: "main",
+        position: "right",
+      });
+      if (!rightPaneId) throw new Error("Expected a right split pane");
+      const notesTabId = store.openTab({
+        workspaceKey,
+        target: { kind: "draft", draftId: "right-notes" },
+        intent: "reveal",
+        placement: { mode: "pane", paneId: rightPaneId },
+        parentTabId: agentTabId,
+      })!;
+      const reportTabId = store.openTab({
+        workspaceKey,
+        target: { kind: "draft", draftId: "right-report" },
+        intent: "reveal",
+        placement: { mode: "pane", paneId: rightPaneId },
+      })!;
+      const read = () => {
+        const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+        return {
+          focusedPaneId: layout.focusedPaneId,
+          leftSelected: findPaneById(layout.root, "main")?.focusedTabId,
+          rightSelected: findPaneById(layout.root, rightPaneId)?.focusedTabId,
+          rightTabIds: findPaneById(layout.root, rightPaneId)?.tabIds,
+        };
+      };
+      return {
+        workspaceKey,
+        rightPaneId,
+        agentTabId,
+        newChatTabId,
+        notesTabId,
+        reportTabId,
+        read,
+      };
+    }
+
+    it("keeps the other pane selected and focused when the closed tab's parent lives there", () => {
+      const ctx = openSplitWorkspace();
+      const store = workspaceLayoutStore.getState();
+      store.focusTab(ctx.workspaceKey, ctx.newChatTabId);
+      store.focusTab(ctx.workspaceKey, ctx.notesTabId);
+
+      store.closeTab(ctx.workspaceKey, ctx.notesTabId);
+
+      expect(ctx.read()).toEqual({
+        focusedPaneId: ctx.rightPaneId,
+        leftSelected: ctx.newChatTabId,
+        rightSelected: ctx.reportTabId,
+        rightTabIds: [ctx.reportTabId],
+      });
+    });
+
+    it("keeps pane focus when closing the selected child tab of an unfocused pane", () => {
+      const ctx = openSplitWorkspace();
+      const store = workspaceLayoutStore.getState();
+      store.focusTab(ctx.workspaceKey, ctx.notesTabId);
+      store.focusTab(ctx.workspaceKey, ctx.newChatTabId);
+
+      store.closeTab(ctx.workspaceKey, ctx.notesTabId);
+
+      expect(ctx.read()).toEqual({
+        focusedPaneId: "main",
+        leftSelected: ctx.newChatTabId,
+        rightSelected: ctx.reportTabId,
+        rightTabIds: [ctx.reportTabId],
+      });
+    });
+
+    it("keeps pane focus when closing the selected tab of an unfocused pane without a parent", () => {
+      const ctx = openSplitWorkspace();
+      const store = workspaceLayoutStore.getState();
+      store.focusTab(ctx.workspaceKey, ctx.reportTabId);
+      store.focusTab(ctx.workspaceKey, ctx.newChatTabId);
+
+      store.closeTab(ctx.workspaceKey, ctx.reportTabId);
+
+      expect(ctx.read()).toEqual({
+        focusedPaneId: "main",
+        leftSelected: ctx.newChatTabId,
+        rightSelected: ctx.notesTabId,
+        rightTabIds: [ctx.notesTabId],
+      });
+    });
+
+    it("still returns to a cross-pane parent when closing the last tab empties the split", () => {
+      const ctx = openSplitWorkspace();
+      const store = workspaceLayoutStore.getState();
+      store.closeTab(ctx.workspaceKey, ctx.reportTabId);
+      store.focusTab(ctx.workspaceKey, ctx.newChatTabId);
+      store.focusTab(ctx.workspaceKey, ctx.notesTabId);
+
+      store.closeTab(ctx.workspaceKey, ctx.notesTabId);
+
+      const layout = workspaceLayoutStore.getState().layoutByWorkspace[ctx.workspaceKey];
+      expect(findPaneById(layout.root, ctx.rightPaneId)).toBeNull();
+      expect(layout.focusedPaneId).toBe("main");
+      expect(findPaneById(layout.root, "main")?.focusedTabId).toBe(ctx.agentTabId);
+    });
+
+    it("leaves selections alone when closing a tab that is not selected", () => {
+      const ctx = openSplitWorkspace();
+      const store = workspaceLayoutStore.getState();
+      store.focusTab(ctx.workspaceKey, ctx.newChatTabId);
+      store.focusTab(ctx.workspaceKey, ctx.reportTabId);
+
+      store.closeTab(ctx.workspaceKey, ctx.notesTabId);
+
+      expect(ctx.read()).toEqual({
+        focusedPaneId: ctx.rightPaneId,
+        leftSelected: ctx.newChatTabId,
+        rightSelected: ctx.reportTabId,
+        rightTabIds: [ctx.reportTabId],
+      });
+    });
+  });
+
   it("closing a focused last tab selects the tab to its left", () => {
     const workspaceKey = createWorkspaceKey();
     const leftTabId = "draft-1";

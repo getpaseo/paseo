@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
@@ -107,10 +108,13 @@ export const zhCN: TranslationResources = {
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
       archivedWorkspaces: "已归档的工作区",
+      moreArchivedAgents: "更多已归档的智能体",
+      moreArchivedWorkspaces: "更多已归档的工作区",
+      recentlyArchived: "最近归档",
+      showAllArchived: "显示全部已归档",
+      showAllArchivedAgents: "显示全部已归档的智能体",
       archivedPlaceholder: "搜索归档...",
       noArchivedWorkspaces: "没有已归档的工作区",
-      archivedCut: "显示最近 {{count}} 个。输入以搜索全部。",
-      archivedMatchesCut: "显示最近 {{count}} 个匹配项。继续输入以缩小范围。",
       tabs: {
         all: "全部",
         workspaces: "工作区",
@@ -799,6 +803,7 @@ export const zhCN: TranslationResources = {
         preparingTerminal: "正在准备 Terminal 标签",
         preparingTerminalTooltip: "正在准备 Terminal...",
         newBrowser: "新建浏览器",
+        reopenClosedTab: "重新打开已关闭的标签页",
         maximizePane: "最大化窗格",
         restorePane: "还原窗格",
         closePane: "关闭窗格",
@@ -831,6 +836,9 @@ export const zhCN: TranslationResources = {
           "已重新加载 Agent，但提供方的历史记录与此对话不一致，因此未同步",
         failedToReloadAgent: "重新加载 Agent 失败",
         failedToCloseAgent: "关闭 Agent 失败",
+        agentArchived: "已归档 Agent",
+        agentsArchivedCount: "已归档 {{count}} 个 Agent",
+        undoArchive: "撤销",
       },
       confirmations: {
         unsavedTitle: "未保存的更改",
@@ -1389,6 +1397,10 @@ export const zhCN: TranslationResources = {
     pinned: {
       title: "已置顶",
     },
+    noProject: {
+      title: "无项目",
+      createWorkspace: "新建无项目的 workspace",
+    },
     plugins: {
       title: "插件",
     },
@@ -1549,6 +1561,7 @@ export const zhCN: TranslationResources = {
       branch: "分支",
       baseNotApplicable: "不适用",
       host: "主机",
+      noProject: "无项目",
     },
     titlePlaceholder: "标题（可选）",
     errors: {
@@ -1560,6 +1573,7 @@ export const zhCN: TranslationResources = {
         "{{branch}} 已在项目目录中检出。选择“项目目录”以在其中工作，或从它创建新分支。",
       branchInWorktree:
         "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
+      noProjectUnsupported: "更新 host 以新建无项目的 workspace。",
     },
     tooltips: {
       project: "Choose the project",
@@ -2506,7 +2520,6 @@ export const zhCN: TranslationResources = {
   },
   turnSummary: {
     details: "查看轮次详情",
-    working: "处理中",
     sentBy: "由 {{name}} 发送",
     showMore: "展开",
     showLess: "收起",
@@ -3032,9 +3045,17 @@ export const zhCN: TranslationResources = {
       versionDiffers: "版本与此设备不同",
       releaseChannel: {
         label: "发布通道",
-        description: "切换到 Beta 可更早获取更新并参与改进",
+        description: "main 有更改的日子会发布 Nightly 构建",
+        nightlyDescription: "在 main 有更改的日子构建，可能会出问题。",
+        leavingNightly: "在 Stable 追上之前，当前 Nightly 会保持安装",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "报告问题",
+        viewChanges: "查看更改",
+        confirmTitle: "切换到 Nightly？",
+        confirmMessage:
+          "main 有更改的日子会构建新的 Nightly，可能会出问题。如果你日常工作依赖 Paseo，请选择 Stable。",
+        confirmLabel: "使用 Nightly",
       },
       autoUpdate: {
         label: "自动更新",
@@ -3187,6 +3208,7 @@ export const zhCN: TranslationResources = {
         archiveWorkspace: "归档工作区",
         newTab: "新建标签",
         closeCurrentTab: "关闭当前标签",
+        reopenClosedTab: "重新打开已关闭的标签页",
         jumpToWorkspace: "跳转到 workspace",
         switchRecentWorkspace: "切换最近 workspace",
         switchRecentWorkspaceReverse: "反向切换最近 workspace",
@@ -3209,6 +3231,7 @@ export const zhCN: TranslationResources = {
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
         toggleCommandCenter: "切换命令中心",
+        showArchived: "显示已归档",
         showKeyboardShortcuts: "显示键盘快捷键",
         toggleLeftSidebar: "切换左侧边栏",
         toggleRightSidebar: "切换侧边面板",
@@ -3817,4 +3840,5 @@ export const zhCN: TranslationResources = {
       cancel: "取消",
     },
   },
+  mcpServer: mcpServer["zh-CN"],
 };

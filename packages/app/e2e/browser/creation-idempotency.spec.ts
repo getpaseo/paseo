@@ -275,7 +275,7 @@ test("repeated new-workspace prompt submissions create one workspace and one age
 test("reopening a pending new-workspace draft creates one workspace and one agent", async ({
   page,
   workspaceProvision,
-}) => {
+}, testInfo) => {
   test.setTimeout(120_000);
   const project = await seedWorkspace({ repoPrefix: "creation-remount-" });
   const gate = await installDaemonWebSocketGate(page);
@@ -301,6 +301,7 @@ test("reopening a pending new-workspace draft creates one workspace and one agen
       timeout: 30_000,
     });
     await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
+    await page.screenshot({ path: testInfo.outputPath("pending-workspace-create.png") });
     await workspaceProvision.release();
     await gate.waitForServerMessage("workspace.create.response", 1);
 
@@ -443,7 +444,7 @@ test("editing a New workspace with an uncertain provisioning failure cannot crea
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, {
       projectKey: project.projectKey,
-      projectDisplayName: seeded.workspace.projectDisplayName,
+      projectDisplayName: seeded.workspace.projectDisplayName ?? project.projectDisplayName,
     });
     await selectWorkspaceIsolation(page, "worktree");
     await fillComposerDraft(page, "Start original worktree task.");

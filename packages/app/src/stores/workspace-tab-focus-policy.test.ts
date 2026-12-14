@@ -39,16 +39,15 @@ describe("workspace tab departure focus policy", () => {
     expect(successor).toBe("b");
   });
 
-  it("close prefers open parent tab anywhere, then right neighbor, then left neighbor", () => {
+  it("close prefers a same-pane parent, then right neighbor, then left neighbor", () => {
     expect(
       resolveTabDepartureSuccessor("close", {
-        pane: { id: "main", tabIds: ["a", "file", "b"], focusedTabId: "file" },
+        pane: { id: "main", tabIds: ["a", "parent", "file", "b"], focusedTabId: "file" },
         departingTabId: "file",
-        openTabIds: new Set(["other-parent", "a", "file", "b"]),
-        parentTabIdByTabId: { file: "other-parent" },
-        paneFocusHistory: { main: ["file", "a", "b"] },
+        openTabIds: new Set(["a", "parent", "file", "b"]),
+        parentTabIdByTabId: { file: "parent" },
       }),
-    ).toBe("other-parent");
+    ).toBe("parent");
 
     expect(
       resolveTabDepartureSuccessor("close", {
@@ -67,6 +66,31 @@ describe("workspace tab departure focus policy", () => {
         paneFocusHistory: { main: ["file", "a", "b"] },
       }),
     ).toBe("b");
+  });
+
+  it("close ignores a parent tab in another pane so the split keeps its own selection", () => {
+    const successor = resolveTabDepartureSuccessor("close", {
+      pane: { id: "right", tabIds: ["notes", "report"], focusedTabId: "notes" },
+      departingTabId: "notes",
+      openTabIds: new Set(["agent", "notes", "report"]),
+      parentTabIdByTabId: { notes: "agent" },
+    });
+
+    expect(successor).toBe("report");
+  });
+
+  it("close-last-tab returns to an open parent tab anywhere", () => {
+    const context = {
+      pane: { id: "right", tabIds: ["notes"], focusedTabId: "notes" },
+      departingTabId: "notes",
+      openTabIds: new Set(["agent", "notes"]),
+      parentTabIdByTabId: { notes: "agent" },
+    };
+
+    expect(resolveTabDepartureSuccessor("close-last-tab", context)).toBe("agent");
+    expect(
+      resolveTabDepartureSuccessor("close-last-tab", { ...context, parentTabIdByTabId: {} }),
+    ).toBeNull();
   });
 
   it("returns null when the departing tab is not focused", () => {
