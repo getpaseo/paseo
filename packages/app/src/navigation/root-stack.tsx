@@ -2,11 +2,13 @@ import { Stack } from "expo-router";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHosts } from "@/runtime/host-runtime";
+import { STACK_DISMISSAL_OPTIONS } from "./stack-dismissal";
 import { ThemedStack } from "./themed-stack";
 
 export const ROOT_STACK_SCREEN_OPTIONS = {
   headerShown: false,
   animation: "none" as const,
+  ...STACK_DISMISSAL_OPTIONS,
 };
 
 export const COMPACT_SETTINGS_DETAIL_OPTIONS = {

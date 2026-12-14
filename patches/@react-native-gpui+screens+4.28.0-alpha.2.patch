@@ -1,0 +1,108 @@
+diff --git a/node_modules/@react-native-gpui/screens/desktop/cpp/GpuiScreensModule.cpp b/node_modules/@react-native-gpui/screens/desktop/cpp/GpuiScreensModule.cpp
+index 31f198b..3d7be4e 100644
+--- a/node_modules/@react-native-gpui/screens/desktop/cpp/GpuiScreensModule.cpp
++++ b/node_modules/@react-native-gpui/screens/desktop/cpp/GpuiScreensModule.cpp
+@@ -23,6 +23,7 @@ std::string screenPropsJson(
+   }
+   folly::dynamic object = folly::dynamic::object;
+   object["activityState"] = props->activityState;
++  object["gestureEnabled"] = props->gestureEnabled;
+   object["stackAnimation"] = toString(props->stackAnimation);
+   object["stackPresentation"] = toString(props->stackPresentation);
+   return folly::toJson(object);
+diff --git a/node_modules/@react-native-gpui/screens/desktop/src/props.rs b/node_modules/@react-native-gpui/screens/desktop/src/props.rs
+index b8dbf12..c99d9dc 100644
+--- a/node_modules/@react-native-gpui/screens/desktop/src/props.rs
++++ b/node_modules/@react-native-gpui/screens/desktop/src/props.rs
+@@ -44,6 +44,15 @@ pub fn activity_state(node: &ComponentNode) -> f32 {
+     number_f32(node, "activityState")
+ }
+ 
++/// Whether the user may dismiss an `RNSScreen` without the app. True when absent,
++/// as in react-native-screens.
++pub fn gesture_enabled(node: &ComponentNode) -> bool {
++    node.props
++        .get("gestureEnabled")
++        .and_then(|value| value.as_bool())
++        .unwrap_or(true)
++}
++
+ /// An `RNSScreen`'s `stackAnimation`.
+ pub fn stack_animation(node: &ComponentNode) -> &str {
+     string(node, "stackAnimation")
+diff --git a/node_modules/@react-native-gpui/screens/desktop/src/render.rs b/node_modules/@react-native-gpui/screens/desktop/src/render.rs
+index 0bc0d1b..9219e77 100644
+--- a/node_modules/@react-native-gpui/screens/desktop/src/render.rs
++++ b/node_modules/@react-native-gpui/screens/desktop/src/render.rs
+@@ -166,14 +166,7 @@ impl ComponentRenderer for StackRenderer {
+         if has_screen_ancestor(node, tree) {
+             return false;
+         }
+-        let screens: Vec<i32> = tree
+-            .children(node.tag)
+-            .into_iter()
+-            .filter(|tag| {
+-                tree.is_live(*tag) && tree.node(*tag).is_some_and(|n| n.component == SCREEN)
+-            })
+-            .collect();
+-        let Some(top) = screens.last().copied() else {
++        let Some(top) = escape_target(node.tag, tree) else {
+             return false;
+         };
+         if crate::state::with(|state| state.native_dismiss_pending.is_some()) {
+@@ -184,6 +177,20 @@ impl ComponentRenderer for StackRenderer {
+     }
+ }
+ 
++/// The screen Escape may dismiss: the top one, when the app allows the gesture
++/// and another screen is under it. React Navigation cannot render a stack whose
++/// last screen was removed natively.
++fn escape_target(stack: i32, tree: &TreeView) -> Option<i32> {
++    let top = tree
++        .children(stack)
++        .into_iter()
++        .rfind(|tag| tree.is_live(*tag) && tree.node(*tag).is_some_and(|n| n.component == SCREEN))?;
++    previous_screen(top, stack, tree)?;
++    tree.node(top)
++        .is_some_and(|node| props::gesture_enabled(&node))
++        .then_some(top)
++}
++
+ /// Whether any ancestor of `node` is a screen, i.e. this stack is nested.
+ fn has_screen_ancestor(node: &ComponentNode, tree: &TreeView) -> bool {
+     tree.ancestors(node.tag)
+@@ -677,6 +684,34 @@ mod tests {
+         (tree(nodes, &edges, 0.0), 3, 4)
+     }
+ 
++    fn stack_of_screens(screens: &[serde_json::Value]) -> TreeView<'static> {
++        let bounds = || frame(0.0, 0.0, 400.0, 600.0);
++        let mut nodes = vec![entry(1, STACK, bounds(), serde_json::json!({}))];
++        let mut edges = Vec::new();
++        for (index, props) in screens.iter().enumerate() {
++            let tag = index as i32 + 2;
++            nodes.push(entry(tag, SCREEN, bounds(), props.clone()));
++            edges.push((1, tag));
++        }
++        tree(nodes, &edges, 0.0)
++    }
++
++    #[test]
++    fn escape_never_dismisses_the_only_screen() {
++        let only = stack_of_screens(&[serde_json::json!({"activityState": 2})]);
++        assert_eq!(escape_target(1, &only), None);
++        assert_eq!(escape_target(1, &stack_of_screens(&[])), None);
++    }
++
++    #[test]
++    fn escape_dismisses_the_top_screen_unless_its_gesture_is_off() {
++        let under = serde_json::json!({"activityState": 2});
++        let allowed = stack_of_screens(&[under.clone(), serde_json::json!({"activityState": 2})]);
++        assert_eq!(escape_target(1, &allowed), Some(3));
++        let off = serde_json::json!({"activityState": 2, "gestureEnabled": false});
++        assert_eq!(escape_target(1, &stack_of_screens(&[under, off])), None);
++    }
++
+     #[test]
+     fn a_visible_header_pushes_the_content_down_by_its_height() {
+         // Yoga gives the wrapper the whole screen; a visible header takes the
