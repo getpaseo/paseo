@@ -100,6 +100,15 @@ export class AgentStoreProjection {
     return accepted;
   }
 
+  /** Keeps an agent the active directory does not hold, such as an archived one opened for its history. */
+  holdDetail(agent: Agent): void {
+    useSessionStore.getState().setAgentDetails(this.serverId, (current) => {
+      const next = new Map(current);
+      next.set(agent.id, agent);
+      return next;
+    });
+  }
+
   applyDelta(delta: AgentDirectoryDelta): {
     agentId: string;
     agent?: Agent;

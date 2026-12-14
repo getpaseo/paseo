@@ -606,6 +606,10 @@ export class DirectorySync {
     return this.agents.accept(agent);
   }
 
+  acceptFetchedAgent(fetched: FetchAgentsEntry): Agent {
+    return this.agents.acceptFetched(fetched);
+  }
+
   async fetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],

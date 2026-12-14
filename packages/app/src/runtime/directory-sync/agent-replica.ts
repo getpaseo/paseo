@@ -97,6 +97,26 @@ export class AgentDirectoryReplica {
     return true;
   }
 
+  /** Takes an agent fetched by id: an active one joins the directory, an archived one is held for its history. */
+  acceptFetched(fetched: FetchAgentsEntry): Agent {
+    const agent = applyLegacyDaemonWorkspaceOwnership({
+      serverId: this.serverId,
+      agent: {
+        ...normalizeAgentSnapshot(fetched.agent, this.serverId),
+        projectPlacement: fetched.project,
+      },
+    });
+    // A null placement is a workspace with no project, which the directory holds like any other.
+    if (agent.archivedAt) {
+      this.storeProjection.holdDetail(agent);
+      this.storeProjection.replacePendingPermissions(agent);
+      return agent;
+    }
+    const accepted = this.accept(agent);
+    this.storeProjection.replacePendingPermissions(accepted);
+    return accepted;
+  }
+
   applyDelta(delta: AgentDirectoryDelta): void {
     const before = this.members.has(delta.kind === "remove" ? delta.agentId : delta.agent.id);
     const result = this.storeProjection.applyDelta(delta);

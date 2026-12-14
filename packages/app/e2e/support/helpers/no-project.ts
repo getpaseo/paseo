@@ -17,7 +17,6 @@ interface NoProjectDaemonClient extends IdleAgentSeedClient {
   archiveWorkspace(
     workspaceId: string,
   ): Promise<{ archivedAt: string | null; error: string | null }>;
-  checkoutRefresh(cwd: string): Promise<{ success: boolean; error: unknown }>;
 }
 
 export interface NoProjectWorkspace {
@@ -33,8 +32,8 @@ export interface NoProjectWorkspace {
 export interface NoProjectHost {
   createWorkspace(title: string): Promise<NoProjectWorkspace>;
   startIdleAgent(workspace: NoProjectWorkspace, title: string): Promise<{ id: string }>;
-  /** Turns the workspace directory into a Git repository on `main` with one commit. */
-  initGitRepository(workspace: NoProjectWorkspace): Promise<void>;
+  /** Runs `git init` in the workspace directory, as a user would from a terminal, and commits one file on `main`. */
+  initGitRepository(workspace: NoProjectWorkspace): void;
   /** Archives every workspace it created that is still active, then disconnects. */
   close(): Promise<void>;
 }
@@ -66,7 +65,7 @@ export async function connectNoProjectHost(): Promise<NoProjectHost> {
         title,
       });
     },
-    async initGitRepository(workspace) {
+    initGitRepository(workspace) {
       const git = (...args: string[]) =>
         execFileSync("git", args, { cwd: workspace.directory, stdio: "ignore" });
       git("init", "-b", "main");
@@ -75,7 +74,6 @@ export async function connectNoProjectHost(): Promise<NoProjectHost> {
       writeFileSync(path.join(workspace.directory, "notes.md"), "# Notes\n");
       git("add", ".");
       git("commit", "-m", "Start notes");
-      await client.checkoutRefresh(workspace.directory);
     },
     async close() {
       for (const workspace of created) {

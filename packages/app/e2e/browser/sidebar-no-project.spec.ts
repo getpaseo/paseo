@@ -19,6 +19,7 @@ import {
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import {
+  copyBranchNameFromSidebar,
   pinWorkspaceFromSidebar,
   expectWorkspaceAbsentFromSidebar,
 } from "../support/helpers/sidebar";
@@ -27,7 +28,7 @@ import {
   openArchivedTabFromSidebarFooter,
 } from "../support/helpers/sidebar-archived";
 import { unarchiveFromArchivedScreen } from "../support/helpers/workspace-recovery";
-import { openFilesPanel } from "../support/helpers/workspace-tabs";
+import { openChangesTreePanel, openFilesPanel } from "../support/helpers/workspace-tabs";
 import { pressArchiveShortcut, undoButton } from "../support/helpers/workspace-archive-undo";
 
 // Workspaces created here stay on the daemon as archived, so this spec gets a daemon of its own
@@ -91,15 +92,19 @@ test.describe("Workspaces with no project", () => {
       await createTerminalFromCommandCenter(page, panel);
     });
 
-    await test.step("After git init, reopening the workspace shows its branch and files", async () => {
-      await host.initGitRepository(notes);
-      await page.reload();
+    await test.step("After git init, the open workspace shows its branch and files without a reload", async () => {
+      await openChangesTreePanel(page);
+      await expect(page.getByText("Not a git repository").filter({ visible: true })).toBeVisible({
+        timeout: 30_000,
+      });
+      host.initGitRepository(notes);
       await openChangesPanel(page);
       await expectWorkspaceBranch(page, "main");
       await openFilesPanel(page);
       await expect(
         page.getByText("notes.md", { exact: true }).filter({ visible: true }),
       ).toBeVisible({ timeout: 30_000 });
+      await copyBranchNameFromSidebar(page, notes.workspaceId, "main");
     });
 
     await test.step("The group folds to the open workspace and stays folded after reload", async () => {

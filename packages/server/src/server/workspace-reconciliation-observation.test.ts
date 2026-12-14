@@ -246,6 +246,28 @@ class ObservedPlacements {
     await this.projects.archive(projectId, TIMESTAMP);
   }
 
+  /** Creates a workspace in its own managed directory, the way `paseo workspace create` does with no project. */
+  async addWorkspaceWithoutProject(workspace: { id: string; cwd: string }): Promise<void> {
+    const cwd = this.absolute(workspace.cwd);
+    mkdirSync(cwd, { recursive: true });
+    await this.workspaces.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: workspace.id,
+        projectId: null,
+        cwd,
+        kind: "directory",
+        isPaseoOwnedDirectory: true,
+        displayName: `Durable ${workspace.id}`,
+        createdAt: TIMESTAMP,
+        updatedAt: TIMESTAMP,
+      }),
+    );
+  }
+
+  async archiveWorkspace(workspaceId: string): Promise<void> {
+    await this.workspaces.archive(workspaceId, TIMESTAMP);
+  }
+
   async remove(projectId: string): Promise<void> {
     await this.projects.remove(projectId);
   }
@@ -290,6 +312,14 @@ class ObservedPlacements {
   makeProjectGit(projectId: string, branch = "main"): void {
     const rootPath = this.rootByProjectId.get(projectId);
     if (!rootPath) throw new Error(`Unknown project: ${projectId}`);
+    this.makeDirectoryGit(rootPath, branch);
+  }
+
+  makeGit(directory: string, branch = "main"): void {
+    this.makeDirectoryGit(this.absolute(directory), branch);
+  }
+
+  private makeDirectoryGit(rootPath: string, branch: string): void {
     this.checkoutByCwd.set(rootPath, {
       cwd: rootPath,
       isGit: true,
@@ -477,6 +507,30 @@ describe("observed workspace placement", () => {
       "registry mutation resolved:project-new",
     ]);
     expect(observed.gitReads).toBe(0);
+    observed.dispose();
+  });
+
+  test("watches a workspace with no project so git init there updates it without a full pass", async () => {
+    const observed = new ObservedPlacements([]);
+    await observed.start();
+
+    await observed.addWorkspaceWithoutProject({ id: "scratch", cwd: "workspaces/scratch" });
+    expect(observed.watchedRoots()).toEqual(["workspaces/scratch"]);
+
+    observed.makeGit("workspaces/scratch");
+    observed.change("workspaces/scratch", ".git");
+    await observed.advanceBy(DEBOUNCE_MS);
+
+    expect(await observed.placement("scratch")).toMatchObject({
+      projectId: null,
+      kind: "local_checkout",
+      branch: "main",
+    });
+    expect(observed.workspaceBatches).toEqual([["scratch"]]);
+
+    await observed.archiveWorkspace("scratch");
+    expect(observed.watchedRoots()).toEqual([]);
+    expect(observed.closedRoots()).toEqual(["workspaces/scratch"]);
     observed.dispose();
   });
 
