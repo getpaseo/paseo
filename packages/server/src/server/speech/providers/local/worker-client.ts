@@ -322,16 +322,10 @@ export class LocalSpeechWorkerClient {
     this.clearIdleTimer();
 
     return new Promise<T>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        this.pendingRequests.delete(requestId);
-        this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
-        this.scheduleIdleShutdownIfReady();
-        reject(new Error(`Local speech worker request timed out: ${input.type}`));
-      }, this.requestTimeoutMs);
       this.pendingRequests.set(requestId, {
         resolve: (value) => resolve(value as T),
         reject,
-        timeout,
+        timeout: this.armRequestTimeout(requestId, input.type),
         type: message.type,
         summary: requestSummary,
         startedAt: Date.now(),
@@ -352,6 +346,31 @@ export class LocalSpeechWorkerClient {
         pending.reject(error);
       });
     });
+  }
+
+  // The worker handles requests one at a time, so a request can wait behind earlier audio
+  // that is still being transcribed. A request times out only when the worker stops
+  // answering, not while it is busy with the work queued ahead of it.
+  private armRequestTimeout(
+    requestId: string,
+    type: LocalSpeechWorkerRequest["type"],
+  ): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      const pending = this.pendingRequests.get(requestId);
+      if (!pending) {
+        return;
+      }
+      this.pendingRequests.delete(requestId);
+      this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
+      this.scheduleIdleShutdownIfReady();
+      pending.reject(new Error(`Local speech worker request timed out: ${type}`));
+    }, this.requestTimeoutMs);
+  }
+
+  private restartPendingTimeouts(): void {
+    for (const pending of this.pendingRequests.values()) {
+      pending.timeout.refresh();
+    }
   }
 
   private ensureWorker(): LocalSpeechWorkerProcess {
@@ -399,6 +418,7 @@ export class LocalSpeechWorkerClient {
   }
 
   private handleWorkerMessage(message: LocalSpeechWorkerToParentMessage): void {
+    this.restartPendingTimeouts();
     if (isResponse(message)) {
       const pending = this.pendingRequests.get(message.requestId);
       if (!pending) {

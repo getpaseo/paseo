@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   forkLocalSpeechWorker,
@@ -448,5 +448,61 @@ describe("LocalSpeechWorkerClient", () => {
       format: "pcm;rate=24000",
     });
     await second;
+  });
+});
+
+describe("LocalSpeechWorkerClient request deadlines", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps requests queued behind slow work alive while the worker keeps answering", async () => {
+    vi.useFakeTimers();
+    const { client, workers } = createClient();
+    const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
+    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+    const errors: Error[] = [];
+    (session as EventEmitter).on("error", (error: Error) => errors.push(error));
+
+    const connect = session.connect();
+    workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000 });
+    await connect;
+
+    // A replayed recording queues many segments at once.
+    for (let i = 0; i < 4; i++) {
+      session.appendPcm16(Buffer.alloc(320));
+      session.commit();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    const queued = workers[0].sent.slice(1);
+    expect(queued).toHaveLength(8);
+
+    // Each request takes 800 ms of a 1000 ms deadline, so the last one is answered
+    // 6.4 s after it was sent.
+    for (const request of queued) {
+      await vi.advanceTimersByTimeAsync(800);
+      workers[0].respond(request);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(errors).toEqual([]);
+    client.shutdown();
+  });
+
+  it("still times out requests when the worker stops answering", async () => {
+    vi.useFakeTimers();
+    const { client } = createClient();
+
+    const pending = client.transcribeVoice(Buffer.alloc(320), "pcm;rate=16000");
+    const outcome = pending.then(
+      () => null,
+      (error: Error) => error,
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(await outcome).toEqual(
+      new Error("Local speech worker request timed out: stt.transcribe"),
+    );
+    client.shutdown();
   });
 });
