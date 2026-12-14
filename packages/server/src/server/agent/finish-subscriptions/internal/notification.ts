@@ -65,6 +65,11 @@ export function formatFinishNotificationBody(params: FinishNotificationBodyInput
   if (params.reason === "needs permission" && params.permissionRequest) {
     sections.push(
       "Respond with `respond_to_permission` using the `agentId` and `requestId` below.",
+      ...(params.permissionRequest.kind === "tool"
+        ? [
+            "If this is your direct child and your instructions already authorize you to handle the request, you can claim it with `manage_child_permission` while you decide. Release it if the user needs to decide.",
+          ]
+        : []),
       `<permission-request>\n${JSON.stringify(
         {
           agentId: params.childAgentId,
