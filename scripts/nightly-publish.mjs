@@ -526,7 +526,7 @@ function applyIosWorkflowResult({
   if (changed) {
     writeFileSync(statePath, serializeNightlyState(current));
   }
-  return current;
+  return { state: current, changed };
 }
 
 const DEFAULT_PUBLISH_DEPS = {
@@ -564,8 +564,13 @@ export async function publishNightlyRelease(options, deps = {}) {
   }
 
   const requestedPlatforms = new Set(
-    Array.isArray(platforms) ? platforms : String(platforms).split(/\s+/).filter(Boolean),
+    Array.isArray(platforms)
+      ? platforms
+      : String(platforms ?? "")
+          .split(/\s+/)
+          .filter(Boolean),
   );
+  const isBackfillOnly = !version && requestedPlatforms.size === 0;
   const dirs = {
     nightly: path.join(workDir, "nightly"),
     builds: path.join(workDir, "builds"),
@@ -590,15 +595,6 @@ export async function publishNightlyRelease(options, deps = {}) {
     ]),
     `Downloading ${NIGHTLY_STATE_ASSET}`,
   );
-
-  downloadDesktopArtifacts({ desktopRunId, buildsDir: dirs.builds, repo, runGh, log });
-  await stageDesktopBuilds({
-    version,
-    buildsDir: dirs.builds,
-    stagedDir: dirs.staged,
-    manifestsDir: dirs.manifests,
-    mergeMacManifest,
-  });
 
   const uploadFiles = (files) =>
     uploadWithRetry(
@@ -626,6 +622,43 @@ export async function publishNightlyRelease(options, deps = {}) {
     );
 
   let state = parseNightlyState(readFileSync(statePath, "utf8"));
+  if (isBackfillOnly) {
+    const iosOutcome = applyIosWorkflowResult({
+      requestedPlatforms,
+      iosResultJson,
+      state,
+      version: "",
+      statePath,
+      now,
+      log,
+      warn,
+    });
+    if (!iosOutcome.changed) {
+      log("No pending iOS TestFlight approvals to backfill.");
+      return { state: iosOutcome.state };
+    }
+    if ((await uploadFiles([statePath])) !== 0) {
+      throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+    }
+    updateNotesAndRotateAssets({
+      state: iosOutcome.state,
+      tag,
+      repo,
+      nightlyDir: dirs.nightly,
+      runGh,
+    });
+    return { state: iosOutcome.state };
+  }
+
+  downloadDesktopArtifacts({ desktopRunId, buildsDir: dirs.builds, repo, runGh, log });
+  await stageDesktopBuilds({
+    version,
+    buildsDir: dirs.builds,
+    stagedDir: dirs.staged,
+    manifestsDir: dirs.manifests,
+    mergeMacManifest,
+  });
+
   state = await publishAllDesktopPlatforms({
     requestedPlatforms,
     state,
@@ -673,7 +706,7 @@ export async function publishNightlyRelease(options, deps = {}) {
     now,
     log,
     warn,
-  });
+  }).state;
 
   if ((await uploadFiles([statePath])) !== 0) {
     throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
@@ -705,14 +738,20 @@ function requireOption(options, name) {
 
 if (isMainModule(import.meta.url)) {
   const options = parseOptions(process.argv.slice(2));
+  const version = options.version ?? "";
+  const platforms = options.platforms ?? "";
+  const iosResultJson = options["ios-result-json"] ?? "";
+  if (!version && !iosResultJson) {
+    throw new Error("Missing --version.");
+  }
   await publishNightlyRelease({
     repo: requireOption(options, "repo"),
     tag: options.tag || NIGHTLY_RELEASE_TAG,
-    version: requireOption(options, "version"),
-    platforms: requireOption(options, "platforms"),
+    version,
+    platforms,
     desktopRunId: options["desktop-run"] ?? "",
     androidRunId: options["android-run"] ?? "",
-    iosResultJson: options["ios-result-json"] ?? "",
+    iosResultJson,
     npmResult: options["npm-result"] || "skipped",
   });
 }

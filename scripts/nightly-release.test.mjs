@@ -775,6 +775,7 @@ test("parseEasIosWorkflowResult handles available, pending_review, skipped_pendi
       jobs: [
         {
           key: "check_review",
+          status: "SUCCESS",
           outputs: {
             result_json: JSON.stringify({
               status: "ready",
@@ -783,6 +784,10 @@ test("parseEasIosWorkflowResult handles available, pending_review, skipped_pendi
             }),
           },
         },
+        {
+          key: "build_ios",
+          status: "FAILURE",
+        },
       ],
     }),
   );
@@ -790,6 +795,123 @@ test("parseEasIosWorkflowResult handles available, pending_review, skipped_pendi
     status: "failed",
     approvedBuilds: ["2026121301"],
   });
+
+  // Retrying an already-approved build reuses it directly from check_review without rebuilding.
+  const reusedOnRetry = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "available",
+              app_version: "0.999.0",
+              build_number: "2026121401",
+              should_build: false,
+              approved_builds: ["2026121401"],
+            }),
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(reusedOnRetry, {
+    status: "available",
+    appVersion: "0.999.0",
+    buildNumber: "2026121401",
+    approvedBuilds: ["2026121401"],
+  });
+
+  // Quiet-day check_only run succeeds with status "checked" and carries approvedBuilds for backfill.
+  const checkOnly = parseEasIosWorkflowResult(
+    JSON.stringify({
+      jobs: [
+        {
+          key: "check_review",
+          status: "SUCCESS",
+          outputs: {
+            result_json: JSON.stringify({
+              status: "ready",
+              app_version: "0.999.0",
+              should_build: true,
+              approved_builds: ["2026121401"],
+            }),
+          },
+        },
+        {
+          key: "build_ios",
+          status: "SKIPPED",
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(checkOnly, {
+    status: "checked",
+    appVersion: "0.999.0",
+    approvedBuilds: ["2026121401"],
+  });
+});
+
+test("plan CLI signals has_pending_ios=true on unchanged main when a prior Nightly awaits iOS approval", () => {
+  const repository = createRepository();
+  const statePath = path.join(repository.directory, "nightly.json");
+  const run = (args) =>
+    execFileSync("node", [scriptPath, ...args], { cwd: repository.directory, encoding: "utf8" });
+  try {
+    repository.commit("Initial commit");
+    repository.cutStable("0.21.3", { baseTag: "main" });
+    repository.merge(601, "Add mobile Nightly");
+    writeFileSync(statePath, "");
+
+    const source = repository.head();
+    run([
+      "plan",
+      "--state",
+      statePath,
+      "--source",
+      source,
+      "--stable-tag",
+      "v0.21.3",
+      "--now",
+      "2026-12-14T23:00:00.000Z",
+      "--include-mobile",
+      "true",
+    ]);
+
+    let state = parseNightlyState(readFileSync(statePath, "utf8"));
+    state = recordAvailability(state, {
+      version: "0.21.4-nightly.20261214.1",
+      platform: "linux",
+      at: new Date("2026-12-14T23:30:00.000Z"),
+    }).state;
+    state = recordPendingPlatform(state, {
+      version: "0.21.4-nightly.20261214.1",
+      platform: "ios",
+      details: {
+        appVersion: "0.999.0",
+        buildNumber: "2026121401",
+        submittedAt: "2026-12-14T23:30:00.000Z",
+      },
+    }).state;
+    writeFileSync(statePath, serializeNightlyState(state));
+
+    const skipOutput = run([
+      "plan",
+      "--state",
+      statePath,
+      "--source",
+      source,
+      "--stable-tag",
+      "v0.21.3",
+      "--include-mobile",
+      "true",
+    ]);
+    assert.match(skipOutput, /^action=skip$/m);
+    assert.match(skipOutput, /^has_pending_ios=true$/m);
+  } finally {
+    repository.cleanup();
+  }
 });
 
 test("reusable Android run lookup finds valid android-nightly-apk artifacts and rotation handles Android assets", () => {

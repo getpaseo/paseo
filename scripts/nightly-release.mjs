@@ -370,6 +370,13 @@ export function recordPendingPlatform(state, { version, platform, details }) {
   return { state: { ...state, nightlies } };
 }
 
+/** Whether any recorded Nightly has a pending iOS TestFlight build awaiting approval backfill. */
+export function hasPendingIosBuilds(state) {
+  return state.nightlies.some((nightly) =>
+    Boolean(nightly.pendingPlatforms?.ios && !nightly.platforms.ios),
+  );
+}
+
 /**
  * Promotes any recorded `pendingPlatforms.ios` entries whose build numbers now
  * appear in `approvedBuilds` into `platforms.ios` and clears their pending entry.
@@ -406,71 +413,81 @@ export function backfillApprovedIosBuilds(state, { approvedBuilds, at }) {
   return { state: current, backfilledVersions };
 }
 
+function parseJsonOrNull(text) {
+  if (typeof text !== "string" || !text.trim()) {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function collectApprovedBuilds(results) {
+  const approved = new Set();
+  for (const source of results) {
+    for (const build of source?.approved_builds ?? []) {
+      const text = String(build).trim();
+      if (text) {
+        approved.add(text);
+      }
+    }
+  }
+  return [...approved];
+}
+
+function toBuildStatusResult(result, approvedBuilds) {
+  if (!result?.build_number) {
+    return null;
+  }
+  if (result.status !== "available" && result.status !== "pending_review") {
+    return null;
+  }
+  return {
+    status: result.status,
+    appVersion: result.app_version || "0.999.0",
+    buildNumber: String(result.build_number),
+    approvedBuilds,
+  };
+}
+
 /**
  * Extracts structured iOS Nightly workflow status and approved build backfill
  * list from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
  */
 export function parseEasIosWorkflowResult(rawOutput) {
-  const trimmed = String(rawOutput ?? "").trim();
-  if (!trimmed) {
+  const parsed = parseJsonOrNull(String(rawOutput ?? ""));
+  if (!parsed) {
     return { status: "failed", approvedBuilds: [] };
   }
 
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return { status: "failed", approvedBuilds: [] };
+  const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : [];
+  const jobResult = (key) =>
+    parseJsonOrNull(jobs.find((job) => job?.key === key)?.outputs?.result_json);
+  const checkResult = jobResult("check_review");
+  const verifyResult = jobResult("verify_beta_state");
+  const approvedBuilds = collectApprovedBuilds([checkResult, verifyResult]);
+
+  const direct =
+    toBuildStatusResult(verifyResult, approvedBuilds) ??
+    toBuildStatusResult(checkResult, approvedBuilds);
+  if (direct) {
+    return direct;
   }
 
-  const jobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
-  const parseJobJson = (key) => {
-    const job = jobs.find((candidate) => candidate?.key === key);
-    const raw = job?.outputs?.result_json;
-    if (typeof raw !== "string" || !raw.trim()) {
-      return null;
-    }
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return null;
-    }
-  };
-
-  const checkResult = parseJobJson("check_review");
-  const verifyResult = parseJobJson("verify_beta_state");
-  const approvedSet = new Set();
-  for (const source of [checkResult, verifyResult]) {
-    if (Array.isArray(source?.approved_builds)) {
-      for (const build of source.approved_builds) {
-        const text = String(build).trim();
-        if (text) {
-          approvedSet.add(text);
-        }
-      }
-    }
-  }
-  const approvedBuilds = [...approvedSet];
-
-  if (
-    verifyResult &&
-    (verifyResult.status === "available" || verifyResult.status === "pending_review") &&
-    verifyResult.build_number
-  ) {
+  if (checkResult?.status === "skipped_pending_review" || checkResult?.should_build === false) {
     return {
-      status: verifyResult.status,
-      appVersion: verifyResult.app_version || "0.999.0",
-      buildNumber: String(verifyResult.build_number),
+      status: "skipped_pending_review",
+      appVersion: checkResult.app_version || "0.999.0",
       approvedBuilds,
     };
   }
 
-  if (
-    checkResult &&
-    (checkResult.status === "skipped_pending_review" || checkResult.should_build === false)
-  ) {
+  const anyJobFailed = jobs.some((job) => job?.status === "FAILURE" || job?.status === "CANCELED");
+  if (checkResult?.status === "ready" && !anyJobFailed) {
     return {
-      status: "skipped_pending_review",
+      status: "checked",
       appVersion: checkResult.app_version || "0.999.0",
       approvedBuilds,
     };
@@ -730,7 +747,11 @@ function runCommand(command, options) {
       });
       writeFileSync(statePath, serializeNightlyState(plan.state));
       if (plan.action === "skip") {
-        writeOutputs({ action: "skip", reason: plan.reason });
+        const outputs = { action: "skip", reason: plan.reason };
+        if (hasPendingIosBuilds(plan.state)) {
+          outputs.has_pending_ios = "true";
+        }
+        writeOutputs(outputs);
         return;
       }
       writeOutputs({

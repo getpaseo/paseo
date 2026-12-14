@@ -841,6 +841,40 @@ class IosReviewTest < Minitest::Test
     assert_equal [{ build_number: "2026121501", state: "IN_REVIEW" }], result[:pending_builds]
   end
 
+  def test_check_nightly_review_reuses_already_approved_or_pending_target_build_on_retry
+    approved_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121501", external_build_state: "IN_BETA_TESTING", beta_review_state: "APPROVED"),
+      ],
+    )
+    approved = IosReview.check_nightly_review(
+      client: approved_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121501",
+    )
+    assert_equal "available", approved[:status]
+    assert_equal "2026121501", approved[:build_number]
+    assert_equal false, approved[:should_build]
+    assert_equal %w[2026121501], approved[:approved_builds]
+
+    pending_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121501", external_build_state: "WAITING_FOR_BETA_REVIEW", beta_review_state: "WAITING_FOR_REVIEW"),
+      ],
+    )
+    pending = IosReview.check_nightly_review(
+      client: pending_client,
+      app: @app,
+      ui: @ui,
+      target_build_number: "2026121501",
+      replace_pending_review: false,
+    )
+    assert_equal "pending_review", pending[:status]
+    assert_equal "2026121501", pending[:build_number]
+    assert_equal false, pending[:should_build]
+  end
+
   def test_verify_nightly_beta_state_reports_available_immediately
     client = FakeClient.new(
       builds: [

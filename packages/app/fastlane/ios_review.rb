@@ -729,8 +729,10 @@ module IosReview
     app:,
     ui:,
     replace_pending_review: false,
+    target_build_number: nil,
     output_path: nil
   )
+    target_build = normalize_optional_string(target_build_number)
     builds = client.find_nightly_builds(app, version: NIGHTLY_APP_VERSION)
     approved_builds = []
     pending_builds = []
@@ -757,6 +759,36 @@ module IosReview
     end
 
     review_in_flight = !pending_builds.empty?
+    if target_build && approved_builds.include?(target_build)
+      ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already approved on TestFlight; skipping duplicate build.")
+      result = {
+        status: "available",
+        app_version: NIGHTLY_APP_VERSION,
+        build_number: target_build,
+        should_build: false,
+        review_in_flight: review_in_flight,
+        approved_builds: approved_builds,
+        pending_builds: pending_builds,
+        expired_builds: expired_builds,
+      }
+      return write_nightly_json_output(result, output_path: output_path, ui: ui)
+    end
+
+    if target_build && pending_builds.any? { |b| b[:build_number] == target_build }
+      ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already awaiting Beta App Review; skipping duplicate build.")
+      result = {
+        status: "pending_review",
+        app_version: NIGHTLY_APP_VERSION,
+        build_number: target_build,
+        should_build: false,
+        review_in_flight: true,
+        approved_builds: approved_builds,
+        pending_builds: pending_builds,
+        expired_builds: expired_builds,
+      }
+      return write_nightly_json_output(result, output_path: output_path, ui: ui)
+    end
+
     should_build = !review_in_flight
     status = review_in_flight ? "skipped_pending_review" : "ready"
 

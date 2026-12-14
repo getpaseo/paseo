@@ -211,6 +211,21 @@ test("a Nightly retry dispatches builds only for the platforms it is missing and
   );
   assert.deepEqual(jobsFor("android", { inputs: { include_mobile: true } }), ["android"]);
   assert.deepEqual(jobsFor("ios", { inputs: { include_mobile: true } }), ["ios"]);
+
+  // Quiet day (action=skip) still runs iOS approval check + publish when mobile is enabled and a pending iOS build exists.
+  const skipJobs = (extra = {}) =>
+    runningJobs(".github/workflows/nightly.yml", {
+      github,
+      needs: {
+        plan: {
+          outputs: { action: "skip", publish: "true", platforms: "", has_pending_ios: "true" },
+        },
+      },
+      ...extra,
+    }).filter((job) => job !== "plan");
+  assert.deepEqual(skipJobs(), []);
+  assert.deepEqual(skipJobs({ vars: { NIGHTLY_MOBILE_PUBLISH: "true" } }), ["ios", "publish"]);
+  assert.deepEqual(skipJobs({ inputs: { include_mobile: true } }), ["ios", "publish"]);
 });
 
 test("the Nightly workflow publishes only to the rolling release and dispatches only builds", () => {

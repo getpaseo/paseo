@@ -129,6 +129,7 @@ platform :ios do
       app: app,
       ui: UI,
       replace_pending_review: IosReview.parse_bool(ENV["REPLACE_PENDING_REVIEW"]),
+      target_build_number: ENV["TARGET_BUILD_NUMBER"],
       output_path: ENV["OUTPUT_PATH"],
     )
   end
