@@ -875,6 +875,108 @@ class IosReviewTest < Minitest::Test
     assert_equal false, pending[:should_build]
   end
 
+  def test_check_nightly_review_fails_fast_when_target_build_is_rejected_or_expired
+    rejected_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121501", external_build_state: "BETA_REJECTED", beta_review_state: "REJECTED"),
+      ],
+    )
+    rejected_error = assert_raises(FakeUserError) do
+      IosReview.check_nightly_review(
+        client: rejected_client,
+        app: @app,
+        ui: @ui,
+        target_build_number: "2026121501",
+      )
+    end
+    assert_match(/ITMS-90189|rejected/i, rejected_error.message)
+
+    expired_client = FakeClient.new(
+      builds: [
+        make_build("0.999.0", "2026121501", expired: true, external_build_state: "EXPIRED"),
+      ],
+    )
+    expired_error = assert_raises(FakeUserError) do
+      IosReview.check_nightly_review(
+        client: expired_client,
+        app: @app,
+        ui: @ui,
+        target_build_number: "2026121501",
+      )
+    end
+    assert_match(/ITMS-90189|expired/i, expired_error.message)
+  end
+
+  def test_ready_for_beta_testing_classifies_as_available_and_verify_timeout_is_180s
+    assert_equal 180, IosReview::DEFAULT_NIGHTLY_VERIFY_TIMEOUT_SECONDS
+
+    ready_testing = make_build("0.999.0", "2026121501", external_build_state: "READY_FOR_BETA_TESTING")
+    assert_equal :available, IosReview.classify_nightly_beta_build(ready_testing)[:state]
+
+    ready_submission = make_build("0.999.0", "2026121502", external_build_state: "READY_FOR_BETA_SUBMISSION")
+    assert_equal :processing, IosReview.classify_nightly_beta_build(ready_submission)[:state]
+  end
+
+  class FakeConnectApiResponse
+    def initialize(pages, index = 0)
+      @pages = pages
+      @index = index
+    end
+
+    def to_models
+      @pages[@index] || []
+    end
+
+    def next_page
+      return nil if @index + 1 >= @pages.length
+
+      FakeConnectApiResponse.new(@pages, @index + 1)
+    end
+
+    def models_up_to(max, &filter)
+      models = []
+      resp = self
+      until resp.nil?
+        page_models = resp.to_models
+        page_models = page_models.select(&filter) if filter
+        models.concat(page_models)
+        return models.first(max) if max && models.count >= max
+
+        resp = resp.next_page
+      end
+      models
+    end
+  end
+
+  def test_spaceship_client_find_ios_builds_filters_nightly_before_limiting_behind_60_nightlies
+    nightly_builds = (1..60).map do |i|
+      make_build("0.999.0", (2026120100 + i).to_s)
+    end
+    stable_build = make_build("0.21.4", "21004999")
+    all_builds = nightly_builds + [stable_build]
+
+    fake_api = Object.new
+    fake_api.define_singleton_method(:get_builds) do |filter:, includes:, sort:, limit:|
+      raise "unexpected filter" unless filter[:app] == "app-1"
+      raise "unexpected includes" unless includes == "preReleaseVersion"
+      raise "unexpected sort" unless sort == "-uploadedDate"
+
+      pages = all_builds.each_slice(limit).to_a
+      FakeConnectApiResponse.new(pages)
+    end
+
+    client = IosReview::SpaceshipClient.new(api: fake_api)
+
+    # find_ios_builds with blank version/build filters out 0.999.0 before applying limit.
+    found = client.find_ios_builds(@app, version: nil, build_number: nil)
+    assert_equal ["21004999"], found.map(&:version)
+
+    # review_status uses recent_ios_builds, which still shows recent 0.999.0 Nightly builds.
+    recent = client.recent_ios_builds(@app, limit: 5)
+    assert_equal 5, recent.length
+    assert recent.all? { |b| b.pre_release_version.version == "0.999.0" }
+  end
+
   def test_verify_nightly_beta_state_reports_available_immediately
     client = FakeClient.new(
       builds: [

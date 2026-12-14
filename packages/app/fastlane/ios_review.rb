@@ -6,8 +6,12 @@ module IosReview
   PLATFORM_IOS = "IOS"
   NIGHTLY_APP_VERSION = "0.999.0"
   NIGHTLY_RESERVED_VERSION_PATTERN = /\A\d+\.999\.\d+\z/
-  NIGHTLY_AVAILABLE_EXTERNAL_STATES = %w[IN_BETA_TESTING BETA_APPROVED].freeze
-  DEFAULT_NIGHTLY_VERIFY_TIMEOUT_SECONDS = 60
+  NIGHTLY_AVAILABLE_EXTERNAL_STATES = %w[
+    IN_BETA_TESTING
+    BETA_APPROVED
+    READY_FOR_BETA_TESTING
+  ].freeze
+  DEFAULT_NIGHTLY_VERIFY_TIMEOUT_SECONDS = 180
   DEFAULT_NIGHTLY_VERIFY_POLL_INTERVAL = 10
 
   # Valid App Store Connect API v1 filter[appVersionState] values (fastlane 2.241.1
@@ -79,6 +83,10 @@ module IosReview
   # Injected into IosReview operations so all workflow logic is unit-testable
   # against in-memory fakes without requiring live ASC credentials.
   class SpaceshipClient
+    def initialize(api: nil)
+      @api = api
+    end
+
     def authenticate!(key_id:, issuer_id:, key_filepath:)
       require "spaceship"
       Spaceship::ConnectAPI.token = Spaceship::ConnectAPI::Token.create(
@@ -136,7 +144,7 @@ module IosReview
 
     def find_ios_builds(app, version: nil, build_number: nil)
       if version.nil? && build_number.nil?
-        return recent_ios_builds(app, limit: 50)
+        return recent_ios_builds(app, limit: 25, exclude_nightly: true)
       end
 
       Spaceship::ConnectAPI::Build.all(
@@ -149,15 +157,19 @@ module IosReview
       )
     end
 
-    def recent_ios_builds(app, limit: 5)
+    def recent_ios_builds(app, limit: 5, exclude_nightly: false)
+      api = @api || Spaceship::ConnectAPI
       fetch_limit = [limit * 4, 50].max
-      builds = Spaceship::ConnectAPI.get_builds(
+      resp = api.get_builds(
         filter: { app: app.id },
         includes: "preReleaseVersion",
         sort: "-uploadedDate",
         limit: fetch_limit,
-      ).to_models
-      builds.select { |b| b.pre_release_version&.platform == PLATFORM_IOS }.first(limit)
+      )
+      resp.models_up_to(limit) do |b|
+        b.pre_release_version&.platform == PLATFORM_IOS &&
+          (!exclude_nightly || !IosReview.nightly_app_version?(b.pre_release_version&.version))
+      end
     end
 
     def find_nightly_builds(app, version: NIGHTLY_APP_VERSION, limit: 100)
@@ -737,6 +749,8 @@ module IosReview
     approved_builds = []
     pending_builds = []
     expired_builds = []
+    rejected_builds = []
+    existing_expired_builds = []
 
     builds.each do |build|
       build_number = build.version.to_s
@@ -755,7 +769,25 @@ module IosReview
         end
       when :in_review
         pending_builds << { build_number: build_number, state: "IN_REVIEW" }
+      when :rejected
+        rejected_builds << build_number
+      when :expired
+        existing_expired_builds << build_number
       end
+    end
+
+    if target_build && rejected_builds.include?(target_build)
+      ui.user_error!(
+        "Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) already exists on App Store Connect in rejected state; " \
+        "Apple rejects duplicate build numbers (ITMS-90189). Plan a new Nightly build instead.",
+      )
+    end
+
+    if target_build && (existing_expired_builds.include?(target_build) || expired_builds.include?(target_build))
+      ui.user_error!(
+        "Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) already exists on App Store Connect in expired state; " \
+        "Apple rejects duplicate build numbers (ITMS-90189). Plan a new Nightly build instead.",
+      )
     end
 
     review_in_flight = !pending_builds.empty?

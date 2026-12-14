@@ -248,6 +248,13 @@ test("the Nightly workflow publishes only to the rolling release and dispatches 
   ]);
   assert.match(source, /^  NIGHTLY_TAG: 0\.0\.0-nightly$/m);
   assert.ok(source.includes(`NIGHTLY_TAG: ${NIGHTLY_RELEASE_TAG}`));
+  // ios job installs node_modules before invoking `eas workflow:run` (which loads app.config.js locally).
+  const iosJobSource = source.slice(source.indexOf("\n  ios:\n"), source.indexOf("\n  publish:\n"));
+  assert.match(iosJobSource, /scripts\/npm-retry\.mjs ci --ignore-scripts/);
+  assert.ok(
+    iosJobSource.indexOf("scripts/npm-retry.mjs ci --ignore-scripts") <
+      iosJobSource.indexOf("npx eas workflow:run"),
+  );
 });
 
 test("nightly-ios.yml is workflow_dispatch-only and never starts on any tag or branch push", () => {

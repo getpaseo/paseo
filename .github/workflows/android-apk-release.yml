@@ -176,8 +176,6 @@ jobs:
           profile="production-apk"
           if [[ "$RELEASE_CHANNEL" == "nightly" ]]; then
             profile="nightly-apk"
-            export PASEO_NIGHTLY_VERSION="$RELEASE_VERSION"
-            export PASEO_NIGHTLY_COMMIT="$GITHUB_SHA"
           fi
 
           build_json="$(npx eas build --platform android --profile "$profile" --non-interactive --wait --json)"

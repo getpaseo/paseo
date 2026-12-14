@@ -47,7 +47,6 @@
       "extends": "production-apk",
       "environment": "production",
       "env": {
-        "APP_VARIANT": "production",
         "PASEO_ANDROID_NIGHTLY": "1"
       }
     }

@@ -48,7 +48,6 @@ jobs:
       platforms: ${{ steps.plan.outputs.platforms }}
       has_pending_ios: ${{ steps.plan.outputs.has_pending_ios }}
       publish: ${{ steps.mode.outputs.publish }}
-      include_mobile: ${{ steps.mode.outputs.include_mobile }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -256,6 +255,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      packages: read
     outputs:
       result_json: ${{ steps.build.outputs.result_json }}
     steps:
@@ -264,9 +264,19 @@ jobs:
           ref: ${{ needs.plan.outputs.commit || github.sha }}
           fetch-depth: 0
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Expo and EAS
         uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8

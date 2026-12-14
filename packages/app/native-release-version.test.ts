@@ -251,10 +251,9 @@ describe("native release version", () => {
     expect(easConfig.build["nightly-apk"]).toMatchObject({
       extends: "production-apk",
       environment: "production",
-      env: {
-        APP_VARIANT: "production",
-        PASEO_ANDROID_NIGHTLY: "1",
-      },
+    });
+    expect(easConfig.build["nightly-apk"].env).toEqual({
+      PASEO_ANDROID_NIGHTLY: "1",
     });
   });
 });
