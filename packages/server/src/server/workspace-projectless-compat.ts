@@ -62,50 +62,6 @@ function projectlessUpdateForLegacyClient(message: SessionOutboundMessage): Sess
   return message;
 }
 
-function archivedHeadRowsWithProject<T extends { value: { projectId: string | null } }>(
-  rows: readonly T[],
-): T[] {
-  return rows.filter((row) => row.value.projectId !== null);
-}
-
-/**
- * The archived-workspace head is a synced collection. Its rows are the archive list's rows, so
- * a client that cannot show a projectless workspace must not receive one. Dropping rows keeps
- * the head's `complete` and `hasOlder` flags true: they only say nothing else is missing.
- */
-function archiveHeadForLegacyClient(
-  message: Extract<
-    SessionOutboundMessage,
-    { type: "workspace.archive.sync.response" | "workspace.archive.update" }
-  >,
-): SessionOutboundMessage {
-  if (message.type === "workspace.archive.update") {
-    const { upserts } = message.payload.event;
-    const kept = archivedHeadRowsWithProject(upserts);
-    return kept.length === upserts.length
-      ? message
-      : {
-          ...message,
-          payload: { ...message.payload, event: { ...message.payload.event, upserts: kept } },
-        };
-  }
-  const { snapshot, delta } = message.payload;
-  const snapshotItems = snapshot ? archivedHeadRowsWithProject(snapshot.items) : undefined;
-  const deltaUpserts = delta ? archivedHeadRowsWithProject(delta.upserts) : undefined;
-  const unchanged =
-    (!snapshot || snapshotItems?.length === snapshot.items.length) &&
-    (!delta || deltaUpserts?.length === delta.upserts.length);
-  if (unchanged) return message;
-  return {
-    ...message,
-    payload: {
-      ...message.payload,
-      ...(snapshot && snapshotItems ? { snapshot: { ...snapshot, items: snapshotItems } } : {}),
-      ...(delta && deltaUpserts ? { delta: { ...delta, upserts: deltaUpserts } } : {}),
-    },
-  };
-}
-
 function workspaceCreateResponseForLegacyClient(
   message: Extract<SessionOutboundMessage, { type: "workspace.create.response" }>,
 ): SessionOutboundMessage {
@@ -227,9 +183,6 @@ export function workspaceProjectlessForClient(
     case "workspace_update":
     case "agent_update":
       return projectlessUpdateForLegacyClient(message);
-    case "workspace.archive.sync.response":
-    case "workspace.archive.update":
-      return archiveHeadForLegacyClient(message);
     default:
       return legacyResponsePayloadForClient(message);
   }

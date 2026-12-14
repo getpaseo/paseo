@@ -10180,10 +10180,16 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "workspace.archive.sync.request" }>,
     source?: object,
   ): Promise<void> {
+    const showsProjectless = source
+      ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
+      : this.supports(CLIENT_CAPS.projectlessWorkspaces);
     // No per-row authorization, as `workspace.archive.list.request` has none.
     return handleSyncRequest({
       resource: ArchivedWorkspaceHead,
-      backend: this.archiveHeads.workspaces,
+      // A client that cannot show a projectless workspace reads a head that never holds one.
+      backend: showsProjectless
+        ? this.archiveHeads.workspaces
+        : this.archiveHeads.workspacesWithProject,
       delivery: this.delivery,
       emitForSource: (message, target) => this.emitForSource(message, target),
       request: msg,

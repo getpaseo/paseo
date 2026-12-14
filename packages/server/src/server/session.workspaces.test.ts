@@ -12855,6 +12855,63 @@ test("searching agent history finds an agent by the name of its workspace withou
   }
 });
 
+test("the archived-workspace head lists a projectless workspace only for clients that can show it", async () => {
+  const {
+    tempHome,
+    ownedWorkspace,
+    workspaces,
+    emittedBySource,
+    session,
+    capableSource,
+    legacySource,
+  } = setupProjectlessSessionHarness();
+
+  try {
+    await session.handleMessage(
+      {
+        type: "workspace.create.request",
+        requestId: "req-create-managed",
+        source: { kind: "managed_directory" },
+      },
+      capableSource,
+    );
+    const created = findByType(
+      emittedBySource.get(capableSource) ?? [],
+      "workspace.create.response",
+    )!.payload.workspace!;
+    workspaces.set(created.id, {
+      ...workspaces.get(created.id)!,
+      archivedAt: "2026-07-03T00:00:00.000Z",
+    });
+    workspaces.set(ownedWorkspace.workspaceId, {
+      ...ownedWorkspace,
+      archivedAt: "2026-07-02T00:00:00.000Z",
+    });
+
+    const headFor = async (source: object, requestId: string) => {
+      emittedBySource.set(source, []);
+      await session.handleMessage(
+        { type: "workspace.archive.sync.request", requestId, args: {} },
+        source,
+      );
+      const response = findByType(
+        emittedBySource.get(source) ?? [],
+        "workspace.archive.sync.response",
+      );
+      return response?.payload.snapshot?.items.map((item) => item.value.workspaceId);
+    };
+
+    expect(await headFor(capableSource, "req-head-capable")).toEqual([
+      created.id,
+      ownedWorkspace.workspaceId,
+    ]);
+    expect(await headFor(legacySource, "req-head-legacy")).toEqual([ownedWorkspace.workspaceId]);
+  } finally {
+    await session.cleanup();
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
 test("resume_agent_request keeps the stored Claude prompt snapshot receipt the wire left out", async () => {
   const receipt = { sessionId: "claude-session", detached: true };
   const stored: StoredAgentRecord = {

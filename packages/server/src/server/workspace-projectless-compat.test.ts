@@ -400,47 +400,4 @@ describe("workspaceProjectlessForClient", () => {
     };
     expect(workspaceProjectlessForClient(fetchAgentMsg, false)).toBe(fetchAgentMsg);
   });
-
-  test("archive heads drop projectless rows for clients that cannot show them", () => {
-    const row = (workspaceId: string, projectId: string | null, seq: number) => ({
-      seq,
-      value: {
-        workspaceId,
-        name: workspaceId,
-        projectId,
-        projectName: projectId === null ? null : "paseo",
-        branch: null,
-        archivedAt: "2026-07-01T00:00:00.000Z",
-        agents: [],
-        background: false,
-      },
-    });
-    const meta = { hasOlder: false, complete: true };
-    const snapshot: SessionOutboundMessage = {
-      type: "workspace.archive.sync.response",
-      payload: {
-        requestId: "req-heads",
-        error: null,
-        snapshot: { items: [row("owned", "proj-1", 1), row("loose", null, 2)], meta },
-      },
-    };
-    const delta: SessionOutboundMessage = {
-      type: "workspace.archive.update",
-      payload: {
-        epoch: "e",
-        prevSeq: 2,
-        seq: 3,
-        event: { upserts: [row("loose", null, 3), row("owned-2", "proj-1", 3)], removals: [] },
-      },
-    };
-
-    expect(workspaceProjectlessForClient(snapshot, false)).toMatchObject({
-      payload: { snapshot: { items: [{ value: { workspaceId: "owned" } }], meta } },
-    });
-    expect(workspaceProjectlessForClient(delta, false)).toMatchObject({
-      payload: { event: { upserts: [{ value: { workspaceId: "owned-2" } }] } },
-    });
-    expect(workspaceProjectlessForClient(snapshot, true)).toBe(snapshot);
-    expect(workspaceProjectlessForClient(delta, true)).toBe(delta);
-  });
 });
