@@ -99,7 +99,7 @@ import {
   findExecutable,
   probeExecutable,
 } from "../../../executable-resolution/executable-resolution.js";
-import { createPathEquivalenceMatcher } from "../../../utils/path.js";
+import { createPathEquivalenceMatcher, normalizePathForIdentity } from "../../../utils/path.js";
 import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
 import {
@@ -9235,7 +9235,8 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   nativeSessionStoreKey(): string {
-    return "codex:" + codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+    const home = codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+    return "codex:" + normalizePathForIdentity(home);
   }
 
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
