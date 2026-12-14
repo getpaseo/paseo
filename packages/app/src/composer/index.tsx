@@ -1736,13 +1736,15 @@ function ComposerContentImpl({
               if (!settled.applied) {
                 setSendError(settled.errorMessage);
               } else if (
-                stagedProviderSwitch.profileId &&
+                stagedProviderSwitch.snapshot.profileId &&
                 agent &&
-                agent.profile?.id !== stagedProviderSwitch.profileId
+                agent.profile?.id !== stagedProviderSwitch.snapshot.profileId
               ) {
                 const stagedProfile = queryClient
                   .getQueryData<MutableDaemonConfig>(daemonConfigQueryKey(serverId))
-                  ?.agentProfiles?.find((entry) => entry.id === stagedProviderSwitch.profileId);
+                  ?.agentProfiles?.find(
+                    (entry) => entry.id === stagedProviderSwitch.snapshot.profileId,
+                  );
                 if (stagedProfile) {
                   toast.show(
                     t("modelSelector.profileSettingsAppliedWithoutPrompt", {
