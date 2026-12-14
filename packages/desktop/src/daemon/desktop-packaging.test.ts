@@ -587,3 +587,427 @@ it("installs the Linux helper as root-owned 4755 regardless of root's namespace 
   expect(installer).toContain("chmod 4755 '/opt/${sanitizedProductName}/chrome-sandbox'");
   expect(installer).not.toContain("chmod 0755");
 });
+
+function extractNsisDefines(script: string): Map<string, string> {
+  const defines = new Map<string, string>();
+  const pattern = /^!define\s+(PASEO_PS_[A-Z0-9_]+)\s+"([^"]+)"$/gm;
+  for (const match of script.matchAll(pattern)) {
+    defines.set(match[1]!, match[2]!.replaceAll("$$", "$"));
+  }
+  return defines;
+}
+
+describe("Windows NSIS installer replacement guard", () => {
+  const nsisConfigPath = join(packageRoot, "electron-builder.yml");
+  const nsisIncludePath = join(packageRoot, "build", "installer.nsh");
+
+  it("includes build/installer.nsh via nsis.include without replacing installer.nsi (preserving uninstaller signing)", () => {
+    const config = readFileSync(nsisConfigPath, "utf8");
+    const nsisBlock = config.slice(config.indexOf("\nnsis:"));
+
+    expect(nsisBlock).toContain("include: build/installer.nsh");
+    expect(nsisBlock).not.toMatch(/^\s*script:/m);
+  });
+
+  it("guards pre-uninstall process detection, UAC inner elevation, file locks, uninstaller removal, and post-extract verification", () => {
+    const script = readFileSync(nsisIncludePath, "utf8");
+
+    // Must cover both normal and elevated UAC inner instances before uninstallOldVersion runs.
+    expect(script).toContain("!macro customInit");
+    expect(script).toContain("UAC_IsInnerInstance");
+    expect(script).toContain("!macro customCheckAppRunning");
+
+    // Must guard new uninstallers against cross-volume Rename leaving Paseo.exe behind.
+    expect(script).toContain("!macro customRemoveFiles");
+    expect(script).toContain("un.atomicRMDir");
+    expect(script).toContain("un.restoreFiles");
+
+    // Must verify extracted executable version and resources before reporting success,
+    // with a native zero-PowerShell GetDllVersion fallback and without deleting InstallLocation.
+    expect(script).toContain("!macro customInstall");
+    expect(script).toContain("GetDllVersion");
+    const customInstallBlock = script.slice(script.indexOf("!macro customInstall"));
+    expect(customInstallBlock).not.toContain("DeleteRegKey");
+
+    // Locked-file failures must surface the actual locked file path ($R2), and post-install
+    // [OK] failures must not tell the user to click Retry.
+    expect(script).toContain("in use by another program:$\\r$\\n$\\r$\\n$R2");
+    expect(customInstallBlock).not.toContain("$(appCannotBeClosed)");
+
+    // Every failure/abort Quit must set a non-zero error level so silent/scripted callers never observe exit 0.
+    const quitLines = script
+      .split(/\r?\n/)
+      .map((line, index) => ({ line: line.trim(), index }))
+      .filter(({ line }) => line === "Quit");
+    expect(quitLines.length).toBeGreaterThan(0);
+    const lines = script.split(/\r?\n/);
+    for (const { index } of quitLines) {
+      const preceding = lines
+        .slice(Math.max(0, index - 3), index)
+        .map((line) => line.trim())
+        .join("\n");
+      expect(preceding, `Quit at line ${index + 1} must set non-zero error level`).toContain(
+        "SetErrorLevel 2",
+      );
+    }
+
+    // Paths must flow through Win32 environment variables, never interpolated directly into PS strings.
+    expect(script).toContain("kernel32::SetEnvironmentVariableW");
+    expect(script).not.toContain("StartsWith('$INSTDIR'");
+    // Never widen process termination to image-name taskkill across unrelated installs.
+    expect(script).not.toContain("taskkill /IM");
+    expect(script).not.toContain("taskkill /F /IM");
+
+    const defines = extractNsisDefines(script);
+    expect([...defines.keys()].sort()).toEqual([
+      "PASEO_PS_CHECK_REPLACEABLE",
+      "PASEO_PS_FIND_PROCESSES",
+      "PASEO_PS_STOP_PROCESSES",
+      "PASEO_PS_VERIFY_INSTALLED",
+    ]);
+
+    for (const [name, psCommand] of defines) {
+      // Every command must stay comfortably under NSIS's 1024-char default string limit
+      // even after adding the full powershell.exe invocation prefix.
+      expect(psCommand.length, `${name} exceeds safe NSIS command length`).toBeLessThan(750);
+      // Avoid nested double-quote parsing ambiguities between NSIS and CreateProcess.
+      expect(psCommand, `${name} should avoid embedded double quotes`).not.toContain('"');
+      // Probe unavailability / unexpected errors must exit 30, never false-clean 10 or false-missing 22.
+      expect(psCommand, `${name} must report unexpected errors with exit 30`).toContain("exit 30");
+    }
+
+    const findProcesses = defines.get("PASEO_PS_FIND_PROCESSES")!;
+    // Wrap Get-CimInstance pipeline in @(...) so PowerShell 5.1 does not return scalar $null .Count for 1 process.
+    expect(findProcesses).toContain("@(Get-CimInstance");
+    // Enforce trailing backslash boundary so P:\Paseo never matches sibling P:\Paseo2.
+    expect(findProcesses).toContain(".TrimEnd('\\')+'\\'");
+    expect(findProcesses).toContain("OrdinalIgnoreCase");
+    // Avoid Constrained Language Mode blockers like [IO.Path]::GetFullPath.
+    expect(findProcesses).not.toContain("[IO.Path]");
+
+    const stopProcesses = defines.get("PASEO_PS_STOP_PROCESSES")!;
+    expect(stopProcesses).toContain("@(Get-CimInstance");
+    expect(stopProcesses).toContain(".TrimEnd('\\')+'\\'");
+    expect(stopProcesses).toContain("OrdinalIgnoreCase");
+    expect(stopProcesses).not.toContain("[IO.Path]");
+    // Always pass -Force so Stop-Process under -NonInteractive never throws a confirmation prompt
+    // for processes owned by another user.
+    expect(stopProcesses).toContain("Stop-Process -Id $_.ProcessId -Force -EA 0");
+
+    // Native GetDllVersion fallback must skip prereleases (containing '-'), because numeric
+    // PE fixed versions are lossy (resedit stamps 0.13.4-beta.1 as 0.13.0.1 vs setup 0.13.4.0),
+    // and compare only major.minor.patch for stable builds.
+    expect(customInstallBlock).toContain('${StrContains} $0 "-" "${VERSION}"');
+    expect(customInstallBlock).toContain(
+      "Skipping numeric PE version fallback for prerelease ${VERSION}.",
+    );
+    expect(customInstallBlock).not.toContain("${OrIf} $R1 != $R3");
+    expect(customInstallBlock).toContain("IntOp $0 $R1 >> 16");
+    expect(customInstallBlock).toContain("IntOp $1 $R3 >> 16");
+
+    const checkReplaceable = defines.get("PASEO_PS_CHECK_REPLACEABLE")!;
+    expect(checkReplaceable).toContain("LanguageMode -ne 'FullLanguage'");
+
+    const verifyInstalled = defines.get("PASEO_PS_VERIFY_INSTALLED")!;
+    expect(verifyInstalled).not.toContain("[Diagnostics.FileVersionInfo]");
+    expect(verifyInstalled).not.toContain("[Console]::Write");
+  });
+
+  it("executes the exact NSIS PowerShell guards against real Windows processes, file locks, and Constrained Language Mode", async () => {
+    if (process.platform !== "win32") return;
+
+    const script = readFileSync(nsisIncludePath, "utf8");
+    const defines = extractNsisDefines(script);
+    const powershell = join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+
+    const runPs = (command: string, env: Record<string, string>, constrained = false) =>
+      spawnSync(
+        powershell,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          constrained
+            ? `$ExecutionContext.SessionState.LanguageMode='ConstrainedLanguage';${command}`
+            : command,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, ...env },
+        },
+      );
+
+    const { spawn } = requireFromTest("node:child_process") as typeof import("node:child_process");
+
+    const spawnUntilReady = (command: string, args: string[]) =>
+      new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
+        const proc = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+        let out = "";
+        let err = "";
+        proc.stdout?.on("data", (chunk: Buffer) => {
+          out += chunk.toString("utf8");
+          if (out.includes("READY")) resolve(proc);
+        });
+        proc.stderr?.on("data", (chunk: Buffer) => {
+          err += chunk.toString("utf8");
+        });
+        proc.once("error", reject);
+        proc.once("exit", (code) => {
+          if (!out.includes("READY")) {
+            reject(new Error(`Process exited (${String(code)}) before READY: ${err}`));
+          }
+        });
+      });
+
+    const waitForExit = (proc: ReturnType<typeof spawn>) =>
+      proc.exitCode !== null
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            proc.once("exit", () => resolve());
+          });
+
+    const root = mkdtempSync(join(tmpdir(), "paseo-nsis-guard-test-"));
+    const installDir = join(root, "Paseo");
+    const siblingDir = join(root, "Paseo2");
+    mkdirSync(join(installDir, "resources"), { recursive: true });
+    mkdirSync(siblingDir, { recursive: true });
+    const appExe = join(installDir, "Paseo.exe");
+    const siblingExe = join(siblingDir, "Paseo.exe");
+    const asarFile = join(installDir, "resources", "app.asar");
+    const dbFile = join(installDir, "locked.db");
+    const readOnlyFile = join(installDir, "readonly.txt");
+
+    copyFileSync(process.execPath, appExe);
+    copyFileSync(process.execPath, siblingExe);
+    writeFileSync(asarFile, "asar-placeholder");
+    writeFileSync(dbFile, "db-placeholder");
+    writeFileSync(readOnlyFile, "ro-placeholder");
+    chmodSync(readOnlyFile, 0o444);
+
+    let child: ReturnType<typeof spawn> | null = null;
+    let siblingChild: ReturnType<typeof spawn> | null = null;
+    let lockChild: ReturnType<typeof spawn> | null = null;
+    let readLockChild: ReturnType<typeof spawn> | null = null;
+
+    try {
+      // Read the real FileVersion of appExe (copy of node.exe) to test exact version matching.
+      const realFileVersion = runPs(
+        `(Get-Item -LiteralPath $env:TARGET_EXE).VersionInfo.FileVersion`,
+        {
+          TARGET_EXE: appExe,
+        },
+      ).stdout.trim();
+      expect(realFileVersion.length).toBeGreaterThan(0);
+
+      // 1. Clean directory: 0 processes found (exit 10), all files replaceable (exit 10).
+      expect(
+        runPs(defines.get("PASEO_PS_FIND_PROCESSES")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_PID: String(process.pid),
+        }).status,
+      ).toBe(10);
+      expect(
+        runPs(defines.get("PASEO_PS_CHECK_REPLACEABLE")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_SKIP_FILE: "",
+        }).status,
+      ).toBe(10);
+
+      // 2. Sibling directory process (Paseo2\Paseo.exe) must NOT be matched or stopped.
+      siblingChild = await spawnUntilReady(siblingExe, [
+        "-e",
+        "console.log('READY'); setInterval(() => {}, 1000);",
+      ]);
+      expect(
+        runPs(defines.get("PASEO_PS_FIND_PROCESSES")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_PID: String(process.pid),
+        }).status,
+      ).toBe(10);
+
+      // 3. Single surviving process inside Paseo\ must be detected (exit 20) in BOTH FullLanguage and ConstrainedLanguage!
+      child = await spawnUntilReady(appExe, [
+        "-e",
+        "console.log('READY'); setInterval(() => {}, 1000);",
+      ]);
+      expect(
+        runPs(defines.get("PASEO_PS_FIND_PROCESSES")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_PID: String(process.pid),
+        }).status,
+      ).toBe(20);
+      expect(
+        runPs(
+          defines.get("PASEO_PS_FIND_PROCESSES")!,
+          {
+            PASEO_INSTDIR: installDir,
+            PASEO_PID: String(process.pid),
+          },
+          true,
+        ).status,
+      ).toBe(20);
+      // And file replaceability probe must also detect the running executable (exit 21).
+      expect(
+        runPs(defines.get("PASEO_PS_CHECK_REPLACEABLE")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_SKIP_FILE: "",
+        }).status,
+      ).toBe(21);
+
+      // 4. Scoped stop works even under ConstrainedLanguage, stopping Paseo\Paseo.exe while leaving Paseo2\Paseo.exe alive!
+      const childExited = waitForExit(child);
+      expect(
+        runPs(
+          defines.get("PASEO_PS_STOP_PROCESSES")!,
+          {
+            PASEO_INSTDIR: installDir,
+            PASEO_PID: String(process.pid),
+          },
+          true,
+        ).status,
+      ).toBe(10);
+      await childExited;
+      expect(
+        runPs(
+          defines.get("PASEO_PS_FIND_PROCESSES")!,
+          {
+            PASEO_INSTDIR: installDir,
+            PASEO_PID: String(process.pid),
+          },
+          true,
+        ).status,
+      ).toBe(10);
+      expect(siblingChild.exitCode).toBeNull();
+
+      // 5. Under ConstrainedLanguage, PASEO_PS_CHECK_REPLACEABLE reports probe unavailable (exit 30), NOT locked (21).
+      expect(
+        runPs(
+          defines.get("PASEO_PS_CHECK_REPLACEABLE")!,
+          {
+            PASEO_INSTDIR: installDir,
+            PASEO_SKIP_FILE: "",
+          },
+          true,
+        ).status,
+      ).toBe(30);
+
+      // 6. External exclusive file lock (FileShare.None) blocks replaceability (exit 21) without killing the external process.
+      lockChild = await spawnUntilReady(powershell, [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$fs = [IO.File]::Open('${dbFile.replaceAll("'", "''")}', 'Open', 'ReadWrite', 'None'); [Console]::WriteLine('READY'); Start-Sleep -Seconds 30; $fs.Dispose()`,
+      ]);
+      const lockedRes = runPs(defines.get("PASEO_PS_CHECK_REPLACEABLE")!, {
+        PASEO_INSTDIR: installDir,
+        PASEO_SKIP_FILE: "",
+      });
+      expect(lockedRes.status).toBe(21);
+      expect(lockedRes.stdout.trim().toLowerCase()).toBe(dbFile.toLowerCase());
+      expect(lockChild.exitCode).toBeNull();
+      lockChild.kill();
+      await waitForExit(lockChild);
+      lockChild = null;
+
+      // 7. External read-only lock without Delete share (FileShare.Read) also blocks replaceability (exit 21).
+      readLockChild = await spawnUntilReady(powershell, [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$fs = [IO.File]::Open('${asarFile.replaceAll("'", "''")}', 'Open', 'Read', 'Read'); [Console]::WriteLine('READY'); Start-Sleep -Seconds 30; $fs.Dispose()`,
+      ]);
+      const readLockedRes = runPs(defines.get("PASEO_PS_CHECK_REPLACEABLE")!, {
+        PASEO_INSTDIR: installDir,
+        PASEO_SKIP_FILE: "",
+      });
+      expect(readLockedRes.status).toBe(21);
+      expect(readLockedRes.stdout.trim().toLowerCase()).toBe(asarFile.toLowerCase());
+      expect(readLockChild.exitCode).toBeNull();
+      readLockChild.kill();
+      await waitForExit(readLockChild);
+      readLockChild = null;
+
+      // 8. Once obstructions clear, the directory is immediately replaceable again (exit 10).
+      expect(
+        runPs(defines.get("PASEO_PS_CHECK_REPLACEABLE")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_SKIP_FILE: "",
+        }).status,
+      ).toBe(10);
+
+      // 9. Post-extract version verification:
+      //    - matches real FileVersion directly (exit 10) in both FullLanguage and ConstrainedLanguage
+      //    - rejects version mismatch (exit 23) with actual version output in both modes
+      //    - rejects missing resources (exit 22)
+      expect(
+        runPs(defines.get("PASEO_PS_VERIFY_INSTALLED")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_EXE: "Paseo.exe",
+          PASEO_VER: realFileVersion,
+          PASEO_SETUP_EXE: powershell,
+        }).status,
+      ).toBe(10);
+      expect(
+        runPs(
+          defines.get("PASEO_PS_VERIFY_INSTALLED")!,
+          {
+            PASEO_INSTDIR: installDir,
+            PASEO_EXE: "Paseo.exe",
+            PASEO_VER: realFileVersion,
+            PASEO_SETUP_EXE: powershell,
+          },
+          true,
+        ).status,
+      ).toBe(10);
+      const mismatchRes = runPs(defines.get("PASEO_PS_VERIFY_INSTALLED")!, {
+        PASEO_INSTDIR: installDir,
+        PASEO_EXE: "Paseo.exe",
+        PASEO_VER: "99.99.99",
+        PASEO_SETUP_EXE: powershell,
+      });
+      expect(mismatchRes.status).toBe(23);
+      expect(mismatchRes.stdout.trim()).toBe(realFileVersion);
+      const clmMismatchRes = runPs(
+        defines.get("PASEO_PS_VERIFY_INSTALLED")!,
+        {
+          PASEO_INSTDIR: installDir,
+          PASEO_EXE: "Paseo.exe",
+          PASEO_VER: "99.99.99",
+          PASEO_SETUP_EXE: powershell,
+        },
+        true,
+      );
+      expect(clmMismatchRes.status).toBe(23);
+      expect(clmMismatchRes.stdout.trim()).toBe(realFileVersion);
+
+      rmSync(asarFile);
+      expect(
+        runPs(defines.get("PASEO_PS_VERIFY_INSTALLED")!, {
+          PASEO_INSTDIR: installDir,
+          PASEO_EXE: "Paseo.exe",
+          PASEO_VER: realFileVersion,
+          PASEO_SETUP_EXE: powershell,
+        }).status,
+      ).toBe(22);
+    } finally {
+      const exits: Promise<void>[] = [];
+      for (const proc of [child, siblingChild, lockChild, readLockChild]) {
+        if (proc && proc.exitCode === null) {
+          exits.push(waitForExit(proc));
+          proc.kill();
+        }
+      }
+      await Promise.all(exits);
+      try {
+        chmodSync(readOnlyFile, 0o666);
+      } catch {}
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 45_000);
+});
