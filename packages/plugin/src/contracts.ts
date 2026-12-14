@@ -42,6 +42,9 @@ export type WorkspaceIndicator =
   | "attention"
   | "done";
 
+/** What a project's root is. Every project has one; a workspace with no project has none. */
+type ProjectKind = "git" | "non_git" | "directory";
+
 export interface PluginWorkspaceSnapshot {
   readonly ref: WorkspaceRef;
   readonly hostId: string;
@@ -67,7 +70,7 @@ export interface PluginWorkspaceSnapshot {
   readonly projectDisplayName: string | null;
   readonly projectRootPath: string | null;
   readonly directory: string;
-  readonly projectKind: "git" | "non_git" | "directory" | null;
+  readonly projectKind: ProjectKind | null;
   readonly kind: "directory" | "local_checkout" | "checkout" | "worktree";
   readonly name: string;
   readonly title: string | null;
@@ -167,7 +170,7 @@ export interface PluginProjectSnapshot {
   readonly hostId: string;
   readonly displayName: string;
   readonly rootPath: string;
-  readonly kind: PluginWorkspaceSnapshot["projectKind"];
+  readonly kind: ProjectKind;
   readonly iconRevision: string | null;
 }
 

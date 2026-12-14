@@ -170,6 +170,8 @@ export class WorkspaceReconciliationService {
   private readonly watchers: Array<{ rootPath: string; watcher: ProjectRootWatcher }> = [];
   private unsubscribeRegistry: (() => void) | null = null;
   private unsubscribeWorkspaceRegistry: (() => void) | null = null;
+  private rootWatchSync: Promise<void> | null = null;
+  private rootWatchSyncRequested = false;
   private rescanTimer: ReconciliationTimer | null = null;
   private debounceTimer: ReconciliationTimer | null = null;
   private disposed = false;
@@ -224,7 +226,8 @@ export class WorkspaceReconciliationService {
     // root that sees `git init`. Creating, archiving or removing one changes the watched roots.
     this.unsubscribeWorkspaceRegistry =
       this.workspaceRegistry.subscribeToMutations?.(async (mutation) => {
-        if (mutation.workspace?.projectId !== null) return;
+        // A mutation that does not say which workspace changed may have been one with no project.
+        if (mutation.workspace && mutation.workspace.projectId !== null) return;
         try {
           await this.syncRootWatches();
         } catch (error) {
@@ -640,8 +643,29 @@ export class WorkspaceReconciliationService {
     }
   }
 
-  /** Watches every active project root and the directory of every active workspace with no project. */
-  private async syncRootWatches(): Promise<void> {
+  /**
+   * Watches every active project root and the directory of every active workspace with no project.
+   * Passes run one at a time, and each caller waits for a pass that read the registries after it
+   * asked, so a pass reading before an archive can never apply after the pass reading after it.
+   */
+  private syncRootWatches(): Promise<void> {
+    this.rootWatchSyncRequested = true;
+    this.rootWatchSync ??= this.runRootWatchSyncs();
+    return this.rootWatchSync;
+  }
+
+  private async runRootWatchSyncs(): Promise<void> {
+    try {
+      while (this.rootWatchSyncRequested) {
+        this.rootWatchSyncRequested = false;
+        await this.applyRootWatches();
+      }
+    } finally {
+      this.rootWatchSync = null;
+    }
+  }
+
+  private async applyRootWatches(): Promise<void> {
     if (this.disposed) return;
     const [projects, workspaces] = await Promise.all([
       this.projectRegistry.list(),

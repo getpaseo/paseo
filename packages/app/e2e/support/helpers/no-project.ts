@@ -17,6 +17,11 @@ interface NoProjectDaemonClient extends IdleAgentSeedClient {
   archiveWorkspace(
     workspaceId: string,
   ): Promise<{ archivedAt: string | null; error: string | null }>;
+  setWorkspaceLabel(input: {
+    workspaceId: string;
+    label: { name: string; color: string };
+    assigned: boolean;
+  }): Promise<unknown>;
 }
 
 export interface NoProjectWorkspace {
@@ -34,6 +39,7 @@ export interface NoProjectHost {
   startIdleAgent(workspace: NoProjectWorkspace, title: string): Promise<{ id: string }>;
   /** Runs `git init` in the workspace directory, as a user would from a terminal, and commits one file on `main`. */
   initGitRepository(workspace: NoProjectWorkspace): void;
+  addLabel(workspace: NoProjectWorkspace, name: string): Promise<void>;
   /** Archives every workspace it created that is still active, then disconnects. */
   close(): Promise<void>;
 }
@@ -74,6 +80,13 @@ export async function connectNoProjectHost(): Promise<NoProjectHost> {
       writeFileSync(path.join(workspace.directory, "notes.md"), "# Notes\n");
       git("add", ".");
       git("commit", "-m", "Start notes");
+    },
+    async addLabel(workspace, name) {
+      await client.setWorkspaceLabel({
+        workspaceId: workspace.workspaceId,
+        label: { name, color: "red" },
+        assigned: true,
+      });
     },
     async close() {
       for (const workspace of created) {

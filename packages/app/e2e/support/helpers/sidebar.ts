@@ -298,6 +298,18 @@ export async function selectAllProjectsFilter(page: Page): Promise<void> {
   await page.getByTestId("sidebar-project-filter-all").click();
 }
 
+export async function filterSidebarByLabel(page: Page, label: string): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId(`sidebar-label-filter-option-${label}`).click();
+  await closeSidebarDisplayPreferences(page);
+}
+
+export async function clearSidebarLabelFilter(page: Page): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId("sidebar-label-filter-clear").click();
+  await closeSidebarDisplayPreferences(page);
+}
+
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("sidebar-display-preferences-content")).toHaveCount(0);

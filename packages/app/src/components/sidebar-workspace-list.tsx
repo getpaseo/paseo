@@ -74,7 +74,11 @@ import {
   type SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
-import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
+import {
+  hasActiveSidebarLabelFilter,
+  useSidebarViewStore,
+  type SidebarGroupMode,
+} from "@/stores/sidebar-view-store";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import {
   ContextMenu,
@@ -2133,7 +2137,6 @@ export function SidebarWorkspaceList({
     ) : (
       <ProjectModeList
         projects={projects}
-        unownedWorkspaces={unownedWorkspaces}
         pinnedGroups={pinnedGroups}
         entriesStore={entriesStore}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
@@ -2236,34 +2239,33 @@ function SidebarGroupedModeList({
   );
 }
 
-/** A group is a project, or the No project group. */
+/**
+ * A group is a project, or the No project group. With no projects, the section offers to add one
+ * whenever no group is left outside Pinned, so pinning every workspace with no project leaves the
+ * header and those rows in place instead of an empty No project group.
+ */
 function resolveWorkspacesSectionLayout({
-  groupCount,
+  projectCount,
   unpinnedGroupCount,
-  hasActiveHostFilter,
-  hasActiveProjectFilter,
+  hasActiveFilter,
   sidebarFilterEmpty,
 }: {
-  groupCount: number;
+  projectCount: number;
   unpinnedGroupCount: number;
-  hasActiveHostFilter: boolean;
-  hasActiveProjectFilter: boolean;
+  hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
-}): { showHeader: boolean; firstItem: "row" | "groupHeader" } {
+}): { showHeader: boolean; showsProjectEmptyState: boolean; firstItem: "row" | "groupHeader" } {
+  const showsProjectEmptyState = projectCount === 0 && unpinnedGroupCount === 0;
   return {
     showHeader:
-      groupCount === 0 ||
-      unpinnedGroupCount > 0 ||
-      hasActiveHostFilter ||
-      hasActiveProjectFilter ||
-      sidebarFilterEmpty,
-    firstItem: sidebarFilterEmpty || groupCount === 0 ? "row" : "groupHeader",
+      showsProjectEmptyState || unpinnedGroupCount > 0 || hasActiveFilter || sidebarFilterEmpty,
+    showsProjectEmptyState,
+    firstItem: sidebarFilterEmpty || showsProjectEmptyState ? "row" : "groupHeader",
   };
 }
 
 function ProjectModeList({
   projects,
-  unownedWorkspaces,
   pinnedGroups,
   entriesStore,
   projectIconByProjectViewKey,
@@ -2293,6 +2295,7 @@ function ProjectModeList({
   | "hasProjectsBeforeFilter"
   | "isRefreshing"
   | "onRefresh"
+  | "unownedWorkspaces"
 > & {
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty: boolean;
@@ -2306,6 +2309,9 @@ function ProjectModeList({
 }) {
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
+  const hasActiveLabelFilter = useSidebarViewStore((state) =>
+    hasActiveSidebarLabelFilter(state.labelFilter),
+  );
   const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
   const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
     new Map(),
@@ -2712,61 +2718,61 @@ function ProjectModeList({
     [renderLabelledRow],
   );
 
-  const groupCount = projects.length + (unownedWorkspaces.length > 0 ? 1 : 0);
-  const projectBody =
-    groupCount === 0 ? (
-      <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
-    ) : (
-      <>
-        {/* Above the projects and outside their drag list: it is not a project to reorder. */}
-        {unpinnedUnownedWorkspaces.length > 0 ? (
-          <MemoNoProjectBlock
-            workspaces={unpinnedUnownedWorkspaces}
-            entriesStore={entriesStore}
-            collapsed={noProjectCollapsed}
-            workspacesExpanded={noProjectWorkspacesExpanded}
-            onToggleWorkspacesExpanded={toggleNoProjectWorkspacesExpanded}
-            selectionEnabled={selectionEnabled}
-            showShortcutBadges={showShortcutBadges}
-            shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-            onWorkspacePress={onWorkspacePress}
-            activeWorkspaceSelection={activeWorkspaceSelection}
-            hostBadgeByServerId={hostBadgeByServerId}
-            supportsPinningByServerId={supportsPinningByServerId}
-            onToggleWorkspacePin={onToggleWorkspacePin}
-          />
-        ) : null}
-        <DraggableList
-          testID="sidebar-project-list"
-          data={unpinnedProjects}
-          keyExtractor={projectViewKeyExtractor}
-          renderItem={renderProject}
-          onDragEnd={handleProjectDragEnd}
-          extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
-          scrollEnabled={false}
-          useDragHandle
-          nestable={platformIsNative}
-          simultaneousGestureRef={parentGestureRef}
-          gestureHostPresented={dragGestureHostActive}
-          containerStyle={styles.projectListContainer}
-        />
-      </>
-    );
-
   // The header carries the display menu, which is the only way back out of a filter, and it
   // grounds the zero-project action rows right where projects will appear. It is absent only when
-  // projects exist and every project has been hoisted into Pinned with no active filters. Every
-  // filter that can empty this branch needs a term here: a project filter pinned to a project
-  // whose chats are all pinned leaves `unpinnedProjects` empty, and without its term the header
-  // would go with it, taking the only route back to the filter page.
-  const { showHeader: showWorkspacesHeader, firstItem: workspacesFirstItem } =
-    resolveWorkspacesSectionLayout({
-      groupCount,
-      unpinnedGroupCount: unpinnedProjects.length + (unpinnedUnownedWorkspaces.length > 0 ? 1 : 0),
-      hasActiveHostFilter,
-      hasActiveProjectFilter,
-      sidebarFilterEmpty,
-    });
+  // projects exist and every group has been hoisted into Pinned with no active filters. Every
+  // filter that can empty this branch counts: a project filter pinned to a project whose chats are
+  // all pinned, or a label filter that matches only pinned workspaces, leaves no unpinned group,
+  // and without the filter the header would go with it, taking the only route back to the filter.
+  const {
+    showHeader: showWorkspacesHeader,
+    showsProjectEmptyState,
+    firstItem: workspacesFirstItem,
+  } = resolveWorkspacesSectionLayout({
+    projectCount: projects.length,
+    unpinnedGroupCount: unpinnedProjects.length + (unpinnedUnownedWorkspaces.length > 0 ? 1 : 0),
+    hasActiveFilter: hasActiveHostFilter || hasActiveProjectFilter || hasActiveLabelFilter,
+    sidebarFilterEmpty,
+  });
+  const projectBody = showsProjectEmptyState ? (
+    <SidebarProjectEmptyState onAddProject={onAddProject} onImportSession={onImportSession} />
+  ) : (
+    <>
+      {/* Above the projects and outside their drag list: it is not a project to reorder. */}
+      {unpinnedUnownedWorkspaces.length > 0 ? (
+        <MemoNoProjectBlock
+          workspaces={unpinnedUnownedWorkspaces}
+          entriesStore={entriesStore}
+          collapsed={noProjectCollapsed}
+          workspacesExpanded={noProjectWorkspacesExpanded}
+          onToggleWorkspacesExpanded={toggleNoProjectWorkspacesExpanded}
+          selectionEnabled={selectionEnabled}
+          showShortcutBadges={showShortcutBadges}
+          shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
+          onWorkspacePress={onWorkspacePress}
+          activeWorkspaceSelection={activeWorkspaceSelection}
+          hostBadgeByServerId={hostBadgeByServerId}
+          supportsPinningByServerId={supportsPinningByServerId}
+          onToggleWorkspacePin={onToggleWorkspacePin}
+        />
+      ) : null}
+      <DraggableList
+        testID="sidebar-project-list"
+        data={unpinnedProjects}
+        keyExtractor={projectViewKeyExtractor}
+        renderItem={renderProject}
+        onDragEnd={handleProjectDragEnd}
+        extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
+        scrollEnabled={false}
+        useDragHandle
+        nestable={platformIsNative}
+        simultaneousGestureRef={parentGestureRef}
+        gestureHostPresented={dragGestureHostActive}
+        containerStyle={styles.projectListContainer}
+      />
+    </>
+  );
+
   const workspacesBody = sidebarFilterEmpty ? <SidebarFilterEmptyState /> : projectBody;
   const workspacesPeekBody = workspacesPeek ? (
     <SidebarSectionBody first="row" last="row">

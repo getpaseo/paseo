@@ -19,7 +19,9 @@ import {
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import {
+  clearSidebarLabelFilter,
   copyBranchNameFromSidebar,
+  filterSidebarByLabel,
   pinWorkspaceFromSidebar,
   expectWorkspaceAbsentFromSidebar,
 } from "../support/helpers/sidebar";
@@ -60,6 +62,22 @@ test.describe("Workspaces with no project", () => {
       await expectInNoProjectGroup(page, spike);
       await expect(page.getByTestId("sidebar-project-empty-state")).toHaveCount(0);
       await expect(page.locator('[data-testid^="sidebar-project-row-"]')).toHaveCount(0);
+    });
+
+    await test.step("A label filter that leaves only a pinned workspace keeps the Display menu", async () => {
+      await host.addLabel(spike, "Later");
+      await pinWorkspaceFromSidebar(page, spike.workspaceId);
+      await filterSidebarByLabel(page, "Later");
+      await expect(sidebarRow(page.getByTestId("sidebar-pinned-section"), spike)).toBeVisible();
+      await expect(sidebarRow(page, notes)).toHaveCount(0);
+      await expect(noProjectGroup(page)).toHaveCount(0);
+      await expect(page.getByTestId("sidebar-workspaces-section-header")).toBeVisible();
+      await expect(page.getByTestId("sidebar-project-empty-state")).toBeVisible();
+
+      await clearSidebarLabelFilter(page);
+      await expectInNoProjectGroup(page, notes);
+      await pinWorkspaceFromSidebar(page, spike.workspaceId);
+      await expectInNoProjectGroup(page, spike);
     });
 
     const neighbour =
