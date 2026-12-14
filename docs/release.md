@@ -376,7 +376,9 @@ which build is newest, what to delete); the workflow only moves files.
   replaces the files of a newer Nightly.
 - **Linux download.** The download page links `Paseo-nightly-x86_64.AppImage`, a copy of the
   newest Linux Nightly. electron-updater keeps an installed AppImage's path only when its name
-  has no version, so desktop shortcuts and the CLI link survive updates.
+  has no version, so desktop shortcuts and the CLI link survive updates. The copy uploads after
+  the Linux feed. If it fails, the download serves the previous Nightly, which updates on first
+  launch, and `SHA256SUMS-nightly-linux.txt` is missing until the next Linux Nightly.
 - **Rotation.** The release keeps the files of the newest 7 Nightlies.
 - **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
   Automatic updates setting still decides whether it downloads and installs.

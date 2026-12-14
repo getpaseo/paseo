@@ -49,6 +49,7 @@ case "$1 $2" in
     source="$SIM/fixture/artifacts/$5"
     [[ -d "$source" ]] || exit 1
     mkdir -p "$7" && cp "$source"/* "$7/" ;;
+  "release delete-asset") echo "delete $4" >> "$SIM/uploads.log" ;;
   "release upload")
     if [[ -n "\${FAIL_UPLOAD:-}" && "$4" == *"$FAIL_UPLOAD"* ]]; then exit 1; fi
     echo "$4" >> "$SIM/uploads.log"
@@ -192,9 +193,36 @@ test("the newest Linux Nightly is also published under one unversioned name with
     platforms: "macos windows linux npm",
   });
 
-  assert.ok(result.uploads.includes("Paseo-nightly-x86_64.AppImage"));
-  assert.ok(result.uploads.includes("SHA256SUMS-nightly-linux.txt"));
   assert.ok(result.uploads.includes(`Paseo-${VERSION}-x86_64.AppImage`));
+  // The feed moves first. The old checksum goes before the new copy, and the new
+  // checksum follows it, so the release never pairs one build with another's checksum.
+  const order = [
+    "nightly-linux.yml",
+    "delete SHA256SUMS-nightly-linux.txt",
+    "Paseo-nightly-x86_64.AppImage",
+    "SHA256SUMS-nightly-linux.txt",
+  ].map((upload) => result.uploads.indexOf(upload));
+  assert.ok(
+    order.every((index) => index >= 0),
+    `missing upload in ${result.uploads}`,
+  );
+  assert.deepEqual(
+    order,
+    [...order].sort((a, b) => a - b),
+  );
+});
+
+test("a Linux feed that fails to publish leaves the Linux download on the previous Nightly", () => {
+  const result = publish({
+    record: [entry(VERSION, 15, []), entry(PREVIOUS, 14, ["macos", "windows", "linux", "npm"])],
+    platforms: "linux",
+    npmResult: "skipped",
+    failUpload: "manifests/nightly-linux.yml",
+  });
+
+  assert.equal(result.headOf("linux"), PREVIOUS);
+  assert.ok(!result.uploads.includes("Paseo-nightly-x86_64.AppImage"));
+  assert.ok(!result.uploads.some((upload) => upload.includes("SHA256SUMS-nightly-linux")));
 });
 
 test("Windows publishes the combined installer its manifest points to", () => {

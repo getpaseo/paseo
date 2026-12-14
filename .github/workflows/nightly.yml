@@ -265,16 +265,22 @@ jobs:
           # Makes a platform's build the one updaters and the download page offer.
           publish_head() {
             local platform="$1"
-            if [[ "$platform" == linux ]]; then
-              # The download page links this unversioned copy. electron-updater replaces an
-              # installed AppImage in place only when its name has no version, so a
-              # downloaded Nightly keeps its path, shortcuts and CLI symlink across updates.
-              mkdir -p download || return 1
-              cp "staged/linux/Paseo-$VERSION-x86_64.AppImage" download/Paseo-nightly-x86_64.AppImage || return 1
-              node scripts/release-checksums.mjs download SHA256SUMS-nightly-linux.txt || return 1
-              node scripts/upload-release-assets.mjs "$release_lookup" download "$GH_REPO" || return 1
+            gh release upload "$NIGHTLY_TAG" "manifests/${manifest[$platform]}" --clobber || return 1
+            if [[ "$platform" == linux ]] && ! publish_linux_download; then
+              echo "::warning::The Linux download still serves the previous Nightly. Installs from it update on first launch."
             fi
-            gh release upload "$NIGHTLY_TAG" "manifests/${manifest[$platform]}" --clobber
+          }
+
+          # The download page links this unversioned copy. electron-updater replaces an
+          # installed AppImage in place only when its name has no version, so a downloaded
+          # Nightly keeps its path, shortcuts and CLI symlink across updates. The old
+          # checksum goes first, so a failed upload leaves no checksum rather than a wrong one.
+          publish_linux_download() {
+            mkdir -p download || return 1
+            cp "staged/linux/Paseo-$VERSION-x86_64.AppImage" download/Paseo-nightly-x86_64.AppImage || return 1
+            node scripts/release-checksums.mjs download SHA256SUMS-nightly-linux.txt || return 1
+            gh release delete-asset "$NIGHTLY_TAG" SHA256SUMS-nightly-linux.txt --yes 2>/dev/null || true
+            node scripts/upload-release-assets.mjs "$release_lookup" download "$GH_REPO"
           }
 
           # Publishes one platform. On failure the platform keeps its previous Nightly,
