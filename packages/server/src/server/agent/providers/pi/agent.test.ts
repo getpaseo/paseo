@@ -154,7 +154,7 @@ function parseEntryCapture(notification: string): unknown {
 
 async function loadPaseoExtensionListeners(
   extensionPath: string,
-  registerMcpServer: ((name: string, config: unknown) => void) | undefined = () => undefined,
+  registerMcpServer: ((name: string, config: unknown) => void) | null = () => undefined,
 ): Promise<{
   listeners: Map<string, PaseoExtensionListener>;
   commands: string[];
@@ -4527,7 +4527,7 @@ describe("PiRpcAgentClient", () => {
     onTestFinished(() => session.close());
 
     const extensionPath = pi.recordedLaunches[0]!.extensionPaths![0]!;
-    const loaded = await loadPaseoExtensionListeners(extensionPath, undefined);
+    const loaded = await loadPaseoExtensionListeners(extensionPath, null);
     expect(loaded.listeners.has("session_start")).toBe(true);
     expect(loaded.commands).toEqual(["paseo_capture_entries", "paseo_tree"]);
   });
