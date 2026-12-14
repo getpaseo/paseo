@@ -772,7 +772,7 @@ describe("terminal worker reaper without process identity", () => {
     expect(existsSync(recordPath)).toBe(false);
   });
 
-  it("force kills a live owned worker whose socket is refused instead of retiring it unsignaled", async () => {
+  it("force kills a stranded live worker whose socket is refused without duplicate pre-kill inspection", async () => {
     const home = makeHome();
     const worker = spawn(
       process.execPath,
@@ -789,14 +789,32 @@ describe("terminal worker reaper without process identity", () => {
       socketPath,
       identity: undefined,
     });
+    let inspectCalls = 0;
+    let inspectCallsAtKill: number | null = null;
+    const countingInspector: TerminalWorkerProcessInspector = {
+      reportsSessions: noIdentity.reportsSessions,
+      reportsBirthTimes: noIdentity.reportsBirthTimes,
+      inspect: async (pid) => {
+        inspectCalls += 1;
+        return noIdentity.inspect(pid);
+      },
+      listProcesses: () => noIdentity.listProcesses(),
+      readEnvironment: (pid) => noIdentity.readEnvironment(pid),
+    };
 
     const result = await reapTerminalWorkers({
       paseoHome: home,
-      inspector: noIdentity,
-      gracefulMs: 300,
+      inspector: countingInspector,
+      gracefulMs: 0,
+      log: (message) => {
+        if (message === "Force-killed terminal worker") {
+          inspectCallsAtKill = inspectCalls;
+        }
+      },
     });
 
     expect(result.signaled).toContain(worker.pid);
+    expect(inspectCallsAtKill).toBe(1);
     await waitUntilGone(worker.pid!);
     expect(isAlive(worker.pid!)).toBe(false);
     expect(existsSync(recordPath)).toBe(false);
@@ -852,14 +870,14 @@ describe("terminal worker reaper without process identity", () => {
     expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
   });
 
-  it("keeps cleanup unconfirmed without signaling when a live pid with a refused socket cannot be verified", async () => {
+  it("logs a warning and retires an unverified refused-socket record without signaling when process inspection fails", async () => {
     const home = makeHome();
     const live = spawnIdle();
     const socketPath =
       process.platform === "win32"
         ? `\\\\.\\pipe\\paseo-test-unverified-${Date.now()}-record-under-test`
         : path.join(home, "unverified-record-under-test.sock");
-    writeRecord(home, {
+    const recordPath = writeRecord(home, {
       pid: live.pid!,
       socketPath,
       identity: undefined,
@@ -874,24 +892,29 @@ describe("terminal worker reaper without process identity", () => {
       listProcesses: async () => [],
       readEnvironment: async () => null,
     };
+    const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
 
-    await expect(
-      reapTerminalWorkers({
-        paseoHome: home,
-        inspector: unavailableInspector,
-        gracefulMs: 200,
-        confirmMs: 100,
-      }),
-    ).rejects.toBeInstanceOf(TerminalCleanupNotConfirmedError);
+    const result = await reapTerminalWorkers({
+      paseoHome: home,
+      inspector: unavailableInspector,
+      gracefulMs: 200,
+      confirmMs: 100,
+      log: (message, fields) => logs.push({ message, fields }),
+    });
 
+    expect(result).toEqual({ records: 1, retired: 1, signaled: [] });
     expect(isAlive(live.pid!)).toBe(true);
-    expect(await readUnconfirmedTerminalCleanup(home)).toEqual([
+    expect(existsSync(recordPath)).toBe(false);
+    expect(await readUnconfirmedTerminalCleanup(home)).toEqual([]);
+    expect(logs).toContainEqual(
       expect.objectContaining({
-        pid: live.pid!,
-        role: "worker",
-        reason: "inspection failed",
+        message: expect.stringContaining("Cannot verify live terminal worker pid"),
+        fields: expect.objectContaining({
+          pid: live.pid!,
+          reason: expect.stringContaining("process inspection unavailable"),
+        }),
       }),
-    ]);
+    );
   });
 
   it.skipIf(isPlatform("win32"))(

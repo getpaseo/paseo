@@ -1068,10 +1068,10 @@ export async function startWorkerTerminalManager(
     if (worker.status === "owned" || worker.status === "unknown") {
       if (worker.status === "unknown") {
         // Its secret still proves it: only the worker that wrote the record can answer the
-        // hello below. An inconclusive check does not authorize a signal.
+        // hello below. An inconclusive socket probe does not authorize a signal.
         logger.warn(
           { recordPath: file.path, pid: record.pid, reason: worker.reason },
-          "Terminal worker ownership inconclusive; attempting authentication",
+          "Terminal worker socket probe inconclusive; attempting authentication",
         );
       }
       live.push({
@@ -1080,7 +1080,7 @@ export async function startWorkerTerminalManager(
         fit: classifyTerminalWorkerProtocol(record.protocolVersion),
       });
     } else {
-      // Its programs lost their PTY with the worker and cannot be adopted.
+      // Stranded, gone, unrelated, or unverified refused-socket workers cannot be adopted.
       toReap.push(file.path);
     }
   }
@@ -1172,7 +1172,12 @@ export async function startWorkerTerminalManager(
       recovery ??= (async () => {
         while (!recoveryState.stopped) {
           const ownership = await identifyTerminalWorker(record, { inspector });
-          if (ownership.status === "gone" || ownership.status === "unrelated") {
+          if (
+            ownership.status === "gone" ||
+            ownership.status === "unrelated" ||
+            ownership.status === "stranded" ||
+            ownership.status === "unverified"
+          ) {
             await reapTerminalWorkers({
               paseoHome: options.paseoHome,
               recordPaths: [terminalWorkerRecordPath(options.paseoHome, record.pid)],
@@ -1323,8 +1328,9 @@ export async function startWorkerTerminalManager(
 }
 
 // Every worker that may still run in this home, one per record: a worker and its cleanup record
-// are listed as one. Unreadable records and workers that cannot be identified count; a worker
-// confirmed gone, or a pid proven to belong to another process, does not.
+// are listed as one. Unreadable records, live workers (accepting or stranded), and workers
+// whose socket probe was inconclusive count; a worker confirmed gone, a pid proven to belong to
+// another process, or an unverified refused-socket record does not.
 async function countRunningTerminalWorkers(
   paseoHome: string,
   inspector: TerminalWorkerProcessInspector,
@@ -1338,7 +1344,9 @@ async function countRunningTerminalWorkers(
     const { record } = file;
     if (!writtenDuringThisBoot({ startedAt: record.createdAt, bootId: record.bootId })) continue;
     const worker = await identifyTerminalWorker(record, { inspector });
-    if (worker.status === "owned" || worker.status === "unknown") running += 1;
+    if (worker.status === "owned" || worker.status === "stranded" || worker.status === "unknown") {
+      running += 1;
+    }
   }
   return running;
 }

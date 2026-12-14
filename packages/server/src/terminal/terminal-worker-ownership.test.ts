@@ -102,7 +102,22 @@ describe("terminal program ownership", () => {
 });
 
 describe("terminal worker ownership", () => {
-  it("identifies a live owned worker when its socket is refused via its worker command-line marker", async () => {
+  it("identifies a live worker with an accepting socket as owned without inspecting the process", async () => {
+    const inspector = inspectorReturning({
+      status: "error",
+      error: new Error("should not inspect when socket accepts"),
+    });
+
+    expect(
+      await identifyTerminalWorker(workerRecord(), {
+        inspector,
+        probeSocket: async () => "accepting",
+      }),
+    ).toEqual({ status: "owned" });
+    expect(inspector.inspectedPids).toEqual([]);
+  });
+
+  it("identifies a live owned worker with a refused socket as stranded via its worker marker", async () => {
     const inspector = inspectorReturning(
       alive(
         BIRTH,
@@ -116,7 +131,7 @@ describe("terminal worker ownership", () => {
         inspector,
         probeSocket: async () => "refused",
       }),
-    ).toEqual({ status: "owned", proof: "process" });
+    ).toEqual({ status: "stranded" });
     expect(inspector.inspectedPids).toEqual([process.pid]);
 
     expect(
@@ -124,10 +139,10 @@ describe("terminal worker ownership", () => {
         inspector,
         probeSocket: async () => "refused",
       }),
-    ).toEqual({ status: "owned", proof: "process" });
+    ).toEqual({ status: "stranded" });
   });
 
-  it("authorizes termination for a legacy socket path when process identity proves the worker", async () => {
+  it("authorizes termination for a legacy socket path when process identity proves a stranded worker", async () => {
     const inspector = inspectorReturning(
       alive(BIRTH, `node terminal-worker.mjs ${TERMINAL_WORKER_MARKER_ARG} ${RECORD_ID}`),
     );
@@ -144,7 +159,7 @@ describe("terminal worker ownership", () => {
         inspector,
         probeSocket: async () => "refused",
       }),
-    ).toEqual({ status: "owned", proof: "process" });
+    ).toEqual({ status: "stranded" });
   });
 
   it("classifies a live unrelated or reused pid with a refused socket as unrelated", async () => {
@@ -183,12 +198,50 @@ describe("terminal worker ownership", () => {
         },
       ),
     ).toMatchObject({ status: "unrelated" });
-  });
 
-  it("classifies a live pid with a refused socket as unknown when ownership cannot be proven", async () => {
-    // Process inspection unavailable (e.g. broken PowerShell on Windows).
+    // Windows elevated/SYSTEM process reusing the pid: CommandLine is null, CreationDate is newer than record.createdAt.
+    const recordCreatedMs = Date.parse("2026-10-21T18:12:50.000Z");
+    expect(
+      await identifyTerminalWorker(
+        workerRecord({ createdAt: new Date(recordCreatedMs).toISOString() }),
+        {
+          inspector: inspectorReturning(alive(`/Date(${recordCreatedMs + 15_000})/`, null)),
+          probeSocket: async () => "refused",
+        },
+      ),
+    ).toMatchObject({
+      status: "unrelated",
+      reason: expect.stringContaining("after worker record was created"),
+    });
+
+    // POSIX EPERM proves another user owns the pid without probing the socket or inspecting.
+    const epermInspector = inspectorReturning({
+      status: "error",
+      error: new Error("should not inspect after POSIX EPERM"),
+    });
+    let probed = false;
     expect(
       await identifyTerminalWorker(workerRecord(), {
+        inspector: epermInspector,
+        platform: "linux",
+        checkPid: () => "eperm",
+        probeSocket: async () => {
+          probed = true;
+          return "refused";
+        },
+      }),
+    ).toMatchObject({ status: "unrelated", reason: expect.stringContaining("another user") });
+    expect(probed).toBe(false);
+    expect(epermInspector.inspectedPids).toEqual([]);
+  });
+
+  it("classifies a live pid with a refused socket as unverified when ownership cannot be proven", async () => {
+    const recordCreatedAt = "2026-10-21T18:12:50.000Z";
+    const earlierBirth = `/Date(${Date.parse(recordCreatedAt) - 10_000})/`;
+
+    // Process inspection unavailable (e.g. broken PowerShell on Windows).
+    expect(
+      await identifyTerminalWorker(workerRecord({ createdAt: recordCreatedAt }), {
         inspector: inspectorReturning({
           status: "error",
           error: new Error("powershell unavailable"),
@@ -196,22 +249,23 @@ describe("terminal worker ownership", () => {
         probeSocket: async () => "refused",
       }),
     ).toMatchObject({
-      status: "unknown",
+      status: "unverified",
       reason: expect.stringContaining("powershell unavailable"),
     });
 
-    // Live process whose command line cannot be read (e.g. elevated/other-user process).
+    // Live process whose command line cannot be read and whose birth time predates the record.
     expect(
-      await identifyTerminalWorker(workerRecord(), {
-        inspector: inspectorReturning(alive(BIRTH, null)),
+      await identifyTerminalWorker(workerRecord({ createdAt: recordCreatedAt }), {
+        inspector: inspectorReturning(alive(earlierBirth, null)),
         probeSocket: async () => "refused",
       }),
-    ).toMatchObject({ status: "unknown" });
+    ).toMatchObject({ status: "unverified", reason: "command line unavailable" });
 
     // Legacy record with recorded birth time when inspection omits birth time.
     expect(
       await identifyTerminalWorker(
         workerRecord({
+          createdAt: recordCreatedAt,
           identity: {
             startedAt: BIRTH,
             commandLine: `node terminal-worker.mjs ${TERMINAL_WORKER_MARKER_ARG} ${RECORD_ID}`,
@@ -224,15 +278,22 @@ describe("terminal worker ownership", () => {
           probeSocket: async () => "refused",
         },
       ),
-    ).toMatchObject({ status: "unknown" });
+    ).toMatchObject({ status: "unverified", reason: "birth time unavailable" });
+  });
 
-    // Record missing a worker record id cannot be matched by marker.
+  it("keeps an inconclusive socket probe as unknown without running process inspection", async () => {
+    const inspector = inspectorReturning({
+      status: "error",
+      error: new Error("should not inspect on inconclusive socket probe"),
+    });
+
     expect(
-      await identifyTerminalWorker(workerRecord({ recordId: "" }), {
-        inspector: inspectorReturning(alive(BIRTH, "node something.js")),
-        probeSocket: async () => "refused",
+      await identifyTerminalWorker(workerRecord(), {
+        inspector,
+        probeSocket: async () => "unknown",
       }),
-    ).toMatchObject({ status: "unknown" });
+    ).toEqual({ status: "unknown", reason: "worker socket probe inconclusive" });
+    expect(inspector.inspectedPids).toEqual([]);
   });
 
   it("reports a dead pid (ESRCH) as gone without probing the socket or inspecting the process", async () => {
@@ -304,7 +365,7 @@ describe("terminal worker ownership", () => {
     expect(commands).toHaveLength(1);
   });
 
-  it("treats a Windows stderr-only query failure as unknown rather than gone", async () => {
+  it("treats a Windows stderr-only query failure as unverified rather than gone", async () => {
     const inspector = createTerminalWorkerProcessInspector({
       platform: "win32",
       commandRunner: {
@@ -321,7 +382,7 @@ describe("terminal worker ownership", () => {
         probeSocket: async () => "refused",
       }),
     ).toMatchObject({
-      status: "unknown",
+      status: "unverified",
       reason: expect.stringContaining("Get-CimInstance"),
     });
   });
