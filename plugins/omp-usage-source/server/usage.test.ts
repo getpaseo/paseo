@@ -535,6 +535,16 @@ describe("OmpUsageSource", () => {
       }),
     ).toEqual([]);
 
+    // Missing binary via Windows cmd.exe shim error treats it as unavailable cleanly.
+    const cmdMissingOmp = await writeFakeOmp(
+      "win-missing-omp.mjs",
+      `
+      process.stderr.write("'omp' is not recognized as an internal or external command,\\r\\noperable program or batch file.\\r\\n");
+      process.exit(1);
+      `,
+    );
+    expect(await source.discover({ kind: "global", launch: launchOf(cmdMissingOmp) })).toEqual([]);
+
     // Older omp without `usage` / `--json` (unknown flag)
     const oldFlagOmp = await writeFakeOmp(
       "old-flag-omp.mjs",
@@ -1167,5 +1177,39 @@ describe("OmpUsageSource", () => {
         )
         .sort((a, b) => (a ?? 0) - (b ?? 0)),
     ).toEqual([15, 85]);
+  });
+
+  test("bounds remembered launches with LRU eviction past maxLaunches", async () => {
+    const fakeOmp = await writeFakeOmp(
+      "fake-omp-lru.mjs",
+      `
+      process.stdout.write(JSON.stringify({
+        generatedAt: 1750000000000,
+        reports: [${JSON.stringify(anthropicReport())}],
+        accountsWithoutUsage: [],
+      }));
+      `,
+    );
+
+    const source = new OmpUsageSource({ maxLaunches: 2 });
+    const [acct1] = await source.discover({
+      kind: "global",
+      launch: { command: process.execPath, args: [fakeOmp], env: { SLOT: "1" } },
+    });
+    const [acct2] = await source.discover({
+      kind: "global",
+      launch: { command: process.execPath, args: [fakeOmp], env: { SLOT: "2" } },
+    });
+    // Touch acct1 so acct2 becomes least-recently-used.
+    await expect(source.fetch(acct1!.input)).resolves.toMatchObject({ status: "available" });
+
+    // Adding a 3rd launch evicts acct2 while keeping acct1 and acct3.
+    const [acct3] = await source.discover({
+      kind: "global",
+      launch: { command: process.execPath, args: [fakeOmp], env: { SLOT: "3" } },
+    });
+    await expect(source.fetch(acct1!.input)).resolves.toMatchObject({ status: "available" });
+    await expect(source.fetch(acct3!.input)).resolves.toMatchObject({ status: "available" });
+    await expect(source.fetch(acct2!.input)).rejects.toThrow("Oh My Pi launch no longer exists");
   });
 });

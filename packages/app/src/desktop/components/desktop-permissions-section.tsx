@@ -1,13 +1,11 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
+import { SettingsCard, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { DesktopPermissionRow } from "@/desktop/components/desktop-permission-row";
 import { useDesktopPermissions } from "@/desktop/permissions/use-desktop-permissions";
-import { settingsStyles } from "@/styles/settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
 
 const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
   size: theme.iconSize.md,
@@ -67,7 +65,7 @@ export function DesktopPermissionsSection() {
 
   return (
     <SettingsSection title={t("settings.permissions.title")} trailing={refreshButton}>
-      <View style={settingsStyles.card}>
+      <SettingsCard>
         <DesktopPermissionRow
           title={t("settings.permissions.microphone")}
           status={snapshot?.microphone ?? null}
@@ -75,7 +73,7 @@ export function DesktopPermissionsSection() {
           onRequest={handleRequestMicrophone}
           labels={permissionLabels}
         />
-      </View>
+      </SettingsCard>
     </SettingsSection>
   );
 }

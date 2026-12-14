@@ -3,6 +3,7 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
@@ -712,6 +713,7 @@ export class DaemonConfigStore {
         ),
       ),
     );
+    assertPluginsDisableAllowed(next);
 
     const configChanged = !isEqualValue(this.current, next);
 
@@ -840,6 +842,7 @@ export class DaemonConfigStore {
       plugins: this.current.plugins,
       ...this.readSpeech(persisted),
     });
+    assertPluginsDisableAllowed(desired);
     const changedSinceLastApply = diffPaths(this.lastKnownPersisted, persisted);
     const overrideControlledPaths = compactOwnedPaths(
       changedSinceLastApply.filter((path) =>
@@ -1022,6 +1025,30 @@ export class DaemonConfigStore {
     return result;
   }
 
+  /** MCP Server settings stay out of the mutable config: its own RPCs own them. */
+  public readMcpServer(): DaemonMcpServerConfig {
+    return this.lastKnownPersisted.daemon?.mcpServer ?? {};
+  }
+
+  /**
+   * Reads, changes, and saves the MCP Server settings as one queued step, so overlapping changes
+   * each apply to the result of the one before. A `change` that throws saves nothing.
+   */
+  public updateMcpServer(
+    change: (current: DaemonMcpServerConfig) => DaemonMcpServerConfig,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const config = change(persisted.daemon?.mcpServer ?? {});
+      const withMcpServer = (source: PersistedConfig): PersistedConfig => ({
+        ...source,
+        daemon: { ...source.daemon, mcpServer: config },
+      });
+      await savePersistedConfigAsync(this.paseoHome, withMcpServer(persisted), this.logger);
+      this.lastKnownPersisted = withMcpServer(this.lastKnownPersisted);
+    });
+  }
+
   public readServicePorts(): Promise<NonNullable<PersistedConfig["worktrees"]>["servicePorts"]> {
     return this.enqueue(
       async () =>
@@ -1101,6 +1128,24 @@ function mergeMutablePatchIntoPersistedConfig(params: {
 }
 
 type PluginSources = NonNullable<MutableDaemonConfig["plugins"]>;
+
+function enabledRequiredPluginIds(plugins: MutableDaemonConfig["plugins"]): string[] {
+  return Object.entries(plugins ?? {})
+    .filter(([, source]) => source.enabled !== false && source.required === true)
+    .map(([pluginId]) => pluginId)
+    .sort((left, right) => left.localeCompare(right));
+}
+
+function assertPluginsDisableAllowed(
+  config: Pick<MutableDaemonConfig, "pluginsEnabled" | "plugins">,
+): void {
+  if (config.pluginsEnabled === true) return;
+  const requiredIds = enabledRequiredPluginIds(config.plugins);
+  if (requiredIds.length === 0) return;
+  throw new Error(
+    `Cannot disable plugins while required plugins are enabled: ${requiredIds.join(", ")}. Clear their required flag or disable them first.`,
+  );
+}
 
 // The daemon never reloads plugin entries from config.json, so its copy can be stale. Writing only
 // the entries this patch changed keeps entries other writers put on disk until the next restart.

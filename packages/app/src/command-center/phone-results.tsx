@@ -38,6 +38,7 @@ export function CommandCenterPhoneResults({
   rows,
   renderRow,
   empty,
+  footer = null,
   frame,
   onViewportLength,
   onTouchStart,
@@ -47,6 +48,7 @@ export function CommandCenterPhoneResults({
   rows: readonly CommandCenterListRow[];
   renderRow(row: CommandCenterListRow): ReactElement;
   empty: ReactElement | null;
+  footer?: ReactElement | null;
   frame: CommandCenterResultsFrame;
   /** The length of list the floating bar leaves in view, measured from the bar up. */
   onViewportLength(length: number): void;
@@ -62,6 +64,15 @@ export function CommandCenterPhoneResults({
   const flippedEmpty = useMemo(
     () => (empty ? <View style={FLIPPED}>{empty}</View> : null),
     [empty],
+  );
+  const listFooter = useMemo(
+    () => (
+      <>
+        {footer ? <View style={FLIPPED}>{footer}</View> : null}
+        {frame.list.ListFooterComponent}
+      </>
+    ),
+    [footer, frame.list.ListFooterComponent],
   );
   // The near end sits under the floating bar, so rows there are out of view.
   const { nearEndClearance } = frame;
@@ -86,7 +97,7 @@ export function CommandCenterPhoneResults({
       getFixedItemSize={rowSize}
       recycleItems={RECYCLE_ROWS}
       ListEmptyComponent={flippedEmpty}
-      ListFooterComponent={frame.list.ListFooterComponent}
+      ListFooterComponent={listFooter}
       style={LIST_STYLE}
       contentContainerStyle={contentStyle}
       testID="command-center-results"

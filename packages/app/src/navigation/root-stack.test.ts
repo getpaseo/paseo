@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveCenterSlotPinnedWidth } from "@/shell-layout/region-slot";
 import {
   COMPACT_SETTINGS_DETAIL_OPTIONS,
   PROTECTED_ROOT_SCREENS,
@@ -41,14 +42,14 @@ describe("root stack settings transitions", () => {
     }
   });
 
-  it("disables the platform pop gesture on compact Settings root only during a sidebar visit", () => {
+  it("disables the platform pop gesture on compact Settings root when hosts exist", () => {
     expect(resolveRootStackScreenOptions("settings/index", true, true)).toEqual({
       gestureEnabled: false,
     });
     expect(resolveRootStackScreenOptions("settings/index", true, false)).toBeUndefined();
     expect(resolveRootStackScreenOptions("settings/index", false, true)).toBeUndefined();
 
-    // Detail screens still keep platform push/pop animations (and swipe-back) during sidebar visits.
+    // Detail screens still keep platform push/pop animations (and swipe-back).
     expect(resolveRootStackScreenOptions("settings/[section]", true, true)).toEqual({
       animation: "default",
     });
@@ -60,5 +61,54 @@ describe("root stack settings transitions", () => {
       expect(resolveRootStackScreenOptions(screenName, false), screenName).toBeUndefined();
       expect(resolveRootStackScreenOptions(screenName, false, true), screenName).toBeUndefined();
     }
+  });
+});
+
+describe("CenterSlot native idle width pinning", () => {
+  it("pins native idle width once and skips pinning for nested CenterSlots, drags, and web", () => {
+    expect(
+      resolveCenterSlotPinnedWidth({
+        alreadyPinned: false,
+        nativePlatform: true,
+        isLeadingResizing: false,
+        containerWidth: 480,
+      }),
+    ).toBe(480);
+
+    // Nested ThemedStack inside an already-pinned screen must not over-pin a narrower sub-pane.
+    expect(
+      resolveCenterSlotPinnedWidth({
+        alreadyPinned: true,
+        nativePlatform: true,
+        isLeadingResizing: false,
+        containerWidth: 480,
+      }),
+    ).toBeNull();
+
+    // Release to flex: 1 during active leading-sidebar drag, on web, or with non-positive width.
+    expect(
+      resolveCenterSlotPinnedWidth({
+        alreadyPinned: false,
+        nativePlatform: true,
+        isLeadingResizing: true,
+        containerWidth: 480,
+      }),
+    ).toBeNull();
+    expect(
+      resolveCenterSlotPinnedWidth({
+        alreadyPinned: false,
+        nativePlatform: false,
+        isLeadingResizing: false,
+        containerWidth: 480,
+      }),
+    ).toBeNull();
+    expect(
+      resolveCenterSlotPinnedWidth({
+        alreadyPinned: false,
+        nativePlatform: true,
+        isLeadingResizing: false,
+        containerWidth: 0,
+      }),
+    ).toBeNull();
   });
 });

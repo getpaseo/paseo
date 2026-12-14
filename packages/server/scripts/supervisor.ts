@@ -32,6 +32,11 @@ type WorkerLifecycleMessage =
       type: "paseo:restart";
       reason?: string;
       keepTerminals: boolean;
+    }
+  | {
+      type: "paseo:fatal";
+      reason?: string;
+      keepTerminals: boolean;
     };
 
 interface SupervisorHeartbeatMessage {
@@ -108,6 +113,14 @@ function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
       type: "paseo:restart",
       ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
       keepTerminals: keepTerminals === true,
+    };
+  }
+  if (type === "paseo:fatal") {
+    const { reason } = msg as { reason?: unknown };
+    return {
+      type: "paseo:fatal",
+      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
+      keepTerminals: false,
     };
   }
   return null;
@@ -200,6 +213,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   let child: ChildProcess | null = null;
   let restarting = false;
   let shuttingDown = false;
+  let shutdownExitCode = 0;
   // The resolved terminal decision of the pending restart or stop. It survives the force-kill
   // path, so a hung kill restart still closes terminals before the respawn.
   let pendingKeepTerminals = false;
@@ -409,6 +423,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         return;
       }
 
+      if (lifecycleMessage.type === "paseo:fatal") {
+        const reason = lifecycleMessage.reason ?? "worker_fatal_shutdown";
+        writeLifecycleLog("Worker reported fatal error; shutting down without restart", {
+          reason,
+          keepTerminals: false,
+        });
+        requestShutdown(reason, { keepTerminals: false, exitCode: 1 });
+        return;
+      }
+
       const reason = lifecycleMessage.reason ?? "worker_requested_restart";
       writeLifecycleLog("Worker requested restart", {
         reason,
@@ -445,7 +469,9 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
         if (shuttingDown) {
           log(`Worker exited (${exitDescriptor}). Supervisor shutting down.`);
-          exitSupervisor(0, { keepTerminals: pendingKeepTerminals });
+          exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+            keepTerminals: pendingKeepTerminals,
+          });
           return;
         }
 
@@ -531,7 +557,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     scheduleForceKill(reason);
   };
 
-  const requestShutdown = (reason: string, shutdownOptions: { keepTerminals?: boolean } = {}) => {
+  const requestShutdown = (
+    reason: string,
+    shutdownOptions: { keepTerminals?: boolean; exitCode?: number } = {},
+  ) => {
+    if (shutdownOptions.exitCode !== undefined && shutdownOptions.exitCode !== 0) {
+      shutdownExitCode = shutdownOptions.exitCode;
+    }
     if (shuttingDown) {
       return;
     }
@@ -541,11 +573,14 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     writeLifecycleLog("Supervisor shutdown requested", {
       reason,
       keepTerminals: pendingKeepTerminals,
+      exitCode: shutdownExitCode,
     });
     log(`${reason}. Stopping worker...`);
     if (!child) {
       void publication.then(() => {
-        exitSupervisor(lifecycleFailed ? 1 : 0, { keepTerminals: pendingKeepTerminals });
+        exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+          keepTerminals: pendingKeepTerminals,
+        });
         return;
       });
       return;

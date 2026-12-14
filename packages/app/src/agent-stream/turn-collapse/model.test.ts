@@ -54,6 +54,7 @@ function collapse(tail: StreamItem[], options: Partial<CollapseTurnsInput> = {})
     tail,
     isLatestTurnOpen: false,
     expandedHostIds: new Set(),
+    unfoldedHostIds: new Set(),
     getGroupedCalls: () => undefined,
     previousSummaryRowsByHostId: new Map(),
     ...options,
@@ -300,5 +301,40 @@ describe("collapseTurns", () => {
     });
 
     expect(result.summaryRowsByHostId.get("u1")?.tools).toMatchObject({ commandCount: 3 });
+  });
+
+  it("reports the running turn and the calls inside it, and does not fold it", () => {
+    const grouped = shell("g1");
+    const result = collapse(
+      [user("u1"), shell("c1"), reply("r1"), user("u2"), grouped, shell("g2")],
+      {
+        isLatestTurnOpen: true,
+        getGroupedCalls: (id) => (id === "g1" ? [grouped, shell("g2")] : undefined),
+      },
+    );
+
+    expect(result.liveTurn).toEqual({ hostId: "u2", callIds: ["g1", "g2"] });
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "g1", "g2"]);
+    expect(collapse([user("u1"), shell("c1"), reply("r1")]).liveTurn).toBeNull();
+  });
+
+  it("keeps a steered running turn flat, in order", () => {
+    // A steered message keeps its turn's id, so it is not a turn boundary.
+    const tail = [user("u1"), shell("c1"), reply("a1"), user("u2"), shell("c2")];
+    for (const item of tail) item.turnId = "turn-1";
+
+    const result = collapse(tail, { isLatestTurnOpen: true });
+
+    expect(result.tail).toEqual(tail);
+    expect(result.nestedItemIds.size).toBe(0);
+  });
+
+  it("leaves a finished turn as it ran when it is listed as unfolded", () => {
+    const tail = [user("u1"), shell("c1"), reply("r1"), user("u2"), shell("c2"), reply("r2")];
+
+    const result = collapse(tail, { unfoldedHostIds: new Set(["u2"]) });
+
+    expect(ids(result.tail)).toEqual(["u1", "turn-summary:u1", "r1", "u2", "c2", "r2"]);
+    expect([...result.summaryRowsByHostId.keys()]).toEqual(["u1"]);
   });
 });

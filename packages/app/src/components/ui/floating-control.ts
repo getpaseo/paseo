@@ -11,7 +11,8 @@ export const FLOATING_CHROME_BORDER_WIDTH = BORDER_WIDTH[1];
 
 /**
  * The box inside the hairline. A floating field's leading glyph slot fills it, so its glyph centre
- * sits half a control in from the chrome's edge. A capsule's buttons are its height.
+ * sits half a control in from the chrome's edge. A capsule centres `40×40` circular buttons inside
+ * this `46px` box with a uniform `3px` concentric inset.
  */
 export const FLOATING_CONTROL_CONTENT_SIZE =
   FLOATING_CONTROL_SIZE - 2 * FLOATING_CHROME_BORDER_WIDTH;
@@ -29,6 +30,15 @@ export const FLOATING_CAPSULE_PITCH = 40;
 export const FLOATING_CAPSULE_END_INSET =
   (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2;
 
+/**
+ * Expands a capsule button's vertical touch hit area to the capsule's full `46px` interior
+ * without distorting its `40×40` circular highlight.
+ */
+export const FLOATING_CAPSULE_BUTTON_HIT_SLOP = {
+  top: FLOATING_CAPSULE_END_INSET,
+  bottom: FLOATING_CAPSULE_END_INSET,
+} as const;
+
 /** The side rail floating controls sit on. */
 export const FLOATING_RAIL = SPACING[4];
 
@@ -40,9 +50,9 @@ export const FLOATING_ACTION_BUTTON_CLEARANCE = FLOATING_CONTROL_SIZE + FLOATING
 /** The fill, hairline, and corners of every floating control. For use inside a stylesheet. */
 export function floatingChrome(theme: Theme) {
   return {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.colors.surface2,
     borderWidth: FLOATING_CHROME_BORDER_WIDTH,
-    borderColor: theme.colors.surface4,
+    borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.full,
   };
 }

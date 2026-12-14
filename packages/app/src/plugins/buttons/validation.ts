@@ -63,7 +63,10 @@ function validateBehavior(
   behavior: PluginButtonBehavior,
   validation: ButtonValidation,
   resolve: (text: PluginText) => string,
-): ResolvedPluginButtonBehavior {
+): ResolvedPluginButtonBehavior | null {
+  if (!behavior || typeof behavior !== "object") {
+    throw new Error("Invalid plugin button behavior");
+  }
   switch (behavior.kind) {
     case "action":
       if (typeof behavior.onPress !== "function")
@@ -74,28 +77,57 @@ function validateBehavior(
       return { ...behavior };
     case "menu": {
       const ids = new Set<string>();
-      return {
-        kind: "menu",
-        items: behavior.items.map((item) => {
-          const id = requireMenuEntryId(item.id);
-          if (ids.has(id)) throw new Error(`Duplicate plugin button menu item: ${id}`);
-          ids.add(id);
-          if (item.kind === "separator") return { ...item, id };
-          if (item.kind !== "item") throw new Error("Invalid plugin button menu entry");
-          return {
-            ...item,
-            id,
-            icon: item.icon === undefined ? undefined : validation.parseIcon(item.icon),
-            title: requireText(item.title, "menu item title", resolve),
-            visible: optionalBoolean(item.visible, true),
-            disabled: optionalBoolean(item.disabled, false),
-            behavior: validateBehavior(item.behavior, validation, resolve),
-          };
-        }),
-      };
+      const items: ResolvedPluginButtonMenuEntry[] = [];
+      for (const item of behavior.items) {
+        if (!item || typeof item !== "object") {
+          throw new Error("Invalid plugin button menu entry");
+        }
+        const id = requireMenuEntryId(item.id);
+        if (ids.has(id)) throw new Error(`Duplicate plugin button menu item: ${id}`);
+        ids.add(id);
+        if (item.kind === "separator") {
+          items.push({ ...item, id });
+          continue;
+        }
+        if (item.kind !== "item") {
+          const itemKind = Reflect.get(item, "kind");
+          if (typeof itemKind === "string") {
+            console.warn(
+              `[Plugins] Skipping plugin button menu entry ${id}: unsupported kind "${itemKind}"`,
+            );
+            continue;
+          }
+          throw new Error("Invalid plugin button menu entry");
+        }
+        const resolvedBehavior = validateBehavior(item.behavior, validation, resolve);
+        if (!resolvedBehavior) {
+          console.warn(
+            `[Plugins] Skipping plugin button menu item ${id}: unsupported behavior kind`,
+          );
+          continue;
+        }
+        items.push({
+          ...item,
+          id,
+          icon: item.icon === undefined ? undefined : validation.parseIcon(item.icon),
+          title: requireText(item.title, "menu item title", resolve),
+          visible: optionalBoolean(item.visible, true),
+          disabled: optionalBoolean(item.disabled, false),
+          behavior: resolvedBehavior,
+        });
+      }
+      return { kind: "menu", items };
     }
-    default:
+    default: {
+      const behaviorKind = Reflect.get(behavior, "kind");
+      if (typeof behaviorKind === "string") {
+        console.warn(
+          `[Plugins] Skipping plugin button: unsupported behavior kind "${behaviorKind}"`,
+        );
+        return null;
+      }
       throw new Error("Invalid plugin button behavior");
+    }
   }
 }
 
@@ -125,7 +157,9 @@ export function validateButton(
   button: PluginButton,
   validation: ButtonValidation,
   resolve: (text: PluginText) => string,
-): ResolvedPluginButton {
+): ResolvedPluginButton | null {
+  const behavior = validateBehavior(button.behavior, validation, resolve);
+  if (!behavior) return null;
   return {
     ...button,
     icon: validation.parseIcon(button.icon),
@@ -133,6 +167,6 @@ export function validateButton(
     label: button.label === undefined ? undefined : requireText(button.label, "label", resolve),
     visible: optionalBoolean(button.visible, true),
     disabled: optionalBoolean(button.disabled, false),
-    behavior: validateBehavior(button.behavior, validation, resolve),
+    behavior,
   };
 }

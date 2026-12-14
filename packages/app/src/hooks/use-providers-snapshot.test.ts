@@ -97,6 +97,9 @@ function createCache(
     async readHash(_serverId, hash) {
       return bodyResident && initial?.hash === hash ? initial : null;
     },
+    async knownHashes() {
+      return initial ? [initial.hash] : [];
+    },
     async materialize(_serverId, snapshot) {
       if (initial && initial.hash === snapshot.snapshotHash)
         return { ...snapshot, entries: initial.entries };
@@ -199,7 +202,9 @@ describe("fetchProvidersSnapshot", () => {
       cache,
     });
 
-    expect(client.getCalls).toEqual([{ cwd: "/repo-a", ifNoneMatch: "snapshot-hash" }]);
+    expect(client.getCalls).toEqual([
+      { cwd: "/repo-a", ifNoneMatch: "snapshot-hash", knownHashes: ["snapshot-hash"] },
+    ]);
     expect(snapshot.entries).toBe(entries);
     expect(cache.writes).toHaveLength(1);
   });

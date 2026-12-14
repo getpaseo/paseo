@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
@@ -99,6 +100,7 @@ export const ru: TranslationResources = {
       workspacePlaceholder: "Поиск рабочих пространств...",
       actionPlaceholder: "Поиск действий...",
       searchingFiles: "Поиск файлов...",
+      searchingArchived: "Поиск в архиве…",
       clearSearch: "Очистить поиск",
       noMatches: "Нет совпадений",
       actions: "Действия",
@@ -107,12 +109,17 @@ export const ru: TranslationResources = {
       workspaces: "Рабочие пространства",
       recentWorkspaces: "Недавние рабочие пространства",
       archivedWorkspaces: "Архивные рабочие пространства",
+      moreArchivedAgents: "Другие архивные агенты",
+      moreArchivedWorkspaces: "Другие архивные рабочие пространства",
+      recentlyArchived: "Недавно архивированные",
+      showAllArchived: "Показать весь архив",
+      showAllArchivedAgents: "Показать все архивные агенты",
       archivedPlaceholder: "Поиск в архиве...",
-      archivedCut: "Показаны последние {{count}}. Введите запрос.",
-      archivedMatchesCut: "Последние {{count}} совпадений. Уточните запрос.",
+      noArchivedWorkspaces: "Нет архивных рабочих пространств",
       tabs: {
         all: "Все",
         workspaces: "Рабочие пространства",
+        archived: "Архив",
         actions: "Действия",
       },
       newAgent: "Новый агент",
@@ -345,7 +352,6 @@ export const ru: TranslationResources = {
   },
   archivedAgents: {
     title: "Архивные агенты",
-    placeholder: "Поиск архивных агентов...",
     empty: "Нет архивных агентов",
     showAll: "Показать все",
     loading: "Загрузка...",
@@ -801,6 +807,7 @@ export const ru: TranslationResources = {
         preparingTerminal: "Подготовка вкладки терминала",
         preparingTerminalTooltip: "Подготовка терминала...",
         newBrowser: "Новый браузер",
+        reopenClosedTab: "Открыть закрытую вкладку",
         maximizePane: "Развернуть панель",
         restorePane: "Восстановить панель",
         closePane: "Закрыть панель",
@@ -833,6 +840,9 @@ export const ru: TranslationResources = {
           "Агент перезагружен, но история провайдера не совпадает с этим чатом, поэтому она не синхронизирована",
         failedToReloadAgent: "Не удалось перезагрузить агента",
         failedToCloseAgent: "Не удалось закрыть агента",
+        agentArchived: "Агент архивирован",
+        agentsArchivedCount: "Архивировано агентов: {{count}}",
+        undoArchive: "Отменить",
       },
       confirmations: {
         unsavedTitle: "Несохранённые изменения",
@@ -1087,6 +1097,10 @@ export const ru: TranslationResources = {
           deletedLines: "Удалено строк: {{count}}",
           unpushedCommit: "Неотправленных коммитов: {{count}}",
           unpushedCommits: "Неотправленных коммитов: {{count}}",
+          runningAgent:
+            "Будет остановлен {{count}} работающий агент (отмена не возобновит остановленный ход)",
+          runningAgents:
+            "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
         },
       },
       diff: {
@@ -1399,8 +1413,6 @@ export const ru: TranslationResources = {
     },
     filterEmpty: {
       title: "Нет подходящих рабочих пространств",
-      description:
-        "Измените или очистите фильтры боковой панели, чтобы увидеть рабочие пространства.",
       clear: "Очистить фильтры",
     },
     archived: {
@@ -1411,6 +1423,10 @@ export const ru: TranslationResources = {
     },
     pinned: {
       title: "Закреплённые",
+    },
+    noProject: {
+      title: "Без проекта",
+      createWorkspace: "Создать новое рабочее пространство без проекта",
     },
     plugins: {
       title: "Плагины",
@@ -1467,7 +1483,25 @@ export const ru: TranslationResources = {
       confirmations: {
         removeTitle: "Удалить проект?",
         removeMessage:
-          "Удалить проект «{{projectName}}» с боковой панели?\n\nФайлы на диске не будут изменены.",
+          "Удалить проект «{{projectName}}»?\n\nПроект будет удалён из Paseo. Файлы на диске не будут изменены.",
+        removeMessageWithWorkspaces:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и закрыты терминалы. Файлы на диске не будут изменены.",
+        removeMessageWithAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, а терминалы будут закрыты. Файлы на диске не будут изменены.",
+        removeMessageWithRunningAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и остановлено: {{runningAgents}} (с архивацией {{agents}} и закрытием терминалов). Файлы на диске не будут изменены.",
+        workspaceCount_one: "{{count}} рабочее пространство",
+        workspaceCount_few: "{{count}} рабочих пространства",
+        workspaceCount_many: "{{count}} рабочих пространств",
+        workspaceCount_other: "рабочих пространств: {{count}}",
+        agentCount_one: "{{count}} агент",
+        agentCount_few: "{{count}} агента",
+        agentCount_many: "{{count}} агентов",
+        agentCount_other: "агентов: {{count}}",
+        runningAgentCount_one: "{{count}} работающий агент",
+        runningAgentCount_few: "{{count}} работающих агента",
+        runningAgentCount_many: "{{count}} работающих агентов",
+        runningAgentCount_other: "работающих агентов: {{count}}",
         removeConfirm: "Удалить",
         cancel: "Отмена",
       },
@@ -1478,7 +1512,8 @@ export const ru: TranslationResources = {
       },
       empty: {
         title: "Пока нет проектов",
-        description: "Добавьте проект, чтобы начать работу",
+        addProjectDescription: "Открыть папку или репозиторий",
+        importSessionDescription: "Продолжить прошлую сессию агента",
       },
     },
     workspace: {
@@ -1561,6 +1596,7 @@ export const ru: TranslationResources = {
       branch: "Ветка",
       baseNotApplicable: "Неприменимо",
       host: "Хост",
+      noProject: "Без проекта",
     },
     titlePlaceholder: "Заголовок (необязательно)",
     errors: {
@@ -1572,6 +1608,7 @@ export const ru: TranslationResources = {
         "Ветка {{branch}} уже открыта в папке проекта. Выберите «Папка проекта», чтобы работать в ней, или создайте от неё новую ветку.",
       branchInWorktree:
         "Ветка {{branch}} уже открыта в {{path}}. Выберите этот worktree в «Существующий worktree» или создайте от неё новую ветку.",
+      noProjectUnsupported: "Обновите хост, чтобы начать рабочее пространство без проекта.",
     },
     tooltips: {
       project: "Выберите проект",
@@ -1823,26 +1860,6 @@ export const ru: TranslationResources = {
       loading: "Загрузка журналов демона...",
       unavailable: "Журналы демона отсутствуют.",
       loadFailed: "Не удалось загрузить журналы демона: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Добавить проект",
-        description: "Откройте папку на своем компьютере",
-      },
-      importSession: {
-        title: "Импортировать сессию",
-        description: "Импортируйте недавние сессии из внешних CLI",
-      },
-      setupProviders: {
-        title: "Настроить провайдеров",
-        description: "Настройте Claude Code, Codex и другие провайдеры",
-      },
-      pairDevice: {
-        title: "Подключить устройство",
-        description: "Подключите свой телефон к этому демону",
-      },
     },
   },
   projectPicker: {
@@ -3121,10 +3138,17 @@ export const ru: TranslationResources = {
       versionDiffers: "Версия отличается от версии на этом устройстве",
       releaseChannel: {
         label: "Канал выпуска",
-        description:
-          "Переключитесь на бета-канал, чтобы раньше получать обновления и помогать развивать Paseo.",
+        description: "Сборки Nightly выходят в дни, когда меняется main",
+        nightlyDescription: "Собирается из main в дни, когда он меняется. Что-то может сломаться.",
+        leavingNightly: "Эта сборка Nightly останется, пока стабильный канал её не догонит",
         stable: "Стабильный",
-        beta: "Бета",
+        nightly: "Nightly",
+        reportIssue: "Сообщить о проблеме",
+        viewChanges: "Посмотреть изменения",
+        confirmTitle: "Переключиться на Nightly?",
+        confirmMessage:
+          "Новая сборка Nightly собирается из main в дни, когда он меняется. Что-то может сломаться. Выберите стабильный канал, если вы используете Paseo в повседневной работе.",
+        confirmLabel: "Использовать Nightly",
       },
       autoUpdate: {
         label: "Автообновления",
@@ -3171,6 +3195,7 @@ export const ru: TranslationResources = {
           midnight: "Полночь",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Абсолютно чёрная",
           auto: "Системная",
         },
@@ -3198,10 +3223,6 @@ export const ru: TranslationResources = {
           title: "Низ",
           description:
             "Выберите, какие строки отображаются внизу боковой панели и в каком порядке. «Добавить проект» и ряд значков видны всегда",
-        },
-        listTop: {
-          title: "Начало списка",
-          description: "Если выключено, Использование переходит в меню «Ещё»",
         },
         plugins: {
           title: "Плагины",
@@ -3286,6 +3307,7 @@ export const ru: TranslationResources = {
         archiveWorkspace: "Архивировать рабочее пространство",
         newTab: "Новая вкладка",
         closeCurrentTab: "Закрыть текущую вкладку",
+        reopenClosedTab: "Открыть закрытую вкладку",
         jumpToWorkspace: "Перейти к рабочему пространству",
         switchRecentWorkspace: "Переключить недавнее рабочее пространство",
         switchRecentWorkspaceReverse: "Переключить недавнее рабочее пространство (назад)",
@@ -3308,6 +3330,7 @@ export const ru: TranslationResources = {
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",
         toggleCommandCenter: "Переключить командный центр",
+        showArchived: "Показать архив",
         showKeyboardShortcuts: "Показать сочетания клавиш",
         toggleLeftSidebar: "Переключить левую боковую панель",
         toggleRightSidebar: "Переключить боковую панель",
@@ -3913,6 +3936,8 @@ export const ru: TranslationResources = {
         saving: "Сохранение...",
         cancel: "Отмена",
       },
+      dangerZone: "Опасная зона",
+      removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
     },
   },
   externalProtocolPrompt: {
@@ -3934,4 +3959,5 @@ export const ru: TranslationResources = {
       cancel: "отмена",
     },
   },
+  mcpServer: mcpServer.ru,
 };

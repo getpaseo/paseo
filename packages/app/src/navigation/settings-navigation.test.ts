@@ -8,8 +8,8 @@ const initialPanelState = usePanelStore.getState();
 
 afterEach(() => {
   usePanelStore.setState(initialPanelState, true);
-  settingsPresentation.enterRoute({ key: "reset", pathname: "/open-project" }, null);
-  settingsPresentation.clearSidebarReturn();
+  settingsPresentation.enterRoute({ key: "reset", pathname: "/new" }, null);
+  settingsPresentation.clearSidebarVisit();
 });
 
 describe("settings navigation sidebar handoff", () => {
@@ -21,96 +21,112 @@ describe("settings navigation sidebar handoff", () => {
     const pushed: unknown[] = [];
 
     openSettingsFromSidebar(
-      { workspace: origin, isCompact: true },
+      { workspace: origin, isCompact: true, currentPathname: "/h/host-a/workspace/ws-origin" },
       { push: (route) => pushed.push(route) },
     );
 
-    expect(settingsPresentation.store.getState().sidebarReturn).toEqual({
-      workspace: origin,
-      phase: "opening",
-    });
+    expect(settingsPresentation.store.getState().sidebarWorkspace).toEqual(origin);
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
     expect(pushed).toEqual(["/settings"]);
   });
 
-  it("closes the mobile panel instead of starting a sidebar visit on wide or without a workspace", () => {
+  it("waits for content presentation even when opened from a non-workspace route", () => {
     const panels = usePanelStore.getState();
     panels.showMobileAgentList();
     const pushed: unknown[] = [];
 
     openSettingsFromSidebar(
-      { workspace: origin, isCompact: false },
+      { workspace: null, isCompact: true, currentPathname: "/schedules" },
       { push: (route) => pushed.push(route) },
     );
 
-    expect(settingsPresentation.store.getState().sidebarReturn).toBeNull();
+    expect(settingsPresentation.store.getState().sidebarWorkspace).toBeNull();
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+    expect(pushed).toEqual(["/settings"]);
+    expect(settingsPresentation.presentContent()).toBe(true);
+  });
+
+  it("closes the sidebar in place without pushing when tapping Settings while /settings is underneath", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    settingsPresentation.beginSidebarVisit(origin);
+    settingsPresentation.presentContent();
+    const pushed: unknown[] = [];
+
+    openSettingsFromSidebar(
+      { workspace: origin, isCompact: true, currentPathname: "/settings" },
+      { push: (route) => pushed.push(route) },
+    );
+
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(pushed).toEqual([]);
+    expect(settingsPresentation.store.getState().sidebarWorkspace).toEqual(origin);
+  });
+
+  it("dismisses to /settings without pushing when tapping Settings over a Settings detail route", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const pushed: unknown[] = [];
+    const dismissedTo: unknown[] = [];
+
+    openSettingsFromSidebar(
+      { workspace: origin, isCompact: true, currentPathname: "/settings/hosts" },
+      {
+        push: (route) => pushed.push(route),
+        dismissTo: (route) => dismissedTo.push(route),
+      },
+    );
+
+    expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(pushed).toEqual([]);
+    expect(dismissedTo).toEqual(["/settings"]);
+  });
+
+  it("closes the mobile panel instead of starting a sidebar visit on wide layouts", () => {
+    const panels = usePanelStore.getState();
+    panels.showMobileAgentList();
+    const pushed: unknown[] = [];
+
+    openSettingsFromSidebar(
+      { workspace: origin, isCompact: false, currentPathname: "/h/host-a/workspace/ws-origin" },
+      { push: (route) => pushed.push(route) },
+    );
+
+    expect(settingsPresentation.store.getState().sidebarWorkspace).toBeNull();
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent");
     expect(pushed).toEqual(["/settings"]);
   });
 
-  it("slides the sidebar back in before leaving Settings root and completes once covered", () => {
-    const panels = usePanelStore.getState();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
-    panels.showMobileAgentList();
-    const openRev = usePanelStore.getState().mobilePanel.revision;
-    settingsPresentation.syncSettledPanel({ target: "agent-list", revision: openRev });
-    settingsPresentation.beginSidebarVisit(origin);
-    settingsPresentation.presentContent();
+  it("opens the sidebar over Settings root on compact without leaving /settings", () => {
     usePanelStore.getState().showMobileAgent();
-
-    const navigatedOrigins: ActiveWorkspaceSelection[] = [];
     let fallbackCalls = 0;
+    const replaced: unknown[] = [];
 
     returnFromSettings(
       { kind: "root" },
       {
-        navigateToOrigin: (destination) => navigatedOrigins.push(destination),
+        canOpenSidebar: true,
         navigateToLastWorkspace: () => {
           fallbackCalls += 1;
           return true;
         },
+        replace: (route) => replaced.push(route),
       },
     );
 
     expect(usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-    expect(navigatedOrigins).toEqual([]);
     expect(fallbackCalls).toBe(0);
-
-    const closeRev = usePanelStore.getState().mobilePanel.revision;
-    const completed = settingsPresentation.syncSettledPanel({
-      target: "agent-list",
-      revision: closeRev,
-    });
-    expect(completed).toEqual(origin);
+    expect(replaced).toEqual([]);
   });
 
-  it("completes immediately when returning before the sidebar open slide begins", () => {
-    const panels = usePanelStore.getState();
-    panels.applyPanelLayout({ isCompact: true, leftSidebar: "suspended" });
-    panels.showMobileAgentList();
-    const openRev = usePanelStore.getState().mobilePanel.revision;
-    settingsPresentation.syncSettledPanel({ target: "agent-list", revision: openRev });
-    settingsPresentation.beginSidebarVisit(origin);
-
-    const navigatedOrigins: ActiveWorkspaceSelection[] = [];
-    returnFromSettings(
-      { kind: "root" },
-      {
-        navigateToOrigin: (destination) => navigatedOrigins.push(destination),
-        navigateToLastWorkspace: () => false,
-      },
-    );
-
-    expect(navigatedOrigins).toEqual([origin]);
-  });
-
-  it("falls back to last workspace or open-project when returning without a sidebar visit", () => {
+  it("returns to last workspace or new workspace when sidebar cannot open (wide or hostless)", () => {
     const replaced: unknown[] = [];
     let dismissed = false;
 
     returnFromSettings(
       { kind: "root" },
       {
+        canOpenSidebar: false,
         navigateToLastWorkspace: () => false,
         canDismiss: () => true,
         dismissAll: () => {
@@ -121,6 +137,6 @@ describe("settings navigation sidebar handoff", () => {
     );
 
     expect(dismissed).toBe(true);
-    expect(replaced).toEqual(["/open-project"]);
+    expect(replaced).toEqual(["/new"]);
   });
 });

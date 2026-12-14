@@ -49,6 +49,7 @@ export const Route = createFileRoute("/{-$locale}/plugins/$owner_/$slug")({
     const authorPluginCount = pluginAuthorCount(registry.plugins, pluginOwner(plugin));
     return {
       plugin,
+      categories: registry.categories,
       installs: installsById[plugin.id] ?? plugin.installs ?? 0,
       now: registry.now,
       reviewPolicyUrl: registry.reviewPolicyUrl,
@@ -127,8 +128,16 @@ function TabButton({
 }
 
 function PluginPage() {
-  const { plugin, installs, now, reviewPolicyUrl, authorPluginCount, related, relatedInstalls } =
-    Route.useLoaderData();
+  const {
+    plugin,
+    categories,
+    installs,
+    now,
+    reviewPolicyUrl,
+    authorPluginCount,
+    related,
+    relatedInstalls,
+  } = Route.useLoaderData();
   const { t } = useTranslation();
   const locale = useLocale();
   const localize = useLocalizePath();
@@ -242,6 +251,7 @@ function PluginPage() {
 
           <PluginDetailSidebar
             plugin={plugin}
+            categories={categories}
             now={now}
             authorPluginCount={authorPluginCount}
             scorecardActive={activeTab === "scorecard"}

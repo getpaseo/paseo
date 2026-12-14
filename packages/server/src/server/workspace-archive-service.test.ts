@@ -1781,3 +1781,49 @@ test.each(["outer", "inner"])(
     expect(readFileSync(dirtyFile, "utf8")).toBe("keep-inner");
   },
 );
+
+test("never deletes an enclosing Paseo worktree when archiving a managed directory record inside it", async () => {
+  const { repoDir } = createGitRepo();
+  const outerHome = path.dirname(repoDir);
+  const enclosing = await createWorktree({
+    cwd: repoDir,
+    worktreeSlug: "enclosing",
+    source: { kind: "branch-off", baseBranch: "main", branchName: "enclosing" },
+    paseoHome: outerHome,
+  });
+  const nestedHome = path.join(enclosing.worktreePath, ".dev", "paseo-home");
+  const managedDir = path.join(nestedHome, "workspaces", "wks_1111111111111111");
+  mkdirSync(managedDir, { recursive: true });
+  writeFileSync(path.join(enclosing.worktreePath, "keep.txt"), "enclosing-worktree");
+
+  const activeWorkspaces: ActiveWorkspaceRef[] = [
+    {
+      workspaceId: "wks_1111111111111111",
+      cwd: managedDir,
+      // Simulate corrupted stale worktree placement persisted by an unguarded reconciliation pass.
+      kind: "worktree",
+      worktreeRoot: enclosing.worktreePath,
+      isPaseoOwnedWorktree: true,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: repoDir,
+    },
+  ];
+  const deps = createArchiveDeps({
+    paseoHome: nestedHome,
+    activeWorkspaces,
+  });
+
+  const result = await archiveByScope(deps, {
+    scope: { kind: "workspace", workspaceId: "wks_1111111111111111" },
+    requestId: "archive-managed-inside-worktree",
+  });
+
+  expect(result.archivedWorkspaceIds).toEqual(["wks_1111111111111111"]);
+  expect(result.removedDirectory).toBe(false);
+  expect(existsSync(enclosing.worktreePath)).toBe(true);
+  expect(existsSync(managedDir)).toBe(true);
+  expect(readFileSync(path.join(enclosing.worktreePath, "keep.txt"), "utf8")).toBe(
+    "enclosing-worktree",
+  );
+  expect(await listPaseoWorktrees({ cwd: repoDir, paseoHome: outerHome })).toHaveLength(1);
+});

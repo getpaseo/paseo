@@ -56,6 +56,7 @@ function settleMobilePanelAtPosition(
 
 export type MobilePanelEvent =
   | { type: "command"; selection: MobilePanelSelection }
+  | { type: "viewport.snap"; target: MobilePanelView; revision: number }
   | { type: "gesture.begin"; origin: MobilePanelView }
   | {
       type: "gesture.finish";
@@ -77,42 +78,65 @@ export function createMobilePanelMotionState(
   };
 }
 
-export function transitionMobilePanel(
+function transitionMobilePanelCommand(
   state: MobilePanelMotionState,
-  event: MobilePanelEvent,
+  event: Extract<MobilePanelEvent, { type: "command" }>,
 ): MobilePanelTransition {
   "worklet";
-  if (event.type === "command") {
-    if (event.selection.revision <= state.revision) {
-      return { state };
-    }
-    if (event.selection.immediate) {
-      return {
-        snapTarget: event.selection.target,
-        state: {
-          ...state,
-          target: event.selection.target,
-          revision: event.selection.revision,
-          gesture: null,
-          motionTarget: event.selection.target,
-          settledTarget: event.selection.target,
-          settledRevision: event.selection.revision,
-        },
-      };
-    }
-    // An interrupted drag left the position between anchors, so it moves back even when the
-    // target is unchanged. Without a drag, the command adopts motion already heading there.
-    const continuesCurrentMotion = !state.gesture && state.motionTarget === event.selection.target;
+  if (event.selection.revision <= state.revision) {
+    return { state };
+  }
+  if (event.selection.immediate) {
     return {
-      animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
+      snapTarget: event.selection.target,
       state: {
         ...state,
         target: event.selection.target,
         revision: event.selection.revision,
         gesture: null,
         motionTarget: event.selection.target,
+        settledTarget: event.selection.target,
+        settledRevision: event.selection.revision,
       },
     };
+  }
+  // An interrupted drag left the position between anchors, so it moves back even when the
+  // target is unchanged. Without a drag, the command adopts motion already heading there.
+  const continuesCurrentMotion = !state.gesture && state.motionTarget === event.selection.target;
+  return {
+    animationTarget: continuesCurrentMotion ? undefined : event.selection.target,
+    state: {
+      ...state,
+      target: event.selection.target,
+      revision: event.selection.revision,
+      gesture: null,
+      motionTarget: event.selection.target,
+    },
+  };
+}
+
+export function transitionMobilePanel(
+  state: MobilePanelMotionState,
+  event: MobilePanelEvent,
+): MobilePanelTransition {
+  "worklet";
+  if (event.type === "viewport.snap") {
+    const nextRevision = Math.max(state.revision, event.revision);
+    return {
+      snapTarget: event.target,
+      state: {
+        target: event.target,
+        revision: nextRevision,
+        gesture: null,
+        motionTarget: event.target,
+        settledTarget: event.target,
+        settledRevision: nextRevision,
+      },
+    };
+  }
+
+  if (event.type === "command") {
+    return transitionMobilePanelCommand(state, event);
   }
 
   if (event.type === "gesture.begin") {

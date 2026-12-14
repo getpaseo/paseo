@@ -31,17 +31,30 @@ The daemon stores directory sources under the root `plugins` object:
     "my-plugin": {
       "source": "directory",
       "path": "/absolute/path/to/my-plugin",
-      "enabled": true
+      "enabled": true,
+      "required": true
     }
   }
 }
 ```
 
 Installed plugins are disabled unless `pluginsEnabled` is `true`. Built-in plugins remain active.
-Changing that root field is
-runtime-safe: run `paseo reload` after editing `config.json`. Enabling starts every configured,
-enabled plugin; disabling tears them all down without restarting the daemon. Plugin source entries
-remain lifecycle-owned and do not reload from manual config edits.
+Changing that root field is runtime-safe: run `paseo reload` after editing `config.json`. Enabling
+starts every configured, enabled plugin, while disabling tears them down without restarting the
+daemon unless an enabled plugin is marked `required: true`. Plugin source entries remain
+lifecycle-owned and do not reload from manual config edits.
+
+Setting `required: true` on an enabled plugin makes it a hard dependency of the daemon. During
+startup, `scheduleService.recover()` runs before plugins so downtime recovery keeps its cutoff,
+`pluginRuntime.start()` starts plugins before `scheduleService.start()`, `restartRecovery`, and
+client connections, and startup fails closed if `pluginsEnabled` is not `true` or any enabled
+required plugin fails to start. If a running required plugin exits unexpectedly, the daemon sends
+`paseo:fatal` to the supervisor and shuts down with a non-zero exit code without restarting,
+closing active agents and terminals. Reloading a required plugin validates and compiles from disk
+before stopping the running subprocess, and fails closed if restarting still fails. Disabling or
+removing a required plugin clears `required` intentionally without crashing the daemon. Use
+`paseo plugin require <id>` and `paseo plugin unrequire <id>` (with `--offline` when the daemon is
+stopped) or edit `config.json` to change this flag.
 
 The directory contains a manifest declaring identity and Paseo requirements, one optional entry per runtime, runtime-owned
 directories, and local typechecking support. At least one entry is required.
@@ -545,7 +558,9 @@ fails. The guarantee does not cover:
 3. Host-side operations run unwrapped: availability and capability probes (the ACP connection's
    initialize probe included), catalog and session listing, version and update commands, usage
    queries, and Codex native archive and unarchive.
-4. Losing the plugin that chose the wrap is not covered: a later open without it runs unwrapped.
+4. Optional plugins can fail or exit while the daemon keeps running, so a later open runs unwrapped
+   unless you mark the wrap plugin as required (`required: true`). Required plugins block startup
+   until they load and stop the daemon if they exit unexpectedly.
 
 Worktree placement is resolved before Git source planning, so a hook can change the branch and base
 without undoing fetched refs. Restores use the recorded destination and bypass creation hooks.
@@ -1153,14 +1168,9 @@ cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and
 a host without it contributes no themes.
 
-The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`,
-so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer
-that id with different palettes, so picking a theme records its host through
-`rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does
-not repaint the app. Without a preference the sorted registry snapshot decides, so the result is
-stable rather than arrival-ordered. The app resolves that id
-against the installed catalog on every change; an id nothing contributes falls back to the default
-preference instead of painting the reserved slot's placeholder colors.
+The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId>/theme/<themeId>`, so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer that id with different palettes, so picking a theme records its host through `rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does not repaint the app. Without a preference the sorted registry snapshot decides, so the result is stable rather than arrival-ordered. The app resolves that id against the installed catalog on every change.
+
+Contributed themes exist only once a host's plugin catalog has loaded: seconds after start on a slow connection, and again after every reconnect, because a disconnected host's plugins are removed. App settings therefore also keep `pluginThemeSnapshot`, the palette last applied and the host that contributed it, and the appearance provider paints it until the catalog answers. On start the appearance provider passes that snapshot's host synchronously into theme catalog resolution, and another host contributing the same id first does not replace the snapshot while its own host is still loading. The snapshot is dropped when that host's catalog reaches `"ready"` without the theme (via `usePluginCatalogStatus`, including hosts with `features.plugins === false`), once the hydrated host list no longer contains that host, or when switching away from a plugin theme (`resolveContributedTheme` in `packages/app/src/plugins/themes/index.ts`). The app then falls back to the default preference instead of painting the reserved slot's placeholder colors.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 

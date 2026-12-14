@@ -101,6 +101,8 @@ import {
 
 let templateRepoRoot: string | null = null;
 let templateRepoDir: string | null = null;
+let templateRemoteDir: string | null = null;
+let templateInitialHeadSha: string | null = null;
 
 function getTemplateRepoDir(): string {
   if (templateRepoDir) return templateRepoDir;
@@ -110,12 +112,28 @@ function getTemplateRepoDir(): string {
   execFileSync("git", ["init", "-b", "main"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: templateRepoDir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "commit.gpgsign", "false"], { cwd: templateRepoDir });
+  execFileSync("git", ["config", "gc.auto", "0"], { cwd: templateRepoDir });
   writeFileSync(join(templateRepoDir, "file.txt"), "hello\n");
   execFileSync("git", ["add", "."], { cwd: templateRepoDir });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"], {
     cwd: templateRepoDir,
   });
+  templateInitialHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: templateRepoDir })
+    .toString()
+    .trim();
   return templateRepoDir;
+}
+
+function getTemplateRemoteDir(): string {
+  if (templateRemoteDir) return templateRemoteDir;
+  const repo = getTemplateRepoDir();
+  templateRemoteDir = join(templateRepoRoot!, "remote.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", templateRemoteDir]);
+  execFileSync("git", ["push", templateRemoteDir, "refs/heads/main:refs/heads/main"], {
+    cwd: repo,
+  });
+  return templateRemoteDir;
 }
 
 afterAll(() => {
@@ -123,6 +141,8 @@ afterAll(() => {
     rmSync(templateRepoRoot, { recursive: true, force: true });
     templateRepoRoot = null;
     templateRepoDir = null;
+    templateRemoteDir = null;
+    templateInitialHeadSha = null;
   }
 });
 
@@ -254,9 +274,31 @@ function setupRemoteTrackingMain(
   remoteName = "origin",
 ): { remoteDir: string; cloneUpstream: () => string } {
   const remoteDir = join(tempDir, "remote.git");
-  execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
-  execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
-  execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
+  const mainRefPath = join(repoDir, ".git", "refs", "heads", "main");
+  const configPath = join(repoDir, ".git", "config");
+  const currentMainSha = existsSync(mainRefPath) ? readFileSync(mainRefPath, "utf8").trim() : null;
+  const currentConfig = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const canUseTemplate =
+    currentMainSha !== null &&
+    currentMainSha === templateInitialHeadSha &&
+    !currentConfig.includes(`[remote "${remoteName}"]`) &&
+    !currentConfig.includes('[branch "main"]');
+
+  if (canUseTemplate) {
+    cpSync(getTemplateRemoteDir(), remoteDir, { recursive: true });
+    const remoteRefDir = join(repoDir, ".git", "refs", "remotes", remoteName);
+    mkdirSync(remoteRefDir, { recursive: true });
+    writeFileSync(join(remoteRefDir, "main"), `${currentMainSha}\n`);
+    const escapedUrl = remoteDir.replaceAll("\\", "/");
+    writeFileSync(
+      configPath,
+      `${currentConfig.trimEnd()}\n[remote "${remoteName}"]\n\turl = ${escapedUrl}\n\tfetch = +refs/heads/*:refs/remotes/${remoteName}/*\n[branch "main"]\n\tremote = ${remoteName}\n\tmerge = refs/heads/main\n`,
+    );
+  } else {
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", remoteName, remoteDir], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", remoteName, "main"], { cwd: repoDir });
+  }
 
   return {
     remoteDir,

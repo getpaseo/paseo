@@ -22,6 +22,28 @@ export function parseDaemonPermissions(values: readonly string[]): DaemonPermiss
 
 export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS;
 
+export class PermissionCeilingError extends Error {
+  readonly missingPermissions: readonly DaemonPermission[];
+
+  constructor(missingPermissions: readonly DaemonPermission[], message?: string) {
+    super(message ?? `Caller lacks permission to grant: ${missingPermissions.join(", ")}`);
+    this.name = "PermissionCeilingError";
+    this.missingPermissions = missingPermissions;
+  }
+}
+
+/** Reject any requested permission that falls outside the caller's effective permission ceiling. */
+export function assertPermissionsWithinCeiling(
+  requested: readonly DaemonPermission[],
+  ceiling: readonly DaemonPermission[],
+): void {
+  const held = new Set(ceiling);
+  const missing = [...new Set(requested.filter((permission) => !held.has(permission)))];
+  if (missing.length > 0) {
+    throw new PermissionCeilingError(missing);
+  }
+}
+
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
 

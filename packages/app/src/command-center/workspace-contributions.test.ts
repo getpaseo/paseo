@@ -49,6 +49,7 @@ function source(gitActions: GitActions): {
         previousTab: "Previous tab",
         nextTab: "Next tab",
         closeCurrentTab: "Close current tab",
+        reopenClosedTab: "Reopen closed tab",
         renameAgent: "Rename agent",
         renameTerminal: "Rename terminal",
         reloadAgent: "Reload agent",

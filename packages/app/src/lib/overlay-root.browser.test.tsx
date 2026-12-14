@@ -3,6 +3,7 @@ import { useOverlayRegistration } from "@/keyboard";
 import React, { useCallback, useEffect, useRef, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
+import { Modal } from "react-native";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hasOpenDomPopover, keyBelongsToDomPopover } from "@/keyboard/internal/dom-popover";
 import { createRegistriesRoot } from "@/core-actions/testing";
@@ -51,6 +52,31 @@ function InnerOverlay({
       <input data-testid="overlay-search" />
     </div>
   ) : null;
+}
+
+function ExternalModalHarness({ showExternal }: { showExternal: boolean }) {
+  const [actions, setActions] = React.useState(0);
+  const handleAction = useCallback(() => {
+    setActions((count) => count + 1);
+  }, []);
+  return (
+    <>
+      <OverlayHarness active showScope />
+      <Modal visible={showExternal} transparent animationType="none">
+        <div role="dialog" aria-modal="true">
+          <input data-testid="external-modal-input" />
+          <button
+            data-actions={actions}
+            data-testid="external-modal-action"
+            type="button"
+            onClick={handleAction}
+          >
+            Continue
+          </button>
+        </div>
+      </Modal>
+    </>
+  );
 }
 
 function TextareaOverlayHarness({
@@ -458,6 +484,72 @@ describe("useOverlayRegistration in the browser", () => {
     await nextFrame();
 
     expect(document.activeElement).toBe(lowerSecond);
+  });
+
+  it("does not freeze and keeps focus interactive when an unmanaged React Native Modal opens alongside an active overlay", async () => {
+    flushSync(() => root.render(<ExternalModalHarness showExternal={false} />));
+    await nextFrame();
+    const overlayInput = document.querySelector<HTMLInputElement>('[data-testid="overlay-input"]')!;
+    expect(document.activeElement).toBe(overlayInput);
+
+    flushSync(() => root.render(<ExternalModalHarness showExternal />));
+
+    const externalInput = document.querySelector<HTMLInputElement>(
+      '[data-testid="external-modal-input"]',
+    )!;
+    const externalButton = document.querySelector<HTMLButtonElement>(
+      '[data-testid="external-modal-action"]',
+    )!;
+    // react-native-web activates the Modal's focus trap a render after it mounts, and the trap pulls
+    // focus into the modal. Focusing the input before then races the two traps.
+    const externalDialog = externalInput.closest('[role="dialog"]')!;
+    await expect.poll(() => externalDialog.contains(document.activeElement)).toBe(true);
+
+    externalInput.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(externalInput);
+
+    externalButton.focus();
+    externalButton.click();
+    await nextFrame();
+    expect(externalButton.dataset.actions).toBe("1");
+    expect(document.activeElement).toBe(externalButton);
+
+    flushSync(() => root.render(<ExternalModalHarness showExternal={false} />));
+    await nextFrame();
+    opener.focus();
+    await nextFrame();
+    expect(document.activeElement).toBe(overlayInput);
+  });
+
+  it("bounds focus redirection when an external microtask trap competes with the overlay", async () => {
+    const trapTarget = document.createElement("button");
+    trapTarget.textContent = "Trap target";
+    document.body.append(trapTarget);
+    let redirects = 0;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target !== trapTarget && redirects < 20) {
+        queueMicrotask(() => {
+          redirects += 1;
+          trapTarget.focus();
+        });
+      }
+    };
+
+    try {
+      flushSync(() => root.render(<OverlayHarness active showScope />));
+      await nextFrame();
+
+      document.addEventListener("focusin", onFocusIn, true);
+      trapTarget.focus();
+      await nextFrame();
+
+      expect(redirects).toBeGreaterThan(0);
+      expect(redirects).toBeLessThan(10);
+    } finally {
+      document.removeEventListener("focusin", onFocusIn, true);
+      trapTarget.remove();
+    }
   });
 });
 

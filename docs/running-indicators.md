@@ -28,7 +28,7 @@ Animate only `transform` and `opacity`. Anything else is painted on the main thr
 
 A workspace or agent with no turn running and `waitingOn > 0` shows the waiting mark instead of
 the ring. `waitingOn` is one number per agent: counted background work, running provider subagents,
-and the agents it awaits a finish notification from. The agent manager computes it (finish
+and the subscribed agents with reachable active work. The agent manager computes it (agent
 subscriptions own the last part, see [agent-lifecycle.md](agent-lifecycle.md)); the workspace
 descriptor carries the sum and the
 sidebar reads it from there, never from agent lists. The mark is: one 10 px circle stroked with eight equal dashes and gaps, so each dash is a

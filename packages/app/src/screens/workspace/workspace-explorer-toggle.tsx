@@ -136,8 +136,9 @@ export function useWorkspaceExplorerControls({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Applied only on wide headers (`!compact`), so compact never pulls into the right inset.
   headerAction: {
-    marginRight: { xs: 0, md: -theme.spacing[2] },
+    marginRight: -theme.spacing[2],
   },
   dockAction: {
     // The dock divider is absolutely positioned. Match the other headers' content center.

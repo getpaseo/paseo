@@ -453,3 +453,33 @@ describe("AgentMode isUnattended wire field", () => {
     expect(validateWSOutboundMessage(envelope).success).toBe(false);
   });
 });
+
+describe("plugin.notification open target evolvability", () => {
+  function notificationEnvelope(open: unknown) {
+    return session({
+      type: "plugin.notification",
+      payload: {
+        pluginId: "review",
+        notificationId: "notif-1",
+        title: "Done",
+        body: "Check result",
+        open,
+        shouldNotify: true,
+      },
+    });
+  }
+
+  it("accepts unrecognized future open.type values without dropping the notification in Zod and AOT", () => {
+    const envelope = notificationEnvelope({ type: "terminal", terminalId: "term-1" });
+
+    expect(WSOutboundMessageSchema.safeParse(envelope).success).toBe(true);
+    expect(validateWSOutboundMessage(envelope).success).toBe(true);
+  });
+
+  it("still rejects malformed known open target variants in Zod and AOT", () => {
+    const malformed = notificationEnvelope({ type: "agent", agentId: 123 });
+
+    expect(WSOutboundMessageSchema.safeParse(malformed).success).toBe(false);
+    expect(validateWSOutboundMessage(malformed).success).toBe(false);
+  });
+});

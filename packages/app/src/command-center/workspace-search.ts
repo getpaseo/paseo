@@ -30,8 +30,6 @@ function parseChangeRequestQuery(query: string): number | null {
 /** Within a match class, a match on the workspace's own text ranks ahead of one through an agent. */
 const OWN_MATCH = 0;
 const AGENT_MATCH = 1;
-/** The host matched it (typo-tolerant, server-side) but nothing here does. Archived rows only. */
-const HOST_MATCH = 2;
 
 /** How a row matched: its class decides first, its score within the class. */
 interface Candidate {
@@ -41,7 +39,7 @@ interface Candidate {
 
 interface ScoredWorkspace {
   workspace: CommandCenterWorkspaceResult;
-  via: typeof OWN_MATCH | typeof AGENT_MATCH | typeof HOST_MATCH;
+  via: typeof OWN_MATCH | typeof AGENT_MATCH;
   /** The match the row shows, which is also the one it ranks by. */
   candidate: Candidate | null;
   agent: CommandCenterWorkspaceAgent | null;
@@ -74,16 +72,13 @@ function compareCandidates(left: Candidate, right: Candidate): number {
 }
 
 /**
- * Change-request hits first, host-only matches last; then match class, the workspace's own text
+ * Change-request hits first; then match class, the workspace's own text
  * ahead of an agent, and recency. Positional sub-tiers inside a match class are deliberately
  * omitted so workspaces do not flip mid-word as a prefix finishes a word or title.
  */
 function compareScoredWorkspaces(left: ScoredWorkspace, right: ScoredWorkspace): number {
   if (left.changeRequestHit !== right.changeRequestHit) {
     return left.changeRequestHit ? -1 : 1;
-  }
-  if ((left.via === HOST_MATCH) !== (right.via === HOST_MATCH)) {
-    return left.via === HOST_MATCH ? 1 : -1;
   }
   if (left.candidate && right.candidate) {
     const classDelta = compareMatchClasses(left.candidate.matchClass, right.candidate.matchClass);
@@ -116,7 +111,6 @@ function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): Age
 export type WorkspaceRanker = (
   workspaces: readonly CommandCenterWorkspaceResult[],
   query: string,
-  options?: { keepUnmatched?: boolean },
 ) => readonly CommandCenterWorkspaceResult[];
 
 /**
@@ -126,15 +120,13 @@ export type WorkspaceRanker = (
  * (see `MatchClass`), never on a change-request hit; such a match comes back naming that agent,
  * and opens it. Each row ranks by the match it shows.
  *
- * An empty query lists every workspace, most recent first. `keepUnmatched` keeps rows nothing
- * here matches, ranked last: archived rows come from the host's own search, which is
- * typo-tolerant, so the host is the authority on whether they match.
+ * An empty query lists every workspace, most recent first.
  *
  * The ranker remembers the row it made for each workspace and agent, so a row matched through
  * the same agent is the same object on every keystroke and its list row does not re-render.
  * It also remembers its last ranking of each list: the sections rebuild when any of their
- * sources changes, such as the host's archived matches landing after a keystroke, and the
- * active workspaces need not be ranked again for the same query.
+ * sources changes, such as archived matches landing after a keystroke, and the active
+ * workspaces need not be ranked again for the same query.
  */
 export function createWorkspaceRanker(): WorkspaceRanker {
   const viaAgent = new WeakMap<
@@ -161,22 +153,20 @@ export function createWorkspaceRanker(): WorkspaceRanker {
 
   const rankings = new WeakMap<
     readonly CommandCenterWorkspaceResult[],
-    { query: string; keepUnmatched: boolean; ranked: readonly CommandCenterWorkspaceResult[] }
+    { query: string; ranked: readonly CommandCenterWorkspaceResult[] }
   >();
 
-  return (workspaces, query, options = {}) => {
-    const keepUnmatched = options.keepUnmatched ?? false;
+  return (workspaces, query) => {
     const last = rankings.get(workspaces);
-    if (last && last.query === query && last.keepUnmatched === keepUnmatched) return last.ranked;
-    const ranked = rank(workspaces, query, keepUnmatched);
-    rankings.set(workspaces, { query, keepUnmatched, ranked });
+    if (last?.query === query) return last.ranked;
+    const ranked = rank(workspaces, query);
+    rankings.set(workspaces, { query, ranked });
     return ranked;
   };
 
   function rank(
     workspaces: readonly CommandCenterWorkspaceResult[],
     query: string,
-    keepUnmatched: boolean,
   ): CommandCenterWorkspaceResult[] {
     if (!query.trim()) return [...workspaces].sort(compareByRecency);
 
@@ -202,14 +192,6 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         });
       } else if (own || changeRequestHit) {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
-      } else if (keepUnmatched) {
-        matches.push({
-          workspace,
-          via: HOST_MATCH,
-          candidate: null,
-          agent: null,
-          changeRequestHit,
-        });
       }
     }
     matches.sort(compareScoredWorkspaces);

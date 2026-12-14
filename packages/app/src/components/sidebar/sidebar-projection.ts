@@ -9,6 +9,7 @@ import {
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
+  SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import {
@@ -24,6 +25,14 @@ import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-lab
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
+/** The project-mode group of workspaces that belong to no project. Folds like any group. */
+export const NO_PROJECT_GROUP_KEY = "no-project";
+const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
+
+export interface SidebarStructuralProjection {
+  pinnedGroups: PinnedSidebarGroups;
+  projectIconTargets: SidebarProjectIconTarget[];
+}
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -42,6 +51,7 @@ export interface SidebarProjection {
 
 export interface SidebarProjectionInput {
   projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -58,12 +68,35 @@ export interface SidebarProjectionInput {
   t: TFunction;
 }
 
-export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+export function buildSidebarStructuralProjection(input: {
+  projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
+  pinnedKeys: PinnedSidebarKeys;
+  pinnedWorkspaceOrder: string[];
+}): SidebarStructuralProjection {
+  return {
+    pinnedGroups: splitPinnedSidebarGroups({
+      projects: input.projects,
+      unownedWorkspaces: input.unownedWorkspaces,
+      keys: input.pinnedKeys,
+      pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+    }),
+    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
+  };
+}
+
+export function buildSidebarWorkspaceGroups(input: {
+  groupMode: SidebarGroupMode;
+  pinnedKeys: PinnedSidebarKeys;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projectNamesByViewKey: Map<string, string>;
+  workspaceSort: SidebarSort;
+  workspaceSortSupported: boolean;
+  t: TFunction;
+}): SidebarWorkspaceGroup[] {
+  if (input.groupMode === "project") {
+    return EMPTY_WORKSPACE_GROUPS;
+  }
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
     (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
@@ -71,35 +104,78 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   // One switch decides both what the list groups by and what the keyboard shortcuts walk, so the
   // two cannot disagree and a new grouping mode is a compile error here rather than a silent
   // fall-through to the project rows.
-  const workspaceGroups = buildWorkspaceGroups(input, unpinnedWorkspaces);
+  return buildWorkspaceGroups(input, unpinnedWorkspaces);
+}
 
+export function buildSidebarShortcutModel(input: {
+  groupMode: SidebarGroupMode;
+  pinnedGroups: PinnedSidebarGroups;
+  workspaceGroups: SidebarWorkspaceGroup[];
+  pinnedCollapsed: boolean;
+  workspacesCollapsed: boolean;
+  collapsedProjectKeys: ReadonlySet<string>;
+  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+}): SidebarShortcutModel {
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
+    sections.push({ workspaces: input.pinnedGroups.pinnedChats });
   }
   // Nothing under a folded Workspaces header is on screen to walk to.
   if (!input.workspacesCollapsed) {
-    sections.push(...workspaceSections(input, pinnedGroups, workspaceGroups));
+    sections.push(...workspaceSections(input, input.pinnedGroups, input.workspaceGroups));
   }
+  return buildSidebarShortcutSections({ sections });
+}
+
+export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
+  const structural = buildSidebarStructuralProjection({
+    projects: input.projects,
+    unownedWorkspaces: input.unownedWorkspaces,
+    pinnedKeys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  const workspaceGroups = buildSidebarWorkspaceGroups(input);
+  const shortcutModel = buildSidebarShortcutModel({
+    groupMode: input.groupMode,
+    pinnedGroups: structural.pinnedGroups,
+    workspaceGroups,
+    pinnedCollapsed: input.pinnedCollapsed,
+    workspacesCollapsed: input.workspacesCollapsed,
+    collapsedProjectKeys: input.collapsedProjectKeys,
+    collapsedWorkspaceGroupKeys: input.collapsedWorkspaceGroupKeys,
+  });
 
   return {
-    pinnedGroups,
+    pinnedGroups: structural.pinnedGroups,
     workspaceGroups,
-    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
-    shortcutModel: buildSidebarShortcutSections({ sections }),
+    projectIconTargets: structural.projectIconTargets,
+    shortcutModel,
   };
 }
 
 function workspaceSections(
-  input: SidebarProjectionInput,
-  pinnedGroups: SidebarProjection["pinnedGroups"],
+  input: {
+    groupMode: SidebarGroupMode;
+    collapsedProjectKeys: ReadonlySet<string>;
+    collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  },
+  pinnedGroups: PinnedSidebarGroups,
   workspaceGroups: SidebarWorkspaceGroup[],
 ): SidebarShortcutSection[] {
   if (input.groupMode === "project") {
-    return pinnedGroups.unpinnedProjects.map((project) => ({
+    const projectSections = pinnedGroups.unpinnedProjects.map((project) => ({
       workspaces: project.workspaces,
       collapsed: input.collapsedProjectKeys.has(project.viewKey),
     }));
+    if (pinnedGroups.unpinnedUnownedWorkspaces.length === 0) {
+      return projectSections;
+    }
+    // The No project group sits above the projects, so its rows take the first numbers.
+    const noProjectSection = {
+      workspaces: pinnedGroups.unpinnedUnownedWorkspaces,
+      collapsed: input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
+    };
+    return [noProjectSection, ...projectSections];
   }
   return workspaceGroups.map((group) => ({
     workspaces: group.rows,
@@ -113,19 +189,25 @@ function workspaceSections(
  * grouping puts every row in one group that has no header.
  */
 function buildWorkspaceGroups(
-  input: SidebarProjectionInput,
+  input: {
+    groupMode: SidebarGroupMode;
+    projectNamesByViewKey: Map<string, string>;
+    workspaceSort: SidebarSort;
+    workspaceSortSupported: boolean;
+    t: TFunction;
+  },
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
   switch (input.groupMode) {
     case "project":
-      return [];
+      return EMPTY_WORKSPACE_GROUPS;
     case "status":
       return statusWorkspaceGroups(
         buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
       );
     case "none":
       return unpinnedWorkspaces.length === 0
-        ? []
+        ? EMPTY_WORKSPACE_GROUPS
         : [
             {
               key: UNGROUPED_GROUP_KEY,

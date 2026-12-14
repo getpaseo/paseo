@@ -1,0 +1,233 @@
+name: Nightly
+# Builds main once a day as the next Stable patch plus -nightly.YYYYMMDD.N and
+# publishes it to one rolling GitHub prerelease (0.0.0-nightly) and npm's
+# `nightly` dist-tag. It never pushes a tag, so no v* release workflow starts.
+# scripts/nightly-release.mjs decides versions, notes and which build is newest;
+# this workflow only moves files. See docs/release.md#nightly.
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+    inputs:
+      retry_version:
+        description: Rebuild a recorded Nightly from its recorded commit instead of planning a new one.
+        type: string
+        required: false
+      dry_run:
+        description: Plan the Nightly and show its notes without building or publishing.
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NIGHTLY_TAG: 0.0.0-nightly
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  plan:
+    # Scheduled runs stay off until the repository variable NIGHTLY_PUBLISH is true.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_PUBLISH == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Decide whether this run publishes
+        id: mode
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ENABLED: ${{ vars.NIGHTLY_PUBLISH }}
+        run: |
+          if [[ "$ENABLED" == true && "$DRY_RUN" != true ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the Nightly record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p nightly
+          if lookup="$(gh api "repos/$GH_REPO/releases/tags/$NIGHTLY_TAG" 2>&1)"; then
+            echo "RELEASE_EXISTS=true" >> "$GITHUB_ENV"
+            gh release download "$NIGHTLY_TAG" --pattern nightly.json --dir nightly
+          elif grep -q "HTTP 404" <<<"$lookup"; then
+            echo "RELEASE_EXISTS=false" >> "$GITHUB_ENV"
+            : > nightly/nightly.json
+          else
+            echo "$lookup" >&2
+            exit 1
+          fi
+          echo "STABLE_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" >> "$GITHUB_ENV"
+
+      - name: Plan
+        id: plan
+        env:
+          RETRY_VERSION: ${{ inputs.retry_version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RETRY_VERSION" ]]; then
+            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" > nightly/plan.txt
+          else
+            # The builds run on main's head when they are dispatched and refuse any other
+            # commit. A scheduled run's own commit is main when GitHub queued it, which can
+            # be many minutes old, so plan resolves origin's main head now.
+            node scripts/nightly-release.mjs plan --state nightly/nightly.json --stable-tag "$STABLE_TAG" > nightly/plan.txt
+          fi
+          cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
+          version="$(sed -n 's/^version=//p' nightly/plan.txt)"
+          # Preview the planned Nightly's notes. The release body only shows published Nightlies.
+          if [[ -n "$version" ]]; then
+            node scripts/nightly-release.mjs notes --state nightly/nightly.json --repository "$GH_REPO" --version "$version" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          node scripts/nightly-release.mjs notes --state nightly/nightly.json --repository "$GH_REPO" > nightly/notes.md
+
+      # Recorded before building, so a partial failure keeps its version and
+      # commit, and the next run on the same day takes the next build number.
+      - name: Save the record
+        if: steps.mode.outputs.publish == 'true' && steps.plan.outputs.action == 'build'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_EXISTS" == true ]]; then
+            gh release upload "$NIGHTLY_TAG" nightly/nightly.json --clobber
+          else
+            gh release create "$NIGHTLY_TAG" nightly/nightly.json \
+              --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Paseo Nightly" --notes-file nightly/notes.md
+          fi
+
+  desktop:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (contains(needs.plan.outputs.platforms, 'macos') || contains(needs.plan.outputs.platforms, 'windows') || contains(needs.plan.outputs.platforms, 'linux'))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.build.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Build desktop apps
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          # A retry after a failed upload reuses the builds of an earlier run for this
+          # Nightly, which were attested at its commit, instead of rebuilding after main moved.
+          previous="$(node scripts/nightly-release.mjs find-desktop-run --repository "$GH_REPO" --version "$VERSION" --platforms "$PLATFORMS")"
+          if [[ -n "$previous" ]]; then
+            echo "Reusing the builds from run $previous."
+            echo "run_id=$previous" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          read -ra missing <<<"${PLATFORMS//npm/}"
+          platform=all
+          if [[ "${#missing[@]}" -eq 1 ]]; then
+            platform="${missing[0]}"
+          fi
+          # Each platform publishes on its own, so a failed platform does not fail this job.
+          # desktop-release.yml refuses to build when main is no longer at the Nightly's commit.
+          run_id="$(scripts/run-workflow-and-wait.sh desktop-release.yml "Desktop Nightly $VERSION" \
+            -f tag="$NIGHTLY_TAG" -f checkout_ref="$COMMIT" -f publish=false -f nightly_version="$VERSION" \
+            -f platform="$platform")" || true
+          test -n "$run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  npm:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.platforms, 'npm')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      # npm trusted publishing is bound to npm-release.yml, so that workflow publishes.
+      - name: Publish npm packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          scripts/run-workflow-and-wait.sh npm-release.yml "NPM Nightly $VERSION" \
+            -f nightly_version="$VERSION" -f nightly_commit="$COMMIT"
+
+  publish:
+    needs: [plan, desktop, npm]
+    if: ${{ !cancelled() && needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      DESKTOP_RUN: ${{ needs.desktop.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Nightly builds
+        env:
+          NPM_RESULT: ${{ needs.npm.result }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+        run: |
+          node scripts/nightly-publish.mjs \
+            --repo "$GH_REPO" \
+            --tag "$NIGHTLY_TAG" \
+            --version "$VERSION" \
+            --platforms "$PLATFORMS" \
+            --desktop-run "$DESKTOP_RUN" \
+            --npm-result "$NPM_RESULT"

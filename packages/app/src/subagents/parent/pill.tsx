@@ -5,6 +5,7 @@ import ChevronLeft from "lucide-react-native/icons/chevron-left";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { pillStyles } from "@/components/ui/pill";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { ComposerTrackMark } from "@/composer/tracks";
 import type { Theme } from "@/styles/theme";
 import { useParentAgent } from "./use-parent-agent";
@@ -26,6 +27,7 @@ export function ParentAgentPill({
   parentAgentId: string;
 }): ReactElement {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const parent = useParentAgent(serverId, parentAgentId);
   const [isHovered, setIsHovered] = useState(false);
   const handleHoverIn = useCallback(() => setIsHovered(true), []);
@@ -35,8 +37,13 @@ export function ParentAgentPill({
     [isHovered],
   );
   const labelStyle = useMemo(
-    () => [pillStyles.label, styles.label, isHovered && pillStyles.labelActive],
-    [isHovered],
+    () => [
+      pillStyles.label,
+      styles.label,
+      isCompact ? styles.labelCompact : styles.labelWide,
+      isHovered && pillStyles.labelActive,
+    ],
+    [isCompact, isHovered],
   );
   const label = parent.label ?? t("subagents.parent.backToParent");
 
@@ -74,6 +81,11 @@ const styles = StyleSheet.create((theme) => ({
   },
   label: {
     flexShrink: 1,
-    maxWidth: { xs: 140, md: 240 },
+  },
+  labelCompact: {
+    maxWidth: 140,
+  },
+  labelWide: {
+    maxWidth: 240,
   },
 }));
