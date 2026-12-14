@@ -71,6 +71,11 @@ export const CORE_ACTIONS: readonly CoreActionDefinition[] = [
     title: "Copy resume command",
     context: "workspace",
   },
+  {
+    id: "paseo/workspace.tab.copy-session-file",
+    title: "Copy session file path",
+    context: "workspace",
+  },
   { id: "paseo/workspace.tab.copy-id", title: "Copy id", context: "workspace" },
   { id: "paseo/workspace.tab.copy-file-path", title: "Copy file path", context: "workspace" },
   { id: "paseo/workspace.tab.reveal-in-files", title: "Reveal in files", context: "workspace" },

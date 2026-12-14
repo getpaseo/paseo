@@ -146,6 +146,7 @@ const OMP_PROVIDER = "omp";
 const OMP_CORE_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
+  supportsSessionFilePath: true,
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
@@ -2678,6 +2679,10 @@ export class OmpAgentSession implements AgentSession {
 }
 
 export class OmpAgentClient implements AgentClient {
+  resolveSessionFile(handle: AgentPersistenceHandle): string | null {
+    return handle.nativeHandle ?? null;
+  }
+
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
   readonly installation: AgentClientInstallation;

@@ -406,6 +406,7 @@ type ClaudeConversationRewindTarget =
 const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
+  supportsSessionFilePath: true,
   supportsSessionListing: true,
   supportsDynamicModes: true,
   supportsMcpServers: true,
@@ -1847,6 +1848,14 @@ export class ClaudeAgentClient implements AgentClient {
     sizeCalculation: (descriptor, key) =>
       128 + 2 * (JSON.stringify(descriptor).length + key.length),
   });
+
+  resolveSessionFile(handle: AgentPersistenceHandle, cwd: string): Promise<string> {
+    return claudeTranscriptPath({
+      cwd,
+      sessionId: handle.sessionId,
+      configDir: claudeConfigDir(this.buildProviderEnv()),
+    });
+  }
 
   constructor(options: ClaudeAgentClientOptions) {
     this.discoverModels = options.discoverModels ?? discoverClaudeModels;

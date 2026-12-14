@@ -53,6 +53,7 @@ function source(gitActions: GitActions): {
         renameAgent: "Rename agent",
         renameTerminal: "Rename terminal",
         reloadAgent: "Reload agent",
+        copySessionFile: "Copy session file path",
         copyResumeCommand: "Copy resume command",
         copyAgentId: "Copy agent id",
         copyTerminalId: "Copy terminal id",
@@ -90,6 +91,7 @@ function source(gitActions: GitActions): {
         canPin: false,
         canShowSetup: false,
       },
+      canCopySessionFile: false,
       activeTabKind: null,
       activeTabIndex: -1,
       activeTabCount: 0,
@@ -169,6 +171,23 @@ describe("workspace command center contributions", () => {
         placeholder: "Search files...",
       },
     });
+  });
+
+  it("offers transcript copying only for a supported agent", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.activeTabKind = "agent";
+    fixture.value.activeTabIndex = 0;
+    fixture.value.activeTabCount = 1;
+    const action = () =>
+      buildWorkspaceCommandCenterContributions(fixture.value).find(
+        (item) => item.id === "tab:copy-session-file",
+      );
+    expect(action()).toBeUndefined();
+    fixture.value.canCopySessionFile = true;
+    action()?.run?.();
+    expect(fixture.dispatched).toEqual(["paseo/workspace.tab.copy-session-file"]);
+    fixture.value.activeTabKind = "terminal";
+    expect(action()).toBeUndefined();
   });
 
   it("reveals the active file tab in Files", () => {

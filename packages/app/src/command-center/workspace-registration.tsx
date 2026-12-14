@@ -1,3 +1,4 @@
+import { useCanCopySessionFile } from "@/screens/workspace/use-copy-session-file";
 import { displayKeysFor, getDisplayPlatform, useKeybindings } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useCallback, useMemo, type ReactElement } from "react";
@@ -197,8 +198,9 @@ export function useWorkspaceCommandCenterActions(): void {
     ? collectAllTabs(layout.root).filter((tab) => focusedPane?.tabIds.includes(tab.tabId))
     : [];
   const activeTabIndex = focusedTabs.findIndex((tab) => tab.tabId === focusedPane?.focusedTabId);
-  const activeTabKind =
-    activeTabIndex >= 0 ? (focusedTabs[activeTabIndex]?.target.kind ?? null) : null;
+  const activeTarget = focusedTabs[activeTabIndex]?.target;
+  const canCopySessionFile = useCanCopySessionFile(serverId, activeTarget);
+  const activeTabKind = activeTarget?.kind ?? null;
   // One narrow projection for the workspace management contribution fields. The registry's snapshot
   // dedup is unreachable (registry.ts spreads a fresh object per contribution, then compares by
   // reference), so the array-identity guard in registry.replace() is the only thing stopping a
@@ -278,6 +280,7 @@ export function useWorkspaceCommandCenterActions(): void {
           renameAgent: t("workspace.tabs.menu.renameAgent"),
           renameTerminal: t("workspace.tabs.menu.renameTerminal"),
           reloadAgent: t("workspace.tabs.menu.reloadAgent"),
+          copySessionFile: t("workspace.tabs.menu.copySessionFile"),
           copyResumeCommand: t("workspace.tabs.menu.copyResumeCommand"),
           copyAgentId: t("workspace.tabs.menu.copyAgentId"),
           copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
@@ -320,6 +323,7 @@ export function useWorkspaceCommandCenterActions(): void {
           canPin,
           canShowSetup,
         },
+        canCopySessionFile,
         activeTabKind,
         activeTabIndex,
         activeTabCount: focusedTabs.length,
@@ -339,6 +343,7 @@ export function useWorkspaceCommandCenterActions(): void {
     [
       activeTabIndex,
       archiveWorkspace,
+      canCopySessionFile,
       activeTabKind,
       canPin,
       canShowSetup,
