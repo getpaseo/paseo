@@ -488,7 +488,7 @@ $PASEO_HOME/
 ├── agents/{cwd-with-dashes}/{agent-id}.json   # Agent record
 ├── paseo.db                                    # Daemon database (SQLite): agent timelines
 ├── projects/projects.json                      # Project registry
-├── projects/workspaces.json                    # Workspace registry
+├── projects/workspaces.v2.json                 # Workspace registry (see data-model.md)
 ├── projects/icons/                             # Custom project icon images
 ├── schedules/                                  # Scheduled-agent definitions and runs
 ├── config.json                                 # Daemon config (mutable)

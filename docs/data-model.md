@@ -62,7 +62,8 @@ $PASEO_HOME/
 │   └── {scheduleId}.json                # One file per schedule
 ├── projects/
 │   ├── projects.json                    # Project registry
-│   ├── workspaces.json                  # Workspace registry
+│   ├── workspaces.v2.json               # Workspace registry: every workspace, with or without a project
+│   ├── workspaces.json                  # Superseded registry, read once to create workspaces.v2.json
 │   ├── workspace-labels.json            # Shared host-local label catalog
 │   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit
 │   └── icons/                           # Host-local custom project icon images
@@ -523,14 +524,14 @@ workspace together with its owning project.
 
 ## 5. Workspace Registry
 
-**Path:** `$PASEO_HOME/projects/workspaces.json`
+**Path:** `$PASEO_HOME/projects/workspaces.v2.json`
 
-Array of workspace records. A workspace is a specific working directory within a project.
+Array of workspace records. A workspace is a specific working directory within a project, or a standalone Paseo-managed directory when `projectId` is `null`.
 
 | Field                          | Type                                                         | Description                                                                                                                                                                                   |
 | ------------------------------ | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workspaceId`                  | `string`                                                     | Opaque stable identifier (`wks_<hex>`), generated independently of the directory. MUST NOT be treated as a path; compare by exact equality. Use the `cwd` field for directory access.         |
-| `projectId`                    | `string`                                                     | FK to Project.projectId; the workspace's stable project membership                                                                                                                            |
+| `projectId`                    | `string \| null`                                             | FK to Project.projectId, or `null` for standalone projectless workspaces                                                                                                                      |
 | `cwd`                          | `string`                                                     | Exact execution directory selected for agents, files, scripts, and setup                                                                                                                      |
 | `kind`                         | `"local_checkout" \| "worktree" \| "directory"`              | Mutable checkout classification                                                                                                                                                               |
 | `displayName`                  | `string`                                                     | The human name (the generated/derived title). Decoupled from `branch` by construction.                                                                                                        |
@@ -539,6 +540,7 @@ Array of workspace records. A workspace is a specific working directory within a
 | `worktreeRoot`                 | `string \| null`                                             | Backing checkout/worktree root. May differ from `cwd` for exact subprojects and remains persisted after the worktree is deleted so restore can reproduce the placement.                       |
 | `baseBranch`                   | `string \| null`                                             | Current base retained across archive and restore. Explicit selections and branch-off creation store exact refs; older records may store branch names. Null means no recorded base.            |
 | `isPaseoOwnedWorktree`         | `boolean`                                                    | Whether Paseo owns and may remove/recreate the backing `worktreeRoot`                                                                                                                         |
+| `isPaseoOwnedDirectory`        | `boolean`                                                    | Whether Paseo allocated `$PASEO_HOME/workspaces/<workspaceId>` for a projectless workspace                                                                                                    |
 | `mainRepoRoot`                 | `string \| null`                                             | Main repository root for worktree checkouts, independent of both exact `cwd` and backing `worktreeRoot`                                                                                       |
 | `createdAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
 | `updatedAt`                    | `string` (ISO 8601)                                          |                                                                                                                                                                                               |
@@ -548,6 +550,28 @@ Array of workspace records. A workspace is a specific working directory within a
 | `metadata`                     | `Record<string, JsonValue>`                                  | Plugin-owned data (default `{}`). Paseo stores and forwards it and never reads a key. Set at creation or through `workspace.metadata.update.request`.                                         |
 | `pinnedAt`                     | `string \| null` (ISO 8601)                                  | Pinned-to-top-of-sidebar timestamp; null means "not pinned"                                                                                                                                   |
 | `untrustedSource`              | `{ kind: "change_request", forge, number, headRepository }?` | Provenance captured when a cross-repository change request creates the workspace. Missing means repository automation is allowed; explicit setup removes the field.                           |
+
+### Registry file and rollback
+
+`workspaces.v2.json` is the only file the daemon reads and writes for workspaces. On the first start
+after an upgrade the daemon copies every record from `workspaces.json` into it with one atomic write
+and leaves `workspaces.json` as it was. From then on `workspaces.json` is ignored, including when
+`workspaces.v2.json` is empty. A fresh home starts with no file and creates `workspaces.v2.json` on the
+first write.
+
+A file the daemon cannot parse stops startup with an error that names the file. The daemon never
+starts from an empty registry in its place, because the next write would replace the records on disk.
+If the copy fails, `workspaces.v2.json` is not created and the next start tries again.
+
+An older daemon does not know `workspaces.v2.json`. After a downgrade it keeps reading and writing
+`workspaces.json`, so it shows the workspaces as they were at the upgrade and its changes stay there.
+The next upgrade keeps `workspaces.v2.json` and discards those changes. Everything stored on a workspace
+record, including titles, pins, label assignments and archive state, follows the same rule. Agent
+records and `projects.json` are separate files that both daemons read and write.
+
+The split exists because an older daemon parses `projectId` as a required string. A single
+`workspaces.json` holding one `projectId: null` record would load as empty on that daemon, and its
+next write would erase every workspace in the file.
 
 > **Opaque-ID invariant:** `workspaceId` is opaque identity, never a filesystem path. Filesystem and git operations take `cwd`/`workspaceDirectory` only — never the id. A compatibility-only first-materialization bootstrap still groups pre-registry agent records by path and Git remote so existing installs retain their legacy records. That grouping never runs against a live registry, and its keys are not runtime project or workspace identity.
 

@@ -29,7 +29,8 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const database of opened.splice(0)) database.close();
-  rmSync(directory, { recursive: true, force: true });
+  // Windows keeps a SQLite file locked for a moment after the WAL checkpointer thread closes it.
+  rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 function open(modules: readonly SchemaModule[]): DaemonDatabase {

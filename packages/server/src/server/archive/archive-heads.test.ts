@@ -26,6 +26,32 @@ test("the head is the latest 100 of each kind", async () => {
   expect(head.meta()).toEqual({ hasOlder: true, complete: false });
 }, 60_000);
 
+test("a client that cannot show projectless workspaces gets a full head of the rest", async () => {
+  const host = await startHost({ clientsShowProjectless: false });
+  await host.archived(101);
+  for (const name of ["loose-1", "loose-2", "loose-3"]) {
+    await host.archive(name, { projectless: true });
+  }
+
+  const head = await (await host.connect()).followArchive();
+
+  expect(head.names("user")).toHaveLength(100);
+  expect(head.names("user").some((name) => name.startsWith("loose"))).toBe(false);
+  expect(head.names("user")[0]).toBe("workspace-101");
+  expect(head.meta()).toEqual({ hasOlder: true, complete: false });
+}, 60_000);
+
+test("a client that can show projectless workspaces gets them in the head", async () => {
+  const host = await startHost();
+  await host.archived(2);
+  await host.archive("loose-1", { projectless: true });
+
+  const head = await (await host.connect()).followArchive();
+
+  expect(head.names("user")[0]).toBe("loose-1");
+  expect(head.names("user")).toHaveLength(3);
+});
+
 test("a small archive is complete", async () => {
   const host = await startHost();
   await host.archived(12);
