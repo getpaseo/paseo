@@ -10620,6 +10620,79 @@ lines.on("line", (line) => {
       await connection.close();
     }
   });
+
+  it("awaits onReady before emitting session.ready when history is skipped", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-ready", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    const readyGate = Promise.withResolvers<void>();
+    let readyEntered = false;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        return {
+          async onReady() {
+            readyEntered = true;
+            await readyGate.promise;
+            context.emit({
+              type: "session.opened",
+              sessionId: "baseline-child",
+              parentSessionId: context.sessionId,
+              capabilities: [],
+              restoration: "parent",
+              title: "Baseline",
+              cwd: context.cwd,
+            });
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-ready",
+      label: "Observer Ready",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const opened = connection.send({
+        type: "session.open",
+        requestId: "open-ready",
+        sessionId: "session-ready",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await expect.poll(() => readyEntered).toBe(true);
+      expect(events.some((event) => event.type === "session.ready")).toBe(false);
+      readyGate.resolve();
+      await opened;
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const childIndex = events.findIndex(
+        (event) => event.type === "session.opened" && event.sessionId === "baseline-child",
+      );
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(childIndex).toBeGreaterThan(-1);
+      expect(readyIndex).toBeGreaterThan(childIndex);
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("runAcpProvider MCP tool identity", () => {

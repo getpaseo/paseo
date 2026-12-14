@@ -478,6 +478,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private readonly children = new Map<string, ChildState>();
   private readonly childrenByParent = new Map<string, ChildState[]>();
   private readonly acpInvocations = new Map<string, AcpInvokeInvocation>();
+  private readonly baseline: Promise<void> | null;
+  private readonly handledTerminalCalls = new Set<string>();
   private inReplay: boolean;
   private closed = false;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -497,9 +499,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       fallbackStepIndex: 0,
       depth: 0,
     };
-    if (context.history === "skip") {
-      void this.enqueue(() => this.seedBaseline());
-    }
+    // Seeding failures must not block the parent session from opening; live polling continues.
+    this.baseline =
+      context.history === "skip"
+        ? this.enqueue(() => this.seedBaseline()).catch(() => undefined)
+        : null;
   }
 
   onToolCall(toolCall: AcpToolCallSnapshot): void {
@@ -509,10 +513,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       return;
     }
     if (this.inReplay || toolCall.status !== "completed") return;
+    // ACP can repeat a completed snapshot when rawOutput or content arrives later; the lifecycle
+    // effect must run once per call, not once per snapshot.
+    if (this.handledTerminalCalls.has(toolCall.id)) return;
+    // Mark handled only once the input parses: a first snapshot without rawInput must not suppress
+    // a later one that carries the action.
     if (toolCall.name === "send_message") {
-      this.handleSendMessage(toolCall.input);
+      if (this.handleSendMessage(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
     } else if (toolCall.name === "manage_subagents") {
-      this.handleManageSubagents(toolCall.input);
+      if (this.handleManageSubagents(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
     }
   }
 
@@ -589,10 +598,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.syncPollingTimer();
   }
 
-  private handleSendMessage(input: JsonValue): void {
+  private handleSendMessage(input: JsonValue): boolean {
     const recipient = parseSendMessageInput(input)?.recipient;
-    if (!recipient || !isSafeSessionId(recipient)) return;
+    if (!recipient) return false;
+    if (!isSafeSessionId(recipient)) return true;
     void this.enqueue(() => this.wakeChild(recipient));
+    return true;
   }
 
   private async wakeChild(childId: string): Promise<void> {
@@ -607,14 +618,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     await this.pollAll(false);
   }
 
-  private handleManageSubagents(input: JsonValue): void {
+  private handleManageSubagents(input: JsonValue): boolean {
     const parsed = parseManageSubagentsInput(input);
-    if (parsed?.action === "kill" && parsed.conversationIds) {
+    if (!parsed) return false;
+    if (parsed.action === "kill" && parsed.conversationIds) {
       const ids = parsed.conversationIds;
       this.enqueueAfterPoll(() => {
         for (const id of ids) this.killChildTree(id);
       });
-    } else if (parsed?.action === "kill_all") {
+    } else if (parsed.action === "kill_all") {
       // The tool call's own position in the transcript decides what it kills. Snapshot the
       // children that exist now: a spawn that lands before the queued poll drains is a later
       // record and must survive.
@@ -624,9 +636,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       this.enqueueAfterPoll(() => {
         for (const id of targets) this.killChildTree(id);
       });
-    } else if (parsed?.action === "list") {
+    } else if (parsed.action === "list") {
       this.schedulePoll();
     }
+    return true;
   }
 
   private enqueueAfterPoll(action: () => void): void {
@@ -653,6 +666,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (this.closed) return;
     this.inReplay = false;
     await this.enqueue(() => this.pollAll(true));
+  }
+
+  onReady(): Promise<void> | undefined {
+    return this.baseline ?? undefined;
   }
 
   async onClose(): Promise<void> {
@@ -1079,7 +1096,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
         return;
       }
     }
-    if (pending?.name === "manage_subagents" && stepStatus !== "ERROR") {
+    if (pending?.name === "manage_subagents" && genericToolStatus(stepStatus) === "completed") {
       await this.applyManageSubagentsResult(owner, pending.args, rawContent, emit);
     }
     if (childOwner && emit && pending) {

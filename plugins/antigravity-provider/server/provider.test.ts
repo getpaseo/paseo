@@ -2972,6 +2972,136 @@ describe("subagents", () => {
     }
   });
 
+  it("ignores a canceled manage_subagents kill and keeps the child available", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-cancel-kill-1", update } });
+      let prompted = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-cancel-kill-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          prompted += 1;
+          if (prompted === 2) {
+            update({ sessionUpdate: "tool_call", toolCallId: "cancel-send", name: "send_message",
+              title: "Send message", status: "completed",
+              rawInput: { Recipient: "cancel-child", Message: "Still there?" } });
+          }
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const prompt = (clientMessageId: string) =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "cancel-kill-parent",
+        prompt: {
+          clientMessageId,
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-cancel-kill",
+        sessionId: "cancel-kill-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-cancel-kill-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Keep"', Prompt: '"Stay alive"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T06:00:00Z\nCreated the following subagent:\n{"conversationId":"cancel-child"}\n',
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "manage_subagents", args: { Action: "kill_all" } }],
+        },
+        { step_index: 3, type: "GENERIC", status: "CANCELED", content: "" },
+      ]);
+      const childPath = await writeTranscriptLines(appDataDir, "cancel-child", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Before kill" },
+        {
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T06:00:01Z sender=system content=Subagent cancel-child has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await prompt("cancel-turn-1");
+      await expect.poll(() => events.some(sessionOpenedFor("cancel-child"))).toBe(true);
+      await expect.poll(() => events.some(sessionClosed("cancel-child"))).toBe(false);
+      expect(events.some(timelineAssistantText("cancel-child", "Before kill"))).toBe(true);
+
+      await writeFile(
+        childPath,
+        (await readFile(childPath, "utf8")) +
+          JSON.stringify({
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T06:00:02Z sender=agy-cancel-kill-1 content=Still there?\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "Still alive",
+          }) +
+          "\n" +
+          JSON.stringify({
+            step_index: 4,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T06:00:03Z sender=system content=Subagent cancel-child has gone idle.\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await prompt("cancel-turn-2");
+      await expect
+        .poll(() => events.find(timelineAssistantText("cancel-child", "Still alive")))
+        .toBeDefined();
+      expect(events.some(sessionClosed("cancel-child"))).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("does not start a phantom turn when the follow-up already completed before send_message lands", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
@@ -2994,6 +3124,8 @@ describe("subagents", () => {
             update({ sessionUpdate: "tool_call", toolCallId: "guard-send", name: "send_message",
               title: "Send message", status: "completed",
               rawInput: { Recipient: "guard-child", Message: "Again" } });
+            update({ sessionUpdate: "tool_call_update", toolCallId: "guard-send", status: "completed",
+              rawOutput: { delivered: true } });
           }
           send({ id: message.id, result: { stopReason: "end_turn" } });
         } else if (message.method === "session/close") {

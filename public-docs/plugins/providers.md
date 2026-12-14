@@ -840,7 +840,8 @@ Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessio
 or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
 transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
 wrap configuration, history mode, and `emit`, and calls `onToolCall`, `onTurnEnd`, `onReplayEnd`
-(awaited before `session.ready` on replay), and `onClose`.
+(awaited before `session.ready` on replay), `onReady` (awaited before `session.ready` in both history
+modes, for setup that must finish before the first prompt), and `onClose`.
 
 ## Test and publish
 
