@@ -2631,6 +2631,7 @@ function createToolCatalog(
       throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
+    // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
     const remoteLocalWaitingOn = remote.localWaitingOn ?? targetWaitingOn;
     const initiallyActive =
       remote.status === "running" ||

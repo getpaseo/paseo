@@ -667,6 +667,7 @@ function workspaceSummary(workspace: FetchWorkspacesEntry) {
 }
 
 function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
+  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
   return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
 }
 

@@ -46,6 +46,7 @@ function extractTurnError(
 }
 
 function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): boolean {
+  // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
   const waitingOn = isRemote
     ? (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0)
     : (snapshot.waitingOn ?? 0);
