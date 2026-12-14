@@ -187,6 +187,7 @@ export interface AcpSessionObserverContext extends AcpContext {
   cwd: string;
   launch?: ProviderLaunch;
   wrap?: readonly [string, ...string[]];
+  /** "replay" only when an existing native session was loaded; otherwise "skip". */
   history: "replay" | "skip";
   emit(event: AcpSessionObserverEvent): void;
 }

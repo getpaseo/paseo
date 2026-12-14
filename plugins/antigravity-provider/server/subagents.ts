@@ -23,7 +23,7 @@ import {
 
 const POLL_INTERVAL_MS = 250;
 const UNMATCHED_INVOKE_GRACE_MS = 10_000;
-const MAX_CHILD_BYTES = 2 * 1024 * 1024;
+const MAX_CHILD_EMITTED_BYTES = 2 * 1024 * 1024;
 const MAX_CHILD_ITEMS = 200;
 const READ_CHUNK_BYTES = 256 * 1024;
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
@@ -116,6 +116,7 @@ interface ChildState extends TranscriptOwnerState {
   lastPlannerStatus?: string;
   lastError?: string;
   emittedItemIds: Set<string>;
+  emittedBytes: number;
 }
 
 interface StepContext {
@@ -229,15 +230,12 @@ class JsonlFileReader {
   private offset = 0;
   private pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
 
-  constructor(
-    private readonly filePath: string,
-    private readonly maxBytes: number | null,
-  ) {}
+  constructor(private readonly filePath: string) {}
 
   async seekToEnd(): Promise<void> {
     try {
       const info = await stat(this.filePath);
-      this.offset = this.maxBytes === null ? info.size : Math.min(info.size, this.maxBytes);
+      this.offset = info.size;
       this.pending = Buffer.alloc(0);
     } catch {
       // Missing transcript leaves offset at 0.
@@ -245,7 +243,6 @@ class JsonlFileReader {
   }
 
   async readNewLines(): Promise<string[]> {
-    if (this.maxBytes !== null && this.offset >= this.maxBytes) return [];
     let handle;
     try {
       handle = await open(this.filePath, "r");
@@ -258,7 +255,7 @@ class JsonlFileReader {
         this.offset = 0;
         this.pending = Buffer.alloc(0);
       }
-      const limit = this.maxBytes === null ? info.size : Math.min(info.size, this.maxBytes);
+      const limit = info.size;
       if (limit <= this.offset) return [];
 
       const lines: string[] = [];
@@ -318,6 +315,43 @@ function toJsonValue(value: unknown): JsonValue {
   return String(value);
 }
 
+const JSON_SIMPLE_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+
+const JSON_UNICODE_ESCAPE_RE = /^[0-9a-fA-F]{4}$/;
+
+/** Decodes the valid prefix of a JSON string that agy truncated mid-value. */
+function decodeTruncatedJsonString(value: string): string {
+  let out = "";
+  for (let i = 1; i < value.length; i += 1) {
+    const char = value[i]!;
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+    const next = value[i + 1];
+    if (next === undefined) break;
+    if (next === "u") {
+      const hex = value.slice(i + 2, i + 6);
+      if (!JSON_UNICODE_ESCAPE_RE.test(hex)) break;
+      out += String.fromCharCode(parseInt(hex, 16));
+      i += 5;
+      continue;
+    }
+    out += JSON_SIMPLE_ESCAPES[next] ?? next;
+    i += 1;
+  }
+  return out;
+}
+
 function decodeTranscriptArgs(rawArgs: unknown): JsonValue {
   if (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs)) {
     return {};
@@ -330,7 +364,7 @@ function decodeTranscriptArgs(rawArgs: unknown): JsonValue {
         continue;
       } catch {
         // agy truncates long tool call arguments mid-JSON string and records `truncated_fields`.
-        decoded[key] = value.startsWith('"') ? value.slice(1) : value;
+        decoded[key] = value.startsWith('"') ? decodeTruncatedJsonString(value) : value;
         continue;
       }
     }
@@ -494,7 +528,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.rootOwner = {
       id: context.sessionId,
       transcriptPath: defaultTranscriptPath(appDataDir, context.nativeSessionId),
-      reader: new JsonlFileReader(defaultTranscriptPath(appDataDir, context.nativeSessionId), null),
+      reader: new JsonlFileReader(defaultTranscriptPath(appDataDir, context.nativeSessionId)),
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: 0,
@@ -759,10 +793,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private emitChildItem(child: ChildState, item: ProviderTimelineItem, timestamp?: string): void {
     if (this.closed || !child.opened) return;
-    if (!child.emittedItemIds.has(item.id)) {
-      if (child.emittedItemIds.size >= MAX_CHILD_ITEMS) return;
-      child.emittedItemIds.add(item.id);
+    // Cap what reaches the timeline, not what is read: lifecycle records past the limit still have
+    // to settle turns and nested children.
+    if (!child.emittedItemIds.has(item.id) && child.emittedItemIds.size >= MAX_CHILD_ITEMS) {
+      return;
     }
+    const itemBytes = JSON.stringify(item).length;
+    if (child.emittedBytes + itemBytes > MAX_CHILD_EMITTED_BYTES) return;
+    child.emittedItemIds.add(item.id);
+    child.emittedBytes += itemBytes;
     this.emitEvent({
       type: "timeline.item",
       sessionId: child.id,
@@ -1298,7 +1337,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       prompt: invokeInput?.prompt ?? matchedInvocation?.prompt,
       cwd: fileUriToLocalPath(created.workspaceUris?.[0]) ?? parentCwd,
       transcriptPath,
-      reader: new JsonlFileReader(transcriptPath, MAX_CHILD_BYTES),
+      reader: new JsonlFileReader(transcriptPath),
       pendingToolCalls: [],
       fallbackStepIndex: 0,
       depth: owner.depth + 1,
@@ -1310,6 +1349,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       lastPlannerHadToolCalls: false,
       parentReceivedMessageInTurn: false,
       emittedItemIds: new Set(),
+      emittedBytes: 0,
     };
   }
 

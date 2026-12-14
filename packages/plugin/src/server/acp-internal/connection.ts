@@ -971,7 +971,7 @@ class AcpRuntime {
     isLoadedReplay: boolean,
   ): void {
     if (!sessionCapabilities.includes("session.subsession")) return;
-    this.initializeObservers(input);
+    this.initializeObservers(input, isLoadedReplay);
     if (isLoadedReplay && this.observers.length > 0) this.replayToolCallsToObservers();
   }
 
@@ -2289,14 +2289,17 @@ class AcpRuntime {
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
   }
 
-  private initializeObservers(input: Extract<ProviderInput, { type: "session.open" }>): void {
+  private initializeObservers(
+    input: Extract<ProviderInput, { type: "session.open" }>,
+    isLoadedReplay: boolean,
+  ): void {
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
       cwd: input.config.cwd,
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
-      history: input.history,
+      history: isLoadedReplay ? "replay" : "skip",
       emit: (event) => this.emitObserverEvent(event),
     };
     for (const transformer of this.transformers) {

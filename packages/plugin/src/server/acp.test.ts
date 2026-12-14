@@ -10693,6 +10693,56 @@ lines.on("line", (line) => {
       await connection.close();
     }
   });
+
+  it("reports skip history to observers when replay is requested without a loaded session", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-replay-new", modes: null, configOptions: [] } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+    let history: string | undefined;
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        history = context.history;
+        return {};
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-replay-new",
+      label: "Observer Replay New",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-new",
+        sessionId: "session-replay-new",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(history).toBe("skip");
+    } finally {
+      await connection.close();
+    }
+  });
 });
 
 describe("runAcpProvider MCP tool identity", () => {

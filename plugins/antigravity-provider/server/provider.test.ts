@@ -2560,6 +2560,166 @@ describe("subagents", () => {
     }
   });
 
+  it("keeps reading lifecycle records after the emitted child history limit", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-big-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-big-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-big",
+        sessionId: "big-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-big-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Big"', Prompt: '"Big task"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T07:00:00Z\nCreated the following subagent:\n{"conversationId":"big-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "big-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          content: "x".repeat(2 * 1024 * 1024 + 4096),
+        },
+        {
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T07:00:01Z sender=system content=Subagent big-child has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "big-parent",
+        prompt: {
+          clientMessageId: "big-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() => events.find(turnEvent("big-child", "completed", "big-child:turn:1")))
+        .toBeDefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("polls live subagents when replay is requested for a new session", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-replay-new-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-replay-new-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          update({ sessionUpdate: "tool_call", toolCallId: "replay-new-call", name: "invoke_subagent",
+            title: "Invoke subagent", kind: "other", status: "completed",
+            rawInput: { Role: "Live", Prompt: "Live task" } });
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-replay-new",
+        sessionId: "replay-new-parent",
+        history: "replay",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-replay-new-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "invoke_subagent", args: { Role: '"Live"', Prompt: '"Live task"' } },
+          ],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T08:00:00Z\nCreated the following subagent:\n{"conversationId":"replay-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "replay-child", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Replay child reply" },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "replay-new-parent",
+        prompt: {
+          clientMessageId: "replay-new-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect.poll(() => events.some(sessionOpenedFor("replay-child"))).toBe(true);
+      await expect
+        .poll(() => events.find(timelineAssistantText("replay-child", "Replay child reply")))
+        .toBeDefined();
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("degrades cleanly to expandable plain_text cards when wrapped, --remote-agent, or subsession is omitted", async () => {
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
@@ -2668,6 +2828,8 @@ describe("subagents", () => {
     }
   });
   it("links a child discovered before its ACP invoke_subagent call arrives", async () => {
+    const promptText = 'Line one\nLine "two" and more';
+    const truncatedPrompt = String.raw`"Line one\nLine \"two\" and more`;
     const { directory, launch } = await launchAgent(`
       const { createInterface } = require("node:readline");
       const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -2688,7 +2850,7 @@ describe("subagents", () => {
           } else {
             update({ sessionUpdate: "tool_call", toolCallId: "call-late", name: "invoke_subagent",
               title: "Invoke subagent", kind: "other", status: "in_progress",
-              rawInput: { Role: "Late Scout", Prompt: "Late task" } });
+              rawInput: { Role: "Late Scout", Prompt: ${JSON.stringify(promptText)} } });
             update({ sessionUpdate: "tool_call_update", toolCallId: "call-late", status: "completed" });
           }
           send({ id: message.id, result: { stopReason: "end_turn" } });
@@ -2720,7 +2882,7 @@ describe("subagents", () => {
           type: "PLANNER_RESPONSE",
           status: "DONE",
           tool_calls: [
-            { name: "invoke_subagent", args: { Role: '"Late Scout"', Prompt: '"Late task"' } },
+            { name: "invoke_subagent", args: { Role: '"Late Scout"', Prompt: truncatedPrompt } },
           ],
         },
         {
@@ -2763,7 +2925,7 @@ describe("subagents", () => {
             detail: {
               type: "sub_agent",
               subAgentType: "Late Scout",
-              description: "Late task",
+              description: promptText,
               childSessionId: "late-child",
             },
           },

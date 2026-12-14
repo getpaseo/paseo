@@ -839,7 +839,8 @@ the agent lists for it. A model without a `thought_level` option gets no thinkin
 Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
 or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
 transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
-wrap configuration, history mode, and `emit`, and calls `onToolCall`, `onTurnEnd`, `onReplayEnd`
+wrap configuration, history mode (`replay` only when an existing native session was loaded), and
+`emit`, and calls `onToolCall`, `onTurnEnd`, `onReplayEnd`
 (awaited before `session.ready` on replay), `onReady` (awaited before `session.ready` in both history
 modes, for setup that must finish before the first prompt), and `onClose`.
 
