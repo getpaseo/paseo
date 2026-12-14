@@ -7,7 +7,7 @@ import {
   writeFile as writeFsFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -3158,6 +3158,29 @@ describe("timed-out plugin catalogue refresh", () => {
 /** A diagnostic context for a provider that does not report its installation. */
 const NO_INSTALLATION = { inspectInstallation: async () => undefined };
 
+const MOVED_CLI = "paseo-moved-cli";
+// Windows resolves a launcher by its extension; POSIX uses the bare command name.
+const MOVED_CLI_FILE = process.platform === "win32" ? `${MOVED_CLI}.cmd` : MOVED_CLI;
+
+/** Writes the moved CLI where a PATH lookup and its `--version` probe find it. */
+async function writeMovedCli(directory: string): Promise<string> {
+  const file = join(directory, MOVED_CLI_FILE);
+  await writeFsFile(
+    file,
+    process.platform === "win32"
+      ? ["@echo off", "exit /b 0", ""].join("\r\n")
+      : "#!/bin/sh\nexit 0\n",
+    { mode: 0o755 },
+  );
+  return file;
+}
+
+/** Windows reports the temp directory with a different case than `which` echoes back. */
+function expectLaunchPaths(actual: string[], expected: string[]): void {
+  const normalize = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
+  expect(actual.map(normalize)).toEqual(expected.map(normalize));
+}
+
 describe("plugin provider launch and status", () => {
   test("resolves the executable against the provider's PATH override", async () => {
     const harness = createProviderHarness();
@@ -3182,37 +3205,79 @@ describe("plugin provider launch and status", () => {
   });
 
   test("hands the plugin the new path after its CLI moved, without a daemon restart", async () => {
-    const cli = "paseo-moved-cli";
     const root = await mkdtemp(join(tmpdir(), "paseo-moved-cli-"));
     const miseBin = join(root, "mise-bin");
     const systemBin = join(root, "system-bin");
     const launched: string[] = [];
-    const writeCli = (directory: string) =>
-      writeFsFile(join(directory, cli), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await makeDir(miseBin);
     await makeDir(systemBin);
-    await writeCli(miseBin);
+    await writeMovedCli(miseBin);
     const harness = createProviderHarness({
       onConnect: (launch) => launched.push(launch?.command ?? ""),
     });
-    const registration: ProviderRegistration = { ...harness.registration, command: [cli] };
+    const registration: ProviderRegistration = { ...harness.registration, command: [MOVED_CLI] };
     const logger = createTestLogger();
     const registry = new PluginAgentClientRegistry(logger);
     registry.replace([registration]);
     const client = registry.definitions()[registration.id]!.createClient(logger, {
-      env: { PATH: `${miseBin}:${systemBin}` },
+      env: { PATH: [miseBin, systemBin].join(delimiter) },
     });
     try {
       await (await client.createSession({ provider: registration.id, cwd: root })).close();
-      expect(launched).toEqual([join(miseBin, cli)]);
+      expectLaunchPaths(launched, [join(miseBin, MOVED_CLI_FILE)]);
 
       // A reinstall moved the CLI: the old copy is gone and the new one is on PATH.
-      await rm(join(miseBin, cli));
-      await writeCli(systemBin);
+      await rm(join(miseBin, MOVED_CLI_FILE));
+      await writeMovedCli(systemBin);
       await (await client.createSession({ provider: registration.id, cwd: root })).close();
 
-      expect(launched).toEqual([join(miseBin, cli), join(systemBin, cli)]);
+      expectLaunchPaths(launched, [join(miseBin, MOVED_CLI_FILE), join(systemBin, MOVED_CLI_FILE)]);
     } finally {
+      await registry.shutdown();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("ends an active turn when the moved CLI drops the connection", async () => {
+    const root = await mkdtemp(join(tmpdir(), "paseo-moved-turn-"));
+    const miseBin = join(root, "mise-bin");
+    const systemBin = join(root, "system-bin");
+    await makeDir(miseBin);
+    await makeDir(systemBin);
+    const cliPath = await writeMovedCli(miseBin);
+    const harness = createProviderHarness({ completeTurn: false });
+    const registration: ProviderRegistration = { ...harness.registration, command: [MOVED_CLI] };
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([registration]);
+    const client = registry.definitions()[registration.id]!.createClient(logger, {
+      env: { PATH: [miseBin, systemBin].join(delimiter) },
+    });
+    const session = await client.createSession({ provider: registration.id, cwd: root });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const run = session.run("keep working").then(
+      () => "completed",
+      (error: unknown) => (error instanceof Error ? error.message : String(error)),
+    );
+    try {
+      await vi.waitFor(() => expect(eventsOfType(events, "turn_started")).toHaveLength(1));
+
+      // The CLI moved while that turn ran; the next open drops the connection it started on.
+      await rm(cliPath);
+      await writeMovedCli(systemBin);
+      await (await client.createSession({ provider: registration.id, cwd: root })).close();
+
+      const outcome = await Promise.race([
+        run,
+        new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 2_000)),
+      ]);
+      expect(outcome).toBe("Provider connection closed");
+      expect(eventsOfType(events, "turn_failed")).toMatchObject([
+        { turnId: "turn-1", error: "Provider connection closed" },
+      ]);
+    } finally {
+      await session.close();
       await registry.shutdown();
       await rm(root, { recursive: true, force: true });
     }
