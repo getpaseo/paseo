@@ -35,7 +35,7 @@ import type { PageTitleParent } from "@/components/page-layout";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { SettingsCard, SettingsDetailHeader, SettingsRow } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
-import { useProjects, type UseProjectsResult } from "@/hooks/use-projects";
+import { useProjects } from "@/hooks/use-projects";
 import type { ProjectEditFormSnapshot } from "@/projects/edit-form";
 import { useProjectIcons } from "@/projects/icons";
 import { createProjectIconTarget } from "@/projects/icon-target";
@@ -183,22 +183,32 @@ export default function ProjectSettingsScreen({
     })();
   }, [liveTarget, removeProject]);
 
-  if (!shownTarget) {
-    return <NoProject onBackToProjects={onBackToProjects} />;
-  }
-
+  // The link dialog belongs to the route. A host can disconnect during a device-local save.
   return (
-    <ProjectSettingsBody
-      project={shownTarget.project}
-      selectedHost={shownTarget.selectedHost}
-      client={shownTarget.client}
-      isHostGone={isHostGone}
-      isRemoving={isRemoving || Boolean(heldTarget?.done)}
-      onRemoveProject={handlePressRemove}
-      onBackToProjects={onBackToProjects}
-      projectLinkPlacements={projectLinkPlacements}
-      projectLinkSuggestions={projectLinkSuggestions}
-    />
+    <ProjectLinksEntry
+      key={JSON.stringify([serverId, projectId])}
+      serverId={serverId}
+      projectId={projectId}
+      placements={projectLinkPlacements}
+      suggestions={projectLinkSuggestions}
+    >
+      {(entry) =>
+        shownTarget ? (
+          <ProjectSettingsBody
+            project={shownTarget.project}
+            selectedHost={shownTarget.selectedHost}
+            client={shownTarget.client}
+            isHostGone={isHostGone}
+            isRemoving={isRemoving || Boolean(heldTarget?.done)}
+            onRemoveProject={handlePressRemove}
+            onBackToProjects={onBackToProjects}
+            projectLinksEntry={entry}
+          />
+        ) : (
+          <NoProject onBackToProjects={onBackToProjects} />
+        )
+      }
+    </ProjectLinksEntry>
   );
 }
 
@@ -247,10 +257,7 @@ function useProjectsParent(onPress: () => void): PageTitleParent {
   );
 }
 
-interface ProjectSettingsBodyProps extends Pick<
-  UseProjectsResult,
-  "projectLinkPlacements" | "projectLinkSuggestions"
-> {
+interface ProjectSettingsBodyProps {
   project: ProjectSummary;
   selectedHost: ProjectHostEntry;
   client: DaemonClient;
@@ -258,6 +265,7 @@ interface ProjectSettingsBodyProps extends Pick<
   isRemoving: boolean;
   onRemoveProject: () => void;
   onBackToProjects: () => void;
+  projectLinksEntry: ReactNode;
 }
 
 function ProjectSettingsBody({
@@ -268,8 +276,7 @@ function ProjectSettingsBody({
   isRemoving,
   onRemoveProject,
   onBackToProjects,
-  projectLinkPlacements,
-  projectLinkSuggestions,
+  projectLinksEntry,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
@@ -358,28 +365,27 @@ function ProjectSettingsBody({
     [openEditSheet, t],
   );
 
-  const renderProjectSettings = (entry: ReactNode) =>
-    renderContent({
-      readQuery,
-      loadedConfig,
-      loadedRevision,
-      hasUncommittedWorktreeSetupChanges,
-      readError,
-      selectedHost,
-      queryKey,
-      client,
-      onReload: handleReload,
-      isHostGone,
-      onBackToProjects,
-      projectLinks: (
-        <SettingsGroup
-          title={t("settings.projectLinks.entry.sectionTitle")}
-          testID="project-links-group"
-        >
-          {entry}
-        </SettingsGroup>
-      ),
-    });
+  const content = renderContent({
+    readQuery,
+    loadedConfig,
+    loadedRevision,
+    hasUncommittedWorktreeSetupChanges,
+    readError,
+    selectedHost,
+    queryKey,
+    client,
+    onReload: handleReload,
+    isHostGone,
+    onBackToProjects,
+    projectLinks: (
+      <SettingsGroup
+        title={t("settings.projectLinks.entry.sectionTitle")}
+        testID="project-links-group"
+      >
+        {projectLinksEntry}
+      </SettingsGroup>
+    ),
+  });
 
   return (
     <View role="main">
@@ -403,16 +409,7 @@ function ProjectSettingsBody({
         snapshot={editSnapshot}
       />
 
-      {/* The entry can move as config loads without remounting the dialog or its pending save. */}
-      <ProjectLinksEntry
-        key={JSON.stringify([selectedHost.serverId, selectedHost.projectId])}
-        serverId={selectedHost.serverId}
-        projectId={selectedHost.projectId}
-        placements={projectLinkPlacements}
-        suggestions={projectLinkSuggestions}
-      >
-        {renderProjectSettings}
-      </ProjectLinksEntry>
+      {content}
 
       {!readQuery.isLoading && !isHostGone ? (
         <ProjectDangerZone removing={isRemoving} onRemove={onRemoveProject} />

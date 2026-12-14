@@ -40,6 +40,7 @@ import {
   type SeededWorkspace,
 } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { closeSidebarDisplayPreferences, toggleProjectFilter } from "../support/helpers/sidebar";
 import {
   closeProjectLinks,
@@ -47,16 +48,25 @@ import {
   expectLinkedProjects,
   expectNoProjectLinkMatches,
   expectProjectLinkDetails,
+  expectProjectLinkSaveFailure,
+  expectProjectLinkSavePending,
   expectSavedProjectMembers,
   expectVerifiedProjectMatches,
   linkVerifiedProjects,
+  holdProjectLinkWriteForFailure,
   openHostProjectLinksFromSettings,
   openProjectLinksFromSettings,
   restoreProjectLinks,
+  restoreProjectLinkWrites,
   unlinkProject,
 } from "../support/helpers/project-links";
 import { createTempGitRepo } from "../support/helpers/workspace";
-import { openProjectSettings, returnToProjectsList } from "../support/helpers/project-settings";
+import {
+  expectNoEditableTarget,
+  expectProjectSettingsFormVisible,
+  openProjectSettings,
+  returnToProjectsList,
+} from "../support/helpers/project-settings";
 import type { LocalProjectLink } from "@/projects/local-project-links";
 import { buildProjectSettingsRoute, buildProjectsSettingsRoute } from "@/utils/host-routes";
 
@@ -698,6 +708,39 @@ test.describe("Sidebar project grouping", () => {
     await expectNoProjectLinkMatches(page);
     await closeProjectLinks(page);
     await expect(page.getByRole("button", { name: "Link projects", exact: true })).toBeVisible();
+  });
+
+  test("shows and retries a failed unlink after the project host reconnects", async ({
+    page,
+    crossHostProject,
+  }) => {
+    const gate = await installDaemonWebSocketGate(page);
+    const serverId = getServerId();
+    const member = { serverId, projectId: crossHostProject.primaryProjectId };
+    const link = localProjectLinkFor(crossHostProject);
+    await openScenario(page, crossHostProject);
+    await restoreProjectLinks(page, crossHostProject.hosts, [link]);
+    await openGroupedProjectSettings(page, { serverId, projectName: GROUPED_PROJECT_NAME });
+    await openProjectLinksFromSettings(page);
+    const failWrite = await holdProjectLinkWriteForFailure(page);
+    await unlinkProject(page, member);
+    await expectProjectLinkSavePending(page);
+
+    await gate.drop();
+    await expectNoEditableTarget(page);
+    await expectProjectLinkSavePending(page);
+    gate.restore();
+    await expectProjectSettingsFormVisible(page);
+    await expectProjectLinkSavePending(page);
+
+    await failWrite();
+    await expectProjectLinkSaveFailure(page);
+    await expectSavedProjectMembers(page, link.members);
+
+    await restoreProjectLinkWrites(page);
+    await unlinkProject(page, member);
+    await expectNoProjectLinkMatches(page);
+    await closeProjectLinks(page);
   });
 
   test("keeps saved project links reachable after their host project is removed", async ({

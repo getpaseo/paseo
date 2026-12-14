@@ -59,6 +59,56 @@ export async function expectLinkedProjects(page: Page): Promise<void> {
   await expect(page.getByText("Linked projects", { exact: true })).toBeVisible();
 }
 
+export async function expectProjectLinkSavePending(page: Page): Promise<void> {
+  await expect(page.getByTestId("project-links-saving")).toBeVisible();
+  await expect(page.getByTestId("project-links-close")).toBeDisabled();
+}
+
+export async function expectProjectLinkSaveFailure(page: Page): Promise<void> {
+  await expect(page.getByTestId("project-links-save-error")).toBeVisible();
+  await expect(page.getByTestId("project-links-close")).toBeEnabled();
+}
+
+const PROJECT_LINKS_DATABASE = "paseo:local-project-links";
+
+export async function holdProjectLinkWriteForFailure(page: Page): Promise<() => Promise<void>> {
+  const blocker = await page.evaluateHandle(async (name) => {
+    const connection = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.addEventListener("success", () => resolve(request.result), { once: true });
+      request.addEventListener("error", () => reject(request.error), { once: true });
+    });
+    // Keep a real version upgrade waiting. An app save queues behind the upgrade and fails
+    // with a VersionError after the blocker closes because the app opens the previous version.
+    await new Promise<void>((resolve, reject) => {
+      const upgrade = indexedDB.open(name, connection.version + 1);
+      upgrade.addEventListener("blocked", () => resolve(), { once: true });
+      upgrade.addEventListener("success", () => upgrade.result.close(), { once: true });
+      upgrade.addEventListener("error", () => reject(upgrade.error), { once: true });
+    });
+    return connection;
+  }, PROJECT_LINKS_DATABASE);
+
+  return async () => {
+    await blocker.evaluate((connection) => connection.close());
+    await blocker.dispose();
+  };
+}
+
+export async function restoreProjectLinkWrites(page: Page): Promise<void> {
+  // These tests seed the original link in localStorage. Remove the incompatible test
+  // database so a retry can migrate the original snapshot.
+  await page.evaluate(
+    (name) =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.deleteDatabase(name);
+        request.addEventListener("success", () => resolve(), { once: true });
+        request.addEventListener("error", () => reject(request.error), { once: true });
+      }),
+    PROJECT_LINKS_DATABASE,
+  );
+}
+
 export async function linkVerifiedProjects(page: Page, count: number): Promise<void> {
   await projectLinksDialog(page)
     .getByRole("button", { name: `Link ${count} projects`, exact: true })
