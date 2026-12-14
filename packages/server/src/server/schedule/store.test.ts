@@ -103,6 +103,82 @@ describe("ScheduleStore", () => {
     },
   );
 
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "lists an unchanged schedule file without reading it again",
+    async () => {
+      const created = await store.create({
+        name: "Finished one-shot",
+        prompt: "Summarize new commits",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nextRunAt: null,
+        lastRunAt: "2026-01-01T00:01:00.000Z",
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: 1,
+        runs: [],
+      });
+      expect(await store.list()).toEqual([created]);
+
+      await chmod(join(tempDir, `${created.id}.json`), 0o000);
+
+      expect(await store.list()).toEqual([created]);
+    },
+  );
+
+  test("lists the new content of a schedule file that was rewritten or removed", async () => {
+    const created = await store.create({
+      name: "before",
+      prompt: "before",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    expect(await store.list()).toEqual([created]);
+
+    const other = new ScheduleStore(tempDir, createTestLogger());
+    const updated = await other.update(created.id, (schedule) => ({ ...schedule, name: "after" }));
+    expect(await store.list()).toEqual([updated]);
+
+    await other.delete(created.id);
+    expect(await store.list()).toEqual([]);
+  });
+
+  test("lists copies, so callers cannot change what the next listing returns", async () => {
+    const created = await store.create({
+      name: "Morning summary",
+      prompt: "Summarize new commits",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+
+    const [first] = await store.list();
+    first.name = "mutated";
+    first.runs.push({ id: "x" } as never);
+
+    expect(await store.list()).toEqual([created]);
+  });
+
   test("update round-trips an updated schedule to disk", async () => {
     const created = await store.create({
       name: "before",

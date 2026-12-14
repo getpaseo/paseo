@@ -30,8 +30,6 @@ function parseChangeRequestQuery(query: string): number | null {
 /** Within a match class, a match on the workspace's own text ranks ahead of one through an agent. */
 const OWN_MATCH = 0;
 const AGENT_MATCH = 1;
-/** The host matched it (typo-tolerant, server-side) but nothing here does. Archived rows only. */
-const HOST_MATCH = 2;
 
 /** How a row matched: its class decides first, its score within the class. */
 interface Candidate {
@@ -41,7 +39,7 @@ interface Candidate {
 
 interface ScoredWorkspace {
   workspace: CommandCenterWorkspaceResult;
-  via: typeof OWN_MATCH | typeof AGENT_MATCH | typeof HOST_MATCH;
+  via: typeof OWN_MATCH | typeof AGENT_MATCH;
   /** The match the row shows, which is also the one it ranks by. */
   candidate: Candidate | null;
   agent: CommandCenterWorkspaceAgent | null;
@@ -60,14 +58,9 @@ function agentSearchFields(
   return { visible: [workspace.title, workspace.subtitle, agent.title], hidden: [] };
 }
 
-function scoreCandidate(
-  query: string,
-  fields: CommandCenterSearchFields,
-  typoTolerant: boolean,
-): Candidate | null {
-  const options = typoTolerant ? { typoTolerant: true } : undefined;
-  const score = scoreSearchFields(query, fields, options);
-  const matchClass = searchFieldsMatchClass(query, fields, options);
+function scoreCandidate(query: string, fields: CommandCenterSearchFields): Candidate | null {
+  const score = scoreSearchFields(query, fields);
+  const matchClass = searchFieldsMatchClass(query, fields);
   return score && matchClass ? { matchClass, score } : null;
 }
 
@@ -79,16 +72,13 @@ function compareCandidates(left: Candidate, right: Candidate): number {
 }
 
 /**
- * Change-request hits first, host-only matches last; then match class, the workspace's own text
+ * Change-request hits first; then match class, the workspace's own text
  * ahead of an agent, and recency. Positional sub-tiers inside a match class are deliberately
  * omitted so workspaces do not flip mid-word as a prefix finishes a word or title.
  */
 function compareScoredWorkspaces(left: ScoredWorkspace, right: ScoredWorkspace): number {
   if (left.changeRequestHit !== right.changeRequestHit) {
     return left.changeRequestHit ? -1 : 1;
-  }
-  if ((left.via === HOST_MATCH) !== (right.via === HOST_MATCH)) {
-    return left.via === HOST_MATCH ? 1 : -1;
   }
   if (left.candidate && right.candidate) {
     const classDelta = compareMatchClasses(left.candidate.matchClass, right.candidate.matchClass);
@@ -107,14 +97,10 @@ interface AgentMatch extends Candidate {
  * text, so a query split across the two finds it. Agents arrive most recent first, so a tie
  * keeps the newer one.
  */
-function agentMatch(
-  workspace: CommandCenterWorkspaceResult,
-  query: string,
-  typoTolerant: boolean,
-): AgentMatch | null {
+function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): AgentMatch | null {
   let best: AgentMatch | null = null;
   for (const agent of workspace.agents) {
-    const candidate = scoreCandidate(query, agentSearchFields(workspace, agent), typoTolerant);
+    const candidate = scoreCandidate(query, agentSearchFields(workspace, agent));
     if (candidate && (!best || compareCandidates(candidate, best) < 0)) {
       best = { agent, ...candidate };
     }
@@ -122,15 +108,9 @@ function agentMatch(
   return best;
 }
 
-export interface WorkspaceRankOptions {
-  keepUnmatched?: boolean;
-  typoTolerant?: boolean;
-}
-
 export type WorkspaceRanker = (
   workspaces: readonly CommandCenterWorkspaceResult[],
   query: string,
-  options?: WorkspaceRankOptions,
 ) => readonly CommandCenterWorkspaceResult[];
 
 /**
@@ -140,15 +120,13 @@ export type WorkspaceRanker = (
  * (see `MatchClass`), never on a change-request hit; such a match comes back naming that agent,
  * and opens it. Each row ranks by the match it shows.
  *
- * An empty query lists every workspace, most recent first. `keepUnmatched` keeps rows nothing
- * here matches, ranked last: archived rows come from the host's own search, which is
- * typo-tolerant, so the host is the authority on whether they match.
+ * An empty query lists every workspace, most recent first.
  *
  * The ranker remembers the row it made for each workspace and agent, so a row matched through
  * the same agent is the same object on every keystroke and its list row does not re-render.
  * It also remembers its last ranking of each list: the sections rebuild when any of their
- * sources changes, such as the host's archived matches landing after a keystroke, and the
- * active workspaces need not be ranked again for the same query.
+ * sources changes, such as archived matches landing after a keystroke, and the active
+ * workspaces need not be ranked again for the same query.
  */
 export function createWorkspaceRanker(): WorkspaceRanker {
   const viaAgent = new WeakMap<
@@ -175,36 +153,20 @@ export function createWorkspaceRanker(): WorkspaceRanker {
 
   const rankings = new WeakMap<
     readonly CommandCenterWorkspaceResult[],
-    {
-      query: string;
-      keepUnmatched: boolean;
-      typoTolerant: boolean;
-      ranked: readonly CommandCenterWorkspaceResult[];
-    }
+    { query: string; ranked: readonly CommandCenterWorkspaceResult[] }
   >();
 
-  return (workspaces, query, options = {}) => {
-    const keepUnmatched = options.keepUnmatched ?? false;
-    const typoTolerant = options.typoTolerant ?? false;
+  return (workspaces, query) => {
     const last = rankings.get(workspaces);
-    if (
-      last &&
-      last.query === query &&
-      last.keepUnmatched === keepUnmatched &&
-      last.typoTolerant === typoTolerant
-    ) {
-      return last.ranked;
-    }
-    const ranked = rank(workspaces, query, keepUnmatched, typoTolerant);
-    rankings.set(workspaces, { query, keepUnmatched, typoTolerant, ranked });
+    if (last?.query === query) return last.ranked;
+    const ranked = rank(workspaces, query);
+    rankings.set(workspaces, { query, ranked });
     return ranked;
   };
 
   function rank(
     workspaces: readonly CommandCenterWorkspaceResult[],
     query: string,
-    keepUnmatched: boolean,
-    typoTolerant: boolean,
   ): CommandCenterWorkspaceResult[] {
     if (!query.trim()) return [...workspaces].sort(compareByRecency);
 
@@ -213,9 +175,9 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     for (const workspace of workspaces) {
       const changeRequestHit =
         changeRequestNumber !== null && workspace.changeRequestNumber === changeRequestNumber;
-      const own = scoreCandidate(query, ownSearchFields(workspace), typoTolerant);
+      const own = scoreCandidate(query, ownSearchFields(workspace));
       // A change-request hit is the workspace's own answer to the query.
-      const throughAgent = changeRequestHit ? null : agentMatch(workspace, query, typoTolerant);
+      const throughAgent = changeRequestHit ? null : agentMatch(workspace, query);
       // An agent is named only when it matches in a closer class than the workspace's own text.
       if (
         throughAgent &&
@@ -230,14 +192,6 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         });
       } else if (own || changeRequestHit) {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
-      } else if (keepUnmatched) {
-        matches.push({
-          workspace,
-          via: HOST_MATCH,
-          candidate: null,
-          agent: null,
-          changeRequestHit,
-        });
       }
     }
     matches.sort(compareScoredWorkspaces);

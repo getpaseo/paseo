@@ -1,4 +1,6 @@
 const versionPattern = /^(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/;
+// Matches NIGHTLY_VERSION_SOURCE in scripts/release-version-utils.mjs.
+const nightlyVersionPattern = /^\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*$/;
 const stableIosBuildSlot = 999;
 const FDROID_ABI_VERSION_CODE_SUFFIXES = {
   "armeabi-v7a": 1,
@@ -48,6 +50,19 @@ function getNativeReleaseVersion(version) {
   };
 }
 
+/**
+ * The version the Expo config declares. Stable and Beta carry their native build numbers.
+ * A Nightly ships only as desktop and npm builds, which read this config to export the web
+ * app, so it keeps its own version and takes no native build number from Stable or Beta.
+ */
+function getAppConfigVersion(version) {
+  if (nightlyVersionPattern.test(version)) {
+    return { version, native: null };
+  }
+  const native = getNativeReleaseVersion(version);
+  return { version: native.appVersion, native };
+}
+
 function getFdroidVersionCodes(version) {
   const { androidVersionCode } = getNativeReleaseVersion(version);
   return Object.entries(FDROID_ABI_VERSION_CODE_SUFFIXES).map(([abi, suffix]) => ({
@@ -58,6 +73,7 @@ function getFdroidVersionCodes(version) {
 
 module.exports = {
   FDROID_ABI_VERSION_CODE_SUFFIXES,
+  getAppConfigVersion,
   getFdroidVersionCodes,
   getNativeReleaseVersion,
 };

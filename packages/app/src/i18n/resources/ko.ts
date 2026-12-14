@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -107,10 +108,13 @@ export const ko: TranslationResources = {
       workspaces: "워크스페이스",
       recentWorkspaces: "최근 워크스페이스",
       archivedWorkspaces: "보관된 워크스페이스",
+      moreArchivedAgents: "보관된 에이전트 더 보기",
+      moreArchivedWorkspaces: "보관된 워크스페이스 더 보기",
+      recentlyArchived: "최근 보관됨",
+      showAllArchived: "보관된 항목 모두 보기",
+      showAllArchivedAgents: "보관된 에이전트 모두 보기",
       archivedPlaceholder: "보관함 검색...",
       noArchivedWorkspaces: "보관된 워크스페이스가 없습니다",
-      archivedCut: "최근 {{count}}개 표시 중. 입력하여 전체 검색.",
-      archivedMatchesCut: "최근 일치 {{count}}개 표시 중. 더 입력해 좁히세요.",
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
@@ -799,6 +803,7 @@ export const ko: TranslationResources = {
         preparingTerminal: "터미널 탭 준비 중",
         preparingTerminalTooltip: "터미널 준비 중...",
         newBrowser: "새 브라우저",
+        reopenClosedTab: "닫은 탭 다시 열기",
         maximizePane: "창 최대화",
         restorePane: "창 복원",
         closePane: "창 닫기",
@@ -831,6 +836,9 @@ export const ko: TranslationResources = {
           "에이전트를 다시 로드했지만 제공자 기록이 이 채팅과 일치하지 않아 동기화하지 않았습니다",
         failedToReloadAgent: "에이전트를 다시 로드하지 못했습니다",
         failedToCloseAgent: "에이전트를 닫지 못했습니다",
+        agentArchived: "에이전트를 보관했습니다",
+        agentsArchivedCount: "에이전트 {{count}}개를 보관했습니다",
+        undoArchive: "실행 취소",
       },
       confirmations: {
         close: "닫기",
@@ -1404,6 +1412,10 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    noProject: {
+      title: "프로젝트 없음",
+      createWorkspace: "프로젝트 없이 새 워크스페이스 생성",
+    },
     plugins: {
       title: "플러그인",
     },
@@ -1566,6 +1578,7 @@ export const ko: TranslationResources = {
       branch: "브랜치",
       baseNotApplicable: "해당 없음",
       host: "호스트",
+      noProject: "프로젝트 없음",
     },
     titlePlaceholder: "제목(선택 사항)",
     errors: {
@@ -1577,6 +1590,7 @@ export const ko: TranslationResources = {
         "{{branch}} 브랜치는 프로젝트 디렉터리에 체크아웃되어 있습니다. 거기서 작업하려면 프로젝트 디렉터리를 선택하거나, 새 브랜치를 만드세요.",
       branchInWorktree:
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
+      noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
     },
     tooltips: {
       project: "프로젝트 선택",
@@ -2562,7 +2576,6 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
-    working: "작업 중",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
@@ -3145,9 +3158,17 @@ export const ko: TranslationResources = {
       versionDiffers: "이 기기와 버전이 다릅니다",
       releaseChannel: {
         label: "릴리스 채널",
-        description: "Beta로 전환하면 업데이트를 더 빨리 받고 개선에 참여할 수 있습니다",
+        description: "Nightly는 main이 변경된 날에 빌드됩니다",
+        nightlyDescription: "main이 변경된 날에 빌드됩니다. 문제가 생길 수 있습니다.",
+        leavingNightly: "안정 버전이 따라잡을 때까지 이 Nightly가 설치된 상태로 유지됩니다",
         stable: "안정",
-        beta: "베타",
+        nightly: "Nightly",
+        reportIssue: "문제 신고",
+        viewChanges: "변경 사항 보기",
+        confirmTitle: "Nightly로 전환할까요?",
+        confirmMessage:
+          "Nightly는 main이 변경된 날에 새로 빌드됩니다. 문제가 생길 수 있습니다. 일상 업무에 Paseo를 사용한다면 안정 버전을 선택하세요.",
+        confirmLabel: "Nightly 사용",
       },
       autoUpdate: {
         label: "자동 업데이트",
@@ -3303,6 +3324,7 @@ export const ko: TranslationResources = {
         archiveWorkspace: "워크스페이스 보관",
         newTab: "새 탭",
         closeCurrentTab: "현재 탭 닫기",
+        reopenClosedTab: "닫은 탭 다시 열기",
         jumpToWorkspace: "워크스페이스로 이동",
         switchRecentWorkspace: "최근 워크스페이스 전환",
         switchRecentWorkspaceReverse: "최근 워크스페이스 전환(역순)",
@@ -3325,6 +3347,7 @@ export const ko: TranslationResources = {
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
         toggleCommandCenter: "명령 센터 토글",
+        showArchived: "보관된 항목 보기",
         showKeyboardShortcuts: "키보드 단축키 표시",
         toggleLeftSidebar: "왼쪽 사이드바 토글",
         toggleRightSidebar: "사이드 패널 토글",
@@ -3948,4 +3971,5 @@ export const ko: TranslationResources = {
       cancel: "취소",
     },
   },
+  mcpServer: mcpServer.ko,
 };

@@ -1,0 +1,229 @@
+import type {
+  DaemonPermission,
+  McpServerAccess,
+  McpServerConfigureAuthPatch,
+  McpServerCredential,
+  McpServerStatus,
+  SessionOutboundMessage,
+  TunnelProviderInfo,
+} from "@getpaseo/protocol/messages";
+
+/** A daemon subscription as the client hands it out: a snapshot, then change messages. */
+export interface McpServerObservation<Snapshot> {
+  subscribe(observer: {
+    snapshot(snapshot: Snapshot): void;
+    update(message: SessionOutboundMessage): void;
+    error?(error: unknown): void;
+  }): () => void;
+  release(): Promise<void>;
+}
+
+export interface McpServerConfigPatch {
+  enabled?: boolean;
+  tunnelProviderId?: string | null;
+  publicUrl?: string | null;
+  auth?: McpServerConfigureAuthPatch;
+}
+
+/** The part of the daemon client MCP Server settings use. */
+export interface McpServerClient {
+  getLastServerInfoMessage(): { features?: { mcpServer?: boolean } | null } | null;
+  observeMcpServerStatus(): McpServerObservation<{ status: McpServerStatus }>;
+  observeMcpServerAccess(): McpServerObservation<McpServerAccess>;
+  configureMcpServer(patch: McpServerConfigPatch): Promise<McpServerStatus>;
+  listTunnelProviders(): Promise<{ providers: TunnelProviderInfo[] }>;
+  createMcpServerToken(input: {
+    label: string;
+    permissions: DaemonPermission[];
+  }): Promise<{ credential: McpServerCredential; token: string }>;
+  revokeMcpServerCredential(credentialId: string): Promise<boolean>;
+}
+
+/** Where the model finds the host's client. The client changes as the host reconnects. */
+export interface McpServerHost {
+  getClient(): McpServerClient | null;
+  subscribe(listener: () => void): () => void;
+}
+
+export type McpServerLoad<T> =
+  | { kind: "loading" }
+  | { kind: "ready"; value: T }
+  | { kind: "error"; message: string };
+
+export type McpServerState =
+  | { host: "offline" }
+  | { host: "unsupported" }
+  | {
+      host: "online";
+      status: McpServerLoad<McpServerStatus>;
+      /** Fails on its own when this device may not manage access; status still shows. */
+      access: McpServerLoad<McpServerAccess>;
+    };
+
+export class McpServerUnavailableError extends Error {
+  constructor() {
+    super("The host is not connected.");
+    this.name = "McpServerUnavailableError";
+  }
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+const OFFLINE: McpServerState = { host: "offline" };
+const UNSUPPORTED: McpServerState = { host: "unsupported" };
+
+/**
+ * One host's MCP Server: its status, auth mode, and the tokens that can reach it. Every view of a
+ * host shares one model, so the host sends each change once. The model observes the host only
+ * while something is subscribed.
+ */
+export function createMcpServerModel(host: McpServerHost) {
+  let state: McpServerState = OFFLINE;
+  let client: McpServerClient | null = null;
+  let stopObserving: (() => void) | null = null;
+  let stopHost: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+
+  const publish = (next: McpServerState) => {
+    state = next;
+    for (const listener of listeners) listener();
+  };
+
+  const update = (change: {
+    status?: McpServerLoad<McpServerStatus>;
+    access?: McpServerLoad<McpServerAccess>;
+  }) => {
+    if (state.host !== "online") return;
+    publish({
+      host: "online",
+      status: change.status ?? state.status,
+      access: change.access ?? state.access,
+    });
+  };
+
+  const observe = (observed: McpServerClient): (() => void) => {
+    const current = () => client === observed;
+    const status = observed.observeMcpServerStatus();
+    const access = observed.observeMcpServerAccess();
+    status.subscribe({
+      snapshot: (snapshot) => {
+        if (current()) update({ status: { kind: "ready", value: snapshot.status } });
+      },
+      update: (message) => {
+        if (current() && message.type === "mcp_server.status.changed") {
+          update({ status: { kind: "ready", value: message.payload.status } });
+        }
+      },
+      error: (error) => {
+        if (current()) update({ status: { kind: "error", message: errorMessage(error) } });
+      },
+    });
+    access.subscribe({
+      snapshot: ({ credentials }) => {
+        if (current()) update({ access: { kind: "ready", value: { credentials } } });
+      },
+      update: (message) => {
+        if (current() && message.type === "mcp_server.access.changed") {
+          update({
+            access: { kind: "ready", value: { credentials: message.payload.credentials } },
+          });
+        }
+      },
+      error: (error) => {
+        if (current()) update({ access: { kind: "error", message: errorMessage(error) } });
+      },
+    });
+    return () => {
+      for (const observation of [status, access]) {
+        void observation
+          .release()
+          .catch((error: unknown) =>
+            console.error("MCP Server subscription cleanup failed", error),
+          );
+      }
+    };
+  };
+
+  const sync = () => {
+    const candidate = host.getClient();
+    // The runtime keeps a client across reconnects but clears server info until the handshake.
+    const next = candidate?.getLastServerInfoMessage() ? candidate : null;
+    if (next === client) return;
+    stopObserving?.();
+    stopObserving = null;
+    client = next;
+    if (!next) {
+      publish(OFFLINE);
+      return;
+    }
+    // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
+    if (next.getLastServerInfoMessage()?.features?.mcpServer !== true) {
+      publish(UNSUPPORTED);
+      return;
+    }
+    publish({
+      host: "online",
+      status: { kind: "loading" },
+      access: { kind: "loading" },
+    });
+    try {
+      stopObserving = observe(next);
+    } catch (error) {
+      // The client refuses to observe when its connection dropped after the handshake. The host
+      // runtime then reports the change, and the next sync starts over.
+      const failed = { kind: "error" as const, message: errorMessage(error) };
+      update({ status: failed, access: failed });
+    }
+  };
+
+  const start = () => {
+    stopHost = host.subscribe(sync);
+    sync();
+  };
+
+  const stop = () => {
+    stopHost?.();
+    stopHost = null;
+    stopObserving?.();
+    stopObserving = null;
+    client = null;
+    state = OFFLINE;
+  };
+
+  const requireClient = (): McpServerClient => {
+    if (!client || state.host !== "online") throw new McpServerUnavailableError();
+    return client;
+  };
+
+  return {
+    getSnapshot: (): McpServerState => state,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener);
+      if (!stopHost) start();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) stop();
+      };
+    },
+    async configure(patch: McpServerConfigPatch): Promise<void> {
+      const status = await requireClient().configureMcpServer(patch);
+      update({ status: { kind: "ready", value: status } });
+    },
+    async listTunnelProviders(): Promise<TunnelProviderInfo[]> {
+      return (await requireClient().listTunnelProviders()).providers;
+    },
+    createToken(input: { label: string; permissions: readonly DaemonPermission[] }) {
+      return requireClient().createMcpServerToken({
+        label: input.label,
+        permissions: [...input.permissions],
+      });
+    },
+    async revoke(credentialId: string): Promise<void> {
+      await requireClient().revokeMcpServerCredential(credentialId);
+    },
+  };
+}
+
+export type McpServerModel = ReturnType<typeof createMcpServerModel>;

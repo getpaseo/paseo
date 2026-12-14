@@ -1,0 +1,137 @@
+import type { ArchivedWorkspaceHeadItem, ArchiveHeadMeta } from "../../messages.js";
+import type {
+  AgentRecordChange,
+  AgentStorage,
+  StoredAgentRecord,
+} from "../../agent/agent-storage.js";
+import type {
+  ProjectMutation,
+  ProjectRegistry,
+  WorkspaceMutation,
+  WorkspaceRegistry,
+} from "../../workspace-registry.js";
+import type { CollectionSourceState } from "../../sync/index.js";
+import {
+  agentsOfWorkspaces,
+  archivedCandidates,
+  projectNameOf,
+  projectNamesOf,
+  toArchivedWorkspacePayload,
+  type ArchivedRecord,
+} from "./rows.js";
+
+export interface WorkspaceHeadSource {
+  workspaceRegistry: Pick<WorkspaceRegistry, "listAll">;
+  projectRegistry: Pick<ProjectRegistry, "list">;
+  agentStorage: Pick<AgentStorage, "listByWorkspaces">;
+}
+
+/**
+ * The agent used last, then every other titled agent, cut at `limit`. An untitled agent shows
+ * nothing a query could match, so only the latest is kept for opening the workspace on it.
+ */
+function headAgents(
+  agents: readonly StoredAgentRecord[],
+  limit: number,
+): { agents: StoredAgentRecord[]; cut: boolean } {
+  const [latest, ...rest] = agents;
+  if (!latest) return { agents: [], cut: false };
+  const titled = rest.filter((agent) => agent.title);
+  const kept = [latest, ...titled.slice(0, limit - 1)];
+  return { agents: kept, cut: titled.length > limit - 1 };
+}
+
+/** The latest `limit` of each kind, and whether either kind holds more. */
+function latestOfEachKind(candidates: readonly ArchivedRecord[], limit: number) {
+  const user = candidates.filter((workspace) => !workspace.background);
+  const background = candidates.filter((workspace) => workspace.background);
+  return {
+    head: [...user.slice(0, limit), ...background.slice(0, limit)],
+    hasOlder: user.length > limit || background.length > limit,
+  };
+}
+
+/**
+ * The head's rows. `ids` holds the workspaces the last read returned. A head that leaves
+ * projectless workspaces out (`includeProjectless: false`) cuts at `limit` among the rest, so a
+ * client that cannot show them still sees a full head and knows when older archives remain.
+ */
+export function createWorkspaceHeadReader(options: {
+  source: WorkspaceHeadSource;
+  limit: number;
+  agentsPerWorkspace: number;
+  includeProjectless: boolean;
+}) {
+  const { source, limit, agentsPerWorkspace, includeProjectless } = options;
+  let ids: ReadonlySet<string> = new Set();
+
+  async function read(): Promise<
+    CollectionSourceState<ArchivedWorkspaceHeadItem, ArchiveHeadMeta>
+  > {
+    const projectNames = projectNamesOf(await source.projectRegistry.list());
+    const candidates = archivedCandidates(await source.workspaceRegistry.listAll(), projectNames, {
+      includeProjectless,
+    });
+    const { head, hasOlder } = latestOfEachKind(candidates, limit);
+    const agentsByWorkspace = await agentsOfWorkspaces(source.agentStorage, head);
+    let cut = false;
+    const items = head.map((workspace) => {
+      const agents = headAgents(agentsByWorkspace.get(workspace.workspaceId)!, agentsPerWorkspace);
+      cut ||= agents.cut;
+      return {
+        ...toArchivedWorkspacePayload({
+          workspace,
+          projectName: projectNameOf(workspace, projectNames),
+          agents: agents.agents,
+        }),
+        background: workspace.background,
+      };
+    });
+    ids = new Set(head.map((workspace) => workspace.workspaceId));
+    return { items, meta: { hasOlder, complete: !hasOlder && !cut } };
+  }
+
+  return {
+    read,
+    /** Whether the last read listed the workspace. */
+    lists: (workspaceId: string | undefined) => workspaceId !== undefined && ids.has(workspaceId),
+  };
+}
+
+export type WorkspaceHeadReader = ReturnType<typeof createWorkspaceHeadReader>;
+
+export function workspaceMutationChangesHead(
+  reader: WorkspaceHeadReader,
+  mutation: WorkspaceMutation,
+): boolean {
+  if (mutation.kind !== "upsert") return true;
+  return Boolean(mutation.workspace?.archivedAt) || reader.lists(mutation.workspaceId);
+}
+
+export function projectMutationChangesHead(_mutation: ProjectMutation): boolean {
+  // Rare, and a rename or removal touches every archive of the project.
+  return true;
+}
+
+/** The fields a head row shows or orders its agents by. */
+const ROW_AGENT_FIELDS = [
+  "title",
+  "provider",
+  "internal",
+  "background",
+  "lastUserMessageAt",
+  "workspaceId",
+] as const satisfies readonly (keyof StoredAgentRecord)[];
+
+/**
+ * Whether an agent write can change a head row. A streaming agent writes its record on every
+ * snapshot; those writes change none of the row's fields, so they never re-read the head.
+ */
+export function agentChangeChangesHead(
+  reader: WorkspaceHeadReader,
+  { previous, next }: AgentRecordChange,
+): boolean {
+  if (!reader.lists(previous?.workspaceId) && !reader.lists(next?.workspaceId)) return false;
+  if (!previous || !next) return true;
+  return ROW_AGENT_FIELDS.some((field) => previous[field] !== next[field]);
+}
