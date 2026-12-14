@@ -2431,16 +2431,17 @@ export class AgentManager {
   }
 
   /**
-   * Subset of `getAgentWaitingOn` backed by work on this host (counted background work plus local
-   * awaited agents, excluding remote-host subscriptions). Used by cross-host subscribers to prevent
-   * mutual cross-host cycles from latching at `waitingOn > 0`.
+   * Subset of `getAgentWaitingOn` backed by work on this host (counted background work, running
+   * provider subagents, plus local awaited agents, excluding remote-host subscriptions). Used by
+   * cross-host subscribers to prevent mutual cross-host cycles from latching at `waitingOn > 0`.
    */
   getAgentLocalWaitingOn(agentId: string): number {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
       (this.awaitedAgents?.localAwaitedCount?.(agentId) ??
         this.awaitedAgents?.awaitedCount(agentId) ??
-        0)
+        0) +
+      (this.runningProviderSubagents.get(agentId)?.size ?? 0)
     );
   }
 

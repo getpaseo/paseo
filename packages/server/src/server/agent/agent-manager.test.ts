@@ -17576,14 +17576,19 @@ async function createProviderSubagentWaitingFixture() {
 test("running provider subagents count toward waitingOn and stop counting when they end", async () => {
   const { manager, agent, pushChild } = await createProviderSubagentWaitingFixture();
   expect(manager.getAgentWaitingOn(agent.id)).toBe(0);
+  expect(manager.getAgentLocalWaitingOn(agent.id)).toBe(0);
   pushChild("child-1", "running");
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(1));
+  await vi.waitFor(() => expect(manager.getAgentLocalWaitingOn(agent.id)).toBe(1));
   pushChild("child-2", "running");
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(2));
+  await vi.waitFor(() => expect(manager.getAgentLocalWaitingOn(agent.id)).toBe(2));
   pushChild("child-1", "completed");
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(1));
+  await vi.waitFor(() => expect(manager.getAgentLocalWaitingOn(agent.id)).toBe(1));
   pushChild("child-2", "completed");
   await vi.waitFor(() => expect(manager.getAgentWaitingOn(agent.id)).toBe(0));
+  await vi.waitFor(() => expect(manager.getAgentLocalWaitingOn(agent.id)).toBe(0));
 });
 
 test("running provider subagents announce every change of waitingOn", async () => {
