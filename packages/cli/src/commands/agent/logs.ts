@@ -94,20 +94,74 @@ function validateTimelinePage(
   }
 }
 
+const MAX_TAIL_PAGE_ROWS = 500;
+// Extra projected item collected past the tail while older pages remain, so
+// the curated transcript's slice(-tailCount) drops a possibly fragmentary
+// first item. The opening window also adds this many raw rows (see below).
+const TAIL_HEADROOM = 1;
+
+function nextPageLimit(input: {
+  tailCount: number | undefined;
+  pageLimit: number;
+  count: number;
+  tailWindow: number;
+  projectForTail: boolean;
+}): number {
+  if (input.tailCount === undefined) return input.pageLimit;
+  if (!input.projectForTail) {
+    return Math.min(input.pageLimit, Math.max(1, input.tailCount - input.count));
+  }
+  return Math.min(input.pageLimit, Math.max(1, input.tailWindow));
+}
+
+function hasCollectedTail(input: {
+  hasOlder: boolean;
+  tailCount: number | undefined;
+  projectForTail: boolean;
+  projectedCount: number | undefined;
+  count: number;
+}): boolean {
+  if (!input.hasOlder) return true;
+  if (input.tailCount === undefined) return false;
+  if (input.projectForTail) {
+    // While older pages remain, collect one projected item past the tail: the
+    // first entry of a page can be a fragment of a merged message, and the
+    // final transcript keeps only the last `tailCount` items.
+    return (input.projectedCount as number) > input.tailCount;
+  }
+  return input.count >= input.tailCount;
+}
+
+function projectedCountOf(pages: AgentTimelineItem[][]): number {
+  return projectAgentActivityItems(pages.toReversed().flat()).length;
+}
+
+// Kept as a helper so fetchOneShotTimelineItems stays within the lint
+// complexity limit.
+function assertPageEpoch(page: FetchAgentTimelinePayload, epoch: string | undefined): string {
+  if (page.reset || page.staleCursor || page.gap || (epoch !== undefined && page.epoch !== epoch)) {
+    throw new Error("Timeline changed while reading history; retry the command.");
+  }
+  return page.epoch;
+}
+
 export async function fetchOneShotTimelineItems(
   client: Pick<DaemonClient, "fetchAgentTimeline">,
   agentId: string,
   sinceTimestampMs: number | undefined,
   tailCount: number | undefined,
+  projectForTail: boolean = false,
 ): Promise<AgentTimelineItem[]> {
   if (tailCount === 0) return [];
   const pages: AgentTimelineItem[][] = [];
   let cursor: FetchAgentTimelineCursor | undefined;
   let epoch: string | undefined;
   let count = 0;
-  let pageLimit = 200;
+  let projectedCount: number | undefined;
+  let pageLimit = projectForTail ? MAX_TAIL_PAGE_ROWS : 200;
+  let tailWindow = tailCount === undefined ? pageLimit : tailCount + TAIL_HEADROOM;
   for (;;) {
-    const limit = Math.min(pageLimit, tailCount === undefined ? pageLimit : tailCount - count);
+    const limit = nextPageLimit({ tailCount, pageLimit, count, tailWindow, projectForTail });
     let page: FetchAgentTimelinePayload;
     try {
       page = await client.fetchAgentTimeline(agentId, {
@@ -125,22 +179,27 @@ export async function fetchOneShotTimelineItems(
       pageLimit = Math.max(1, Math.floor(limit / 2));
       continue;
     }
-    if (
-      page.reset ||
-      page.staleCursor ||
-      page.gap ||
-      (epoch !== undefined && page.epoch !== epoch)
-    ) {
-      throw new Error("Timeline changed while reading history; retry the command.");
-    }
-    epoch = page.epoch;
+    epoch = assertPageEpoch(page, epoch);
     validateTimelinePage(page, cursor);
     const entries = page.entries.filter(
       (entry) => sinceTimestampMs === undefined || Date.parse(entry.timestamp) >= sinceTimestampMs,
     );
     pages.push(entries.map((entry) => entry.item));
     count += entries.length;
-    if (!page.hasOlder || (tailCount !== undefined && count >= tailCount)) break;
+    if (projectForTail && tailCount !== undefined) {
+      projectedCount = projectedCountOf(pages);
+    }
+    if (
+      hasCollectedTail({
+        hasOlder: page.hasOlder,
+        tailCount,
+        projectForTail,
+        projectedCount,
+        count,
+      })
+    )
+      break;
+    tailWindow = Math.min(MAX_TAIL_PAGE_ROWS, tailWindow * 2);
     cursor = page.startCursor ?? undefined;
   }
   return pages.toReversed().flat();
@@ -193,7 +252,12 @@ function usesJsonOutput(options: AgentLogsOptions): boolean {
  * client can stop after collecting enough projected entries instead of pulling
  * the whole timeline and curating it down. Fetch one extra entry: the first
  * entry of a page can be a fragment of a merged message, and the final
- * transcript still keeps only the last `tailCount` entries.
+ * transcript still keeps only the last `tailCount` entries. The fetch keeps
+ * paging backwards, doubling its page size, until the locally projected
+ * items pass `tailCount` (or history runs out). The opening N+1 window only
+ * guarantees enough raw rows to project; whether to stop is decided by the
+ * projected count. For `--tail` above the page cap the opening request is
+ * capped like any other page.
  */
 function boundedTextTailCount(
   options: AgentLogsOptions,
@@ -209,7 +273,7 @@ function boundedTextTailCount(
   ) {
     return undefined;
   }
-  return tailCount + 1;
+  return tailCount;
 }
 
 type StreamingTextType = "assistant_message" | "reasoning";
@@ -492,6 +556,7 @@ export async function runLogsCommand(
       resolvedId,
       sinceTimestampMs,
       fetchTailCount,
+      boundedTailCount !== undefined,
     );
     if (options.filter) {
       timelineItems = timelineItems.filter((item) => matchesFilter(item, options.filter));
