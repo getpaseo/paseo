@@ -1411,6 +1411,9 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    noProject: {
+      title: "프로젝트 없음",
+    },
     plugins: {
       title: "플러그인",
     },

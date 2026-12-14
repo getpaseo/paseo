@@ -938,6 +938,15 @@ describe("sidebar data SDK boundary", () => {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
         const workspaceIssues: unknown = snapshot?.metadata.issues;
         void workspaceIssues;
+        if (snapshot) {
+          const owner: ProjectRef | null = snapshot.project;
+          const projectFields: [string | null, string | null, string | null, "git" | "non_git" | "directory" | null] = [snapshot.projectId, snapshot.projectDisplayName, snapshot.projectRootPath, snapshot.projectKind];
+          // @ts-expect-error a workspace may belong to no project
+          const projectKey: string = snapshot.project.key;
+          void owner; void projectFields; void projectKey;
+        }
+        const ownedBy: readonly WorkspaceRef[] = useWorkspaces({ where: item => item.project?.key === "project-key" });
+        void ownedBy;
         const title: string | null = useWorkspace("workspace", item => item.name);
         const status = useAgent(agent, item => ({ status: item.status }), (a, b) => a?.status === b?.status);
         const agentSnapshot = useAgent(agent);

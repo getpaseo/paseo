@@ -12,10 +12,11 @@ import type { DirectoryReplicaMutation } from "@/runtime/replica-cache";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import { AgentStoreProjection } from "./internal/agent-store";
 
-// A member hydrated from its timeline or restored from the replica cache carries
-// no placement. Every other path in this flow derives one from the working
-// directory, so this one does too; returning nothing here would drop the member
-// from the merged directory and delete the conversation on the next catch-up.
+// A member hydrated from its timeline carries no placement yet. Every other path
+// in this flow derives one from the working directory, so this one does too;
+// returning nothing here would drop the member from the merged directory and
+// delete the conversation on the next catch-up. A member whose workspace belongs
+// to no project keeps its null placement.
 function projectAgentDirectoryEntry(agent: Agent): FetchAgentsEntry {
   return {
     agent: projectAgentSnapshot(agent),

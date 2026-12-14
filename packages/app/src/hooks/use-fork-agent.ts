@@ -105,6 +105,36 @@ function buildForkDraftSetup(agent: ForkAgentSource): WorkspaceDraftTabSetup | u
   };
 }
 
+/**
+ * Where a fork into a new workspace starts. An agent whose workspace belongs to no project forks
+ * into New workspace with no project, never into a project made from its directory.
+ */
+export function resolveForkNewWorkspace(input: {
+  serverId: string;
+  agent: ForkAgentSource;
+  draftId: string;
+}): { sourceDirectory: string | undefined; route: ReturnType<typeof buildNewWorkspaceRoute> } {
+  const { agent } = input;
+  if (agent.projectPlacement === null) {
+    return {
+      sourceDirectory: undefined,
+      route: buildNewWorkspaceRoute({ serverId: input.serverId, draftId: input.draftId }),
+    };
+  }
+  const sourceDirectory =
+    agent.projectPlacement?.checkout?.cwd?.trim() || agent.cwd.trim() || undefined;
+  return {
+    sourceDirectory,
+    route: buildNewWorkspaceRoute({
+      serverId: input.serverId,
+      sourceDirectory,
+      displayName: agent.projectPlacement?.projectName,
+      projectId: agent.projectPlacement?.projectKey,
+      draftId: input.draftId,
+    }),
+  };
+}
+
 function buildForkDraftTabTarget(
   setup: WorkspaceDraftTabSetup | undefined,
   draftId: string,
@@ -168,24 +198,15 @@ export function useForkAgent(
       }
 
       const draftId = await prepareForkDraft();
-      const sourceDirectory =
-        agent.projectPlacement?.checkout?.cwd?.trim() || agent.cwd.trim() || undefined;
+      const fork = resolveForkNewWorkspace({ serverId, agent, draftId });
       if (draftSetup) {
         useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
           draftId,
           setup: draftSetup,
-          sourceDirectory,
+          sourceDirectory: fork.sourceDirectory,
         });
       }
-      router.push(
-        buildNewWorkspaceRoute({
-          serverId,
-          sourceDirectory,
-          displayName: agent.projectPlacement?.projectName,
-          projectId: agent.projectPlacement?.projectKey,
-          draftId,
-        }),
-      );
+      router.push(fork.route);
     } catch (error) {
       toast?.error(toErrorMessage(error) || t("message.actions.forkFailed"));
     }

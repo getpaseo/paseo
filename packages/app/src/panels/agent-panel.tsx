@@ -108,6 +108,7 @@ import {
   selectAgentTimelineState,
   selectAgentTimelineTurnPresentation,
   type Agent,
+  type SessionState,
   useSessionStore,
 } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
@@ -299,6 +300,23 @@ function renderChatAgentNonReadyView(args: {
     return <AgentLoadingView serverId={serverId} agentId={agentId} />;
   }
   return null;
+}
+
+/**
+ * The placement of the agent's own record. Null means its workspace belongs to no project, so it
+ * must not fall through to another record; undefined means no placement has arrived yet.
+ */
+function selectAgentProjectPlacement(
+  state: { sessions: Record<string, SessionState> },
+  serverId: string,
+  agentId: string | null | undefined,
+): Agent["projectPlacement"] {
+  if (!agentId) {
+    return undefined;
+  }
+  const session = state.sessions[serverId];
+  const agent = session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId);
+  return agent?.projectPlacement;
 }
 
 function shouldStoreFetchedAgentInActiveDirectory(agent: Agent): boolean {
@@ -601,17 +619,7 @@ function AgentPanelBody({
   const hasSession = useSessionStore((state) => Boolean(state.sessions[serverId]));
   const projectPlacement = useStoreWithEqualityFn(
     useSessionStore,
-    (state) => {
-      if (!agentId) {
-        return null;
-      }
-      const session = state.sessions[serverId];
-      return (
-        session?.agents?.get(agentId)?.projectPlacement ??
-        session?.agentDetails?.get(agentId)?.projectPlacement ??
-        null
-      );
-    },
+    (state) => selectAgentProjectPlacement(state, serverId, agentId),
     (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
   );
   const agentState = useSessionStore(
@@ -809,17 +817,7 @@ function ChatAgentContent({
   );
   const projectPlacement = useStoreWithEqualityFn(
     useSessionStore,
-    (state) => {
-      if (!agentId) {
-        return null;
-      }
-      const session = state.sessions[serverId];
-      return (
-        session?.agents?.get(agentId)?.projectPlacement ??
-        session?.agentDetails?.get(agentId)?.projectPlacement ??
-        null
-      );
-    },
+    (state) => selectAgentProjectPlacement(state, serverId, agentId),
     (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b),
   );
   const isInitializingFromMap = useSessionStore((state) =>

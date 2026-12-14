@@ -45,7 +45,8 @@ export type WorkspaceIndicator =
 export interface PluginWorkspaceSnapshot {
   readonly ref: WorkspaceRef;
   readonly hostId: string;
-  readonly project: ProjectRef;
+  /** Null when the workspace belongs to no project. The `project*` fields are null with it. */
+  readonly project: ProjectRef | null;
   readonly pinnedAt: string | null;
   readonly labels: readonly string[];
   readonly background: boolean;
@@ -62,11 +63,11 @@ export interface PluginWorkspaceSnapshot {
   readonly indicator: WorkspaceIndicator;
   readonly indicatorLabel: string | null;
   readonly id: string;
-  readonly projectId: string;
-  readonly projectDisplayName: string;
-  readonly projectRootPath: string;
+  readonly projectId: string | null;
+  readonly projectDisplayName: string | null;
+  readonly projectRootPath: string | null;
   readonly directory: string;
-  readonly projectKind: "git" | "non_git" | "directory";
+  readonly projectKind: "git" | "non_git" | "directory" | null;
   readonly kind: "directory" | "local_checkout" | "checkout" | "worktree";
   readonly name: string;
   readonly title: string | null;

@@ -1415,6 +1415,9 @@ export const en = {
     pinned: {
       title: "Pinned",
     },
+    noProject: {
+      title: "No project",
+    },
     plugins: {
       title: "Plugins",
     },

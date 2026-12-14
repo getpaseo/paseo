@@ -121,9 +121,11 @@ export class AgentStoreProjection {
     const accepted = this.accept({
       ...normalized,
       workspaceId: normalized.workspaceId ?? legacyWorkspaceId,
-      projectPlacement:
-        resolveProjectPlacement({ projectPlacement: delta.project, cwd: normalized.cwd }) ??
-        previous?.projectPlacement,
+      // An update without a project keeps the one already known; null means no project.
+      projectPlacement: resolveProjectPlacement({
+        projectPlacement: delta.project === undefined ? previous?.projectPlacement : delta.project,
+        cwd: normalized.cwd,
+      }),
     });
     if (accepted.archivedAt) {
       clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId: accepted.id });
