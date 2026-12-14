@@ -1,4 +1,5 @@
 import type { DesktopUpdateMode } from "../settings/desktop-settings.js";
+import type { AppUpdateInstallAttempts } from "./app-update-install-attempt.js";
 import type { AppUpdatePacing } from "./app-update-pacing.js";
 import {
   isPacedRelease,
@@ -113,6 +114,7 @@ export interface AppUpdateServiceDeps {
   /** Position of this install in the rollout of `version`, in [0, 1). */
   bucket(version: string): Promise<number>;
   pacing: AppUpdatePacing;
+  installAttempts: AppUpdateInstallAttempts;
   updateMode?: () => DesktopUpdateMode | Promise<DesktopUpdateMode>;
   onDownloadProgress?(progress: AppUpdateDownloadProgress | null): void;
   reportSettingsError?(error: unknown): void;
@@ -120,6 +122,8 @@ export interface AppUpdateServiceDeps {
   reportAdmissionError?(error: unknown): void;
   reportRuntimeError?(error: unknown): void;
   reportInstallError?(message: string): void;
+  /** A silent install was skipped because the installer already failed for this version. */
+  reportInstallSuppressed?(targetVersion: string): void;
 }
 
 function buildCheckResult(input: {
@@ -154,16 +158,31 @@ function buildCheckResult(input: {
 async function performQuitAndInstall(
   runtime: AppUpdateRuntime,
   {
+    currentVersion,
     targetVersion,
     onBeforeQuit,
     restart,
+    installAttempts,
+    now,
   }: {
+    currentVersion: string;
     targetVersion: string;
     onBeforeQuit?: () => Promise<void>;
     restart: boolean;
+    installAttempts: AppUpdateInstallAttempts;
+    now: number;
   },
 ): Promise<void> {
   if (onBeforeQuit) await onBeforeQuit();
+  // The app quits right after the handoff, so the next launch is the one that finds out
+  // whether the installer worked.
+  await installAttempts.record({
+    fromVersion: currentVersion,
+    targetVersion,
+    attemptedAt: now,
+    isSilent: !restart,
+    isForceRunAfter: restart,
+  });
   const launch = await runtime.quitAndInstall({
     targetVersion,
     isSilent: !restart,
@@ -724,9 +743,12 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
         }
       }
       await performQuitAndInstall(deps.runtime, {
+        currentVersion,
         targetVersion: readyVersion,
         onBeforeQuit,
         restart,
+        installAttempts: deps.installAttempts,
+        now: deps.now(),
       });
 
       return {
@@ -770,6 +792,15 @@ export function createAppUpdateService(deps: AppUpdateServiceDeps): AppUpdateSer
       { spaced: false },
     );
     if (signal.aborted || !check.hasUpdate) {
+      return false;
+    }
+    // Running the installer again at every quit would repeat a failure nobody sees. The user
+    // can still install by hand, and a newer release is a different target.
+    if (
+      cachedUpdateInfo &&
+      (await deps.installAttempts.hasFailedInstall(cachedUpdateInfo.version))
+    ) {
+      deps.reportInstallSuppressed?.(cachedUpdateInfo.version);
       return false;
     }
 

@@ -1,9 +1,14 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdateMode } from "../settings/desktop-settings";
 
+import {
+  createAppUpdateInstallAttempts,
+  type AppUpdateInstallAttempts,
+} from "./app-update-install-attempt";
 import {
   AUTOMATIC_CHECK_INTERVAL_MS,
   UPDATE_COOLDOWN_MS,
@@ -191,7 +196,16 @@ const unpaced: AppUpdatePacing = {
   isInUpdateCooldown: async () => false,
 };
 
+/** An install whose installer launches never leave anything to inspect at the next launch. */
+const unrecorded: AppUpdateInstallAttempts = {
+  start: async () => undefined,
+  record: async () => undefined,
+  hasFailedInstall: async () => false,
+};
+
 function createService(input?: {
+  installAttempts?: AppUpdateInstallAttempts;
+  reportInstallSuppressed?: (targetVersion: string) => void;
   now?: () => number;
   bucket?: (version: string) => Promise<number>;
   pacing?: AppUpdatePacing;
@@ -206,6 +220,8 @@ function createService(input?: {
     now: input?.now ?? (() => Date.parse("2026-04-28T12:00:00.000Z")),
     bucket: input?.bucket ?? (async () => 0.99),
     pacing: input?.pacing ?? unpaced,
+    installAttempts: input?.installAttempts ?? unrecorded,
+    reportInstallSuppressed: input?.reportInstallSuppressed,
     updateMode: input?.updateMode,
     reportSettingsError: input?.reportSettingsError,
     onDownloadProgress: input?.onDownloadProgress,
@@ -2029,5 +2045,139 @@ describe("rollout admission", () => {
       latestVersion: "1.2.4",
       errorMessage: null,
     });
+  });
+});
+
+describe("install attempts", () => {
+  /** An app on `version` that shares its install attempt record with every other launch. */
+  async function createAttemptsInstall() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-update-attempts-"));
+    tempDirs.push(dir);
+    const filePath = path.join(dir, "app-update-install-attempt.json");
+    return {
+      filePath,
+      launch(version: string, now = Date.parse("2026-04-28T12:00:00.000Z")) {
+        const installAttempts = createAppUpdateInstallAttempts({
+          filePath: () => filePath,
+          currentVersion: () => version,
+          reportFailedInstall: () => undefined,
+        });
+        const suppressed: string[] = [];
+        const { runtime, service } = createService({
+          now: () => now,
+          bucket: async () => 0,
+          installAttempts,
+          reportInstallSuppressed: (targetVersion) => suppressed.push(targetVersion),
+        });
+        return { installAttempts, runtime, service, suppressed, version };
+      },
+    };
+  }
+
+  type Launch = ReturnType<Awaited<ReturnType<typeof createAttemptsInstall>>["launch"]>;
+
+  async function stageUpdate({ runtime, service, version }: Launch, update = rolledOutUpdate) {
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: update });
+    await service.checkForAppUpdate({
+      currentVersion: version,
+      releaseChannel: "stable",
+      intent: "automatic",
+    });
+    runtime.finishUpdateDownload(update);
+  }
+
+  function installOnQuit({ runtime, service, version }: Launch, update = rolledOutUpdate) {
+    runtime.nextCheck({ isUpdateAvailable: true, updateInfo: update });
+    return service.installUpdateOnQuit({
+      currentVersion: version,
+      releaseChannel: "stable",
+      signal: new AbortController().signal,
+    });
+  }
+
+  it("records a silent install on quit before the installer is launched", async () => {
+    const install = await createAttemptsInstall();
+    const launch = install.launch("1.2.3");
+    await stageUpdate(launch);
+    let recordedBeforeLaunch = false;
+    const quitAndInstall = launch.runtime.quitAndInstall.bind(launch.runtime);
+    launch.runtime.quitAndInstall = (request) => {
+      recordedBeforeLaunch = existsSync(install.filePath);
+      return quitAndInstall(request);
+    };
+
+    await installOnQuit(launch);
+
+    expect(recordedBeforeLaunch).toBe(true);
+    const relaunched = install.launch("1.2.3", Date.parse("2026-04-28T13:00:00.000Z"));
+    await relaunched.installAttempts.start();
+    expect(await relaunched.installAttempts.hasFailedInstall("1.2.4")).toBe(true);
+  });
+
+  it("does not run the installer again at quit for a target whose install failed", async () => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    await installOnQuit(first);
+
+    const second = install.launch("1.2.3");
+    await second.installAttempts.start();
+    await stageUpdate(second);
+    const installed = await installOnQuit(second);
+
+    expect(installed).toBe(false);
+    expect(second.runtime.installedVersions).toEqual([]);
+    expect(second.suppressed).toEqual(["1.2.4"]);
+  });
+
+  it("still installs on quit a newer target than the one that failed", async () => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    await installOnQuit(first);
+
+    const second = install.launch("1.2.3");
+    await second.installAttempts.start();
+    const newer = { ...rolledOutUpdate, version: "1.2.5" };
+    await stageUpdate(second, newer);
+    const installed = await installOnQuit(second, newer);
+
+    expect(installed).toBe(true);
+    expect(second.runtime.installedVersions).toEqual(["1.2.5"]);
+  });
+
+  it("still installs the failed target when the user asks for it", async () => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    await installOnQuit(first);
+
+    const second = install.launch("1.2.3");
+    await second.installAttempts.start();
+    second.runtime.nextCheck({ isUpdateAvailable: true, updateInfo: rolledOutUpdate });
+    const result = await second.service.downloadAndInstallUpdate({
+      currentVersion: "1.2.3",
+      releaseChannel: "stable",
+    });
+
+    expect(result.installed).toBe(true);
+    expect(second.runtime.installModes).toEqual([
+      { targetVersion: "1.2.4", isSilent: false, isForceRunAfter: true },
+    ]);
+  });
+
+  it("installs on quit again after the app has updated past the failed target", async () => {
+    const install = await createAttemptsInstall();
+    const first = install.launch("1.2.3");
+    await stageUpdate(first);
+    await installOnQuit(first);
+
+    const updated = install.launch("1.2.4");
+    await updated.installAttempts.start();
+    const next = { ...rolledOutUpdate, version: "1.2.5" };
+    await stageUpdate(updated, next);
+    const installed = await installOnQuit(updated, next);
+
+    expect(installed).toBe(true);
   });
 });

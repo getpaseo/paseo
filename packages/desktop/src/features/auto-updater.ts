@@ -19,6 +19,7 @@ import {
   type RuntimeUpdateCheckResult,
   type RuntimeUpdateInfo,
 } from "./app-update-service.js";
+import { createAppUpdateInstallAttempts } from "./app-update-install-attempt.js";
 import { createAppUpdatePacing } from "./app-update-pacing.js";
 import {
   rolloutBucket,
@@ -390,12 +391,28 @@ const appUpdatePacing = createAppUpdatePacing({
   },
 });
 
+const appUpdateInstallAttempts = createAppUpdateInstallAttempts({
+  filePath: () => path.join(app.getPath("userData"), "app-update-install-attempt.json"),
+  currentVersion: () => app.getVersion(),
+  reportFailedInstall: (attempt) => {
+    log.warn("[auto-updater] previous update install did not complete", {
+      ...attempt,
+      attemptedAt: new Date(attempt.attemptedAt).toISOString(),
+      currentVersion: attempt.fromVersion,
+    });
+  },
+  reportError: (error) => {
+    console.warn("[auto-updater] Update install record is unavailable:", error);
+  },
+});
+
 const appUpdateService = createAppUpdateService({
   runtime: new ElectronAppUpdateRuntime(),
   isPackaged: () => app.isPackaged,
   now: () => Date.now(),
   bucket: async (version) => rolloutBucket(await getStagingUserId(), version),
   pacing: appUpdatePacing,
+  installAttempts: appUpdateInstallAttempts,
   updateMode: async () => (await getDesktopSettingsStore().get()).updates.mode,
   onDownloadProgress: broadcastDownloadProgress,
   reportSettingsError: (error) => {
@@ -416,6 +433,14 @@ const appUpdateService = createAppUpdateService({
   reportInstallError: (message) => {
     console.error("[auto-updater] Failed to download/install update:", message);
   },
+  reportInstallSuppressed: (targetVersion) => {
+    log.warn(
+      "[auto-updater] not installing on quit: the installer already failed for this version",
+      {
+        targetVersion,
+      },
+    );
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -424,11 +449,12 @@ const appUpdateService = createAppUpdateService({
 
 /**
  * Notes the running version, so the launch that follows an update starts the
- * update cooldown. Call once when the app is ready. Never rejects.
+ * update cooldown, and checks whether the install the last launch handed to the
+ * installer completed. Call once when the app is ready. Never rejects.
  */
-export function startAppUpdatePacing(): Promise<void> {
-  if (!app.isPackaged) return Promise.resolve();
-  return appUpdatePacing.start();
+export async function startAppUpdateState(): Promise<void> {
+  if (!app.isPackaged) return;
+  await Promise.all([appUpdatePacing.start(), appUpdateInstallAttempts.start()]);
 }
 
 export async function checkForAppUpdate({
