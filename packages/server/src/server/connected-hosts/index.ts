@@ -50,6 +50,17 @@ export class HostError extends Error {
   }
 }
 const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
+// Live reachability belongs to the running process, not to saved configuration.
+// version/permissions/connectedAt also arrive with the remote hello (runtime Live only).
+const SavedFileSchema = SavedSchema.omit({
+  status: true,
+  lastOnlineAt: true,
+  nextRetryAt: true,
+  error: true,
+  version: true,
+  permissions: true,
+  connectedAt: true,
+});
 type Saved = z.infer<typeof SavedSchema>;
 export interface HostActor {
   sourceId: string;
@@ -86,13 +97,33 @@ export class ConnectedHosts {
     void this.ready.catch(() => {});
   }
   private async load(): Promise<void> {
+    let rewrite = false;
     try {
-      this.rows = z
-        .array(SavedSchema)
-        .parse(JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")));
+      const raw = JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")) as unknown;
+      const saved = z.array(SavedFileSchema).parse(raw);
+      // Older builds saved the full live summary. Rewrite once at startup so
+      // those files stop presenting stale reachability as current.
+      rewrite = JSON.stringify(raw) !== JSON.stringify(saved);
+      this.rows = [];
+      for (const row of saved) {
+        const loaded: Saved = Object.assign(row, {
+          status: row.enabled ? ("connecting" as const) : ("disabled" as const),
+          lastOnlineAt: null,
+          nextRetryAt: null,
+          error: null,
+        });
+        this.rows.push(loaded);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         throw new Error("Cannot read saved connected hosts", { cause: error });
+    }
+    if (rewrite && !this.closed && this.rows.length > 0) {
+      try {
+        await this.persist(this.rows);
+      } catch {
+        // Cleanup is best-effort; a failed rewrite must not block startup.
+      }
     }
     if (this.closed) return;
     for (const row of this.rows) {
@@ -119,7 +150,8 @@ export class ConnectedHosts {
     await mkdir(this.home, { recursive: true });
     const temp = join(this.home, `.hosts-${randomUUID()}.tmp`);
     try {
-      await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+      const config = rows.map((row) => SavedFileSchema.parse(row));
+      await writeFile(temp, JSON.stringify(config), { mode: 0o600 });
       await rename(temp, join(this.home, "hosts.json"));
     } finally {
       await rm(temp, { force: true });
