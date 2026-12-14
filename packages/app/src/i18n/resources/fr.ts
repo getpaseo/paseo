@@ -1596,6 +1596,11 @@ export const fr: TranslationResources = {
       baseNotApplicable: "Non applicable",
       host: "Hôte",
     },
+    projectFilter: {
+      placeholder: "Filtrer les projets",
+      clear: "Effacer le filtre",
+      empty: "Aucun projet correspondant",
+    },
     titlePlaceholder: "Titre (facultatif)",
     errors: {
       hostDisconnected: "L’hôte n’est pas connecté",

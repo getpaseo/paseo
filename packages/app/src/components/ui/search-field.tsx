@@ -3,13 +3,16 @@ import {
   Pressable,
   View,
   type NativeSyntheticEvent,
+  type StyleProp,
   type TextInputKeyPressEventData,
   type TextInputProps,
+  type ViewStyle,
 } from "react-native";
 import Search from "lucide-react-native/icons/search";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { FormTextInput } from "@/components/ui/form-field";
@@ -19,6 +22,7 @@ import {
   floatingChrome,
 } from "@/components/ui/floating-control";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -50,12 +54,20 @@ export interface SearchFieldProps {
    * floating control: its height and chrome, with the glyph where a floating button's sits.
    */
   variant?: "default" | "card" | "floating";
+  /** `outlined` renders a `surface0` frame with a resting `borderAccent` border on `surface1` cards. */
+  appearance?: "default" | "outlined";
   /** Escape empties the field. Off where Escape already closes the surface around it. */
   clearOnEscape?: boolean;
   autoFocus?: boolean;
   onSubmitEditing?: () => void;
+  /** Tab index for the inline clear button on web. Defaults to -1 when clearOnEscape is enabled. */
+  clearTabIndex?: -1 | 0;
   /** After the text and the clear button, such as a loading indicator. */
   trailing?: ReactNode;
+  disabled?: boolean;
+  frameStyle?: StyleProp<ViewStyle>;
+  onClear?: () => void;
+  onKeyPress?: TextInputProps["onKeyPress"];
   role?: TextInputProps["role"];
   "aria-activedescendant"?: string;
   "aria-controls"?: string;
@@ -79,10 +91,16 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
       fullWidth = false,
       size = "md",
       variant = "default",
+      appearance = "default",
       clearOnEscape = false,
       autoFocus,
       onSubmitEditing,
+      clearTabIndex,
       trailing,
+      disabled = false,
+      frameStyle,
+      onClear,
+      onKeyPress,
       role,
       "aria-activedescendant": ariaActiveDescendant,
       "aria-controls": ariaControls,
@@ -104,12 +122,24 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
     const handleClear = useCallback(() => {
       inputRef.current?.replaceText("");
       onChangeText("");
-    }, [onChangeText]);
+      onClear?.();
+    }, [onChangeText, onClear]);
     const handleKeyPress = useCallback(
       (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
-        if (event.nativeEvent.key === "Escape") handleClear();
+        if (clearOnEscape && event.nativeEvent.key === "Escape") {
+          const native = event.nativeEvent as TextInputKeyPressEventData & {
+            isComposing?: boolean;
+            keyCode?: number;
+          };
+          if (!isImeComposingKeyboardEvent(native) && inputRef.current?.getText()) {
+            event.preventDefault();
+            event.stopPropagation();
+            handleClear();
+          }
+        }
+        onKeyPress?.(event);
       },
-      [handleClear],
+      [clearOnEscape, handleClear, onKeyPress],
     );
     // The input owns its text, so an owner emptying `value` has to empty it too.
     useEffect(() => {
@@ -118,6 +148,7 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
 
     const isCompact = useIsCompactFormFactor();
     const card = variant === "card";
+    const resolvedClearTabIndex = clearTabIndex ?? (isWeb && clearOnEscape ? -1 : undefined);
     const leading = useMemo(() => {
       if (variant === "floating") {
         return (
@@ -153,8 +184,9 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         card && styles.fieldCard,
         card && (isCompact ? styles.fieldCardCompact : styles.fieldCardWide),
         variant === "floating" && styles.fieldFloating,
+        frameStyle,
       ],
-      [card, fullWidth, isCompact, variant],
+      [card, frameStyle, fullWidth, isCompact, variant],
     );
 
     return (
@@ -162,23 +194,27 @@ export const SearchField = forwardRef<EditingTextInputHandle, SearchFieldProps>(
         ref={setInputRef}
         testID={testID}
         size={size}
+        appearance={appearance}
         initialValue={value}
         onChangeText={onChangeText}
+        onClear={onClear}
         placeholder={placeholder}
         accessibilityLabel={accessibilityLabel ?? placeholder}
         autoCapitalize="none"
         autoCorrect={false}
+        editable={disabled ? false : undefined}
         returnKeyType="search"
         autoFocus={autoFocus}
         onSubmitEditing={onSubmitEditing}
         trailing={trailingContent}
-        onKeyPress={clearOnEscape ? handleKeyPress : undefined}
+        onKeyPress={clearOnEscape || onKeyPress ? handleKeyPress : undefined}
         role={role}
         aria-activedescendant={ariaActiveDescendant}
         aria-controls={ariaControls}
         aria-expanded={ariaExpanded}
         leading={leading}
         clearable={variant !== "floating"}
+        clearTabIndex={resolvedClearTabIndex}
         clearAccessibilityLabel={clearAccessibilityLabel}
         clearTestID={clearTestID}
         frameStyle={fieldStyle}

@@ -3,23 +3,13 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
-import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/keyboard";
 import { getForgePresentation } from "@/git/forge";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
-import { getHostProjectSourceDirectory, type HostProjectListItem } from "@/projects/host-projects";
 import { ICON_SIZE } from "@/styles/theme";
 import { pickerItemLabel, type PickerItem } from "../../new-workspace-picker-item";
 import type { ExistingWorktree } from "../existing-worktrees";
-import {
-  addProjectIcon,
-  branchIcon,
-  existingWorktreeIcon,
-  folderIcon,
-  ProjectIcon,
-  pullRequestIcon,
-} from "./icons";
+import { branchIcon, pullRequestIcon } from "./icons";
 
 interface OptionRowState {
   option: ComboboxOption;
@@ -30,96 +20,6 @@ interface OptionRowState {
 
 function IconBox({ children }: { children: ReactElement }): ReactElement {
   return <View style={styles.iconBox}>{children}</View>;
-}
-
-export function ProjectOption({
-  option,
-  selected,
-  active,
-  onPress,
-  project,
-  iconDataUri,
-  selectedServerId,
-  disabled,
-}: OptionRowState & {
-  project: HostProjectListItem | undefined;
-  iconDataUri: string | null;
-  selectedServerId: string;
-  disabled: boolean;
-}): ReactElement {
-  const leadingSlot = useMemo(
-    () =>
-      project ? (
-        <IconBox>
-          <ProjectIcon
-            projectViewKey={project.viewKey}
-            projectName={project.projectName}
-            iconDataUri={iconDataUri}
-          />
-        </IconBox>
-      ) : undefined,
-    [iconDataUri, project],
-  );
-  if (!project) return <View key={option.id} />;
-  return (
-    <ComboboxItem
-      testID={`new-workspace-project-picker-option-${project.viewKey}`}
-      label={project.projectName}
-      description={
-        getHostProjectSourceDirectory(project, selectedServerId) ?? project.iconWorkingDir
-      }
-      selected={selected}
-      active={active}
-      disabled={disabled}
-      onPress={onPress}
-      leadingSlot={leadingSlot}
-    />
-  );
-}
-
-export function AddProjectOption({ onPress }: { onPress: () => void }): ReactElement {
-  const { t } = useTranslation();
-  const openProjectKeys = useShortcutKeys("paseo/project.open");
-  const shortcut = useMemo(
-    () => (openProjectKeys ? <Shortcut chord={openProjectKeys} /> : null),
-    [openProjectKeys],
-  );
-  return (
-    <ComboboxItem
-      testID="new-workspace-project-picker-add-project"
-      label={t("sidebar.actions.addProject")}
-      onPress={onPress}
-      leadingSlot={addProjectIcon}
-      trailingSlot={shortcut}
-    />
-  );
-}
-
-const ISOLATION_LEADING: Record<string, ReactElement> = {
-  local: <IconBox>{folderIcon}</IconBox>,
-  worktree: <IconBox>{branchIcon}</IconBox>,
-  existing: <IconBox>{existingWorktreeIcon}</IconBox>,
-};
-
-export function IsolationOption({
-  option,
-  selected,
-  active,
-  onPress,
-  disabled,
-}: OptionRowState & { disabled: boolean }): ReactElement {
-  return (
-    <ComboboxItem
-      testID={`workspace-create-isolation-${option.id}`}
-      label={option.label}
-      description={option.description}
-      selected={selected}
-      active={active}
-      disabled={disabled}
-      onPress={onPress}
-      leadingSlot={ISOLATION_LEADING[option.id]}
-    />
-  );
 }
 
 const branchLeading = <IconBox>{branchIcon}</IconBox>;

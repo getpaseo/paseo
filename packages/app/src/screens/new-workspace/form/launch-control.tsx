@@ -35,6 +35,7 @@ import {
 import {
   FieldTriggerContent,
   useFieldTriggerStyle,
+  type FieldTriggerSize,
   type FieldTriggerVariant,
 } from "./field-trigger";
 
@@ -88,6 +89,8 @@ export interface LaunchControlProps {
   profiles: readonly TerminalProfile[];
   disabled?: boolean;
   variant: FieldTriggerVariant;
+  size?: FieldTriggerSize;
+  bordered?: boolean;
 }
 
 function TriggerIcon({
@@ -119,13 +122,15 @@ export function LaunchControl({
   profiles,
   disabled = false,
   variant,
+  size = "md",
+  bordered = false,
 }: LaunchControlProps) {
   const { t } = useTranslation();
   const router = useRouter();
   const [open, setOpen] = useState(false);
 
   const selectedProfile = useMemo(() => resolveLaunchProfile(target, profiles), [target, profiles]);
-  const triggerStyle = useFieldTriggerStyle(variant, disabled);
+  const triggerStyle = useFieldTriggerStyle(variant, disabled, bordered);
   const triggerIcon = useMemo(
     () => <TriggerIcon target={target} profile={selectedProfile} />,
     [selectedProfile, target],
@@ -168,6 +173,7 @@ export function LaunchControl({
             >
               <FieldTriggerContent
                 variant={variant}
+                size={size}
                 label={t("newWorkspace.launch.title")}
                 icon={triggerIcon}
                 value={triggerLabel}

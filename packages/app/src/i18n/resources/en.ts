@@ -1578,6 +1578,11 @@ export const en = {
       baseNotApplicable: "Not applicable",
       host: "Host",
     },
+    projectFilter: {
+      placeholder: "Filter projects",
+      clear: "Clear filter",
+      empty: "No matching projects",
+    },
     titlePlaceholder: "Title (optional)",
     errors: {
       hostDisconnected: "Host is not connected",

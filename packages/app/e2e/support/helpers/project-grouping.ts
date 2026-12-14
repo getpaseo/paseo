@@ -72,16 +72,18 @@ export async function beginWorkspaceFromProject(page: Page, projectName: string)
   await expect(group).toBeVisible({ timeout: PROJECT_VISIBILITY_TIMEOUT });
   await group.hover();
   await group.getByLabel(`Create a new workspace for ${projectName}`).click();
-  await expect(page.getByRole("button", { name: "Workspace project", exact: true })).toContainText(
-    projectName,
-    { timeout: PROJECT_VISIBILITY_TIMEOUT },
-  );
+  const selectedProject = page
+    .getByTestId("new-workspace-project-shortcuts")
+    .locator('[role="option"][aria-selected="true"]');
+  await expect(selectedProject).toContainText(projectName, { timeout: PROJECT_VISIBILITY_TIMEOUT });
 }
 
 export async function selectWorkspaceHost(page: Page, hostName: string): Promise<void> {
-  await page.getByRole("button", { name: "Host", exact: true }).click();
-  await page.getByRole("option", { name: hostName, exact: true }).click();
-  await expect(page.getByRole("button", { name: "Host", exact: true })).toContainText(hostName);
+  const hostOption = page
+    .getByTestId("new-workspace-host-shortcuts")
+    .getByRole("option", { name: hostName, exact: true });
+  await hostOption.click();
+  await expect(hostOption).toHaveAttribute("aria-selected", "true");
 }
 
 export async function createWorkspaceWithoutAgent(page: Page): Promise<void> {

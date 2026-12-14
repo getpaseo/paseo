@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ComboboxOption as ComboboxOptionType } from "@/components/ui/combobox";
 import { isWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
 import {
   filterWorkspaceProjectsForHost,
@@ -32,25 +31,23 @@ interface NewWorkspaceProjectPickerInput {
 interface NewWorkspaceProjectPickerState {
   selectedProject: HostProjectListItem | null;
   selectedSourceDirectory: string | null;
-  projectPickerOptions: ComboboxOptionType[];
   projectByOptionId: Map<string, HostProjectListItem>;
   selectedProjectOptionId: string;
-  projectTriggerLabel: string;
   handleSelectProjectOption: (id: string) => void;
 }
 
-function projectOptionId(projectId: string): string {
+export function projectOptionId(projectId: string): string {
   return `${PROJECT_OPTION_PREFIX}${projectId}`;
 }
 
-function computeProjectOptionData(projects: readonly HostProjectListItem[]) {
+function buildProjectByOptionId(
+  projects: readonly HostProjectListItem[],
+): Map<string, HostProjectListItem> {
   const projectByOptionId = new Map<string, HostProjectListItem>();
-  const options = projects.map((project) => {
-    const id = projectOptionId(project.viewKey);
-    projectByOptionId.set(id, project);
-    return { id, label: project.projectName };
-  });
-  return { options, projectByOptionId };
+  for (const project of projects) {
+    projectByOptionId.set(projectOptionId(project.viewKey), project);
+  }
+  return projectByOptionId;
 }
 
 function resolveWorkspaceIdFromProjectWorkspaceKey(input: {
@@ -159,8 +156,8 @@ export function useNewWorkspaceProjectPicker({
 
   const activeSelection = reconcileProjectSelection(projectSelection, selectionContext);
   const selectedProject = resolveProjectSelection(activeSelection, selectionContext);
-  const { options: projectPickerOptions, projectByOptionId } = useMemo(
-    () => computeProjectOptionData(selectableProjects),
+  const projectByOptionId = useMemo(
+    () => buildProjectByOptionId(selectableProjects),
     [selectableProjects],
   );
   const handleSelectProjectOption = useCallback(
@@ -187,10 +184,8 @@ export function useNewWorkspaceProjectPicker({
     selectedSourceDirectory: selectedProject
       ? getHostProjectSourceDirectory(selectedProject, selectedServerId)
       : null,
-    projectPickerOptions,
     projectByOptionId,
     selectedProjectOptionId: selectedProject ? projectOptionId(selectedProject.viewKey) : "",
-    projectTriggerLabel: selectedProject?.projectName ?? "Choose project",
     handleSelectProjectOption,
   };
 }
