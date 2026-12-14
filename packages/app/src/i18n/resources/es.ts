@@ -3138,9 +3138,17 @@ export const es: TranslationResources = {
       versionDiffers: "La versión difiere de este dispositivo.",
       releaseChannel: {
         label: "Canal de lanzamiento",
-        description: "Cambie aBetapara recibir actualizaciones antes y ayudar a darles forma",
+        description: "Hay builds Nightly los días en que main cambia",
+        nightlyDescription: "Se compila desde main los días en que cambia. Algo puede fallar.",
+        leavingNightly: "Esta Nightly sigue instalada hasta que Stable la alcance",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "Informar de un problema",
+        viewChanges: "Ver cambios",
+        confirmTitle: "¿Cambiar a Nightly?",
+        confirmMessage:
+          "Se compila una nueva Nightly desde main los días en que cambia. Algo puede fallar. Elige Stable si dependes de Paseo para tu trabajo diario.",
+        confirmLabel: "Usar Nightly",
       },
       autoUpdate: {
         label: "Actualizaciones automáticas",

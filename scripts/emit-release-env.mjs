@@ -1,17 +1,25 @@
-import { getReleaseInfoFromSourceTag } from "./release-version-utils.mjs";
+import { getNightlyBuildInfo, getReleaseInfoFromSourceTag } from "./release-version-utils.mjs";
 
 function usageAndExit(code = 1) {
-  process.stderr.write(`Usage: node scripts/emit-release-env.mjs --source-tag <tag>\n`);
+  process.stderr.write(
+    `Usage: node scripts/emit-release-env.mjs --source-tag <tag> [--nightly-version <version>]\n`,
+  );
   process.exit(code);
 }
 
 function parseArgs(argv) {
   let sourceTag = "";
+  let nightlyVersion = "";
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--source-tag") {
       sourceTag = argv[index + 1] ?? "";
+      index += 1;
+      continue;
+    }
+    if (arg === "--nightly-version") {
+      nightlyVersion = argv[index + 1] ?? "";
       index += 1;
       continue;
     }
@@ -21,15 +29,19 @@ function parseArgs(argv) {
     usageAndExit();
   }
 
-  if (!sourceTag) {
+  if (!sourceTag && !nightlyVersion) {
     usageAndExit();
   }
 
-  return sourceTag;
+  return { sourceTag, nightlyVersion };
 }
 
-const sourceTag = parseArgs(process.argv.slice(2));
-const info = getReleaseInfoFromSourceTag(sourceTag);
+// A Nightly build is dispatched by the Nightly workflow with its version; the
+// source tag then only names the rolling release it belongs to.
+const { sourceTag, nightlyVersion } = parseArgs(process.argv.slice(2));
+const info = nightlyVersion
+  ? getNightlyBuildInfo(nightlyVersion)
+  : getReleaseInfoFromSourceTag(sourceTag);
 
 const entries = [
   ["SOURCE_TAG", info.sourceTag],

@@ -43,14 +43,14 @@ export type SettingsRowControlLayout = "intrinsic" | "fill";
 
 /**
  * What app screens can add to a plugin-facing row: an accessory beside the label, such as an info
- * tip, an icon before the label, and a link to a page outside the app under the hint.
+ * tip, an icon before the label, and links to pages outside the app under the hint.
  */
 interface AppRowExtras {
   labelAccessory?: ReactNode;
   /** An icon before the label, such as the thing the row is about. */
   leading?: ReactNode;
-  /** A page outside the app that helps with this row, drawn under the hint as "Label ↗". */
-  link?: Pick<ExternalLinkProps, "href" | "label" | "accessibilityLabel" | "testID">;
+  /** Pages outside the app that help with this row, drawn under the hint as "Label ↗". */
+  links?: readonly SettingsRowLink[];
   /**
    * How the trailing control participates in adaptive wrapping:
    * - `"intrinsic"` (default): keeps its content width inline and when wrapped.
@@ -60,6 +60,11 @@ interface AppRowExtras {
   controlLayout?: SettingsRowControlLayout;
   errorTestID?: string;
 }
+
+export type SettingsRowLink = Pick<
+  ExternalLinkProps,
+  "href" | "label" | "accessibilityLabel" | "testID"
+>;
 
 interface AppSettingsRowProps extends Omit<SettingsRowProps, "label" | "hint">, AppRowExtras {
   label?: string;
@@ -86,7 +91,7 @@ export function SettingsRow({
   leading,
   labelAccessory,
   hint,
-  link,
+  links,
   error,
   errorTestID,
   controlLayout = "intrinsic",
@@ -94,7 +99,8 @@ export function SettingsRow({
   testID,
 }: AppSettingsRowProps) {
   const layout = useSettingsRowLayout();
-  const hasSubtext = Boolean(hint || link || error);
+  const hasLinks = links !== undefined && links.length > 0;
+  const hasSubtext = Boolean(hint || hasLinks || error);
   const rowStyle = useMemo(() => [layout.row, styles.adaptiveRow], [layout]);
   const leadStyle = useMemo(
     () => [styles.lead, hasSubtext ? styles.leadHinted : styles.leadPlain],
@@ -113,9 +119,11 @@ export function SettingsRow({
         <View style={styles.labelColumn}>
           {label ? <SettingsRowTitle label={label} accessory={labelAccessory} /> : null}
           {typeof hint === "string" ? <Text style={hintStyle}>{hint}</Text> : hint}
-          {link ? (
-            <View style={styles.link}>
-              <ExternalLink {...link} />
+          {hasLinks ? (
+            <View style={styles.links}>
+              {links.map((link) => (
+                <ExternalLink key={link.href} {...link} />
+              ))}
             </View>
           ) : null}
           {error ? (
@@ -281,7 +289,14 @@ const styles = StyleSheet.create((theme) => ({
   leading: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
   labelColumn: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   hintOnly: { marginTop: 0 },
-  link: { alignItems: "flex-start", marginTop: theme.spacing[1] },
+  links: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "flex-start",
+    columnGap: theme.spacing[3],
+    rowGap: theme.spacing[1],
+    marginTop: theme.spacing[1],
+  },
   control: { flexGrow: 0, flexShrink: 1, minWidth: 0, maxWidth: "100%" },
   controlFluid: {
     flexGrow: 1,
