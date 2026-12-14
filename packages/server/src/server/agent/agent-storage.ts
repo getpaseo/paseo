@@ -89,6 +89,7 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   previousSessions: z.array(PERSISTENCE_HANDLE_OBJECT_SCHEMA).optional(),
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().nullable().optional(),
+  lastSettledTurnId: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: z.string().nullable().optional(),
@@ -207,6 +208,9 @@ function mergeStoredAgentSnapshot(
   }
   if (existing?.background) {
     record.background = true;
+  }
+  if (!record.lastSettledTurnId && existing?.lastSettledTurnId) {
+    record.lastSettledTurnId = existing.lastSettledTurnId;
   }
   const previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions

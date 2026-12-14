@@ -4354,7 +4354,11 @@ test("clearRecipient still announces in-memory removals without stale replay whe
   });
   const events: Array<{ recipientId: string; id: string; reason: string }> = [];
   delivery.onWithdrawn((event) => {
-    events.push(event);
+    events.push({
+      recipientId: event.recipientId,
+      id: event.id,
+      reason: event.reason,
+    });
   });
 
   await delivery.enqueue({

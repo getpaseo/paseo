@@ -4,7 +4,7 @@ import {
 } from "@getpaseo/protocol/tool-name-normalization";
 import type { ToolCallTimelineItem } from "../../agent-sdk-types.js";
 
-export type FinishActivityEvent =
+export type SubscriptionActivityEvent =
   | { type: "turn_started" }
   | { type: "turn_completed" }
   | {
@@ -15,11 +15,11 @@ export type FinishActivityEvent =
     };
 
 export interface ReportTracker {
-  /** The watched child sent an agent message to its caller during this turn. */
+  /** The watched target sent an agent message to its subscriber during this turn. */
   markReported(): void;
-  /** Live child stream activity that shows whether substantive work continued after reporting. */
-  onActivity(event: FinishActivityEvent): void;
-  /** True when the child already messaged its caller and started no further tool work since. */
+  /** Live target stream activity that shows whether substantive work continued after reporting. */
+  onActivity(event: SubscriptionActivityEvent): void;
+  /** True when the target already messaged its subscriber and started no further tool work since. */
   isReported(): boolean;
 }
 
@@ -36,20 +36,18 @@ export function isSendAgentPromptTool(name: string): boolean {
 }
 
 /**
- * Tracks whether a watched child already reported to its caller at the end of its current turn.
- * A child that sends a message and wraps up does not need a duplicate `finished` wakeup; a child
- * that runs further tools or starts a new turn clears the mark so its later completion still fires.
+ * Tracks whether a watched target already reported directly to its subscriber at the end of its
+ * current turn. A target that calls `send_agent_prompt` and wraps up does not need a duplicate
+ * `finished` wakeup; a target that runs further tools or starts a new turn clears the mark so its
+ * later completion still fires. Durable subscriptions remain active regardless.
  */
 export function createReportTracker(options: { remote: boolean }): ReportTracker {
   let reported = false;
   let workedAfterReport = false;
-  // A watch starts for turn 1; only a turn_started after a completed turn begins a later turn.
-  // Ignoring turn 1's own turn_started prevents a late remote observation frame from clearing a
-  // report that already arrived over the send route.
+  // Only a turn_started after a completed turn resets per-turn state. Ignoring the first turn's
+  // turn_started prevents a late remote observation frame from clearing a report that already
+  // arrived over the send route.
   let turnEnded = false;
-  // On a remote child, the send_agent_message RPC can reach the caller's host slightly before
-  // earlier tool_call frames drain on the observation WebSocket. Once the matching send tool
-  // arrives on the stream, anything before it is discarded and later tools still clear the mark.
   let awaitingSendTool = false;
   const activeToolCalls = new Set<string>();
   const activeSendCalls = new Set<string>();

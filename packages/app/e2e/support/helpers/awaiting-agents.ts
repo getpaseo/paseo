@@ -63,7 +63,7 @@ export async function seedLeadAwaitingWorkers(workerCount: number): Promise<Lead
           provider: "mock/e2e-fast-stream",
           settings: { modeId: "load-test" },
           initialPrompt: `Please hold a running shell tool call for ${HOLD_WORKER_MS}ms.`,
-          notifyOnFinish: true,
+          subscribe: true,
         },
       });
       expect(response, `create worker ${index}`).not.toMatchObject({ isError: true });
