@@ -1916,9 +1916,9 @@ async function resolveBestComparisonBaseRef(
   throw new Error(`Base ref not found: ${baseRef}`);
 }
 
-// A bare name stands for the remote branch its local branch tracks, as it does when a worktree
-// is created, so a fork's `main` tracking `upstream/main` compares against and updates from
-// upstream rather than origin. A short `origin/main` names its remote and keeps it.
+// A bare name stands for the remote branch its local branch tracks, or `upstream/<branch>` on a
+// fork clone whose local branch still has Git's default `origin` tracking. A short `origin/main`
+// names its remote and keeps it.
 async function resolveBareBaseTrackedRef(
   cwd: string,
   baseRef: string,
@@ -1926,7 +1926,21 @@ async function resolveBareBaseTrackedRef(
 ): Promise<string | null> {
   const branch = branchNameFromRef(baseRef);
   if (branch !== baseRef.trim()) return null;
-  const tracked = await resolveTrackedBaseRef(cwd, branch, getRunGitCommand(context));
+  const upstreamRef = `refs/remotes/upstream/${branch}`;
+  const [tracked, hasUpstream] = await Promise.all([
+    resolveTrackedBaseRef(cwd, branch, getRunGitCommand(context)),
+    doesGitRefExist(cwd, upstreamRef, context),
+  ]);
+  if (
+    tracked &&
+    !tracked.startsWith("refs/remotes/origin/") &&
+    (await doesGitRefExist(cwd, tracked, context))
+  ) {
+    return tracked;
+  }
+  if (hasUpstream) {
+    return upstreamRef;
+  }
   return tracked && (await doesGitRefExist(cwd, tracked, context)) ? tracked : null;
 }
 
