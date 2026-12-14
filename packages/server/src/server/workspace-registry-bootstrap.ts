@@ -15,6 +15,7 @@ import {
   type ProjectRegistry,
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
+import { workspaceRegistryFiles } from "./workspace-registry-storage.js";
 import { pinPaseoWorktreeBranchIdentityIfMissing } from "../utils/worktree-metadata.js";
 import { resolveManagedWorkspaceScope } from "../utils/managed-workspace.js";
 
@@ -238,7 +239,7 @@ export async function bootstrapWorkspaceRegistries(options: {
   options.logger.info(
     {
       projectsFile: path.join(options.paseoHome, "projects", "projects.json"),
-      workspacesFile: path.join(options.paseoHome, "projects", "workspaces.json"),
+      workspacesFile: workspaceRegistryFiles(options.paseoHome).filePath,
       materializedProjects: projectRanges.size,
       materializedWorkspaces: recordsByDirectoryKey.size,
     },

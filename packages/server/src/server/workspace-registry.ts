@@ -5,6 +5,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import { existsWorkspaceRegistryOnDisk, loadWorkspaceRecords } from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
@@ -211,28 +212,21 @@ export interface WorkspaceRegistry {
 
 type RegistryRecord = PersistedProjectRecord | PersistedWorkspaceRecord;
 
-export function resolveUnownedWorkspaceRegistryPath(filePath: string): string {
-  return filePath.endsWith(".json")
-    ? `${filePath.slice(0, -5)}.unowned.json`
-    : `${filePath}.unowned.json`;
-}
-
 class FileBackedRegistry<TRecord extends RegistryRecord> {
-  private readonly filePath: string;
+  protected readonly filePath: string;
   protected readonly logger: Logger;
   private readonly schema: z.ZodType<TRecord, unknown>;
   private readonly getId: (record: TRecord) => string;
   private readonly activeIds = new Set<string>();
   private loaded = false;
+  private loading: Promise<void> | null = null;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
-  private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
-  private readonly splitStorage?: {
-    companionFilePath: string;
-    isCompanion: (record: TRecord) => boolean;
-  };
-  private companionFileExists = false;
+  protected readonly writeRecords: (
+    filePath: string,
+    records: readonly TRecord[],
+  ) => Promise<void>;
 
   constructor(options: {
     filePath: string;
@@ -241,10 +235,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     getId: (record: TRecord) => string;
     component: string;
     writeRecords?: (filePath: string, records: readonly TRecord[]) => Promise<void>;
-    splitStorage?: {
-      companionFilePath: string;
-      isCompanion: (record: TRecord) => boolean;
-    };
   }) {
     this.filePath = options.filePath;
     this.schema = options.schema;
@@ -254,7 +244,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       component: options.component,
     });
     this.writeRecords = options.writeRecords ?? writeJsonFileAtomic;
-    this.splitStorage = options.splitStorage;
   }
 
   async initialize(): Promise<void> {
@@ -266,13 +255,7 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       await fs.access(this.filePath);
       return true;
     } catch {
-      if (!this.splitStorage) return false;
-      try {
-        await fs.access(this.splitStorage.companionFilePath);
-        return true;
-      } catch {
-        return false;
-      }
+      return false;
     }
   }
 
@@ -336,23 +319,20 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     });
   }
 
-  private async readRecordsFile(targetPath: string): Promise<{
-    exists: boolean;
-    records: TRecord[];
-  }> {
+  /**
+   * The records on disk when the registry first loads. A subclass whose file needs stricter
+   * handling than "log and start empty" overrides this.
+   */
+  protected async readStoredRecords(): Promise<TRecord[]> {
     try {
-      const raw = await fs.readFile(targetPath, "utf8");
-      return {
-        exists: true,
-        records: z.array(this.schema).parse(JSON.parse(raw)),
-      };
+      const raw = await fs.readFile(this.filePath, "utf8");
+      return z.array(this.schema).parse(JSON.parse(raw));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT") {
-        return { exists: false, records: [] };
+      if (code !== "ENOENT") {
+        this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
-      this.logger.error({ err: error, filePath: targetPath }, "Failed to load registry file");
-      return { exists: true, records: [] };
+      return [];
     }
   }
 
@@ -360,18 +340,18 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     if (this.loaded) {
       return;
     }
+    // A failed load is retried by the next caller.
+    this.loading ??= this.loadFromDisk().finally(() => {
+      this.loading = null;
+    });
+    await this.loading;
+  }
 
+  private async loadFromDisk(): Promise<void> {
+    const records = await this.readStoredRecords();
     this.cache.clear();
-    const primary = await this.readRecordsFile(this.filePath);
-    for (const record of primary.records) {
+    for (const record of records) {
       this.cache.set(this.getId(record), record);
-    }
-    if (this.splitStorage) {
-      const companion = await this.readRecordsFile(this.splitStorage.companionFilePath);
-      this.companionFileExists = companion.exists;
-      for (const record of companion.records) {
-        this.cache.set(this.getId(record), record);
-      }
     }
     this.rebuildActiveIndex();
     this.loaded = true;
@@ -387,69 +367,6 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       for (const record of parsed) records.set(this.getId(record), record);
       return parsed;
     });
-  }
-
-  private partitionChanges(staged: Map<string, TRecord>) {
-    const records = Array.from(staged.values());
-    if (!this.splitStorage) {
-      const primaryChanged = !mapsEqualPartition(this.cache, staged, () => true);
-      return {
-        primaryChanged,
-        companionChanged: false,
-        recordsChanged: primaryChanged,
-        records,
-        primaryRecords: records,
-        companionRecords: [] as TRecord[],
-      };
-    }
-    const isCompanion = this.splitStorage.isCompanion;
-    const primaryChanged = !mapsEqualPartition(
-      this.cache,
-      staged,
-      (record) => !isCompanion(record),
-    );
-    const companionChanged = !mapsEqualPartition(this.cache, staged, isCompanion);
-    return {
-      primaryChanged,
-      companionChanged,
-      recordsChanged: primaryChanged || companionChanged,
-      records,
-      primaryRecords: records.filter((record) => !isCompanion(record)),
-      companionRecords: records.filter(isCompanion),
-    };
-  }
-
-  private async persistStagedChanges<TResult>(
-    staged: Map<string, TRecord>,
-    result: TResult,
-    hooks?: {
-      forcePersist?: (result: TResult) => boolean;
-      beforeWrite?: (records: readonly TRecord[]) => Promise<void>;
-    },
-  ): Promise<boolean> {
-    const {
-      primaryChanged,
-      companionChanged,
-      recordsChanged,
-      records,
-      primaryRecords,
-      companionRecords,
-    } = this.partitionChanges(staged);
-    const forcePersist = hooks?.forcePersist?.(result) === true;
-    if (!recordsChanged && !forcePersist) return false;
-    await hooks?.beforeWrite?.(records);
-    if (primaryChanged || (forcePersist && !companionChanged)) {
-      await this.writeRecords(this.filePath, primaryRecords);
-    }
-    const writeCompanion =
-      this.splitStorage &&
-      (companionChanged || forcePersist) &&
-      (companionRecords.length > 0 || this.companionFileExists);
-    if (writeCompanion) {
-      await this.writeRecords(this.splitStorage!.companionFilePath, companionRecords);
-      this.companionFileExists = true;
-    }
-    return recordsChanged;
   }
 
   protected async mutateCache<TResult>(
@@ -474,16 +391,18 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
       }
       const staged = new Map(this.cache);
       const result = updater(staged);
-      const recordsChanged = await this.persistStagedChanges(staged, result, hooks);
-      if (recordsChanged || hooks?.forcePersist?.(result)) {
-        await hooks?.afterWrite?.();
-        if (recordsChanged) {
-          this.cache.clear();
-          for (const [id, record] of staged) this.cache.set(id, record);
-        }
-        this.rebuildActiveIndex();
-        hooks?.afterCommit?.();
+      const recordsChanged = !mapsEqual(this.cache, staged);
+      if (!recordsChanged && !hooks?.forcePersist?.(result)) return result;
+      const records = Array.from(staged.values());
+      await hooks?.beforeWrite?.(records);
+      if (recordsChanged) await this.writeRecords(this.filePath, records);
+      await hooks?.afterWrite?.();
+      if (recordsChanged) {
+        this.cache.clear();
+        for (const [id, record] of staged) this.cache.set(id, record);
       }
+      this.rebuildActiveIndex();
+      hooks?.afterCommit?.();
       return result;
     } finally {
       release();
@@ -500,23 +419,12 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   }
 }
 
-function mapsEqualPartition<TKey, TValue>(
-  left: Map<TKey, TValue>,
-  right: Map<TKey, TValue>,
-  include: (value: TValue) => boolean,
-): boolean {
-  let leftCount = 0;
+function mapsEqual<TKey, TValue>(left: Map<TKey, TValue>, right: Map<TKey, TValue>): boolean {
+  if (left.size !== right.size) return false;
   for (const [key, value] of left) {
-    if (!include(value)) continue;
-    leftCount += 1;
-    const rightValue = right.get(key);
-    if (rightValue !== value) return false;
+    if (right.get(key) !== value) return false;
   }
-  let rightCount = 0;
-  for (const value of right.values()) {
-    if (include(value)) rightCount += 1;
-  }
-  return leftCount === rightCount;
+  return true;
 }
 
 export class FileBackedProjectRegistry
@@ -675,10 +583,17 @@ export class FileBackedWorkspaceRegistry
   private readonly settlingPublicationCounts = new Map<string, number>();
   private readonly deferredWaiters = new Map<string, Set<() => void>>();
 
+  private readonly legacyFilePath: string | null;
+
+  /**
+   * `filePath` is `workspaces.v2.json`. `legacyFilePath` is the `workspaces.json` it replaces,
+   * read once on the first start after an upgrade. See `workspace-registry-storage.ts`.
+   */
   constructor(
     filePath: string,
     logger: Logger,
     options?: {
+      legacyFilePath?: string;
       writeRecords?: (
         filePath: string,
         records: readonly PersistedWorkspaceRecord[],
@@ -692,12 +607,24 @@ export class FileBackedWorkspaceRegistry
       getId: (record) => record.workspaceId,
       component: "workspaces",
       writeRecords: options?.writeRecords,
-      // COMPAT(projectlessWorkspaces): added in v0.22.0, keep unowned records out of
-      // `workspaces.json` so older daemons' strict `projectId: z.string()` load never drops owned workspaces on downgrade.
-      splitStorage: {
-        companionFilePath: resolveUnownedWorkspaceRegistryPath(filePath),
-        isCompanion: (record) => record.projectId === null,
-      },
+    });
+    this.legacyFilePath = options?.legacyFilePath ?? null;
+  }
+
+  override existsOnDisk(): Promise<boolean> {
+    return existsWorkspaceRegistryOnDisk({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+    });
+  }
+
+  protected override readStoredRecords(): Promise<PersistedWorkspaceRecord[]> {
+    return loadWorkspaceRecords({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+      schema: PersistedWorkspaceRecordSchema,
+      writeRecords: this.writeRecords,
+      logger: this.logger,
     });
   }
 
