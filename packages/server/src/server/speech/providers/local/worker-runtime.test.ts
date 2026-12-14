@@ -136,6 +136,7 @@ describe("LocalSpeechWorkerRuntime", () => {
         virtualCwd = dir;
       },
       ensureVadModel: async (dir) => path.join(dir, "silero-vad", "silero_vad.onnx"),
+      sttThreads: 3,
     });
 
     const config: LocalSpeechWorkerConfig = {
@@ -178,6 +179,7 @@ describe("LocalSpeechWorkerRuntime", () => {
           joiner: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/joiner.int8.onnx",
         },
         tokens: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt",
+        numThreads: 3,
       },
     });
 

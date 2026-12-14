@@ -44,6 +44,7 @@ export interface LocalSpeechWorkerRuntimeOptions {
   mkdirSync?: (target: string, options: { recursive: boolean }) => void;
   chdir?: (target: string) => void;
   ensureVadModel?: (modelsDir: string, logger: pino.Logger) => Promise<string>;
+  sttThreads?: number;
 }
 
 function sttModelId(
@@ -77,6 +78,7 @@ export class LocalSpeechWorkerRuntime {
   private readonly fileExists?: (filePath: string) => boolean;
   private readonly ensureVadModel: (modelsDir: string, logger: pino.Logger) => Promise<string>;
   private readonly workerPaths: WorkerModelsDirScope;
+  private readonly sttThreads: number;
 
   private readonly sttEngines = new Map<string, LocalSttEngine>();
   private readonly sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
@@ -93,6 +95,7 @@ export class LocalSpeechWorkerRuntime {
     this.loadNative = options.loadNative;
     this.fileExists = options.fileExists;
     this.ensureVadModel = options.ensureVadModel ?? ensureSileroVadModel;
+    this.sttThreads = options.sttThreads ?? 2;
     this.workerPaths = new WorkerModelsDirScope({
       mkdirSync: options.mkdirSync,
       chdir: options.chdir,
@@ -184,7 +187,7 @@ export class LocalSpeechWorkerRuntime {
       {
         modelDir,
         engine: getLocalSttEngine(modelId),
-        numThreads: 2,
+        numThreads: this.sttThreads,
         debug: 0,
         loadNative: this.loadNative,
         fileExists: this.fileExists,

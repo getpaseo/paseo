@@ -140,6 +140,7 @@ Keys and base URLs follow the fallback rule above.
 - `PASEO_LOCAL_MODELS_DIR`, local model storage directory
 - `PASEO_DICTATION_LOCAL_STT_MODEL`, local dictation STT model ID
 - `PASEO_VOICE_LOCAL_STT_MODEL`, `PASEO_VOICE_LOCAL_TTS_MODEL`, local voice STT/TTS model IDs
+- `PASEO_LOCAL_STT_THREADS`, CPU threads for local speech-to-text (default: half the cores, between 2 and 4)
 - `PASEO_DICTATION_LANGUAGE`, dictation STT language
 - `PASEO_DICTATION_TRANSCRIPTION_PROMPT`, dictation prompt. Set it to an empty string to omit `prompt` for OpenAI-compatible endpoints that do not accept it.
 - `PASEO_VOICE_LANGUAGE`, voice mode STT language; falls back to `PASEO_DICTATION_LANGUAGE` when unset

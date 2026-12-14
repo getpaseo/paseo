@@ -1,4 +1,8 @@
+import { availableParallelism } from "node:os";
+
 import pino from "pino";
+
+import { resolveLocalSttThreads } from "./stt-threads.js";
 
 import type {
   LocalSpeechWorkerRequest,
@@ -29,9 +33,16 @@ function sendToParent(message: LocalSpeechWorkerToParentMessage): void {
   }
 }
 
+const sttThreads = resolveLocalSttThreads({
+  env: process.env,
+  availableParallelism: availableParallelism(),
+});
+logger.info({ sttThreads }, "Local speech worker started");
+
 const runtime = new LocalSpeechWorkerRuntime({
   logger,
   sendToParent,
+  sttThreads,
 });
 
 process.on("message", (message: LocalSpeechWorkerRequest) => {
