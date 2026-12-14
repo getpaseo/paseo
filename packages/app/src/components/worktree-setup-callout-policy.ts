@@ -6,6 +6,11 @@ export interface WorktreeSetupWorkspaceInput {
   projectId: string | null;
   projectKind: string | null;
   projectRootPath: string | null;
+  workspaceKind?: string;
+  worktreeSlug?: string | null;
+  gitRuntime?: {
+    isPaseoOwnedWorktree?: boolean | null;
+  } | null;
 }
 
 export interface ActiveGitWorkspaceProject {
@@ -30,12 +35,25 @@ export interface WorktreeSetupCalloutPolicy {
   testID: string;
 }
 
+export function isPaseoOwnedWorktreeWorkspace(
+  workspace: Pick<WorktreeSetupWorkspaceInput, "worktreeSlug" | "gitRuntime">,
+): boolean {
+  if (typeof workspace.gitRuntime?.isPaseoOwnedWorktree === "boolean") {
+    return workspace.gitRuntime.isPaseoOwnedWorktree;
+  }
+  return typeof workspace.worktreeSlug === "string" && workspace.worktreeSlug.trim().length > 0;
+}
+
 export function selectActiveGitWorkspaceProject(
   serverId: string,
   workspace: WorktreeSetupWorkspaceInput,
 ): ActiveGitWorkspaceProject | null {
   const projectId = workspace.projectId;
-  if (workspace.projectKind !== "git" || projectId === null) {
+  if (
+    workspace.projectKind !== "git" ||
+    projectId === null ||
+    !isPaseoOwnedWorktreeWorkspace(workspace)
+  ) {
     return null;
   }
 
