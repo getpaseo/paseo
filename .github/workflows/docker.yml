@@ -115,20 +115,29 @@ jobs:
   build:
     needs: setup
     if: needs.setup.outputs.publish != 'true'
-    runs-on: ubuntu-latest
+    # npm ci and tracing the daemon closure run on the target architecture.
+    # Check each target natively. Only publishing needs a multi-platform manifest.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           file: docker/base/Dockerfile
-          platforms: ${{ env.PLATFORMS }}
+          platforms: ${{ matrix.platform }}
           build-args: |
             PASEO_VERSION=${{ needs.setup.outputs.install_version }}
           tags: ${{ needs.setup.outputs.check_tag }}
@@ -136,7 +145,6 @@ jobs:
           # The check build does not export an image to attach attestations to.
           provenance: mode=max
           cache-from: type=gha,scope=paseo
-          cache-to: type=gha,scope=paseo,mode=max
 
   publish:
     needs: setup

@@ -940,7 +940,7 @@ describe("Provider switching with the daemon message queue", () => {
     expect(promptsOn(claude).join("\n")).not.toContain("Report M2");
   });
 
-  it("takes a queue held by Stop along with the prompt that switches", async () => {
+  it("runs a Stop-held message on the source before switching with the target options", async () => {
     const chat = await startClaudeChat();
     const { client, agentId, claude, codex, promptsOn, queuedIds } = chat;
     await chat.startLongClaudeTurn();
@@ -962,13 +962,18 @@ describe("Provider switching with the daemon message queue", () => {
       provider: "codex",
       text: "Carry on here",
       messageId: "msg-carry",
+      providerOptions: { plan_mode: true },
     });
 
     await vi.waitFor(async () => expect(await queuedIds()).toEqual([]), { timeout: 10_000 });
+    expect(promptsOn(claude)).toEqual(["First turn", "Long turn", "Held before Stop"]);
     expect(promptsOn(codex)).toHaveLength(1);
-    expect(promptsOn(codex)[0]).toContain("Held before Stop");
-    expect(promptsOn(codex)[0]).toContain("Carry on here");
-    expect(promptsOn(claude).join("\n")).not.toContain("Held before Stop");
+    const [history, prompt] = promptsOn(codex)[0].split("</chat-history-summary>");
+    expect(history).toContain("Held before Stop");
+    expect(prompt.trim()).toBe("Carry on here");
+    expect(daemon!.daemon.agentManager.getAgent(agentId)?.config.providerOptions).toEqual({
+      plan_mode: true,
+    });
   });
 
   it("holds a switch queued mid-turn until the turn ends, then runs it on the target", async () => {

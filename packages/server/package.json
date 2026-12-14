@@ -179,7 +179,8 @@
     "@vitest/ui": "4.1.12",
     "cross-env": "10.1.0",
     "tsx": "4.21.0",
-    "vitest": "4.1.12"
+    "vitest": "4.1.12",
+    "wrangler": "4.90.0"
   },
   "overrides": {
     "lightningcss": "1.30.1"
