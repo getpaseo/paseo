@@ -71,6 +71,66 @@ async function seedChangedAgent(
   }
 }
 
+for (const chatOutlineEnabled of [true, false]) {
+  test(`composer and Changes pill follow a timeline preview with outline ${chatOutlineEnabled ? "on" : "off"}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1550, height: 880 });
+    await page.addInitScript((enabled) => {
+      localStorage.setItem("@paseo:app-settings", JSON.stringify({ chatOutlineEnabled: enabled }));
+    }, chatOutlineEnabled);
+    const agent = await seedChangedAgent("composer-preview-");
+    try {
+      await openAgentRoute(page, agent);
+      await expect(composerChangesPill(page)).toBeVisible();
+      await fillComposerDraft(page, "Keep this draft");
+      const composer = page.getByTestId("message-input-root");
+      const timeline = page.getByTestId("agent-chat-scroll");
+      const readEdges = async () => {
+        const { left, right } = await composer.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return { left: rect.left, right: rect.right };
+        });
+        const pill = await composerChangesPill(page).evaluate(
+          (el) => el.getBoundingClientRect().left,
+        );
+        return { left, right, pill };
+      };
+      const original = await readEdges();
+      const padding = await timeline.evaluate((scroll) => {
+        const content = scroll.firstElementChild as HTMLElement;
+        return {
+          original: content.style.paddingRight,
+          base: getComputedStyle(content).paddingRight,
+        };
+      });
+
+      // A side preview reserves space inside the timeline without resizing the scroll viewport.
+      for (const width of [420, 560, 0]) {
+        const bounds = await timeline.evaluate(
+          (scroll, preview) => {
+            const content = scroll.firstElementChild as HTMLElement;
+            content.style.paddingRight = preview.width
+              ? `calc(${preview.base} + ${preview.width}px)`
+              : preview.original;
+            const rect = content.getBoundingClientRect();
+            const style = getComputedStyle(content);
+            return {
+              left: rect.left + parseFloat(style.paddingLeft),
+              right: rect.right - parseFloat(style.paddingRight),
+            };
+          },
+          { width, ...padding },
+        );
+        await expect.poll(readEdges).toEqual(width ? { ...bounds, pill: bounds.left } : original);
+      }
+      await expectComposerDraft(page, "Keep this draft");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+}
+
 test("composer diff stat reveals Changes, then opens the diff in the configured side pane", async ({
   page,
 }) => {

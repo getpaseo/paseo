@@ -23,8 +23,15 @@ const STYLE_ID = "paseo-chat-column-rail";
 // When the enclosing pane reserves an outline gutter, every tagged rail consumer receives
 // the same horizontal gutters in the browser's layout pass without re-rendering React subtrees
 // or growing Unistyles' CSS registry.
-const RAIL_RULE =
-  '[data-chat-rail-active="true"] [data-chat-rail-lane="true"]{padding-left:var(--paseo-chat-rail-left)!important;padding-right:var(--paseo-chat-rail-right)!important;}';
+const RAIL_RULE = `
+  [data-chat-rail-active="true"] [data-chat-rail-lane="true"] {
+    padding-left: var(--paseo-chat-rail-left) !important;
+    padding-right: var(--paseo-chat-rail-right) !important;
+  }
+  [data-chat-rail-reserved] [data-chat-rail-lane="true"] {
+    padding-right: var(--paseo-chat-reserved-right) !important;
+  }
+`;
 
 const BASE_SURFACE_STYLE: CSSProperties = {
   display: "flex",
@@ -98,11 +105,7 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
   const enabled = supportsChatOutline && chatOutlineEnabled;
   const inset = enabled && !isBelow ? CHAT_OUTLINE_GUTTER_INSET : 0;
 
-  useLayoutEffect(() => {
-    if (inset > 0) {
-      ensureChatColumnRailStyle();
-    }
-  }, [inset]);
+  useLayoutEffect(ensureChatColumnRailStyle, []);
 
   const outlineRail = useMemo<ChatOutlineRailState>(
     () => (enabled ? { enabled, inset } : DISABLED_CHAT_OUTLINE_RAIL),
@@ -127,11 +130,7 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
 
   return (
     <ChatOutlineRailContext.Provider value={outlineRail}>
-      <div
-        ref={surfaceRef}
-        style={surfaceStyle}
-        data-chat-rail-active={inset > 0 ? "true" : undefined}
-      >
+      <div ref={surfaceRef} style={surfaceStyle} data-chat-rail-active={inset > 0}>
         {children}
       </div>
     </ChatOutlineRailContext.Provider>

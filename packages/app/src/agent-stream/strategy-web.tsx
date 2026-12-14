@@ -77,6 +77,37 @@ const historyStartSlotStyle: CSSProperties = {
 
 const streamRowsHostStyle: CSSProperties = { position: "relative", width: "100%" };
 
+// A timeline preview can temporarily replace the content's inline right padding.
+// Keep the responsive value behind a stable declaration so resizing the pane
+// neither overwrites the reservation nor restores a stale gutter on close.
+const STREAM_RIGHT = "var(--paseo-stream-right)";
+
+function shareTimelineReservation(content: HTMLElement) {
+  const pane = content.closest<HTMLElement>("[data-chat-rail-active]");
+  if (!pane) return;
+
+  const release = () => {
+    pane.removeAttribute("data-chat-rail-reserved");
+    pane.style.removeProperty("--paseo-chat-reserved-right");
+  };
+  const sync = () => {
+    const right = content.style.paddingRight;
+    if (!right || right === STREAM_RIGHT) {
+      release();
+      return;
+    }
+    pane.style.setProperty("--paseo-chat-reserved-right", right);
+    pane.setAttribute("data-chat-rail-reserved", "");
+  };
+  const observer = new MutationObserver(sync);
+  observer.observe(content, { attributeFilter: ["style"] });
+  sync();
+  return () => {
+    observer.disconnect();
+    release();
+  };
+}
+
 // Rows and the live auxiliary (turn footer, pending permissions) center their content with
 // `alignSelf`, which only applies inside a flex container.
 const streamRowStyle: CSSProperties = {
@@ -497,6 +528,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, []);
   const handleContentRef = useCallback((node: HTMLElement | null) => {
     contentRef.current = node;
+  }, []);
+  useLayoutEffect(() => {
+    if (contentRef.current) return shareTimelineReservation(contentRef.current);
   }, []);
   const [followOutput, setFollowOutputr] = useState(true);
   const [rangeProjectionEpoch, setRangeProjectionEpoch] = useState(0);
@@ -1636,9 +1670,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       paddingTop: CONTENT_PADDING_TOP_PX,
       paddingBottom: CONTENT_PADDING_BOTTOM_PX,
       paddingLeft,
-      paddingRight,
+      "--paseo-stream-right": typeof paddingRight === "number" ? `${paddingRight}px` : paddingRight,
+      paddingRight: STREAM_RIGHT,
       boxSizing: "border-box",
-    };
+    } as CSSProperties;
   }, [contentMaxWidth, isMobileBreakpoint, outlineInset]);
   const scrollContainerStyle = useMemo((): CSSProperties => {
     const overlayScrollbarEnabled = scrollEnabled && !isMobileBreakpoint;
