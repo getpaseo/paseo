@@ -254,7 +254,13 @@ export function SidebarModelProvider({
         const workspaces = project.workspaces.filter((workspace) =>
           visibleWorkspaceKeys.has(workspace.workspaceKey),
         );
-        return workspaces.length > 0 || (!hasActiveLabelFilter && project.workspaces.length === 0)
+        // An empty project still shows, unless only background workspaces ever lived in it and
+        // background ones are hidden: archiving its last one must not reveal it.
+        const showsEmpty =
+          !hasActiveLabelFilter &&
+          project.workspaces.length === 0 &&
+          (showBackground || !project.background);
+        return workspaces.length > 0 || showsEmpty
           ? [workspaces.length === project.workspaces.length ? project : { ...project, workspaces }]
           : [];
       });

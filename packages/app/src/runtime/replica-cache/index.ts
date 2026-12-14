@@ -393,6 +393,7 @@ const StoredProjectSchema = z.strictObject({
   projectIconRevision: z.string().optional(),
   projectRootPath: z.string(),
   projectKind: z.enum(["git", "non_git", "directory"]),
+  projectBackground: z.boolean().optional(),
 });
 
 const StoredTimelineSchema = z.strictObject({
@@ -919,6 +920,7 @@ function serializeProject(project: ProjectDescriptor): StoredProject {
     projectIconRevision: project.projectIconRevision,
     projectRootPath: project.projectRootPath,
     projectKind: project.projectKind,
+    ...(project.projectBackground ? { projectBackground: true } : {}),
   };
 }
 

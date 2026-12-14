@@ -19,6 +19,8 @@ export interface WorkspaceStructureProject {
   iconWorkingDir: string;
   hosts: WorkspaceStructureHostPlacement[];
   workspaceKeys: string[];
+  /** Every host's project has only ever had background workspaces. */
+  background?: true;
 }
 
 export interface WorkspaceStructure {
@@ -48,6 +50,7 @@ interface ProjectDraft {
   iconWorkingDir: string;
   hosts: Map<string, WorkspaceStructureHostPlacement>;
   workspaces: WorkspaceSortItem[];
+  background: boolean;
 }
 
 /** The single app boundary that turns host-local projects into grouped display projects. */
@@ -102,17 +105,21 @@ export function buildWorkspaceStructureProjects(input: {
   }
 
   return Array.from(byProject.values())
-    .map((draft) => ({
-      viewKey: draft.viewKey,
-      projectKey: draft.projectKey,
-      projectName: draft.projectName,
-      projectKind: draft.projectKind,
-      iconWorkingDir: draft.iconWorkingDir,
-      hosts: Array.from(draft.hosts.values()),
-      workspaceKeys: draft.workspaces
-        .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
-        .map((workspace) => workspace.workspaceKey),
-    }))
+    .map((draft) => {
+      const project: WorkspaceStructureProject = {
+        viewKey: draft.viewKey,
+        projectKey: draft.projectKey,
+        projectName: draft.projectName,
+        projectKind: draft.projectKind,
+        iconWorkingDir: draft.iconWorkingDir,
+        hosts: Array.from(draft.hosts.values()),
+        workspaceKeys: draft.workspaces
+          .sort(input.workspaceSort ? compareWorkspaceTimes : compareWorkspaceStructureItems)
+          .map((workspace) => workspace.workspaceKey),
+      };
+      if (draft.background) project.background = true;
+      return project;
+    })
     .sort(
       (left, right) =>
         compareNames(left.projectName, right.projectName) ||
@@ -185,8 +192,11 @@ function addProjectToView(input: {
       iconWorkingDir: project.projectRootPath,
       hosts: new Map([[serverId, placement]]),
       workspaces: [],
+      background: project.projectBackground === true,
     });
   } else {
+    // A project grouped across hosts is background only when it is background on every host.
+    if (!project.projectBackground) draft.background = false;
     if (project.projectCustomName && !draft.hasCustomName) {
       draft.projectName = project.projectCustomName;
       draft.hasCustomName = true;

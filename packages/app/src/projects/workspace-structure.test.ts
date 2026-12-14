@@ -69,6 +69,35 @@ describe("buildWorkspaceStructureProjects", () => {
     });
   });
 
+  test("marks a grouped project background only when it is background on every host", () => {
+    const key = "remote:github.com/acme/app";
+    const build = (hostBBackground: boolean) =>
+      buildWorkspaceStructureProjects({
+        sessions: [
+          {
+            serverId: "host-a",
+            projects: [
+              { ...project({ id: "prj_a", key, root: "/a/app" }), projectBackground: true },
+            ],
+            workspaces: [],
+          },
+          {
+            serverId: "host-b",
+            projects: [
+              {
+                ...project({ id: "prj_b", key, root: "/b/app" }),
+                ...(hostBBackground ? { projectBackground: true } : {}),
+              },
+            ],
+            workspaces: [],
+          },
+        ],
+      });
+
+    expect(build(true)[0]?.background).toBe(true);
+    expect(build(false)[0]?.background).toBeUndefined();
+  });
+
   test("keeps two clones with the same key on one host separate", () => {
     const key = "remote:github.com/acme/app";
     const result = buildWorkspaceStructureProjects({

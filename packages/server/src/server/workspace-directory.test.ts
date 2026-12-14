@@ -85,6 +85,7 @@ class WorkspaceStatus {
     projectRegistry: { list: async () => [this.project] },
     workspaceRegistry: {
       listActive: async () => this.workspaces.filter((w) => !w.archivedAt),
+      listAll: async () => this.workspaces,
       get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
     },
     listAgentPayloads: async () => this.agents,
@@ -792,6 +793,7 @@ describe("WorkspaceDirectory empty projects", () => {
       projectRegistry: { list: async () => input.projects },
       workspaceRegistry: {
         listActive: async () => input.workspaces.filter((w) => !w.archivedAt),
+        listAll: async () => input.workspaces,
         get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
       },
       listAgentPayloads: async () => [],
@@ -920,6 +922,50 @@ describe("WorkspaceDirectory empty projects", () => {
     expect(shown.emptyProjects).toEqual([]);
   });
 
+  test("marks an empty project as background only when every workspace it had was background", async () => {
+    const archived = (workspaceId: string, projectId: string, background: boolean) => ({
+      workspaceId,
+      projectId,
+      cwd: `/workspace/${projectId}`,
+      kind: "directory" as const,
+      displayName: workspaceId,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: NOW,
+      background,
+    });
+    const directory = makeDirectory({
+      projects: [
+        project({ projectId: "background-only" }),
+        project({ projectId: "mixed" }),
+        project({ projectId: "added" }),
+      ],
+      workspaces: [
+        archived("bg-1", "background-only", true),
+        archived("bg-2", "mixed", true),
+        archived("fg-1", "mixed", false),
+      ],
+    });
+
+    const result = await directory.listFetchEntries({
+      type: "fetch_workspaces_request",
+      requestId: "r1",
+      filter: { includeBackground: true },
+    });
+    const backgroundByProject = Object.fromEntries(
+      result.emptyProjects.map((p) => [p.projectId, p.projectBackground]),
+    );
+    expect(backgroundByProject).toEqual({
+      "background-only": true,
+      mixed: undefined,
+      added: undefined,
+    });
+    expect(
+      (await directory.listEmptyProjects()).find((p) => p.projectId === "background-only")
+        ?.projectBackground,
+    ).toBe(true);
+  });
+
   test("pre-filters active persisted records before building descriptors on single-id, projectId, and default listings", async () => {
     const builtWorkspaceIds: string[] = [];
     const agentQueryWorkspaceIds: Array<string[] | undefined> = [];
@@ -977,6 +1023,7 @@ describe("WorkspaceDirectory empty projects", () => {
       projectRegistry: { list: async () => projects },
       workspaceRegistry: {
         listActive: async () => workspaces.filter((w) => !w.archivedAt),
+        listAll: async () => workspaces,
         get: async (id) => workspaces.find((w) => w.workspaceId === id) ?? null,
       },
       listAgentPayloads: async (workspaceIds) => {
@@ -1146,6 +1193,7 @@ test("Git observation targets exclude archived records without hydrating app des
     projectRegistry: { list: async () => [project("active"), project("archived", NOW)] },
     workspaceRegistry: {
       get: async () => null,
+      listAll: async () => [],
       listActive: async () => [
         workspace("observed", "active"),
         workspace("hidden-project", "archived"),
@@ -1207,6 +1255,7 @@ test("listObservationTargets orders non-background, pinned, and most recently up
     projectRegistry: { list: async () => [project] },
     workspaceRegistry: {
       get: async () => null,
+      listAll: async () => [],
       // Registry order is oldest-first creation order.
       listActive: async () => [
         workspace("oldest", {
@@ -1496,6 +1545,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
           input.onListActive?.();
           return input.workspaces.filter((w) => !w.archivedAt);
         },
+        listAll: async () => input.workspaces,
         get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
       },
       listAgentPayloads: async (workspaceIds) => {
