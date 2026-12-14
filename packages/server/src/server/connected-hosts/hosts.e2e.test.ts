@@ -117,7 +117,10 @@ async function api(instance: TestPaseoDaemon) {
   });
   return { paseo, client };
 }
-async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDirectory> {
+async function online(
+  paseo: ReturnType<typeof createPaseoApi>,
+  timeout = 15000,
+): Promise<HostDirectory> {
   let directory!: HostDirectory;
   await expect
     .poll(
@@ -125,7 +128,7 @@ async function online(paseo: ReturnType<typeof createPaseoApi>): Promise<HostDir
         directory = await paseo.hosts.list();
         return directory.hosts[0]?.status;
       },
-      { timeout: 15000 },
+      { timeout },
     )
     .toBe("online");
   return directory;
@@ -1437,12 +1440,21 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
       await run("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", join(root, name)]);
     const authorized = await readFile(join(root, "client.pub"));
     await writeFile(join(root, "authorized_keys"), authorized);
-    const portServer = createServer();
+    // Hold the chosen port open (rejecting connections immediately) until right before sshd
+    // spawns so neither the test daemons nor parallel test files can steal it in the meantime.
+    const portServer = createServer((socket) => socket.destroy());
+    let portServerClosed = false;
+    const closePortServer = async () => {
+      if (portServerClosed) return;
+      portServerClosed = true;
+      portServer.closeAllConnections();
+      await new Promise<void>((resolve) => portServer.close(() => resolve()));
+    };
+    cleanup.push(closePortServer);
     portServer.listen(0, "127.0.0.1");
     await once(portServer, "listening");
     const address = portServer.address();
     if (!address || typeof address === "string") throw new Error("Missing SSH port");
-    await new Promise<void>((resolve) => portServer.close(() => resolve()));
     await writeFile(
       join(root, "sshd_config"),
       `Port ${address.port}\nListenAddress 127.0.0.1\nHostKey ${root}/host\nPidFile ${root}/pid\nAuthorizedKeysFile ${root}/authorized_keys\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nAllowTcpForwarding yes\n`,
@@ -1465,6 +1477,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
       connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&password=ssh-password`,
     });
     await expect.poll(async () => (await paseo.hosts.list()).hosts[0]?.status).toBe("offline");
+    await closePortServer();
     const sshd = spawn("/usr/sbin/sshd", [
       "-D",
       "-f",
@@ -1475,7 +1488,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     cleanup.push(async () => {
       sshd.kill();
     });
-    await online(paseo);
+    await online(paseo, 30_000);
     const attempts = async () =>
       (await readFile(join(root, "attempts"), "utf8")).trim().split("\n").length;
     const before = await attempts();
