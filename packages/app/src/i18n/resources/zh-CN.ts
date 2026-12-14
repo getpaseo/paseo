@@ -3036,9 +3036,17 @@ export const zhCN: TranslationResources = {
       versionDiffers: "版本与此设备不同",
       releaseChannel: {
         label: "发布通道",
-        description: "切换到 Beta 可更早获取更新并参与改进",
+        description: "main 有更改的日子会发布 Nightly 构建",
+        nightlyDescription: "在 main 有更改的日子构建，可能会出问题。",
+        leavingNightly: "在 Stable 追上之前，当前 Nightly 会保持安装",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "报告问题",
+        viewChanges: "查看更改",
+        confirmTitle: "切换到 Nightly？",
+        confirmMessage:
+          "main 有更改的日子会构建新的 Nightly，可能会出问题。如果你日常工作依赖 Paseo，请选择 Stable。",
+        confirmLabel: "使用 Nightly",
       },
       autoUpdate: {
         label: "自动更新",

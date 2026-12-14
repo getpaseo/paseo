@@ -158,8 +158,14 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.backgroundAgents]: true,
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
   [CLIENT_CAPS.workspaceWaitingStatus]: true,
+  // COMPAT(projectlessWorkspaces): Phase 1 keeps this opt-in until Phase 2 lands in packages/app.
 } satisfies Record<
-  Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost | typeof CLIENT_CAPS.frameCodecs>,
+  Exclude<
+    ClientCapability,
+    | typeof CLIENT_CAPS.browserHost
+    | typeof CLIENT_CAPS.frameCodecs
+    | typeof CLIENT_CAPS.projectlessWorkspaces
+  >,
   true
 >;
 

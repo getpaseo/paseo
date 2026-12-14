@@ -5388,11 +5388,9 @@ describe("exact GitHub pull request observations", () => {
     }
   });
 
-  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
+  async function observePullRequest(fields: Record<string, unknown>) {
     vi.useFakeTimers();
     const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
-    const removal = { id: "RFMQE_1", reason: "failed_checks" };
-    const merge = { id: "RFMQE_2", reason: "merged" };
     const runner = createRunner([
       JSON.stringify({
         data: {
@@ -5410,7 +5408,8 @@ describe("exact GitHub pull request observations", () => {
               comments: empty,
               reviews: empty,
               reviewThreads: empty,
-              timelineItems: { nodes: [removal, merge] },
+              timelineItems: { nodes: [] },
+              ...fields,
             },
           },
         },
@@ -5428,23 +5427,100 @@ describe("exact GitHub pull request observations", () => {
         },
       });
       await vi.advanceTimersByTimeAsync(25);
-
-      expect(snapshots).toEqual([
-        expect.objectContaining({
-          activity: [
-            {
-              id: "RFMQE_1",
-              kind: "merge queue removal",
-              url: "https://github.com/acme/widgets/pull/41",
-              message: "Removed from the merge queue (failed_checks).",
-            },
-          ],
-        }),
-      ]);
+      return snapshots;
     } finally {
       service.dispose?.();
       vi.useRealTimers();
     }
+  }
+
+  function observeChecks(rollup: { state: string; contexts: unknown[] }) {
+    return observePullRequest({
+      statusCheckRollup: {
+        state: rollup.state,
+        contexts: {
+          nodes: rollup.contexts,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+  }
+
+  function checkRun(input: { id: string; name: string; conclusion: string; workflowRun: number }) {
+    return {
+      __typename: "CheckRun",
+      id: input.id,
+      name: input.name,
+      status: "COMPLETED",
+      conclusion: input.conclusion,
+      checkSuite: { workflowRun: { databaseId: input.workflowRun } },
+    };
+  }
+
+  it("counts only the latest run of each check, so a superseded cancelled run does not block passing", async () => {
+    const snapshots = await observeChecks({
+      // GitHub's rollup state still counts the superseded cancelled run.
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "plan-1", name: "plan", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "plan-2", name: "plan", conclusion: "SUCCESS", workflowRun: 2 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "plan-2", state: "passed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a cancelled run that no newer run replaced as failed", async () => {
+    const snapshots = await observeChecks({
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "lint", name: "lint", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "failed",
+        checks: [
+          expect.objectContaining({ id: "lint", state: "failed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
+    const snapshots = await observePullRequest({
+      timelineItems: {
+        nodes: [
+          { id: "RFMQE_1", reason: "failed_checks" },
+          { id: "RFMQE_2", reason: "merged" },
+        ],
+      },
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        activity: [
+          {
+            id: "RFMQE_1",
+            kind: "merge queue removal",
+            url: "https://github.com/acme/widgets/pull/41",
+            message: "Removed from the merge queue (failed_checks).",
+          },
+        ],
+      }),
+    ]);
   });
 });
 

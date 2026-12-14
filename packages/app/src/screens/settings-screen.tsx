@@ -93,7 +93,13 @@ import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
-import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
+import {
+  formatVersionWithPrefix,
+  resolveReleaseChannelStatus,
+  type ReleaseChannelStatus,
+} from "@/desktop/updates/desktop-updates";
+import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
+import { buildBugReportUrl } from "@/utils/bug-report";
 import { resolveAppVersion } from "@/utils/app-version";
 import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
@@ -659,6 +665,23 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
+const NIGHTLY_CHANGES_URL = `https://github.com/getpaseo/paseo/releases/tag/${NIGHTLY_RELEASE_TAG}`;
+
+function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
+  if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
+  if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
+  return t("settings.about.releaseChannel.description");
+}
+
+function confirmNightly(t: TFunction): Promise<boolean> {
+  return confirmDialog({
+    title: t("settings.about.releaseChannel.confirmTitle"),
+    message: t("settings.about.releaseChannel.confirmMessage"),
+    confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
+    cancelLabel: t("common.actions.cancel"),
+  });
+}
+
 function DesktopUpdateProgressBar({ percent }: { percent: number }) {
   const accessibilityValue = useMemo(() => ({ min: 0, max: 100, now: percent }), [percent]);
   const fillStyle = useMemo(
@@ -719,16 +742,42 @@ function DesktopAppUpdateRow() {
 
   const handleReleaseChannelChange = useCallback(
     (releaseChannel: EffectiveSettings["releaseChannel"]) => {
-      void updateSettings({ releaseChannel });
+      if (releaseChannel === "stable") {
+        void updateSettings({ releaseChannel });
+        return;
+      }
+      void confirmNightly(t).then((confirmed) => {
+        if (!confirmed) {
+          return undefined;
+        }
+        return updateSettings({ releaseChannel });
+      });
     },
-    [updateSettings],
+    [t, updateSettings],
   );
   const releaseChannelOptions = useMemo(
     () => [
       { value: "stable" as const, label: t("settings.about.releaseChannel.stable") },
-      { value: "beta" as const, label: t("settings.about.releaseChannel.beta") },
+      { value: "nightly" as const, label: t("settings.about.releaseChannel.nightly") },
     ],
     [t],
+  );
+  const appVersion = resolveAppVersion();
+  const releaseChannelStatus = resolveReleaseChannelStatus(settings.releaseChannel, appVersion);
+  const nightlyLinks = useMemo(
+    () => [
+      {
+        href: buildBugReportUrl(appVersion),
+        label: t("settings.about.releaseChannel.reportIssue"),
+        testID: "settings-release-channel-report-issue",
+      },
+      {
+        href: NIGHTLY_CHANGES_URL,
+        label: t("settings.about.releaseChannel.viewChanges"),
+        testID: "settings-release-channel-view-changes",
+      },
+    ],
+    [appVersion, t],
   );
 
   const handleUpdateModeChange = useCallback(
@@ -802,12 +851,15 @@ function DesktopAppUpdateRow() {
     <>
       <SettingsRow
         label={t("settings.about.releaseChannel.label")}
-        hint={t("settings.about.releaseChannel.description")}
+        hint={getReleaseChannelHint(t, releaseChannelStatus)}
+        links={releaseChannelStatus === "stable" ? undefined : nightlyLinks}
+        testID="settings-release-channel"
       >
         <SegmentedControl
           value={settings.releaseChannel}
           onValueChange={handleReleaseChannelChange}
           options={releaseChannelOptions}
+          testID="settings-release-channel-control"
         />
       </SettingsRow>
       <View style={settingsStyles.rowBorder}>
