@@ -21,18 +21,21 @@ import {
   type SidebarShortcutSection,
 } from "@/utils/sidebar-shortcuts";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+import { nestSidebarProjects } from "./sidebar-project-nesting";
 import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
 
 const UNGROUPED_GROUP_KEY = "all";
 const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
 
 export interface SidebarStructuralProjection {
+  projectDepthByViewKey: ReadonlyMap<string, number>;
   pinnedGroups: PinnedSidebarGroups;
   projectIconTargets: SidebarProjectIconTarget[];
 }
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
+  projectDepthByViewKey: ReadonlyMap<string, number>;
   workspaceGroups: SidebarWorkspaceGroup[];
   /**
    * The project icons this projection needs fetched, keyed by `projectViewKey` — one per project,
@@ -53,6 +56,7 @@ export interface SidebarProjectionInput {
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectNamesByViewKey: Map<string, string>;
   groupMode: SidebarGroupMode;
+  nestProjects?: boolean;
   workspaceSort: SidebarSort;
   /** False when a host predates the Created and Last prompt times. */
   workspaceSortSupported: boolean;
@@ -68,13 +72,26 @@ export function buildSidebarStructuralProjection(input: {
   projects: SidebarProjectEntry[];
   pinnedKeys: PinnedSidebarKeys;
   pinnedWorkspaceOrder: string[];
+  nestedCollapsedProjectKeys?: ReadonlySet<string>;
 }): SidebarStructuralProjection {
+  const pinnedGroups = splitPinnedSidebarGroups({
+    projects: input.projects,
+    keys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  const projectDepthByViewKey = new Map<string, number>();
+  if (input.nestedCollapsedProjectKeys) {
+    pinnedGroups.unpinnedProjects = nestSidebarProjects(
+      pinnedGroups.unpinnedProjects,
+      input.nestedCollapsedProjectKeys,
+    ).map(({ project, depth }) => {
+      projectDepthByViewKey.set(project.viewKey, depth);
+      return project;
+    });
+  }
   return {
-    pinnedGroups: splitPinnedSidebarGroups({
-      projects: input.projects,
-      keys: input.pinnedKeys,
-      pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-    }),
+    pinnedGroups,
+    projectDepthByViewKey,
     projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
   };
 }
@@ -126,6 +143,8 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
     projects: input.projects,
     pinnedKeys: input.pinnedKeys,
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+    nestedCollapsedProjectKeys:
+      input.groupMode === "project" && input.nestProjects ? input.collapsedProjectKeys : undefined,
   });
   const workspaceGroups = buildSidebarWorkspaceGroups(input);
   const shortcutModel = buildSidebarShortcutModel({
@@ -141,6 +160,7 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   return {
     pinnedGroups: structural.pinnedGroups,
     workspaceGroups,
+    projectDepthByViewKey: structural.projectDepthByViewKey,
     projectIconTargets: structural.projectIconTargets,
     shortcutModel,
   };
