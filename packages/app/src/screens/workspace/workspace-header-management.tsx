@@ -12,6 +12,7 @@ import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { useWorkspaceLabelMenuPages, WORKSPACE_LABEL_PAGE_ID } from "@/workspace-labels/picker";
+import { useWorkspaceStatus } from "@/workspace-status";
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -84,7 +85,7 @@ export function useWorkspaceHeaderManagement({
   const { t } = useTranslation();
   const workspaceId = workspace?.id ?? "";
   const workspaceDirectory = workspace?.workspaceDirectory ?? "";
-  const statusBucket = workspace?.status;
+  const statusBucket = useWorkspaceStatus(serverId, workspaceId);
   const assignedLabels = workspace?.labels;
   const labelTarget = useMemo(
     () => (workspaceId ? { serverId, workspaceId, labels: assignedLabels ?? [] } : null),
@@ -95,25 +96,26 @@ export function useWorkspaceHeaderManagement({
   return useMemo(
     () => ({
       pages,
-      items:
-        workspaceId && statusBucket ? (
-          <>
-            <DropdownMenuSubTrigger id={WORKSPACE_LABEL_PAGE_ID} leading={labelsIcon}>
-              {t("workspaceLabels.title")}
-            </DropdownMenuSubTrigger>
+      items: workspaceId ? (
+        <>
+          <DropdownMenuSubTrigger id={WORKSPACE_LABEL_PAGE_ID} leading={labelsIcon}>
+            {t("workspaceLabels.title")}
+          </DropdownMenuSubTrigger>
+          {statusBucket ? (
             <WorkspaceReadStateMenuItem
               serverId={serverId}
               workspaceId={workspaceId}
               statusBucket={statusBucket}
             />
-            <OpenInFileManagerMenuItem
-              serverId={serverId}
-              path={workspaceDirectory}
-              testID="workspace-header-open-folder"
-            />
-            <WorkspaceArchiveMenuItem />
-          </>
-        ) : null,
+          ) : null}
+          <OpenInFileManagerMenuItem
+            serverId={serverId}
+            path={workspaceDirectory}
+            testID="workspace-header-open-folder"
+          />
+          <WorkspaceArchiveMenuItem />
+        </>
+      ) : null,
     }),
     [pages, serverId, statusBucket, t, workspaceDirectory, workspaceId],
   );
