@@ -50,7 +50,10 @@ import type {
   WorkerTerminalState,
   TerminalWorkerToParentMessage,
 } from "./terminal-worker-protocol.js";
-import { classifyTerminalProgramProcess } from "./terminal-worker-ownership.js";
+import {
+  classifyTerminalProgramProcess,
+  identifyTerminalWorker,
+} from "./terminal-worker-ownership.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
 import {
   readUnconfirmedTerminalCleanup,
@@ -1743,9 +1746,15 @@ it.each([1, 4, 5])(
     manager = await startRealWorkerManager({ paseoHome });
 
     expect(await readUnconfirmedTerminalCleanup(paseoHome)).toEqual([]);
-    // Startup launches a replacement worker after cleanup. The program's PID may already
-    // belong to another process, so its own socket is what proves it gone.
-    await waitForCondition(() => !isProcessAlive(record!.pid), 10000);
+    // The replacement may reuse the worker's PID. Require proof the original worker
+    // is gone, rather than treating a refused socket as proof of exit.
+    const inspector = createTerminalWorkerProcessInspector();
+    await expect
+      .poll(async () => (await identifyTerminalWorker(record!, { inspector })).status, {
+        timeout: 10000,
+      })
+      .toMatch(/^(gone|unrelated)$/);
+    // The program's PID may also be reused, so check its own socket.
     await expect.poll(() => programListens(old.programSocket), { timeout: 10000 }).toBe(false);
     expect(manager.getTerminal(old.terminalId)).toBeUndefined();
     const workers = await workerRecords(paseoHome);
