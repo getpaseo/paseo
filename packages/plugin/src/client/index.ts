@@ -45,6 +45,7 @@ export type {
   PluginChatFooterItemContribution,
   PluginTimelineTransformerContribution,
   PluginTimelineItemProps,
+  PluginOpenFileLocation,
   PluginTimelineRendererContribution,
   PluginCommandCapabilities,
   PluginGlobalCommandContext,
