@@ -427,6 +427,23 @@ export function claudeManifestModelSupportsFastMode(modelId: string | null | und
   );
 }
 
+/**
+ * Check adaptive-thinking support from the curated manifest only. Provider-prefixed custom
+ * models and unknown models intentionally return false so default thinking stays unset.
+ */
+export function claudeManifestModelSupportsAdaptiveThinking(
+  modelId: string | null | undefined,
+): boolean {
+  const normalizedModelId = normalizeClaudeManifestModelId(modelId);
+  if (!normalizedModelId) {
+    return false;
+  }
+  return CLAUDE_MODEL_MANIFEST.some(
+    (model) =>
+      model.id === normalizedModelId && "effortLevels" in model && model.effortLevels !== undefined,
+  );
+}
+
 export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
   const normalized = normalizeClaudeRuntimeModelId(modelId);
   const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
