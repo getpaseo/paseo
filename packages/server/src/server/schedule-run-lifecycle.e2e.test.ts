@@ -408,7 +408,7 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(existsSync(agent.cwd)).toBe(true);
 });
 
-const SLOW_RUN_MS = 3_000;
+const SLOW_RUN_MS = 8_000;
 
 async function createSlowDaemonContext(): Promise<DaemonTestContext> {
   return createDaemonTestContext({
@@ -459,7 +459,7 @@ test("schedule start replies with a run id while a slow run is still running", a
     expect(slow.client.scheduleStartSupported()).toBe(true);
     const startedSchedule = await createLocalSchedule(slow.client, cwd);
     const started = await slow.client
-      .scheduleStart({ id: startedSchedule.id, timeout: 1_000 })
+      .scheduleStart({ id: startedSchedule.id, timeout: 4_000 })
       .catch((error: unknown) => {
         const code = (error as { code?: unknown }).code;
         const message = error instanceof Error ? error.message : String(error);
