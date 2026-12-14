@@ -1,3 +1,3 @@
 export { ParentAgentCallout } from "./callout";
 export { ParentAgentPill } from "./pill";
-export { useParentAgentId } from "./use-parent-agent";
+export { useParentAgentId, useParentAgentServerId } from "./use-parent-agent";

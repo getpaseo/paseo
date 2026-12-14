@@ -23,6 +23,7 @@ import {
   type MessageSubmissionRejectionOutcome,
 } from "@/composer/submission/model";
 import type { PendingPermission } from "@/types/shared";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { AgentLifecycleStatus } from "@getpaseo/protocol/agent-lifecycle";
 import type {
   AgentPermissionRequest,
@@ -113,6 +114,8 @@ export interface Agent {
   /** Background agents stay out of tabs, the subagent track and agent lists. Open them by id. */
   background?: boolean;
   parentAgentId: string | null;
+  /** The parent's full address; `serverId` differs from this agent's for a cross-host subagent. */
+  parentAddress?: AgentAddress | null;
   labels: Record<string, string>;
   metadata?: Record<string, JsonValue>;
   projectPlacement?: ProjectPlacementPayload | null;
