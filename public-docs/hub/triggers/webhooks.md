@@ -3,7 +3,7 @@ title: Inbound webhooks
 description: Start Hub agents from any external service, alert tool, or script with an authenticated HTTP POST.
 nav: Webhooks
 order: 70
-category: Hub
+category: Triggers
 ---
 
 # Inbound webhooks

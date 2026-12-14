@@ -15,6 +15,10 @@ export const sendBuildAlert = defineRpc({
       notificationId: z.string(),
     }),
     z.object({
+      status: z.literal("suppressed"),
+      reason: z.literal("focused"),
+    }),
+    z.object({
       status: z.literal("deduplicated"),
     }),
     z.object({

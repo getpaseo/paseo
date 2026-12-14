@@ -5,7 +5,14 @@ import { createHostLogger } from "./host-logger";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { OwnedSubscription } from "@getpaseo/client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
-import { useSyncExternalStore, useMemo } from "react";
+import {
+  createContext,
+  createElement,
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import equal from "fast-deep-equal/es6";
 import {
@@ -15,6 +22,7 @@ import {
   type DaemonClientConfig,
   type DaemonHelloRejection,
   type ConnectionState,
+  type FetchAgentsEntry,
   type FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -87,6 +95,7 @@ import {
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
+import { mountHeartbeatSync } from "@/schedules/heartbeat-sync";
 import {
   applyFailedStartupSettings,
   discardFailedStartupSettings,
@@ -162,6 +171,8 @@ export interface HostRuntimeSnapshot {
   agentDirectoryStatus: HostRuntimeAgentDirectoryStatus;
   agentDirectoryError: string | null;
   hasEverLoadedAgentDirectory: boolean;
+  /** The first connection attempt ended, online or not; later reconnect attempts are retries. */
+  hasEverSettledConnection: boolean;
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
@@ -175,6 +186,10 @@ function setSnapshotPatchField<Key extends keyof HostRuntimeSnapshotPatch>(
   value: HostRuntimeSnapshot[Key],
 ): void {
   patch[key] = value;
+}
+
+function isSettledConnectionStatus(status: HostRuntimeConnectionStatus): boolean {
+  return status === "online" || status === "offline" || status === "error";
 }
 
 export function isHostRuntimeConnected(snapshot: HostRuntimeSnapshot | null): boolean {
@@ -623,9 +638,11 @@ function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
 ): HostRuntimeControllerDeps {
   const browserHostRegistration = getDesktopBrowserHostRegistration();
-  const appCapabilities = browserHostRegistration
-    ? { [CLIENT_CAPS.browserHost]: browserHostRegistration }
-    : {};
+  const appCapabilities = {
+    // The app lists, opens and resumes workspaces that belong to no project.
+    [CLIENT_CAPS.projectlessWorkspaces]: true,
+    ...(browserHostRegistration ? { [CLIENT_CAPS.browserHost]: browserHostRegistration } : {}),
+  };
 
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
@@ -743,11 +760,16 @@ function createDefaultDeps(
     },
     getClientId: () => getOrCreateClientId(),
     mountClientHandlers: ({ client, host }) => {
-      const unmountServerData = mountServerDataPushRouter({
+      const unmountPushRouter = mountServerDataPushRouter({
         client,
         queryClient,
         serverId: host.serverId,
       });
+      const unmountHeartbeatSync = mountHeartbeatSync({ queryClient, serverId: host.serverId });
+      const unmountServerData = () => {
+        unmountHeartbeatSync();
+        unmountPushRouter();
+      };
       if (!browserHostRegistration) {
         return unmountServerData;
       }
@@ -815,6 +837,7 @@ export class HostRuntimeController {
       agentDirectoryStatus: "idle",
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: false,
+      hasEverSettledConnection: false,
       probeByConnectionId: new Map(),
       clientGeneration: 0,
     };
@@ -1498,6 +1521,9 @@ export class HostRuntimeController {
       !equal(this.snapshot.helloRejection, patch.helloRejection)
     ) {
       preservedPatch.helloRejectionEpisode = (this.snapshot.helloRejectionEpisode ?? 0) + 1;
+    }
+    if (patch.connectionStatus !== undefined && isSettledConnectionStatus(patch.connectionStatus)) {
+      preservedPatch.hasEverSettledConnection = true;
     }
     let hasChanged = this.host.serverId !== this.snapshot.serverId;
     for (const key of Object.keys(preservedPatch) as (keyof HostRuntimeSnapshotPatch)[]) {
@@ -3071,6 +3097,11 @@ export class HostRuntimeStore {
     return this.requireDirectory(serverId).acceptAgent(agent);
   }
 
+  /** Takes an agent fetched by id, so its pane can show it whether it is active or archived. */
+  acceptFetchedAgent(serverId: string, fetched: FetchAgentsEntry): Agent {
+    return this.requireDirectory(serverId).acceptFetchedAgent(fetched);
+  }
+
   tryAcceptAgentSnapshot(serverId: string, agent: Agent): Agent | null {
     return this.directorySyncByServer.get(serverId)?.acceptAgent(agent) ?? null;
   }
@@ -3331,8 +3362,24 @@ export function getHostRuntimeConnectionStatusSince(serverId: string): number | 
   return getHostRuntimeStore().getConnectionStatusSince(serverId);
 }
 
+const HostRuntimeStoreContext = createContext<HostRuntimeStore | null>(null);
+
+export function HostRuntimeStoreProvider({
+  store,
+  children,
+}: {
+  store: HostRuntimeStore;
+  children: ReactNode;
+}) {
+  return createElement(HostRuntimeStoreContext.Provider, { value: store }, children);
+}
+
+function useHostRuntimeStore(): HostRuntimeStore {
+  return useContext(HostRuntimeStoreContext) ?? getHostRuntimeStore();
+}
+
 export function useHostRuntimeSnapshot(serverId: string): HostRuntimeSnapshot | null {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => store.getSnapshot(serverId),
@@ -3341,7 +3388,7 @@ export function useHostRuntimeSnapshot(serverId: string): HostRuntimeSnapshot | 
 }
 
 export function useHostRuntimeClient(serverId: string): DaemonClient | null {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => store.getSnapshot(serverId)?.client ?? null,
@@ -3350,7 +3397,7 @@ export function useHostRuntimeClient(serverId: string): DaemonClient | null {
 }
 
 export function useHostRuntimeIsConnected(serverId: string): boolean {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
@@ -3359,7 +3406,7 @@ export function useHostRuntimeIsConnected(serverId: string): boolean {
 }
 
 export function useHostRuntimeConnectionStatus(serverId: string): HostRuntimeConnectionStatus {
-  const store = getHostRuntimeStore();
+  const store = useHostRuntimeStore();
   return useSyncExternalStore(
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
@@ -3387,6 +3434,24 @@ export function useHostRuntimeConnectionStatuses(
     const values = statuses.split("\n") as HostRuntimeConnectionStatus[];
     return new Map(serverIds.map((serverId, index) => [serverId, values[index]]));
   }, [serverIds, statuses]);
+}
+
+/** The hosts whose first connection attempt has not ended yet; a host retrying later is not one. */
+export function useHostsOnFirstConnection(serverIds: readonly string[]): ReadonlySet<string> {
+  const store = getHostRuntimeStore();
+  const readFirstConnecting = () =>
+    serverIds
+      .filter((serverId) => !store.getSnapshot(serverId)?.hasEverSettledConnection)
+      .join("\n");
+  const firstConnecting = useSyncExternalStore(
+    (onStoreChange) => store.subscribeAll(onStoreChange),
+    readFirstConnecting,
+    readFirstConnecting,
+  );
+  return useMemo(
+    () => new Set(firstConnecting === "" ? [] : firstConnecting.split("\n")),
+    [firstConnecting],
+  );
 }
 
 export function useHostRuntimeLastError(serverId: string): string | null {

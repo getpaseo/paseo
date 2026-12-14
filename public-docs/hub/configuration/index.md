@@ -1,9 +1,9 @@
 ---
 title: Hub configuration
 description: Author, validate, and deploy self-contained triggers from your repository with the Paseo CLI.
-nav: Configuration
-order: 73
-category: Hub
+nav: Overview
+order: 71
+category: Configuration
 ---
 
 # Hub configuration

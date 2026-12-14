@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore } from "react";
 import { isWeb } from "@/constants/platform";
 
 // A touch tablet running the desktop layout is still `isWeb === false || true`
@@ -71,9 +71,14 @@ export function createNativePointerCapabilitiesSource(): PointerCapabilitiesSour
   };
 }
 
-const source = isWeb
+const defaultSource = isWeb
   ? createPointerCapabilitiesSource(browserMatchMedia())
   : createNativePointerCapabilitiesSource();
+const PointerCapabilitiesContext = createContext<PointerCapabilitiesSource>(defaultSource);
+
+/** Overrides the pointer capability source for subtrees under test. */
+export const PointerCapabilitiesProvider = PointerCapabilitiesContext.Provider;
+
 const SERVER_SNAPSHOT: PointerCapabilities = { finePointer: false, touchScreen: false };
 
 function getServerSnapshot(): PointerCapabilities {
@@ -81,12 +86,13 @@ function getServerSnapshot(): PointerCapabilities {
 }
 
 export function usePointerCapabilities(): PointerCapabilities {
-  return useSyncExternalStore(source.subscribe, source.getSnapshot, getServerSnapshot);
+  const activeSource = useContext(PointerCapabilitiesContext);
+  return useSyncExternalStore(activeSource.subscribe, activeSource.getSnapshot, getServerSnapshot);
 }
 
 /** True when a mouse-like pointer drives the UI, read at call time. */
 export function hasFinePointer(): boolean {
-  return source.getSnapshot().finePointer;
+  return defaultSource.getSnapshot().finePointer;
 }
 
 /**
@@ -95,5 +101,5 @@ export function hasFinePointer(): boolean {
  * pointer.
  */
 export function hasTouchPrimaryPointer(): boolean {
-  return source.hasTouchPrimaryPointer();
+  return defaultSource.hasTouchPrimaryPointer();
 }

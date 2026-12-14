@@ -1,7 +1,10 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
+import { observeArchivedWorkspaces } from "../support/helpers/archive-head";
+import { openCommandCenter, selectCommandCenterTab } from "../support/helpers/command-center";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
 import {
   expectWorkspaceAbsentFromSidebar,
   selectWorkspaceInSidebar,
@@ -26,9 +29,34 @@ test.describe("Workspace archive cache coherence", () => {
       await archiveWorkspaceOutsideTheApp(workspace);
 
       await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
-      await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible({
+      // The route offers the archived workspace back; the cached one never returns as live.
+      await expect(page.getByTestId("workspace-archived-name")).toBeVisible({
         timeout: 30_000,
       });
+    } finally {
+      await workspace.cleanup();
+    }
+  });
+
+  test("a workspace archived elsewhere is listed as archived without asking the host", async ({
+    page,
+  }) => {
+    const workspace = await seedWorkspace({ repoPrefix: "archive-head-" });
+    const archive = observeArchivedWorkspaces(page);
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+
+      await archiveWorkspaceOutsideTheApp(workspace);
+      await archive.expectPushed(workspace.workspaceId);
+
+      const panel = await openCommandCenter(page);
+      await selectCommandCenterTab(panel, "Archived");
+      await expect(
+        panel.getByTestId(`command-center-workspace-${getServerId()}:${workspace.workspaceId}`),
+      ).toBeVisible();
+      expect(archive.listRequests()).toBe(0);
     } finally {
       await workspace.cleanup();
     }

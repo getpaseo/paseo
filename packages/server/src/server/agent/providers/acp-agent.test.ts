@@ -14,6 +14,7 @@ import {
   RequestError,
   ndJsonStream,
   type Agent,
+  type Client,
   type CreateTerminalRequest,
   PermissionOption,
   PromptResponse,
@@ -50,6 +51,7 @@ import {
   transformCopilotConfigOptions,
   transformCopilotModeId,
   transformCopilotSessionResponse,
+  transformCopilotToolSnapshot,
   writeCopilotProviderMode,
 } from "./copilot-acp-agent.js";
 import { GenericACPAgentClient } from "./generic-acp-agent.js";
@@ -3045,6 +3047,53 @@ describe("ACPAgentClient fetchCatalog", () => {
 });
 
 describe("ACPAgentClient listImportableSessions", () => {
+  test("omits hidden prompts from import previews", async () => {
+    class TestClient extends ACPAgentClient {
+      protected override async spawnProcess(
+        _env?: Record<string, string>,
+        options?: { client?: Client },
+      ): Promise<SpawnedACPProcess> {
+        const client = options!.client!;
+        return {
+          child: { kill: vi.fn(), exitCode: 0, signalCode: null, once: vi.fn() },
+          connection: {
+            listSessions: async () => ({
+              sessions: [{ sessionId: "s1", cwd: "/tmp", title: null, updatedAt: null }],
+              nextCursor: null,
+            }),
+            loadSession: async () => {
+              for (const update of [
+                { sessionUpdate: "user_message_chunk", content: { type: "text", text: "First" } },
+                {
+                  sessionUpdate: "user_message_chunk",
+                  content: { type: "text", text: "secret" },
+                  _meta: { hideFromScrollback: true },
+                },
+                { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Last" } },
+              ] as SessionUpdate[]) {
+                await client.sessionUpdate({ sessionId: "s1", update });
+              }
+              return {};
+            },
+          },
+          initialize: {
+            agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } },
+          },
+        } as unknown as SpawnedACPProcess;
+      }
+      protected override async closeProbe(): Promise<void> {}
+    }
+    const client = new TestClient({
+      provider: "grok",
+      logger: createTestLogger(),
+      defaultCommand: ["grok"],
+      defaultModes: [],
+    });
+    const sessions = await client.listImportableSessions();
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]).toMatchObject({ firstPromptPreview: "First", lastPromptPreview: "Last" });
+  });
+
   function makeClient(args: { listSessions: ReturnType<typeof vi.fn>; supportsList?: boolean }) {
     class TestACPAgentClient extends ACPAgentClient {
       protected override async spawnProcess(): Promise<SpawnedACPProcess> {
@@ -3775,6 +3824,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 describe("ACPAgentSession", () => {
+  test("hides provider-marked prompts while preserving adjacent user messages", async () => {
+    const session = createSession();
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    for (const update of [
+      { sessionUpdate: "user_message_chunk", content: { type: "text", text: "First" } },
+      {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "hidden" },
+        _meta: { hideFromScrollback: true, syntheticPrompt: true },
+      },
+      {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "Last" },
+        _meta: { hideFromScrollback: false },
+      },
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Response" } },
+    ] as SessionUpdate[]) {
+      await session.sessionUpdate({ sessionId: "session-1", update });
+    }
+    expect(
+      events.filter((event) => event.type === "timeline" && event.item.type === "user_message"),
+    ).toEqual([
+      expect.objectContaining({ item: { type: "user_message", text: "First" } }),
+      expect.objectContaining({ item: { type: "user_message", text: "Last" } }),
+    ]);
+  });
+
   test("drops MCP servers from ACP requests when the provider does not support MCP", () => {
     const session = new ACPAgentSession(
       {
@@ -3783,7 +3861,7 @@ describe("ACPAgentSession", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
         },
       },
@@ -3851,7 +3929,10 @@ describe("ACPAgentSession", () => {
     }
 
     const mcpServers: AgentSessionConfig["mcpServers"] = {
-      paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+      paseo: {
+        type: "http",
+        url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+      },
       local: { type: "stdio", command: "node", args: ["mcp.js"] },
     };
 
@@ -3884,7 +3965,7 @@ describe("ACPAgentSession", () => {
         {
           type: "http",
           name: "paseo",
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           headers: [],
         },
         { name: "local", command: "node", args: ["mcp.js"], env: [] },
@@ -5590,6 +5671,41 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
     ]);
   });
 
+  test("omits hidden provider prompts during loadSession replay", async () => {
+    let session!: ACPAgentSession;
+    const loadSession = async () => {
+      for (const update of [
+        { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Hello" } },
+        {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "reminder" },
+          _meta: { hideFromScrollback: true },
+        },
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done" } },
+      ] as SessionUpdate[]) {
+        await session.sessionUpdate({ sessionId: "session-1", update });
+      }
+      return { sessionId: "session-1", modes: null, models: null, configOptions: [] };
+    };
+    ({ session } = makeTestSession({
+      capabilities: { loadSession: true },
+      handle: { sessionId: "session-1", provider: "test-acp" },
+      loadSession,
+    }));
+    await session.initializeResumedSession();
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) history.push(event);
+    expect(
+      history.filter((event) => event.type === "timeline" && event.item.type === "user_message"),
+    ).toEqual([
+      {
+        type: "timeline",
+        provider: session.provider,
+        item: { type: "user_message", text: "Hello" },
+      },
+    ]);
+  });
+
   test("assigns stable fallback IDs to ID-less assistant messages during loadSession replay", async () => {
     let session!: ACPAgentSession;
     const loadSession = async () => {
@@ -5642,6 +5758,50 @@ describe("ACP session/load invariant — cwd and mcpServers always passed", () =
     expect(assistantMessages[1].messageId).toBe(assistantMessages[0].messageId);
     expect(assistantMessages[2].messageId).toEqual(expect.any(String));
     expect(assistantMessages[2].messageId).not.toBe(assistantMessages[0].messageId);
+  });
+
+  test("separates ID-less assistant replies around hidden prompts", async () => {
+    let session!: ACPAgentSession;
+    const loadSession = async () => {
+      for (const update of [
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "First" } },
+        {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "reminder" },
+          _meta: { hideFromScrollback: true },
+        },
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Second" } },
+      ] as SessionUpdate[]) {
+        await session.sessionUpdate({ sessionId: "session-1", update });
+      }
+      return { sessionId: "session-1", modes: null, models: null, configOptions: [] };
+    };
+    ({ session } = makeTestSession({
+      capabilities: { loadSession: true },
+      handle: { sessionId: "session-1", provider: "test-acp" },
+      loadSession,
+    }));
+    await session.initializeResumedSession();
+    const history: AgentStreamEvent[] = [];
+    for await (const event of session.streamHistory()) history.push(event);
+    expect(history).toEqual([
+      {
+        type: "timeline",
+        provider: session.provider,
+        item: { type: "assistant_message", text: "First", messageId: expect.any(String) },
+      },
+      {
+        type: "timeline",
+        provider: session.provider,
+        item: { type: "assistant_message", text: "Second", messageId: expect.any(String) },
+      },
+    ]);
+    const ids = history.flatMap((event) =>
+      event.type === "timeline" && event.item.type === "assistant_message"
+        ? [event.item.messageId]
+        : [],
+    );
+    expect(ids[0]).not.toBe(ids[1]);
   });
 
   test("loadSession is always called with mcpServers even when supportsMcpServers is false", async () => {
@@ -6753,5 +6913,102 @@ lines.on("line", (line) => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("ACPAgentSession MCP tool identity", () => {
+  function createMcpSession(
+    toolSnapshotTransformer?: typeof transformCopilotToolSnapshot,
+  ): ACPAgentSession {
+    return new ACPAgentSession(
+      {
+        provider: "claude-acp",
+        cwd: "/tmp/paseo-acp-test",
+        mcpServers: { test_mcp: { type: "stdio", command: "echo-mcp" } },
+      },
+      {
+        provider: "claude-acp",
+        logger: createTestLogger(),
+        defaultCommand: ["claude", "--acp"],
+        defaultModes: [],
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: true,
+          supportsMcpServers: true,
+          supportsReasoningStream: true,
+          supportsToolInvocations: true,
+        },
+        toolSnapshotTransformer,
+      },
+    );
+  }
+
+  async function observeCall(
+    session: ACPAgentSession,
+    toolCall: Record<string, unknown>,
+    permissionToolCall: Record<string, unknown>,
+  ): Promise<AgentStreamEvent[]> {
+    const events: AgentStreamEvent[] = [];
+    asInternals<ACPSessionInternals>(session).sessionId = "session-1";
+    session.subscribe((event) => events.push(event));
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call", toolCallId: "ping", ...toolCall },
+    } as never);
+    void session.requestPermission({
+      sessionId: "session-1",
+      toolCall: { toolCallId: "ping", ...permissionToolCall },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    } as never);
+    await session.sessionUpdate({
+      sessionId: "session-1",
+      update: { sessionUpdate: "tool_call_update", toolCallId: "ping", status: "completed" },
+    });
+    return events;
+  }
+
+  function identities(events: AgentStreamEvent[]) {
+    return events.flatMap((event) => {
+      if (event.type === "permission_requested") return [event.request.mcp];
+      if (event.type === "timeline" && event.item.type === "tool_call") return [event.item.mcp];
+      return [];
+    });
+  }
+
+  test.each([
+    { source: "name", toolCall: { title: "Ping", name: "mcp__test_mcp__echo_ping" } },
+    // Zed's convention for agents built before ACP had `name`.
+    {
+      source: "_meta",
+      toolCall: { title: "Ping", _meta: { tool_name: "mcp_test_mcp_echo_ping" } },
+    },
+  ])("reads the server and tool from $source", async ({ toolCall }) => {
+    const events = await observeCall(createMcpSession(), toolCall, { title: "Ping" });
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("reads Copilot's `<server>-<tool>` title and keeps it for the permission", async () => {
+    // Captured from Copilot CLI 1.0.121: only the first update names the server.
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-echo_ping", kind: "other" },
+      { title: "echo_ping", kind: "other" },
+    );
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+
+    expect(identities(events)).toEqual([mcp, mcp, mcp]);
+  });
+
+  test("leaves a built-in tool without an MCP identity", async () => {
+    const events = await observeCall(
+      createMcpSession(transformCopilotToolSnapshot),
+      { title: "test_mcp-notes.md", kind: "read" },
+      { title: "test_mcp-notes.md", kind: "read" },
+    );
+
+    expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
 });

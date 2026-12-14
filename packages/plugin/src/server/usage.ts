@@ -26,6 +26,11 @@ export interface UsageWindow {
 export interface UsageBalance {
   id: string;
   label: string;
+  /**
+   * A few characters naming the balance where space is tight, e.g. "cr" or "extra". An empty
+   * string shows the amount alone; leaving it out shows `label`.
+   */
+  shortLabel?: string;
   used?: number | null;
   remaining?: number | null;
   limit?: number | null;
@@ -93,6 +98,8 @@ export const UsageScopeSchema = z.discriminatedUnion("kind", [
     model: z.string().optional(),
     env: z.record(z.string(), z.string()),
     launch: ProviderLaunchSchema.optional(),
+    /** When true, discovery must stay offline and avoid vendor network calls (e.g. live observation routing). */
+    offline: z.boolean().optional(),
   }),
 ]);
 export type UsageScope = z.infer<typeof UsageScopeSchema>;
@@ -113,6 +120,11 @@ export interface UsageSourceRegistration {
    * not retried. Use it when each fetch costs the user something, such as a vendor's quota check.
    */
   refresh?: "automatic" | "manual";
+  /**
+   * How long Paseo caches a successful automatic fetch before calling `fetch` again, in
+   * milliseconds. Defaults to five minutes (`300_000`). Ignored when `refresh` is `"manual"`.
+   */
+  cacheTtlMs?: number;
   /** Accounts for this scope only. The same key in any scope identifies the same account. */
   discover(scope: UsageScope): Promise<UsageAccount[]>;
   /** Re-reads the login store; never writes it. */

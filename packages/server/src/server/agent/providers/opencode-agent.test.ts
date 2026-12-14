@@ -1497,7 +1497,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -1510,7 +1510,7 @@ describe("OpenCode adapter startTurn error handling", () => {
           name: "paseo",
           config: {
             type: "remote",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
             enabled: true,
           },
         },
@@ -1548,7 +1548,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -2842,9 +2842,9 @@ describe("OpenCode adapter startTurn error handling", () => {
           permission?: Array<{ permission: string; pattern: string; action: string }>;
         };
         expect(created.permission).toEqual([
-          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
           { permission: "bash", pattern: "*", action: "ask" },
           { permission: "question", pattern: "*", action: "deny" },
+          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
         ]);
         expect(created.permission).not.toContainEqual(
           expect.objectContaining({ permission: "bash", action: "allow" }),
@@ -7274,9 +7274,9 @@ describe("OpenCode session permission rules", () => {
   // drops an unknown `permission` field on prompt_async, so rules sent with a prompt never
   // reach the server.
   const expectedRules = [
-    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "allow" },
+    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
   ];
 
   test("creates the session with the agent's permission rules", async () => {

@@ -37,6 +37,8 @@ interface StartOptions {
   beforeStart?: (paths: { configDirectory: string }) => Promise<void>;
   /** The user's own OpenCode MCP servers, in OpenCode's `mcp.servers` configuration shape. */
   mcpServers?: Record<string, unknown>;
+  /** The user's own OpenCode permission rules, in OpenCode's `permissions` configuration shape. */
+  permissions?: Array<{ action: string; resource: string; effect: "allow" | "ask" | "deny" }>;
 }
 
 /**
@@ -102,6 +104,7 @@ export class ScriptedOpenCodeService {
       JSON.stringify({
         ...config(llmUrl),
         ...(options.mcpServers ? { mcp: { servers: options.mcpServers } } : {}),
+        ...(options.permissions ? { permissions: options.permissions } : {}),
       }),
     );
     await options.beforeStart?.({ configDirectory });

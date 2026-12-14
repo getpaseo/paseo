@@ -96,6 +96,14 @@ export async function expectPluginHealthy(page: Page, pluginId: string): Promise
   await expect(pluginRow(page, pluginId).getByText("failed", { exact: true })).toHaveCount(0);
 }
 
+export async function expectPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toBeVisible();
+}
+
+export async function expectNoPluginRequiredBadge(page: Page, pluginId: string): Promise<void> {
+  await expect(pluginRow(page, pluginId).getByText("required", { exact: true })).toHaveCount(0);
+}
+
 export async function expectPluginRemoved(page: Page, pluginId: string): Promise<void> {
   await expect(page.getByTestId(`plugin-row-${pluginId}`)).toHaveCount(0);
 }
@@ -249,6 +257,18 @@ export async function selectPluginPageAction(
 ): Promise<void> {
   await openPluginPageActions(page, name);
   await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+export async function togglePluginRequiredFromPage(
+  page: Page,
+  name: string,
+  expectedCheckedBefore: boolean,
+): Promise<void> {
+  await openPluginPageActions(page, name);
+  const checkbox = page.getByRole("checkbox", { name: /Required/ });
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).toHaveAttribute("aria-checked", expectedCheckedBefore ? "true" : "false");
+  await checkbox.click();
 }
 
 export async function reloadPluginFromPage(page: Page, name: string): Promise<void> {

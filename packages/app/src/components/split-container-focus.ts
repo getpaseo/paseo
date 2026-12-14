@@ -4,14 +4,28 @@ export function resolveSplitContainerRoot(input: {
   root: SplitNode;
   focusedPaneId: string | null;
   focusModeEnabled: boolean | undefined;
+  compact?: boolean;
 }): { root: SplitNode; usesFallbackStrip: boolean } {
-  const isolatedPaneId = input.focusModeEnabled ? input.focusedPaneId : null;
+  const isolateFocused = Boolean(input.focusModeEnabled) || Boolean(input.compact);
+  const isolatedPaneId = isolateFocused ? input.focusedPaneId : null;
   if (!isolatedPaneId) return { root: input.root, usesFallbackStrip: false };
   const isolatedPane = findPane(input.root, isolatedPaneId);
   if (!isolatedPane || isolatedPane.hidden === true) {
-    return { root: input.root, usesFallbackStrip: Boolean(input.focusModeEnabled) };
+    return {
+      root: input.root,
+      usesFallbackStrip: Boolean(input.focusModeEnabled) && !input.compact,
+    };
   }
   return { root: { kind: "pane", pane: isolatedPane }, usesFallbackStrip: false };
+}
+
+export function resolveEffectiveMaximizedPaneId(input: {
+  maximizedPaneId: string | null;
+  focusModeEnabled: boolean | undefined;
+  compact: boolean | undefined;
+}): string | null {
+  if (input.focusModeEnabled || input.compact) return null;
+  return input.maximizedPaneId;
 }
 
 /** Whether a split subtree contains the pane currently projected full-size. */

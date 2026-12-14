@@ -150,7 +150,6 @@ interface EntryPayloadParams {
   root: string;
   targetPath: string;
   name: string;
-  kind: ExplorerEntryKind;
 }
 
 export async function listDirectoryEntries({
@@ -169,18 +168,19 @@ export async function listDirectoryEntries({
   const entriesWithNulls = await Promise.all(
     dirents.map(async (dirent) => {
       const targetPath = path.join(directoryPath.requestedPath, dirent.name);
-      const kind: ExplorerEntryKind = dirent.isDirectory() ? "directory" : "file";
       try {
         return await buildEntryPayload({
           root,
           targetPath,
           name: dirent.name,
-          kind,
         });
       } catch (error) {
-        // Directories can contain dangling links (e.g. AGENTS.md -> CLAUDE.md).
-        // Skip entries whose targets disappeared instead of failing the whole listing.
-        if (isMissingEntryError(error) || isOutsideWorkspaceError(error)) {
+        // One unavailable child must not hide the rest of the directory.
+        if (
+          isMissingEntryError(error) ||
+          isEntryPermissionError(error) ||
+          isOutsideWorkspaceError(error)
+        ) {
           return null;
         }
         throw error;
@@ -855,13 +855,15 @@ async function buildEntryPayload({
   root,
   targetPath,
   name,
-  kind,
 }: EntryPayloadParams): Promise<FileExplorerEntry> {
   const entryPath = await resolveScopedPath({
     root,
     relativePath: normalizeRelativePath({ root, targetPath }),
   });
+  // Follow symlinks so a link to a directory (e.g. macOS /tmp -> private/tmp) lists as one,
+  // matching the size and modification time already read from the link target.
   const stats = await fs.stat(entryPath.resolvedPath);
+  const kind: ExplorerEntryKind = stats.isDirectory() ? "directory" : "file";
   return {
     name,
     path: normalizeRelativePath({ root, targetPath }),
@@ -874,6 +876,11 @@ async function buildEntryPayload({
 function isMissingEntryError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | null)?.code;
   return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+
+function isEntryPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "EACCES" || code === "EPERM";
 }
 
 function isOutsideWorkspaceError(error: unknown): boolean {

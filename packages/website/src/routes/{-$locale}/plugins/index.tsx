@@ -10,6 +10,7 @@ import {
   Palette,
   Server,
   Sparkles,
+  Tag,
   Wrench,
 } from "lucide-react";
 import { useMemo } from "react";
@@ -20,13 +21,14 @@ import { getTranslator, localizePath, routeLocale, useLocalizePath } from "~/i18
 import { pageMeta } from "~/meta";
 import {
   addedAgo,
-  CATEGORIES,
-  type CategorySlug,
+  categoryLabel,
   featuredPlugins,
   getCategory,
   getPluginsInCategory,
   getRegistry,
   type InstallWindow,
+  isKnownCategorySlug,
+  type KnownCategorySlug,
   mostInstalled,
   newestFirst,
   pluginOwner,
@@ -54,7 +56,7 @@ import "~/styles.css";
 const NEW_COUNT = 4;
 const TOP_COUNT = 6;
 
-const CATEGORY_ICONS: Record<CategorySlug, LucideIcon> = {
+const CATEGORY_ICONS: Record<KnownCategorySlug, LucideIcon> = {
   "daemon-management": Server,
   themes: Palette,
   providers: Boxes,
@@ -76,19 +78,21 @@ export const Route = createFileRoute("/{-$locale}/plugins/")({
     const window = parseWindow(search.window);
     return window ? { window } : {};
   },
-  beforeLoad: ({ location, params }) => {
+  beforeLoad: async ({ location, params }) => {
     // Keep links from before browse pages existed: /plugins?q=<term>&category=<slug>&sort=new.
     const search = new URLSearchParams(location.searchStr);
-    const category = getCategory(search.get("category") ?? "");
+    const rawCategory = search.get("category")?.trim();
     const sort = parseSort(search.get("sort")) ?? "installs";
     const window = parseWindow(search.get("window")) ?? DEFAULT_WINDOW;
     const q = parseSearchTerm(search.get("q"));
+    let category: string | undefined;
+    if (rawCategory) {
+      const registry = await getRegistry();
+      category = getCategory(rawCategory, registry.categories) ?? undefined;
+    }
     if (category || sort !== "installs" || q)
       throw redirect({
-        href: localizePath(
-          browseHref({ category: category ?? undefined, sort, window, q }),
-          routeLocale(params),
-        ),
+        href: localizePath(browseHref({ category, sort, window, q }), routeLocale(params)),
         statusCode: 301,
       });
   },
@@ -107,7 +111,7 @@ export const Route = createFileRoute("/{-$locale}/plugins/")({
 });
 
 function PluginsPage() {
-  const { plugins, featured: featuredIds, installs, now } = Route.useLoaderData();
+  const { plugins, categories, featured: featuredIds, installs, now } = Route.useLoaderData();
   const window = Route.useSearch().window ?? DEFAULT_WINDOW;
   const { t } = useTranslation();
   const localize = useLocalizePath();
@@ -207,20 +211,20 @@ function PluginsPage() {
         <PluginSection labelledBy="categories">
           <PluginSectionTitle id="categories">{t("plugins.categoriesTitle")}</PluginSectionTitle>
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {CATEGORIES.map((category) => {
-              const Icon = CATEGORY_ICONS[category];
+            {categories.map((category) => {
+              const Icon = isKnownCategorySlug(category.slug) ? CATEGORY_ICONS[category.slug] : Tag;
               return (
                 <a
-                  key={category}
-                  href={localize(categoryHref(category))}
-                  className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-3.5 transition-colors hover:border-white/20 hover:bg-white/[0.05] sm:px-4"
+                  key={category.slug}
+                  href={localize(categoryHref(category.slug))}
+                  className="flex items-center gap-3 rounded-xl border border-hairline bg-surface-subtle px-3.5 py-3.5 transition-colors hover:border-hairline-strong hover:bg-surface-hover sm:px-4"
                 >
                   <Icon className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 text-sm leading-tight text-white">
-                    {t(`plugins.categories.${category}.label`)}
+                  <span className="min-w-0 flex-1 text-sm leading-tight text-foreground">
+                    {categoryLabel(category, t)}
                   </span>
                   <span className="text-xs tabular-nums text-extra-muted-foreground">
-                    {getPluginsInCategory(plugins, category).length}
+                    {getPluginsInCategory(plugins, category.slug).length}
                   </span>
                 </a>
               );
@@ -250,6 +254,7 @@ function PluginsPage() {
               <PluginRankRow
                 key={plugin.id}
                 plugin={plugin}
+                categories={categories}
                 rank={index + 1}
                 installs={installs[plugin.id]?.[window] ?? 0}
               />

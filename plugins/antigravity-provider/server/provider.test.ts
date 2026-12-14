@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS, createAntigravityProvider } from "./provider.js";
+import {
+  ANTIGRAVITY_ACP_STARTUP_TIMEOUT_MS,
+  antigravityLoadReplayEndsAtResponse,
+  createAntigravityProvider,
+} from "./provider.js";
 
 const directories: string[] = [];
 
@@ -228,6 +232,35 @@ it("memoizes agy --version by binary stat across repeated status() checks", asyn
   });
   const afterModify = (await readFile(launch.env.CAPTURE, "utf8")).trim().split("\n");
   expect(afterModify).toHaveLength(2);
+});
+
+describe("agy --version that fails once", () => {
+  // The first probe misbehaves, later probes print a release. Same binary, so the stat key is stable.
+  const flakyVersionAgent = (firstProbe: string) => `
+    const { existsSync, writeFileSync } = require("node:fs");
+    if (process.argv.includes("--version")) {
+      const marker = process.env.CAPTURE + ".probed";
+      if (!existsSync(marker)) {
+        writeFileSync(marker, "");
+        ${firstProbe}
+      }
+      console.log("1.5.30");
+    }
+  `;
+
+  it("reads the version on the next check after a probe that exited 0 with no output", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(0);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
+
+  it("reads the version on the next check after a probe that exited non-zero", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(1);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
 });
 
 const versionedCliAgent = `
@@ -691,11 +724,13 @@ it.each(["live", "replay"] as const)(
       });
       expect(completed.paseo).toMatchObject({
         name: "paseo.send_agent_prompt",
+        mcp: { server: "paseo", tool: "send_agent_prompt" },
         detail: { type: "unknown", input: { agentId: "agent-1", prompt: "Hello" }, output: null },
       });
       expect(completed.paseo.detail).not.toHaveProperty("input.toolSummary");
       expect(completed.mcp).toMatchObject({
         name: "local_tools.echo_message",
+        mcp: { server: "local_tools", tool: "echo_message" },
         detail: { type: "unknown", input: { message: "hello" }, output: null },
       });
       expect(completed.mcp.detail).not.toHaveProperty("input.toolSummary");
@@ -703,6 +738,9 @@ it.each(["live", "replay"] as const)(
         name: "mcp_paseo_get_agent_status",
         detail: { type: "unknown", input: { agentId: "agent-1" }, output: null },
       });
+      // Two servers could own this name, so Paseo claims neither.
+      expect(completed.ambiguous).not.toHaveProperty("mcp");
+      expect(completed.shell).not.toHaveProperty("mcp");
       if (source === "live") {
         expect(calls()).toContainEqual(
           expect.objectContaining({
@@ -1783,3 +1821,239 @@ it.each([
     }
   },
 );
+
+// agy names an MCP call either in `name` (1.5.25) or inside a `call_mcp_tool` wrapper (1.5.16,
+// #11125), and sends the same shape on the call and on the permission request for it.
+it.each([
+  {
+    wire: "a qualified name",
+    call: {
+      name: "mcp_test_mcp_echo_ping",
+      kind: "other",
+      title: "Run mcp_test_mcp_echo_ping",
+      rawInput: { message: "hello", toolSummary: "Echo ping test" },
+    },
+  },
+  {
+    wire: "a call_mcp_tool wrapper",
+    call: {
+      name: "call_mcp_tool",
+      kind: "execute",
+      title: "MCP Tool echo_ping",
+      rawInput: { ServerName: "test_mcp", ToolName: "echo_ping", Arguments: { message: "hello" } },
+    },
+  },
+])("asks to run an MCP tool sent as $wire by its server and tool", async ({ call }) => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    const toolCall = { toolCallId: "ping", ...${JSON.stringify(call)} };
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      if (method === "session/new") {
+        const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+        send({ id, result: { sessionId: "agy-mcp", modes } });
+        send({ method: "session/update", params: { sessionId: "agy-mcp", update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+      }
+      if (method === "session/prompt") {
+        send({ id: "permission-1", method: "session/request_permission", params: {
+          sessionId: "agy-mcp",
+          toolCall,
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        } });
+      }
+      if (method === "session/set_mode" || method === "session/close") send({ id, result: {} });
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "permission"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: {
+        cwd: directory,
+        env: {},
+        mode: "default",
+        mcpServers: { test_mcp: { type: "stdio", command: "echo-mcp" } },
+        settings: {},
+        persist: false,
+      },
+    });
+    await expect.poll(() => events.find((event) => event.type === "session.ready")).toBeDefined();
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "ping-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Ping" }] },
+      },
+    });
+    await expect
+      .poll(() => events.find((event) => event.type === "session.permission"))
+      .toMatchObject({
+        request: {
+          name: "test_mcp.echo_ping",
+          kind: "tool",
+          mcp: { server: "test_mcp", tool: "echo_ping" },
+          detail: { type: "unknown", input: { message: "hello" } },
+        },
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("matches the live Antigravity ACP Server agentInfo for >=1.5.15 and rejects older or other servers", () => {
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.30" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.15" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({
+      name: "Antigravity ACP Server",
+      version: "1.5.17-beta.1",
+    }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "2.0.0" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.14" }),
+  ).toBe(false);
+  expect(antigravityLoadReplayEndsAtResponse({ name: "Other ACP Server", version: "1.5.30" })).toBe(
+    false,
+  );
+  expect(antigravityLoadReplayEndsAtResponse(undefined)).toBe(false);
+});
+
+it("delivers post-load updates as live rows when initialize reports Antigravity ACP Server 1.5.30", async () => {
+  const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({
+            id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+              agentInfo: { name: "Antigravity ACP Server", version: "1.5.30" },
+            },
+          });
+        } else if (method === "session/load") {
+          const configOptions = [
+            {
+              id: "mode",
+              name: "Mode",
+              category: "mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+          ];
+          const commands = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: [],
+              },
+            },
+          });
+          const replay = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "saved history" },
+              },
+            },
+          });
+          const loaded = JSON.stringify({ jsonrpc: "2.0", id, result: { configOptions } });
+          const live = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "live after load" },
+              },
+            },
+          });
+          process.stdout.write(replay + "\\n" + commands + "\\n" + loaded + "\\n" + live + "\\n");
+        } else if (method === "session/set_config_option") {
+          send({ id, result: { configOptions: [] } });
+        } else if (method === "session/close") {
+          send({ id, result: {} });
+        }
+      });
+    `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "s-restore",
+      persistence: { version: 1, data: { conversationId: "native-restore" } },
+      history: "skip",
+      config: {
+        cwd: directory,
+        env: {},
+        mode: "default",
+        mcpServers: {},
+        settings: {},
+        persist: true,
+      },
+    });
+    const findSessionTerminal = () =>
+      events.find((event) => event.type === "session.ready" || event.type === "request.failed");
+    const findLiveReply = () =>
+      events.find(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text === "live after load",
+      );
+    await expect.poll(findSessionTerminal, { timeout: 3_000 }).toMatchObject({
+      type: "session.ready",
+    });
+    await expect.poll(findLiveReply, { timeout: 3_000 }).toBeDefined();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text.includes("saved history"),
+      ),
+    ).toBe(false);
+  } finally {
+    await connection.close();
+  }
+});

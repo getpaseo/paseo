@@ -9,7 +9,7 @@ import type { Href } from "expo-router";
 import {
   buildHostRootRoute,
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
 
 export interface HostRuntimeBootstrapStore {
@@ -159,7 +159,7 @@ export function resolveHostIndexRoute(input: {
   ) {
     return buildHostWorkspaceRoute(input.serverId, input.workspaceSelection.workspaceId);
   }
-  return buildOpenProjectRoute();
+  return buildNewWorkspaceRoute({ serverId: input.serverId });
 }
 
 function isIndexPathname(pathname: string) {
@@ -223,7 +223,7 @@ function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): Star
 
   const fallbackServerId = input.hosts[0]?.serverId ?? null;
   if (fallbackServerId) {
-    return { kind: "redirect", href: buildOpenProjectRoute() };
+    return { kind: "redirect", href: buildNewWorkspaceRoute({ serverId: fallbackServerId }) };
   }
 
   return { kind: "redirect", href: WELCOME_ROUTE };

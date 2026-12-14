@@ -43,6 +43,22 @@ describe("keyboard-shortcuts-store", () => {
     });
   });
 
+  it("opens the command center directly into a requested tab and resets to All when closed", () => {
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "archived" });
+    expect(useKeyboardShortcutsStore.getState()).toMatchObject({
+      commandCenterOpen: true,
+      commandCenterTab: "archived",
+      commandCenterSublist: null,
+    });
+
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(false);
+    expect(useKeyboardShortcutsStore.getState()).toMatchObject({
+      commandCenterOpen: false,
+      commandCenterTab: "all",
+      commandCenterSublist: null,
+    });
+  });
+
   it("toggles shortcut capture state", () => {
     expect(useKeyboardShortcutsStore.getState().capturingShortcut).toBe(false);
     useKeyboardShortcutsStore.getState().setCapturingShortcut(true);

@@ -9,7 +9,7 @@ import {
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
-import { expectWorkspaceTabVisible, openSessions } from "../support/helpers/archive-tab";
+import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { decodeWsTextFrame, parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
@@ -18,11 +18,11 @@ import {
   waitForSidebarHydration,
 } from "../support/helpers/workspace-ui";
 import {
-  closeMobileAgentSidebar,
   expectMobileAgentSidebarHidden,
   expectMobileAgentSidebarVisible,
   openMobileAgentSidebar,
 } from "../support/helpers/sidebar";
+import { swipeTouchHorizontal } from "../support/helpers/settings";
 import {
   expectNewWorkspaceProjectSelected,
   openGlobalNewWorkspaceComposer,
@@ -584,7 +584,8 @@ test.describe("Composer autocomplete", () => {
         workspaceId: second.workspaceId,
       });
 
-      await openSessions(page);
+      await page.getByTestId("sidebar-schedules").click();
+      await expect(page).toHaveURL(/\/schedules$/, { timeout: 30_000 });
       await switchWorkspaceViaSidebar({ page, serverId, workspaceId: third.workspaceId });
       await expectComposerVisible(page, { timeout: 30_000 });
       await expectSingleCurrentWorkspaceDeckEntry(page, {
@@ -811,7 +812,7 @@ test.describe("Composer autocomplete", () => {
     const agent = await openReadyMockAgent(page);
 
     try {
-      await expect(page.getByTestId("sidebar-sessions")).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("sidebar-search")).toBeVisible({ timeout: 30_000 });
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
 
@@ -977,9 +978,10 @@ test.describe("Composer autocomplete", () => {
         // sidebar is open and brings it back once the sidebar closes.
         await openMobileAgentSidebar(page);
         await expectMobileAgentSidebarVisible(page);
+        await expect(page.getByTestId("sidebar-close")).toHaveCount(0);
         await expect(popover).toHaveCount(0);
 
-        await closeMobileAgentSidebar(page);
+        await swipeTouchHorizontal(page, { startX: 280, endX: 20 });
         await expectMobileAgentSidebarHidden(page);
         await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible();
       } finally {

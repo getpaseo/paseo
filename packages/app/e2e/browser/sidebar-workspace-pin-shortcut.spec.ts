@@ -11,8 +11,8 @@ import { getServerId } from "../support/helpers/server-id";
 import { selectSidebarStatusGrouping } from "../support/helpers/sidebar";
 
 // The pin shortcut used to be registered by the sidebar row itself, so it silently did nothing
-// whenever the row was unmounted — a collapsed project section being the common case. It now
-// lives in a single always-mounted handler keyed on the active route selection.
+// whenever the row was unmounted. It now lives in a single always-mounted handler keyed on the
+// active route selection, so it works under any folded header.
 const PIN_SHORTCUT = "ControlOrMeta+Shift+P";
 
 function workspaceRow(page: Page, workspaceId: string) {
@@ -33,7 +33,7 @@ async function openWorkspace(page: Page, workspaceId: string) {
 
 // The project key is host-scoped and not exposed by the seed helper, so the header is addressed by
 // its display name, scoped to project rows so a workspace row can never match. Pressing the header
-// toggles the section, which unmounts every workspace row under it.
+// folds the section down to the open workspace's row.
 async function collapseProjectSection(page: Page, project: SeededWorkspace): Promise<void> {
   const header = page
     .locator('[data-testid^="sidebar-project-row-"]')
@@ -41,7 +41,9 @@ async function collapseProjectSection(page: Page, project: SeededWorkspace): Pro
   await expect(header).toHaveCount(1, { timeout: 30_000 });
 
   await header.click();
-  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  await expect(header).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
+  // The open workspace's row stays under the folded header; nothing else does.
+  await expect(workspaceRow(page, project.workspaceId)).toHaveCount(1);
 }
 
 async function switchToStatusGrouping(page: Page): Promise<void> {
@@ -61,8 +63,10 @@ async function collapseStatusGroupContaining(page: Page, workspaceId: string): P
   const bucket = rowsTestId?.replace("sidebar-status-group-rows-", "");
   expect(bucket).toBeTruthy();
 
-  await page.getByTestId(`sidebar-status-group-${bucket}`).click();
-  await expect(workspaceRow(page, workspaceId)).toHaveCount(0, { timeout: 10_000 });
+  const header = page.getByTestId(`sidebar-status-group-${bucket}`);
+  await header.click();
+  await expect(header).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
+  await expect(workspaceRow(page, workspaceId)).toHaveCount(1);
 }
 
 function readSessionMessage(
@@ -172,10 +176,9 @@ test.describe("Pin workspace shortcut", () => {
         await expect(pinnedSection(page)).toBeVisible({ timeout: 10_000 });
         expect(gate.sentCount()).toBe(3);
 
-        await page.getByTestId("sidebar-pinned-section-header").click();
-        await expect(workspaceRow(page, workspace.workspaceId)).toHaveCount(0, {
-          timeout: 10_000,
-        });
+        const header = page.getByTestId("sidebar-pinned-section-header");
+        await header.click();
+        await expect(header).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
 
         await page.keyboard.press(PIN_SHORTCUT);
         await expect(pinnedSection(page)).toHaveCount(0, { timeout: 10_000 });

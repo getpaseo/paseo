@@ -2,27 +2,17 @@ import { test } from "../support/fixtures";
 import {
   createWorkspaceTabs,
   expectSelectedWorkspaceTabInView,
-  openOverflowingWorkspaceTabs,
   openWorkspaceTabTarget,
-  panWorkspaceTabsWithWheel,
   selectFirstWorkspaceTab,
   switchWorkspaceTab,
 } from "../support/helpers/workspace-tabs-wheel-scroll";
+import { panWorkspaceTabsWithWheel } from "../support/helpers/workspace-tabs";
 
-test("a vertical mouse wheel pans the overflowing workspace tab strip", async ({
+test("pans overflowing workspace tabs and reveals the active tab as it changes", async ({
   page,
   withWorkspace,
 }) => {
   const workspace = await withWorkspace({ prefix: "workspace-tabs-wheel-" });
-  await openOverflowingWorkspaceTabs(page, workspace);
-  await panWorkspaceTabsWithWheel(page);
-});
-
-test("the active workspace tab stays in view as tabs are opened and switched", async ({
-  page,
-  withWorkspace,
-}) => {
-  const workspace = await withWorkspace({ prefix: "workspace-tabs-active-" });
   await page.setViewportSize({ width: 1100, height: 800 });
   await workspace.navigateTo();
   await openWorkspaceTabTarget(page, "Diff");
@@ -32,6 +22,10 @@ test("the active workspace tab stays in view as tabs are opened and switched", a
     await expectSelectedWorkspaceTabInView(page, { index: 15, count: 16, label: "New tab" });
     await openWorkspaceTabTarget(page, "Agent");
     await expectSelectedWorkspaceTabInView(page, { index: 15, count: 16, label: "New Agent" });
+  });
+
+  await test.step("pan the overflowing strip to both ends with the mouse wheel", async () => {
+    await panWorkspaceTabsWithWheel(page);
   });
 
   await test.step("wrap from Diff to New Agent and back", async () => {

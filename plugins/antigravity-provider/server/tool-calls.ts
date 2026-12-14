@@ -1,7 +1,16 @@
-import type { AcpToolCallSnapshot, AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  parseMcpToolName,
+  type AcpToolCallSnapshot,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type { ProviderToolCallDetail } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 
+const wrappedMcpInput = z.object({
+  ServerName: z.string().min(1),
+  ToolName: z.string().min(1),
+  Arguments: z.json().optional(),
+});
 const shellInput = z.object({ CommandLine: z.string() });
 const shellOutput = z.object({
   output: z.string().optional(),
@@ -16,6 +25,10 @@ const fileWrite = z.object({ Path: z.string(), Content: z.string().optional() })
 const webSearch = z.object({ query: z.string() });
 
 export const mapToolCall: NonNullable<AcpTransformer["toolCall"]> = (call, context) => {
+  if (call.name === "call_mcp_tool") {
+    const wrapped = wrappedMcpInput.safeParse(call.input).data;
+    if (wrapped) return mapWrappedMcpCall(call, wrapped);
+  }
   if (call.name?.startsWith("mcp_")) {
     return mapMcpCall(call, call.name, context.mcpServerNames ?? []);
   }
@@ -61,18 +74,26 @@ function mapNativeDetail(call: AcpToolCallSnapshot): ProviderToolCallDetail | un
   };
 }
 
+function mapWrappedMcpCall(
+  call: AcpToolCallSnapshot,
+  wrapped: z.infer<typeof wrappedMcpInput>,
+): AcpToolCallSnapshot {
+  const mcp = { server: wrapped.ServerName, tool: wrapped.ToolName };
+  return {
+    ...call,
+    name: `${mcp.server}.${mcp.tool}`,
+    mcp,
+    detail: { type: "unknown", input: wrapped.Arguments ?? null, output: call.output },
+  };
+}
+
 function mapMcpCall(
   call: AcpToolCallSnapshot,
   wireName: string,
   serverNames: readonly string[],
 ): AcpToolCallSnapshot {
-  const qualifiedName = wireName.slice("mcp_".length);
-  // The wire uses the same separator inside names and between the server and tool.
   // Paseo's own server can also appear when replaying with MCP disabled.
-  const matchingServers = [...new Set([...serverNames, "paseo"])].filter((name) =>
-    qualifiedName.startsWith(`${name}_`),
-  );
-  const server = matchingServers.length === 1 ? matchingServers[0] : undefined;
+  const mcp = parseMcpToolName(wireName, [...serverNames, "paseo"]);
   let input = call.input;
   if (typeof input === "object" && input !== null && !Array.isArray(input)) {
     const { toolSummary: _summary, ...args } = input;
@@ -80,7 +101,8 @@ function mapMcpCall(
   }
   return {
     ...call,
-    name: server ? `${server}.${qualifiedName.slice(server.length + 1)}` : wireName,
+    name: mcp ? `${mcp.server}.${mcp.tool}` : wireName,
+    mcp,
     detail: { type: "unknown", input, output: call.output },
   };
 }

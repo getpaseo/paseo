@@ -596,7 +596,7 @@ index 7c88afc..05618ec 100644
            ref={containerRef}
            onLayout={onContainerLayout}
 diff --git a/node_modules/react-native-draggable-flatlist/src/components/NestableDraggableFlatList.tsx b/node_modules/react-native-draggable-flatlist/src/components/NestableDraggableFlatList.tsx
-index 1559352..33eb5de 100644
+index 1559352..92d5325 100644
 --- a/node_modules/react-native-draggable-flatlist/src/components/NestableDraggableFlatList.tsx
 +++ b/node_modules/react-native-draggable-flatlist/src/components/NestableDraggableFlatList.tsx
 @@ -1,5 +1,5 @@
@@ -606,16 +606,46 @@ index 1559352..33eb5de 100644
  import Animated, {
    useDerivedValue,
    useSharedValue,
-@@ -48,7 +48,7 @@ function NestableDraggableFlatListInner<T>(
+@@ -47,8 +47,10 @@ function NestableDraggableFlatListInner<T>(
+     hoverOffset,
    });
  
-   const onListContainerLayout = useStableCallback(async ({ containerRef }) => {
+-  const onListContainerLayout = useStableCallback(async ({ containerRef }) => {
 -    const nodeHandle = findNodeHandle(scrollableRef.current);
++  const listContainerRef = useRef<any>(null);
++
++  const measureListVerticalOffset = useStableCallback(() => {
 +    const nodeHandle = scrollableRef.current;
  
      const onSuccess = (_x: number, y: number) => {
        listVerticalOffset.value = y;
-@@ -74,6 +74,10 @@ function NestableDraggableFlatListInner<T>(
+@@ -56,12 +58,23 @@ function NestableDraggableFlatListInner<T>(
+     const onFail = () => {
+       console.log("## nested draggable list measure fail");
+     };
+-    //@ts-ignore
+-    containerRef.current.measureLayout(nodeHandle, onSuccess, onFail);
++    listContainerRef.current?.current?.measureLayout(
++      nodeHandle,
++      onSuccess,
++      onFail
++    );
++  });
++
++  const onListContainerLayout = useStableCallback(({ containerRef }) => {
++    listContainerRef.current = containerRef;
++    measureListVerticalOffset();
+   });
+ 
+   const onDragBegin: DraggableFlatListProps<T>["onDragBegin"] = useStableCallback(
+     (params) => {
++      // Content above this list can change height without laying the list out again,
++      // which would leave drag autoscroll working from the old position.
++      measureListVerticalOffset();
+       setOuterScrollEnabled(false);
+       props.onDragBegin?.(params);
+     }
+@@ -74,6 +87,10 @@ function NestableDraggableFlatListInner<T>(
      }
    );
  
@@ -626,7 +656,7 @@ index 1559352..33eb5de 100644
    const onAnimValInit: DraggableFlatListProps<T>["onAnimValInit"] = useStableCallback(
      (params) => {
        setListHoverOffset(params.hoverOffset);
-@@ -95,6 +99,7 @@ function NestableDraggableFlatListInner<T>(
+@@ -95,6 +112,7 @@ function NestableDraggableFlatListInner<T>(
        outerScrollOffset={outerScrollOffset}
        onDragBegin={onDragBegin}
        onDragEnd={onDragEnd}
@@ -635,6 +665,7 @@ index 1559352..33eb5de 100644
      />
    );
 diff --git a/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx b/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
+index 61054a7..e83f93b 100644
 --- a/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
 +++ b/node_modules/react-native-draggable-flatlist/src/components/NestableScrollContainer.tsx
 @@ -1,6 +1,6 @@
@@ -646,7 +677,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  import Animated, { useAnimatedScrollHandler } from "react-native-reanimated";
  import {
    NestableScrollContainerProvider,
-@@ -8,7 +8,12 @@
+@@ -8,7 +8,12 @@ import {
  } from "../context/nestableScrollContainerContext";
  import { useStableCallback } from "../hooks/useStableCallback";
  
@@ -660,7 +691,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  
  function NestableScrollContainerInner(props: ScrollViewProps) {
    const {
-@@ -18,6 +23,7 @@
+@@ -18,6 +23,7 @@ function NestableScrollContainerInner(props: ScrollViewProps) {
      scrollableRef,
      outerScrollEnabled,
    } = useSafeNestableScrollContainerContext();
@@ -668,7 +699,7 @@ diff --git a/node_modules/react-native-draggable-flatlist/src/components/Nestabl
  
    const onScroll = useAnimatedScrollHandler({
      onScroll: ({ contentOffset }) => {
-@@ -37,13 +43,28 @@
+@@ -37,13 +43,28 @@ function NestableScrollContainerInner(props: ScrollViewProps) {
      props.onContentSizeChange?.(w, h);
    });
  

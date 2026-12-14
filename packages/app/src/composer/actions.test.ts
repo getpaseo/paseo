@@ -30,6 +30,7 @@ import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
   enqueueComposerAgentMessage,
+  resolveOptimisticSteerTurnId,
   findForgeItemByOption,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
@@ -324,7 +325,6 @@ describe("cancelComposerAgent", () => {
     client: ComposerCancelClient & { canceledIds: string[] };
     agentId: string;
     isAgentRunning: boolean;
-    isCancellingAgent: boolean;
     isConnected: boolean;
   } {
     const canceledIds: string[] = [];
@@ -337,17 +337,23 @@ describe("cancelComposerAgent", () => {
       },
       agentId: "agent",
       isAgentRunning: true,
-      isCancellingAgent: false,
       isConnected: true,
     };
   }
 
-  it("returns the cancel request when the agent is running, connected, and not already canceling", async () => {
+  it("returns the cancel request when the agent is running and connected", async () => {
     const input = baseInput();
     const result = cancelComposerAgent(input);
     expect(result).not.toBeNull();
     await result;
     expect(input.client.canceledIds).toEqual(["agent"]);
+  });
+
+  it("allows a second cancel request while the first is still running", async () => {
+    const input = baseInput();
+    await cancelComposerAgent(input);
+    await cancelComposerAgent(input);
+    expect(input.client.canceledIds).toEqual(["agent", "agent"]);
   });
 
   it("returns a rejected cancel request to the composer", async () => {
@@ -363,13 +369,6 @@ describe("cancelComposerAgent", () => {
   it("does nothing when the agent is not running", () => {
     const input = baseInput();
     const result = cancelComposerAgent({ ...input, isAgentRunning: false });
-    expect(result).toBeNull();
-    expect(input.client.canceledIds).toEqual([]);
-  });
-
-  it("does nothing when the agent is already being canceled", () => {
-    const input = baseInput();
-    const result = cancelComposerAgent({ ...input, isCancellingAgent: true });
     expect(result).toBeNull();
     expect(input.client.canceledIds).toEqual([]);
   });
@@ -488,6 +487,158 @@ describe("dispatchComposerAgentMessage", () => {
       activeTurnBehavior: "steer",
     });
     expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("omits optimistic turnId when the provider does not support active-turn steering, on slash commands, or on interrupt", async () => {
+    const nonSteeringClient = createFakeSendClient();
+    const nonSteeringStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: nonSteeringClient,
+      agentId: "acp-agent",
+      text: "follow up",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: nonSteeringStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: false,
+    });
+    expect(nonSteeringStream.tail.get("acp-agent")?.[0]?.turnId).toBeUndefined();
+    expect(nonSteeringClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
+
+    const slashStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "  /compact  ",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: slashStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(slashStream.tail.get("claude-agent")?.[0]?.turnId).toBeUndefined();
+
+    const pathStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "/tmp/build.log inspect this",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: pathStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(pathStream.tail.get("claude-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+
+    const steerableStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "steer this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: steerableStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(steerableStream.tail.get("codex-agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+
+    const olderDaemonStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "legacy-daemon-agent",
+      text: "steer on older daemon",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: olderDaemonStream,
+      activeTurnBehavior: "steer",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: undefined,
+    });
+    expect(olderDaemonStream.tail.get("legacy-daemon-agent")?.[0]).toMatchObject({
+      turnId: "turn-1",
+    });
+
+    const interruptStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "interrupt this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: interruptStream,
+      activeTurnBehavior: "interrupt",
+      activeTurnId: "turn-1",
+      supportsActiveTurnSteering: true,
+    });
+    expect(interruptStream.tail.get("codex-agent")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("resolves optimistic steer turnId across staged provider switch and capability combinations", () => {
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        stagedProviderSwitch: {
+          provider: "claude",
+          model: "claude-opus-4-6",
+          modeId: null,
+          thinkingOptionId: null,
+          providerOptions: {},
+        },
+        text: "switch provider",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        text: "/review now",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: false,
+        text: "follow up",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveOptimisticSteerTurnId({
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: true,
+        text: "follow up",
+      }),
+    ).toBe("turn-1");
+  });
+
+  it("rolls back optimistic non-steering steer message cleanly on host rejection", async () => {
+    const rejection = new Error("Non-steering host rejected prompt");
+    const stream = createFakeStream();
+    await expect(
+      dispatchComposerAgentMessage({
+        client: createFakeSendClient({ rejection }),
+        agentId: "acp-agent",
+        text: "rejected follow-up",
+        attachments: [],
+        uploadImages: async () => [],
+        submission: stream,
+        activeTurnBehavior: "steer",
+        activeTurnId: "turn-1",
+        supportsActiveTurnSteering: false,
+      }),
+    ).rejects.toBe(rejection);
+    expect(stream.head.get("acp-agent")).toEqual([]);
+    expect(stream.tail.get("acp-agent") ?? []).toEqual([]);
   });
 
   it("removes the submitted prompt when the host rejects it", async () => {

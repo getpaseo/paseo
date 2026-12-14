@@ -219,6 +219,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  supportsActiveTurnSteering: z.boolean().optional(),
 });
 
 const StoredProjectCheckoutSchema = z.union([
@@ -270,6 +271,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   lastUserMessageAt: IsoDateSchema.nullable(),
   status: AgentStatusSchema,
   backgroundWork: AgentBackgroundWorkSummarySchema.optional(),
+  waitingOn: z.number().int().nonnegative().optional(),
   activeTurn: z
     .strictObject({
       turnId: z.string(),
@@ -307,7 +309,8 @@ const StoredAgentSchema = z.strictObject({
       }),
     ])
     .optional(),
-  projectPlacement: StoredProjectPlacementSchema.nullable(),
+  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
+  projectPlacement: StoredProjectPlacementSchema.nullable().optional(),
   lastActivityAt: IsoDateSchema,
 });
 
@@ -344,14 +347,15 @@ const StoredWorkspaceSchema = z.strictObject({
   createdAt: IsoDateSchema.nullable(),
   lastUserMessageAt: IsoDateSchema.nullable(),
   id: z.string(),
-  projectId: z.string(),
-  projectDisplayName: z.string(),
+  // Null on a workspace that belongs to no project.
+  projectId: z.string().nullable(),
+  projectDisplayName: z.string().nullable(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
-  projectRootPath: z.string(),
+  projectRootPath: z.string().nullable(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
-  projectKind: z.enum(["git", "non_git", "directory"]),
+  projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
   // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
   background: z.boolean(),
@@ -364,8 +368,14 @@ const StoredWorkspaceSchema = z.strictObject({
   labels: z.array(z.string()).optional(),
   // Require metadata so older rows written before metadata was cached invalidate the workspace cursor.
   metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
-  status: z.enum(["needs_input", "failed", "running", "attention", "done"]),
+  status: z.enum(["needs_input", "failed", "running", "waiting", "attention", "done"]),
   statusEnteredAt: IsoDateSchema.nullable(),
+  // Required, with null for a daemon that does not send it: a row cached without the key would
+  // restore as "waiting on nothing" and the current cursor would never bring the count back.
+  waitingOn: z.number().int().nonnegative().nullable(),
+  // Required for the same reason as waitingOn: a row cached without it would restore with no
+  // heartbeats under a current cursor.
+  heartbeatCount: z.number().int().nonnegative().nullable(),
   activityAt: z.null(),
   archivingAt: z.string().nullable(),
   diffStat: z.strictObject({ additions: z.number(), deletions: z.number() }).nullable(),
@@ -436,9 +446,11 @@ const DirectoryCheckpointSchema = z.strictObject({
 
 // A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
 // directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
-// after an eviction, version 2 after another tab evicted the host. Rejecting them revalidates
-// directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 3;
+// after an eviction, version 2 after another tab evicted the host. Version 3 was written before
+// the app received workspaces with no project: the daemon left them out of those responses but
+// still advanced the cursor past them, so catching up from it would never send them. Rejecting
+// them revalidates directory contents once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 4;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -494,6 +506,7 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
     callId: data.callId,
     name: data.name,
     detail: data.detail,
+    ...(data.mcp ? { mcp: data.mcp } : {}),
     ...(data.metadata ? { metadata: data.metadata } : {}),
     ...(data.agentMessage ? { agentMessage: data.agentMessage } : {}),
   };
@@ -706,39 +719,38 @@ function deserializeBuiltinTimelineItem(
       };
     case "provider_switch":
       return deserializeProviderSwitchItem(base, item);
-    case "tool_call": {
-      const tool = item.item;
-      if (tool.type !== "tool_call") {
-        throw new Error("Stored tool call contains a non-tool timeline item");
-      }
+    case "tool_call":
       return {
         ...base,
         kind: item.kind,
         ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
-        payload: {
-          source: "agent",
-          data: {
-            provider: item.provider,
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            error: tool.error,
-            detail: tool.detail,
-            ...(tool.metadata ? { metadata: tool.metadata } : {}),
-            ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
-          },
-        },
+        payload: { source: "agent", data: deserializeAgentToolCall(item) },
       };
-    }
   }
 }
 
-function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {
-  return agent.projectPlacement ?? null;
+function deserializeAgentToolCall(
+  stored: Extract<StoredTimelineItem, { kind: "tool_call" }>,
+): AgentToolCallData {
+  const tool = stored.item;
+  if (tool.type !== "tool_call") {
+    throw new Error("Stored tool call contains a non-tool timeline item");
+  }
+  return {
+    provider: stored.provider,
+    callId: tool.callId,
+    name: tool.name,
+    status: tool.status,
+    error: tool.error,
+    detail: tool.detail,
+    ...(tool.mcp ? { mcp: tool.mcp } : {}),
+    ...(tool.metadata ? { metadata: tool.metadata } : {}),
+    ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
+  };
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
-  if (agent.turn.phase === "idle") return { phase: "idle" };
+  if (agent.turn.phase !== "open") return { phase: "idle" };
   return {
     phase: "open",
     turnId: agent.turn.turnId,
@@ -767,6 +779,9 @@ function serializeAgentCapabilities(
       : {}),
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
+      : {}),
+    ...(capabilities.supportsActiveTurnSteering !== undefined
+      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
       : {}),
   };
 }
@@ -803,6 +818,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     ...(agent.background ? { background: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
+    waitingOn: agent.waitingOn,
     attentionReason: agent.attentionReason ?? null,
     attentionTimestamp: agent.attentionTimestamp?.toISOString() ?? null,
     archivedAt: agent.archivedAt?.toISOString() ?? null,
@@ -810,7 +826,7 @@ function serializeAgent(agent: Agent): StoredAgent {
   return {
     snapshot,
     turn: serializeAgentTurn(agent),
-    projectPlacement: serializeProjectPlacement(agent),
+    projectPlacement: agent.projectPlacement,
     lastActivityAt: agent.lastActivityAt.toISOString(),
   };
 }
@@ -836,7 +852,12 @@ function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
 }
 
 function restoreWorkspace(stored: StoredWorkspace): WorkspaceDescriptor {
-  return normalizeWorkspaceDescriptor({ ...stored, createdAt: stored.createdAt ?? undefined });
+  return normalizeWorkspaceDescriptor({
+    ...stored,
+    createdAt: stored.createdAt ?? undefined,
+    waitingOn: stored.waitingOn ?? undefined,
+    heartbeatCount: stored.heartbeatCount ?? undefined,
+  });
 }
 
 function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
@@ -862,6 +883,8 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     metadata: workspace.metadata ?? {},
     status: workspace.status,
     statusEnteredAt: workspace.statusEnteredAt?.toISOString() ?? null,
+    waitingOn: workspace.waitingOn ?? null,
+    heartbeatCount: workspace.heartbeatCount ?? null,
     activityAt: null,
     archivingAt: workspace.archivingAt,
     diffStat: workspace.diffStat,
@@ -1129,6 +1152,9 @@ export class ReplicaCache {
       return undefined;
     }
 
+    if (workspace.projectId === null) {
+      return { workspace };
+    }
     let project: ProjectDescriptor | undefined;
     const projectRow = (await this.readRows(serverId, ["project"], [workspace.projectId]))[0];
     if (projectRow) {

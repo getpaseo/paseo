@@ -42,7 +42,7 @@ const agent = await client.agents.create({
 | `options`          | Provider 原生设置，例如沙箱和权限规则。       |
 | `systemPrompt`     | 额外的系统或开发者指令。                      |
 | `mcpServers`       | 会话级的 MCP 服务器。                         |
-| `toolPolicy`       | MCP 工具的精确预批准规则。                    |
+| `toolPolicy`       | [工具策略](/docs/sdk/reference#tool-policy)。 |
 
 [Provider 选项](/docs/sdk/provider-options)列出了可接受的沙箱和权限设置。
 

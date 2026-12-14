@@ -1,10 +1,18 @@
-import type { Dirent, Stats } from "node:fs";
-import * as fs from "node:fs/promises";
 import path from "node:path";
-import pLimit from "p-limit";
 import { scorePathMatch, type MatchScore } from "@getpaseo/protocol/search/text-match";
 import { isPathInsideRoot } from "./path.js";
 import { runGitCommand } from "./run-git-command.js";
+import {
+  FilesystemWorkerError,
+  lstat,
+  readdir,
+  realpath,
+  StalledFilesystemCallError,
+  stat,
+  type FilesystemEntry,
+  type FilesystemInfo,
+  type ReadDirectory,
+} from "./search-filesystem.js";
 
 export type DirectorySuggestionKind = "file" | "directory";
 export type DirectorySuggestionPathFormat = "absolute" | "relative";
@@ -36,6 +44,13 @@ export interface SearchDirectoryEntriesOptions {
   // Absolute paths that discovery never walks into. A path the caller types explicitly still
   // resolves, and browsing inside one lists a single level at a time.
   excludedDiscoveryPaths?: readonly string[];
+  // A search answers with what it found once this long has passed. Defaults to 5 seconds.
+  deadlineMs?: number;
+  // A folder read that takes this long is treated as unreadable for the search. Defaults to 2
+  // seconds.
+  readTimeoutMs?: number;
+  // Lists a folder. Defaults to the filesystem.
+  readDirectory?: ReadDirectory;
 }
 
 interface QueryPlan {
@@ -119,35 +134,7 @@ const NO_MATCH_OFFSET = Number.MAX_SAFE_INTEGER;
 const NO_FUZZY_SCORE = Number.MAX_SAFE_INTEGER;
 const NO_MATCH_TIER = 5;
 
-// Each pending fs call holds one of libuv's shared threadpool threads (4 by default), and a read on
-// a hung mount or a protected folder never returns. Searches pile up while the user types, so they
-// share two threads and leave the rest of the pool to the daemon. Searches over one tree walk it
-// in the same order and stop at the same stuck folder, so they share its pending call and hold one
-// thread between them instead of both.
-const filesystemCalls = pLimit(2);
-const pendingFilesystemCalls = new Map<string, Promise<unknown>>();
-
-function sharedFilesystemCall<T>(key: string, call: () => Promise<T>): Promise<T> {
-  const pending = pendingFilesystemCalls.get(key);
-  if (pending) return pending as Promise<T>;
-  const started = filesystemCalls(call).finally(() => pendingFilesystemCalls.delete(key));
-  pendingFilesystemCalls.set(key, started);
-  return started;
-}
-
-function readdir(directory: string): Promise<Dirent[]> {
-  return sharedFilesystemCall(`readdir:${directory}`, () =>
-    fs.readdir(directory, { withFileTypes: true }),
-  );
-}
-
-function realpath(target: string): Promise<string> {
-  return sharedFilesystemCall(`realpath:${target}`, () => fs.realpath(target));
-}
-
-function stat(target: string): Promise<Stats> {
-  return sharedFilesystemCall(`stat:${target}`, () => fs.stat(target));
-}
+const DEFAULT_SEARCH_DEADLINE_MS = 5_000;
 
 export const WORKSPACE_SEARCH_HIDDEN_DIRECTORIES = [
   ".agents",
@@ -184,6 +171,42 @@ const gitIgnoredPathsCache = new Map<string, GitIgnoredPathsCacheEntry>();
 export async function searchDirectoryEntries(
   options: SearchDirectoryEntriesOptions,
 ): Promise<DirectorySuggestionEntry[]> {
+  const deadline = new AbortController();
+  const deadlineTimer = setTimeout(
+    () => deadline.abort(),
+    options.deadlineMs ?? DEFAULT_SEARCH_DEADLINE_MS,
+  );
+  const progress: SearchProgress = { input: null, exact: null };
+  const expired = new Promise<null>((resolve) =>
+    deadline.signal.addEventListener("abort", () => resolve(null), { once: true }),
+  );
+  const search = runSearch({ options, progress, signal: deadline.signal });
+  try {
+    // Stalled folders each cost a read timeout, so a walk can take longer than the caller waits.
+    // Whatever it found by the deadline is the answer.
+    return (await Promise.race([search, expired])) ?? collectResults(progress);
+  } finally {
+    clearTimeout(deadlineTimer);
+    deadline.abort();
+    // An abandoned search finishes or fails on its own; nobody is left to report it to.
+    search.catch(() => undefined);
+  }
+}
+
+interface SearchProgress {
+  input: SearchInput | null;
+  exact: DirectorySuggestionEntry | null;
+}
+
+async function runSearch({
+  options,
+  progress,
+  signal,
+}: {
+  options: SearchDirectoryEntriesOptions;
+  progress: SearchProgress;
+  signal: AbortSignal;
+}): Promise<DirectorySuggestionEntry[]> {
   const root = await resolveDirectory(options.root);
   if (!root) return [];
 
@@ -191,8 +214,15 @@ export async function searchDirectoryEntries(
     ? await loadGitIgnoredPaths(root)
     : new Set<string>();
   const excludedDiscoveryPaths = await resolveExistingPaths(options.excludedDiscoveryPaths ?? []);
-  const input = buildSearchInput(options, root, gitIgnoredPaths, excludedDiscoveryPaths);
+  const input = buildSearchInput({
+    options,
+    root,
+    gitIgnoredPaths,
+    excludedDiscoveryPaths,
+    signal,
+  });
   if (!input) return [];
+  progress.input = input;
 
   const exact =
     input.plan.browseExactPath ||
@@ -200,9 +230,15 @@ export async function searchDirectoryEntries(
       ? await findExactEntry(input)
       : null;
   if (exact && input.limit === 1) return [exact];
+  progress.exact = exact;
 
-  const ranked = await searchCandidates(input);
-  const results = sortAndFormat(ranked, input.root, input.pathFormat).slice(0, input.limit);
+  await searchCandidates(input);
+  return collectResults(progress);
+}
+
+function collectResults({ input, exact }: SearchProgress): DirectorySuggestionEntry[] {
+  if (!input) return [];
+  const results = sortAndFormat(input.found, input.root, input.pathFormat).slice(0, input.limit);
   return exact
     ? [exact, ...results.filter((entry) => !sameEntry(entry, exact))].slice(0, input.limit)
     : results;
@@ -233,7 +269,7 @@ async function resolveTypedParent(input: SearchInput): Promise<WalkStart | null>
   const resolvedPath = await realpath(visiblePath).catch(() => null);
   if (!resolvedPath || !isPathInsideRoot(input.root, resolvedPath)) return null;
   const info = await stat(resolvedPath).catch(() => null);
-  if (!info?.isDirectory()) return null;
+  if (info?.kind !== "directory") return null;
   return {
     visiblePath: await withResolvedSpelling(visiblePath, resolvedPath),
     resolvedPath,
@@ -249,10 +285,8 @@ async function withResolvedSpelling(visiblePath: string, resolvedPath: string): 
   let resolved = resolvedPath;
   while (visible !== resolved && visible !== path.parse(visible).root) {
     const entryPath = visible;
-    const entry = await sharedFilesystemCall(`lstat:${entryPath}`, () => fs.lstat(entryPath)).catch(
-      () => null,
-    );
-    if (!entry || entry.isSymbolicLink()) return visiblePath;
+    const entry = await lstat(entryPath).catch(() => null);
+    if (!entry || entry.kind === "symlink") return visiblePath;
     visible = path.dirname(visible);
     resolved = path.dirname(resolved);
   }
@@ -266,12 +300,19 @@ async function resolveExistingPaths(paths: readonly string[]): Promise<Set<strin
   return new Set(resolved.filter((candidate): candidate is string => candidate !== null));
 }
 
-function buildSearchInput(
-  options: SearchDirectoryEntriesOptions,
-  root: string,
-  gitIgnoredPaths: Set<string>,
-  excludedDiscoveryPaths: Set<string>,
-): SearchInput | null {
+function buildSearchInput({
+  options,
+  root,
+  gitIgnoredPaths,
+  excludedDiscoveryPaths,
+  signal,
+}: {
+  options: SearchDirectoryEntriesOptions;
+  root: string;
+  gitIgnoredPaths: Set<string>;
+  excludedDiscoveryPaths: Set<string>;
+  signal: AbortSignal;
+}): SearchInput | null {
   const includeDirectories = options.includeDirectories ?? true;
   const includeFiles = options.includeFiles ?? false;
   if (!includeDirectories && !includeFiles) return null;
@@ -301,6 +342,10 @@ function buildSearchInput(
     confidentResultScanThreshold: options.confidentResultScanThreshold,
     gitIgnoredPaths,
     excludedDiscoveryPaths,
+    readDirectory: options.readDirectory,
+    readTimeoutMs: options.readTimeoutMs,
+    signal,
+    found: [],
   };
 }
 
@@ -338,6 +383,12 @@ interface SearchInput {
   confidentResultScanThreshold: number | undefined;
   gitIgnoredPaths: Set<string>;
   excludedDiscoveryPaths: Set<string>;
+  readDirectory: ReadDirectory | undefined;
+  readTimeoutMs: number | undefined;
+  // Aborts when the search deadline passes; walks stop and leave `found` as the answer.
+  signal: AbortSignal;
+  // Matches ranked so far, so a search cut off at its deadline still has them.
+  found: RankedEntry[];
 }
 
 async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
@@ -350,8 +401,9 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
   const discoveryInput = isInsideExcludedPath(parent, input)
     ? { ...input, excludedDiscoveryPaths: new Set<string>() }
     : input;
-  const ranked: RankedEntry[] = [];
-  for await (const entry of readChildren(parent)) {
+  const ranked = input.found;
+  for await (const entry of readChildren(parent, input)) {
+    if (input.signal.aborted) break;
     if (!isPathInsideRoot(input.root, entry.resolvedPath) || !shouldDiscover(entry, discoveryInput))
       continue;
     const candidate: TraversedEntry = {
@@ -371,13 +423,14 @@ async function searchTree(
   if (!(input.maxEntriesScanned > 0)) return [];
   const visited = new Set<string>([start.resolvedPath]);
   const branches = walkChildren({ parent: start, depth: 1, input, visited });
-  const ranked: RankedEntry[] = [];
+  const ranked = input.found;
   let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
   for await (const entry of roundRobin(branches)) {
     scanned += 1;
     if (shouldSuggest(entry, input)) ranked.push(rank(entry, input));
     if (
+      input.signal.aborted ||
       scanned >= input.maxEntriesScanned ||
       (threshold &&
         scanned >= threshold &&
@@ -412,7 +465,7 @@ async function* walkChildren({
   input,
   visited,
 }: WalkChildrenOptions): AsyncGenerator<AsyncGenerator<TraversedEntry>> {
-  for await (const child of readChildren(parent.resolvedPath)) {
+  for await (const child of readChildren(parent.resolvedPath, input)) {
     if (!staysInsideRoot(child, input.root) || !shouldDiscover(child, input)) continue;
     yield walkBranch(
       { ...child, visiblePath: path.join(parent.visiblePath, child.name), depth },
@@ -757,15 +810,20 @@ function isFilesystemRoot(inputPath: string): boolean {
 }
 
 async function resolveDirectory(inputPath: string): Promise<string | null> {
-  const resolved = await realpath(path.resolve(inputPath)).catch(() => null);
+  // A root that cannot be read has no matches. A broken worker is an error the caller must see.
+  const resolved = await realpath(path.resolve(inputPath)).catch((error: unknown) => {
+    if (error instanceof FilesystemWorkerError) throw error;
+    return null;
+  });
   if (!resolved) return null;
   const info = await stat(resolved).catch(() => null);
-  return info?.isDirectory() ? resolved : null;
+  return info?.kind === "directory" ? resolved : null;
 }
 
-async function* readChildren(directory: string): AsyncGenerator<ChildEntry> {
+async function* readChildren(directory: string, input: SearchInput): AsyncGenerator<ChildEntry> {
+  if (input.signal.aborted) return;
   const directoryInfo = await stat(directory).catch(() => null);
-  if (!directoryInfo?.isDirectory()) return;
+  if (directoryInfo?.kind !== "directory") return;
 
   const cached = CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA
     ? directoryListCache.get(directory)
@@ -779,10 +837,19 @@ async function* readChildren(directory: string): AsyncGenerator<ChildEntry> {
   ) {
     rawEntries = cached.entries;
   } else {
-    const dirents = await readdir(directory).catch(() => [] as Dirent[]);
-    rawEntries = dirents
-      .map(toRawChildEntry)
-      .filter((entry): entry is RawChildEntry => entry !== null)
+    // A listing with no answer is unknown, not empty, so it is not cached and the folder is read
+    // again next time.
+    const listing = await readdir(directory, {
+      read: input.readDirectory,
+      timeoutMs: input.readTimeoutMs,
+    }).catch((error: unknown) =>
+      error instanceof StalledFilesystemCallError || error instanceof FilesystemWorkerError
+        ? null
+        : ([] as FilesystemEntry[]),
+    );
+    if (!listing) return;
+    rawEntries = listing
+      .filter((entry): entry is RawChildEntry => entry.kind !== "other")
       .sort((left, right) => left.name.localeCompare(right.name));
     if (CAN_VALIDATE_DIRECTORY_CACHE_FROM_METADATA) {
       directoryListCache.set(directory, {
@@ -842,13 +909,6 @@ function pruneGitIgnoredPathsCache(now: number): void {
   }
 }
 
-function toRawChildEntry(dirent: Dirent): RawChildEntry | null {
-  if (dirent.isDirectory()) return { name: dirent.name, kind: "directory" };
-  if (dirent.isFile()) return { name: dirent.name, kind: "file" };
-  if (dirent.isSymbolicLink()) return { name: dirent.name, kind: "symlink" };
-  return null;
-}
-
 async function resolveChild(directory: string, entry: RawChildEntry): Promise<ChildEntry | null> {
   const visiblePath = path.join(directory, entry.name);
   if (entry.kind !== "symlink") {
@@ -862,10 +922,8 @@ async function resolveChild(directory: string, entry: RawChildEntry): Promise<Ch
   return kind ? { name: entry.name, resolvedPath, kind, viaSymlink: true } : null;
 }
 
-function getEntryKind(info: Stats | null): DirectorySuggestionKind | null {
-  if (info?.isDirectory()) return "directory";
-  if (info?.isFile()) return "file";
-  return null;
+function getEntryKind(info: FilesystemInfo | null): DirectorySuggestionKind | null {
+  return info?.kind === "directory" || info?.kind === "file" ? info.kind : null;
 }
 
 // Reads already reject stale entries by expiry and by directory metadata, so this only has to

@@ -53,7 +53,7 @@ const CLOSED_PARENT: ManagedAgent = {
   pendingPermissions: new Map(),
   bufferedPermissionResolutions: new Map(),
   inFlightPermissionResponses: new Set(),
-  pendingReplacement: false,
+  pendingTurnClaim: null,
   persistence: null,
   lastUserMessageAt: null,
   activeTurnId: null,

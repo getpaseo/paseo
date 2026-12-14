@@ -288,13 +288,18 @@ function usageWindows({
 
 function spendBalanceIdentity(
   unit: string | null | undefined,
-): Pick<UsageBalance, "id" | "label" | "unit"> | null {
+): Pick<UsageBalance, "id" | "label" | "shortLabel" | "unit"> | null {
   switch (unit?.trim().toLowerCase()) {
     case "credit":
     case "credits":
-      return { id: "individual_limit_credits", label: "Spend credits", unit: "credits" };
+      return {
+        id: "individual_limit_credits",
+        label: "Spend credits",
+        shortLabel: "spend",
+        unit: "credits",
+      };
     case "usd":
-      return { id: "individual_limit_usd", label: "Spend limit", unit: "usd" };
+      return { id: "individual_limit_usd", label: "Spend limit", shortLabel: "spend", unit: "usd" };
     default:
       return null;
   }
@@ -406,6 +411,7 @@ export async function fetchUsage(
             {
               id: "credits",
               label: "Credits",
+              shortLabel: "cr",
               remaining: balance,
               unit: "credits" as const,
               tone: balanceToneFromRemaining(balance),

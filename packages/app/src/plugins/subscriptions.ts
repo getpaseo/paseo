@@ -1,16 +1,35 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { PluginSubscribe } from "@getpaseo/plugin/client/host";
+import {
+  createMutableServerChannel,
+  observeOnServerChannel,
+  type ServerChannel,
+} from "./server-channel";
+
+type PluginSubscribeSource =
+  | {
+      channel: Pick<ServerChannel, "getClient" | "subscribe">;
+      client?: never;
+      pluginId: string;
+      lifetime: AbortSignal;
+    }
+  | {
+      channel?: never;
+      client: Pick<DaemonClient, "observePluginRpc">;
+      pluginId: string;
+      lifetime: AbortSignal;
+    };
 
 /**
- * Plugin subscriptions on the installation's client. The client re-subscribes after a reconnect;
- * the installation's lifetime releases whatever its surfaces left open.
+ * Plugin subscriptions anchored to the installation's server channel.
+ * Active subscriptions detach silently across `DaemonClient` swaps (`C1 -> null -> C2`, `C1 -> C2`)
+ * and re-subscribe on the new client while the installation's lifetime stays active.
  */
-export function createPluginSubscribe(input: {
-  client: Pick<DaemonClient, "observePluginRpc">;
-  pluginId: string;
-  lifetime: AbortSignal;
-}): PluginSubscribe {
-  const { client, pluginId, lifetime } = input;
+export function createPluginSubscribe(input: PluginSubscribeSource): PluginSubscribe {
+  const { pluginId, lifetime } = input;
+  const channel: Pick<ServerChannel, "getClient" | "subscribe"> =
+    input.channel ?? createMutableServerChannel(pluginId, input.client as unknown as DaemonClient);
+
   return (method, subscriptionInput, observer) => {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -21,25 +40,35 @@ export function createPluginSubscribe(input: {
       { once: true },
     );
     if (lifetime.aborted) controller.abort();
-    const subscription = client.observePluginRpc(pluginId, method, subscriptionInput, {
-      signal: controller.signal,
-    });
-    subscription.subscribe({
-      snapshot: () => undefined,
-      update: (message) => {
-        if (message.type === "plugin.rpc.event") observer.event(message.payload.event);
-        else if (message.type === "plugin.rpc.closed") {
+
+    const subscription = observeOnServerChannel(
+      channel,
+      (client, attachmentSignal) =>
+        client.observePluginRpc(pluginId, method, subscriptionInput, {
+          signal: attachmentSignal,
+        }),
+      { signal: controller.signal },
+    );
+
+    if (!controller.signal.aborted) {
+      subscription.subscribe({
+        snapshot: () => undefined,
+        update: (message) => {
+          if (message.type === "plugin.rpc.event") observer.event(message.payload.event);
+          else if (message.type === "plugin.rpc.closed") {
+            controller.abort();
+            const error = message.payload.error;
+            observer.closed(error === undefined ? undefined : new Error(error));
+          }
+        },
+        binary: (payload) => observer.event(payload),
+        error: (error) => {
           controller.abort();
-          const error = message.payload.error;
-          observer.closed(error === undefined ? undefined : new Error(error));
-        }
-      },
-      binary: (payload) => observer.event(payload),
-      error: (error) => {
-        controller.abort();
-        observer.closed(error instanceof Error ? error : new Error(String(error)));
-      },
-    });
+          observer.closed(error instanceof Error ? error : new Error(String(error)));
+        },
+      });
+    }
+
     const release = () => {
       controller.abort();
       return subscription.release();

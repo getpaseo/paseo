@@ -1,29 +1,11 @@
 import { expect, type Page } from "@playwright/test";
 import { pressNewTabShortcut } from "./launcher";
-import { panWorkspaceTabsWithWheel } from "./workspace-tabs";
-import type { CreatedWorkspace } from "./with-workspace";
-
-const OVERFLOWING_TABS_VIEWPORT = { width: 1100, height: 800 };
-const OVERFLOWING_TABS_COUNT = 24;
-
-/** Open a narrow workspace with enough tabs to exercise the horizontal strip. */
-export async function openOverflowingWorkspaceTabs(
-  page: Page,
-  workspace: CreatedWorkspace,
-): Promise<void> {
-  await page.setViewportSize(OVERFLOWING_TABS_VIEWPORT);
-  await workspace.navigateTo();
-
-  await createWorkspaceTabs(page, OVERFLOWING_TABS_COUNT);
-}
 
 export async function createWorkspaceTabs(page: Page, count: number) {
   for (let index = 0; index < count; index += 1) {
     await pressNewTabShortcut(page);
   }
 }
-
-export { panWorkspaceTabsWithWheel };
 
 function workspaceTabs(page: Page) {
   return page

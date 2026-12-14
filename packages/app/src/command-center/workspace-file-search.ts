@@ -158,7 +158,7 @@ export function useWorkspaceFileSearch(input: { enabled: boolean; query: string 
   );
 
   return {
-    entries: requestKey && state.sourceKey === sourceKey ? state.entries : [],
+    entries: requestKey && state.sourceKey === sourceKey ? state.entries : EMPTY_STATE.entries,
     loading:
       waitingForDirectory ||
       (Boolean(requestKey) && (state.requestKey !== requestKey || state.loading)),

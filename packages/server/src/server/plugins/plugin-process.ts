@@ -1,6 +1,7 @@
 import { PluginAgentTools } from "./agent-tools.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 import {
   PluginProcessRequestSchema,
   TunnelEventSchema,
@@ -269,6 +270,10 @@ export function createPluginWorker(options: {
       (source.refresh !== undefined &&
         source.refresh !== "automatic" &&
         source.refresh !== "manual") ||
+      (source.cacheTtlMs !== undefined &&
+        (typeof source.cacheTtlMs !== "number" ||
+          !Number.isFinite(source.cacheTtlMs) ||
+          source.cacheTtlMs <= 0)) ||
       (source.providers !== undefined &&
         (!Array.isArray(source.providers) ||
           source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
@@ -624,6 +629,7 @@ export function createPluginWorker(options: {
           provider: source.provider,
           providers: source.providers ? [...source.providers] : undefined,
           refresh: source.refresh,
+          cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,
@@ -652,7 +658,7 @@ export function createPluginWorker(options: {
       .catch((error) => console.error("Plugin API cleanup failed", error));
     hooks.close();
     agentTools.close();
-    subscriptions.releaseAll();
+    const releaseSubscriptions = subscriptions.releaseAll();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -679,6 +685,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
@@ -767,7 +774,14 @@ export function createPluginWorker(options: {
         return true;
       }
       void agentTools
-        .call(message.requestId, message.agent, message.name, message.input, paseo)
+        .call({
+          requestId: message.requestId,
+          agent: message.agent,
+          name: message.name,
+          input: message.input,
+          paseo,
+          notifications,
+        })
         .then((output) =>
           send({
             type: "result",
@@ -1208,7 +1222,20 @@ export function createPluginWorker(options: {
     const report = (rawEvent: unknown) => {
       if (settled) return;
       try {
-        const event = TunnelEventSchema.parse(jsonTransportValue(rawEvent));
+        const parsed = safeParseSkippingUnknownVariants(
+          TunnelEventSchema,
+          jsonTransportValue(rawEvent),
+        );
+        if (!parsed.success) {
+          if (parsed.unknownVariant) {
+            console.warn(
+              `[Plugins] Tunnel provider ${provider.id} emitted unsupported event variant; ignoring`,
+            );
+            return;
+          }
+          throw parsed.error;
+        }
+        const event = parsed.data;
         if (event.type === "ready" && !isHttpUrl(event.url)) {
           throw new Error(`Tunnel provider ${provider.id} reported invalid URL: ${event.url}`);
         }

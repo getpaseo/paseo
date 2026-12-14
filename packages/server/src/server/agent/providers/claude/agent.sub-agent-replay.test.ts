@@ -612,6 +612,111 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
       expect(statuses).toContain("running");
     });
 
+    // Claude Code 2.1.271+ ends an auto-mode child with a SubagentHandback call, so its last
+    // assistant entry has stop_reason "tool_use", never "end_turn". The sidecar then says
+    // `finished: true`. The parent has no task notification when its session ended before
+    // Claude wrote one.
+    function handbackChild(options: { isError?: boolean; trailing?: string[] } = {}): string[] {
+      return [
+        JSON.stringify({
+          type: "assistant",
+          isSidechain: true,
+          agentId: AGENT_ID,
+          sessionId: "replay-session",
+          timestamp: "2026-07-26T06:27:50.000Z",
+          message: {
+            role: "assistant",
+            stop_reason: "tool_use",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_handback",
+                name: "SubagentHandback",
+                input: { message: "The requested report is ready." },
+              },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: "user",
+          isSidechain: true,
+          agentId: AGENT_ID,
+          timestamp: "2026-07-26T06:28:01.000Z",
+          message: {
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_handback",
+                content: "OK",
+                is_error: options.isError === true,
+              },
+            ],
+          },
+        }),
+        ...(options.trailing ?? []),
+      ];
+    }
+
+    const finishedMeta = JSON.stringify({ toolUseId: TOOL_USE_ID, finished: true });
+
+    test("completes a finished child that ended on SubagentHandback with no parent notification", async () => {
+      writeSession({
+        parentLines: backgroundLaunch(),
+        meta: finishedMeta,
+        sidechainLines: handbackChild(),
+      });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+        id: TOOL_USE_ID,
+        status: "completed",
+      });
+    });
+
+    test("keeps the parent's recorded outcome over a finished SubagentHandback child", async () => {
+      writeSession({
+        parentLines: [...backgroundLaunch(), taskNotification({ status: "failed" })],
+        meta: finishedMeta,
+        sidechainLines: handbackChild(),
+      });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({ status: "failed" });
+    });
+
+    test.each([
+      {
+        case: "the sidecar does not say the child finished",
+        meta: JSON.stringify({ toolUseId: TOOL_USE_ID }),
+        sidechainLines: handbackChild(),
+      },
+      {
+        case: "the handback call failed",
+        meta: finishedMeta,
+        sidechainLines: handbackChild({ isError: true }),
+      },
+      {
+        case: "the child worked again after the handback",
+        meta: finishedMeta,
+        sidechainLines: handbackChild({
+          trailing: [
+            JSON.stringify({
+              type: "user",
+              isSidechain: true,
+              agentId: AGENT_ID,
+              timestamp: "2026-07-26T06:29:00.000Z",
+              message: { role: "user", content: [{ type: "text", text: "Carry on." }] },
+            }),
+          ],
+        }),
+      },
+    ])("stays running when $case", async ({ meta, sidechainLines }) => {
+      writeSession({ parentLines: backgroundLaunch(), meta, sidechainLines });
+
+      expect(upserts(await replayDescriptors()).at(-1)).toMatchObject({
+        id: TOOL_USE_ID,
+        status: "running",
+      });
+    });
+
     function taskNotification({
       status,
       form = "user",

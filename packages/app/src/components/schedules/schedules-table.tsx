@@ -2,6 +2,7 @@ import { useCallback, useState, type ReactElement } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { ScheduleRow, type ScheduleRowPending } from "@/components/schedules/schedule-row";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
 import type { AggregatedSchedule } from "@/hooks/use-schedules";
 import type { ScheduleDerivedState } from "@/schedules/schedule-derivation";
@@ -37,8 +38,12 @@ interface SchedulesTableProps {
  * a destructive confirm) and delegate editing upward.
  */
 export function SchedulesTable({ rows, onEditSchedule }: SchedulesTableProps): ReactElement {
+  const isCompact = useIsCompactFormFactor();
   return (
-    <View style={styles.listContent} testID="schedules-table">
+    <View
+      style={isCompact ? styles.listContentCompact : styles.listContentWide}
+      testID="schedules-table"
+    >
       <View style={settingsStyles.card}>
         {rows.map((row, index) => (
           <SchedulesTableRow
@@ -149,7 +154,10 @@ function SchedulesTableRow({
 
 const styles = StyleSheet.create((theme) => ({
   // Full-width list padding matching the History screen.
-  listContent: {
-    paddingHorizontal: { xs: theme.spacing[3], md: theme.spacing[6] },
+  listContentCompact: {
+    paddingHorizontal: theme.spacing[3],
+  },
+  listContentWide: {
+    paddingHorizontal: theme.spacing[6],
   },
 }));

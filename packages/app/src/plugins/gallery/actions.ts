@@ -10,7 +10,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { pluginErrorText } from "./error-text";
 import { dismissFailedOperation } from "./operations";
 
-export type PluginAction = "enable" | "disable" | "reload" | "remove";
+export type PluginAction = "enable" | "disable" | "reload" | "remove" | "require" | "unrequire";
 
 /**
  * Turning a plugin on or off, reloading and removing it. Each action writes its result into the
@@ -60,6 +60,17 @@ export function usePluginActions(serverId: string) {
             plugins?.filter((candidate) => candidate.id !== plugin.id),
           );
           toast.show(t("settings.plugins.feedback.remove", { name }), { variant: "success" });
+        } else if (action === "require" || action === "unrequire") {
+          replace(await client.setPluginRequired(plugin.id, action === "require"));
+          toast.show(
+            t(
+              action === "require"
+                ? "settings.plugins.feedback.required"
+                : "settings.plugins.feedback.unrequired",
+              { name },
+            ),
+            { variant: "success" },
+          );
         } else {
           replace(await client[`${action}Plugin`](plugin.id));
           if (action === "reload")

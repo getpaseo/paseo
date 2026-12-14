@@ -240,6 +240,24 @@ export async function pinWorkspaceFromSidebar(page: Page, workspaceId: string): 
   await pinItem.click();
 }
 
+/** Copies the workspace's branch name from its sidebar row menu and checks the clipboard holds it. */
+export async function copyBranchNameFromSidebar(
+  page: Page,
+  workspaceId: string,
+  expectedBranch: string,
+): Promise<void> {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const serverId = await openWorkspaceSidebarKebab(page, workspaceId);
+  const copyItem = page.getByTestId(
+    `sidebar-workspace-menu-copy-branch-name-${serverId}:${workspaceId}`,
+  );
+  await expect(copyItem).toBeVisible({ timeout: 10_000 });
+  await copyItem.click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 10_000 })
+    .toBe(expectedBranch);
+}
+
 export async function archiveWorkspaceFromSidebar(page: Page, workspaceId: string): Promise<void> {
   // A clean workspace archives with no prompt. Managed worktree backing may raise
   // a browser confirm for unsynced work, so accept it when present.
@@ -280,6 +298,18 @@ export async function selectAllProjectsFilter(page: Page): Promise<void> {
   await page.getByTestId("sidebar-project-filter-all").click();
 }
 
+export async function filterSidebarByLabel(page: Page, label: string): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId(`sidebar-label-filter-option-${label}`).click();
+  await closeSidebarDisplayPreferences(page);
+}
+
+export async function clearSidebarLabelFilter(page: Page): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-label-filter");
+  await page.getByTestId("sidebar-label-filter-clear").click();
+  await closeSidebarDisplayPreferences(page);
+}
+
 export async function closeSidebarDisplayPreferences(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(page.getByTestId("sidebar-display-preferences-content")).toHaveCount(0);
@@ -288,6 +318,38 @@ export async function closeSidebarDisplayPreferences(page: Page): Promise<void> 
 export async function selectSidebarStatusGrouping(page: Page): Promise<void> {
   await openSidebarDisplayPage(page, "sidebar-display-grouping");
   await page.getByTestId("sidebar-grouping-status").click();
+}
+
+export type SidebarGrouping = "project" | "status" | "none";
+export type SidebarSortChoice = "manual" | "created" | "lastPrompt" | "status" | "statusChange";
+
+export async function selectSidebarGrouping(page: Page, grouping: SidebarGrouping): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-grouping");
+  await page.getByTestId(`sidebar-grouping-${grouping}`).click();
+}
+
+export async function selectSidebarSort(page: Page, sort: SidebarSortChoice): Promise<void> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  await page.getByTestId(`sidebar-sort-${sort}`).click();
+}
+
+/** The sorts the Sort page offers, in the order it lists them. */
+export async function listOfferedSidebarSorts(page: Page): Promise<string[]> {
+  await openSidebarDisplayPage(page, "sidebar-display-sort");
+  const ids = await page
+    .locator('[data-testid^="sidebar-sort-"]')
+    .evaluateAll((elements) => elements.map((element) => element.getAttribute("data-testid")));
+  await closeSidebarDisplayPreferences(page);
+  return ids.map((id) => (id ?? "").replace("sidebar-sort-", ""));
+}
+
+/** What the Sort row on the menu's first page currently reads, or null when there is no row. */
+export async function readSidebarSortValue(page: Page): Promise<string | null> {
+  await page.getByTestId("sidebar-display-preferences-menu").click();
+  const row = page.getByTestId("sidebar-display-sort");
+  const text = (await row.count()) === 0 ? null : await row.innerText();
+  await closeSidebarDisplayPreferences(page);
+  return text;
 }
 
 export async function openMobileAgentSidebar(page: Page): Promise<void> {
@@ -300,14 +362,20 @@ export async function closeMobileAgentSidebar(page: Page): Promise<void> {
   await closeButton.click();
 }
 
-// The mobile sidebar panel animates via translateX. Waiting for its header to be fully visible
-// prevents a close click from targeting a button while the panel is still moving.
+// Search is inset, so it can be fully visible while the drawer is still sliding.
+// The backdrop appears when the panel settles and accepts a closing gesture.
 export async function expectMobileAgentSidebarVisible(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).toBeInViewport({ ratio: 1, timeout: 5_000 });
+  await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
+  await expect(page.getByTestId("sidebar-search")).toBeInViewport({ ratio: 1, timeout: 5_000 });
 }
 
+/**
+ * Closed, not closing: the overlay hides once the panel has slid all the way out. A control near
+ * the panel's leading edge leaves the viewport early in the slide, while the panel still holds the
+ * screen's gestures.
+ */
 export async function expectMobileAgentSidebarHidden(page: Page): Promise<void> {
-  await expect(page.getByTestId("sidebar-sessions")).not.toBeInViewport({ timeout: 5_000 });
+  await expect(page.getByTestId("sidebar-search")).toBeHidden({ timeout: 5_000 });
 }
 
 /** Opens navigation without moving focus to the header, including over a fullscreen editor. */
