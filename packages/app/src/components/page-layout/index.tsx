@@ -1,5 +1,5 @@
 import { AppearanceText as Text } from "@/appearance/text";
-import { ChevronRight } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
 import { useMemo, type ReactNode } from "react";
 import { Platform, ScrollView, View, type PressableStateCallbackType } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";

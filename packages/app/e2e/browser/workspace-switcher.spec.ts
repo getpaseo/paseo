@@ -94,26 +94,46 @@ test("switches workspaces by visit MRU with fast tap-release, hold cycling, Esc 
           betaId,
           alphaId,
         ]);
-        await expect(
-          hud.getByTestId(`workspace-switcher-row-${serverId}:${gammaId}`),
-        ).toHaveAttribute("aria-selected", "true");
+        await expect(hud).toHaveAttribute("tabindex", "-1");
+        await expect(hud).toBeFocused();
+        await expect(hud).toHaveCSS("outline-style", "none");
+        const row0 = hud.getByTestId(`workspace-switcher-row-${serverId}:${deltaId}`);
+        const gammaRow = hud.getByTestId(`workspace-switcher-row-${serverId}:${gammaId}`);
+        const betaRow = hud.getByTestId(`workspace-switcher-row-${serverId}:${betaId}`);
+        const alphaRow = hud.getByTestId(`workspace-switcher-row-${serverId}:${alphaId}`);
+        await expect(row0).toHaveAttribute("tabindex", "-1");
+        await expect(row0).toHaveCSS("outline-style", "none");
+        await expect(gammaRow).toHaveAttribute("aria-selected", "true");
+        await expect(hud).toHaveAttribute(
+          "aria-activedescendant",
+          (await gammaRow.getAttribute("id"))!,
+        );
 
         await page.keyboard.press("Tab");
-        await expect(
-          hud.getByTestId(`workspace-switcher-row-${serverId}:${betaId}`),
-        ).toHaveAttribute("aria-selected", "true");
+        await expect(betaRow).toHaveAttribute("aria-selected", "true");
+        await expect(hud).toBeFocused();
+        await expect(hud).toHaveAttribute(
+          "aria-activedescendant",
+          (await betaRow.getAttribute("id"))!,
+        );
+        await expect(row0).toHaveCSS("outline-style", "none");
+        await expect(betaRow).toHaveCSS("outline-style", "none");
         // Must not switch intermediate workspaces while stepping.
         await expect(page).toHaveURL(new RegExp(`/workspace/${deltaId}$`));
 
         await page.keyboard.press("Tab");
-        await expect(
-          hud.getByTestId(`workspace-switcher-row-${serverId}:${alphaId}`),
-        ).toHaveAttribute("aria-selected", "true");
+        await expect(alphaRow).toHaveAttribute("aria-selected", "true");
+        await expect(hud).toHaveAttribute(
+          "aria-activedescendant",
+          (await alphaRow.getAttribute("id"))!,
+        );
 
         await page.keyboard.press("Shift+Tab");
-        await expect(
-          hud.getByTestId(`workspace-switcher-row-${serverId}:${betaId}`),
-        ).toHaveAttribute("aria-selected", "true");
+        await expect(betaRow).toHaveAttribute("aria-selected", "true");
+        await expect(hud).toHaveAttribute(
+          "aria-activedescendant",
+          (await betaRow.getAttribute("id"))!,
+        );
       } finally {
         await page.keyboard.up("Alt");
       }

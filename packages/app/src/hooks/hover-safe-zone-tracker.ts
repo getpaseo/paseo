@@ -62,40 +62,41 @@ function isInsideSafeZone(
   if (isInsideRect(trigger, x, y)) return true;
   if (isInsideRect(content, x, y)) return true;
   if (!trigger || !content) return false;
-  return (
-    isInsideHorizontalBridge(trigger, content, x, y) ||
-    isInsideVerticalBridge(trigger, content, x, y)
-  );
+  return isInsideRect(computeHoverBridgeRect(trigger, content), x, y);
+}
+
+/**
+ * Computes the rectangular bridge spanning the gap between a hover trigger and its card so moving
+ * the pointer across the gap keeps the card open. Returns null if they touch or overlap.
+ */
+export function computeHoverBridgeRect(trigger: RectLike, content: RectLike): RectLike | null {
+  return horizontalBridgeRect(trigger, content) ?? verticalBridgeRect(trigger, content);
 }
 
 // A card beside its trigger: the strip between them, stretched vertically to
 // span both. If they overlap horizontally there's no horizontal bridge.
-function isInsideHorizontalBridge(
-  trigger: RectLike,
-  content: RectLike,
-  x: number,
-  y: number,
-): boolean {
-  const bridgeLeft = Math.min(trigger.right, content.right);
-  const bridgeRight = Math.max(trigger.left, content.left);
-  if (bridgeLeft >= bridgeRight) return false;
-  const bridgeTop = Math.min(trigger.top, content.top);
-  const bridgeBottom = Math.max(trigger.bottom, content.bottom);
-  return x >= bridgeLeft && x <= bridgeRight && y >= bridgeTop && y <= bridgeBottom;
+function horizontalBridgeRect(trigger: RectLike, content: RectLike): RectLike | null {
+  const left = Math.min(trigger.right, content.right);
+  const right = Math.max(trigger.left, content.left);
+  if (left >= right) return null;
+  return {
+    left,
+    right,
+    top: Math.min(trigger.top, content.top),
+    bottom: Math.max(trigger.bottom, content.bottom),
+  };
 }
 
 // A card above or below its trigger: the strip between them, stretched
 // horizontally to span both. If they overlap vertically there's no vertical bridge.
-function isInsideVerticalBridge(
-  trigger: RectLike,
-  content: RectLike,
-  x: number,
-  y: number,
-): boolean {
-  const bridgeTop = Math.min(trigger.bottom, content.bottom);
-  const bridgeBottom = Math.max(trigger.top, content.top);
-  if (bridgeTop >= bridgeBottom) return false;
-  const bridgeLeft = Math.min(trigger.left, content.left);
-  const bridgeRight = Math.max(trigger.right, content.right);
-  return x >= bridgeLeft && x <= bridgeRight && y >= bridgeTop && y <= bridgeBottom;
+function verticalBridgeRect(trigger: RectLike, content: RectLike): RectLike | null {
+  const top = Math.min(trigger.bottom, content.bottom);
+  const bottom = Math.max(trigger.top, content.top);
+  if (top >= bottom) return null;
+  return {
+    left: Math.min(trigger.left, content.left),
+    right: Math.max(trigger.right, content.right),
+    top,
+    bottom,
+  };
 }

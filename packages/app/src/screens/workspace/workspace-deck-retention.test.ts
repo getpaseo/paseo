@@ -63,6 +63,30 @@ describe("reconcileRetainedWorkspaceSelections", () => {
     ).toEqual([retained("B", 2_000)]);
   });
 
+  it("keeps the active workspace and two MRU workspaces when limited to three", () => {
+    let entries = [retained("A", null)];
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("B"),
+      now: 2,
+      maxMountedWorkspaces: 3,
+    });
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("C"),
+      now: 3,
+      maxMountedWorkspaces: 3,
+    });
+    entries = reconcileRetainedWorkspaceSelections({
+      currentEntries: entries,
+      activeSelection: workspace("D"),
+      now: 4,
+      maxMountedWorkspaces: 3,
+    });
+
+    expect(retainedWorkspaceIds(entries)).toEqual(["D", "C", "B"]);
+  });
+
   it("keeps the active workspace and nine most recently activated inactive workspaces", () => {
     let retainedEntries = Array.from(
       { length: WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES },

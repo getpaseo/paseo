@@ -17,7 +17,7 @@ interface CompactWorkspaceHeaderProps {
   serverId: string;
   isLoading: boolean;
   title: string;
-  subtitle: string;
+  subtitle: string | null;
   isSubtitleDistinct: boolean;
   explorerAction: ReactNode;
   tabSwitcher: ReactNode;

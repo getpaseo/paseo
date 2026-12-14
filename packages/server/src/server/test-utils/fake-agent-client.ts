@@ -65,18 +65,38 @@ const TEST_MODES: AgentMode[] = [
     label: "Bypass",
     description: "No permissions",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
-  { id: "default", label: "Default", description: "Ask for permissions", colorTier: "safe" },
+  {
+    id: "default",
+    label: "Default",
+    description: "Ask for permissions",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
   {
     id: "full-access",
     label: "Full access",
     description: "No prompts",
     colorTier: "dangerous",
+    permissionTier: "dangerous",
     isUnattended: true,
   },
-  { id: "auto", label: "Auto", description: "Ask/allow based on policy", colorTier: "moderate" },
-  { id: "always-ask", label: "Always Ask", description: "Always prompt", colorTier: "safe" },
+  {
+    id: "auto",
+    label: "Auto",
+    description: "Ask/allow based on policy",
+    colorTier: "moderate",
+    permissionTier: "moderate",
+  },
+  {
+    id: "always-ask",
+    label: "Always Ask",
+    description: "Always prompt",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
 ];
 
 interface Deferred<T> {

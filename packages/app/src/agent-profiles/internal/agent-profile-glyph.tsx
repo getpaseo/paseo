@@ -1,36 +1,34 @@
 import { withUnistyles } from "react-native-unistyles";
-import {
-  BookOpen,
-  Boxes,
-  Brain,
-  Bug,
-  Cloud,
-  Code,
-  Compass,
-  Cpu,
-  Database,
-  Eye,
-  Feather,
-  FileText,
-  FlaskConical,
-  GitBranch,
-  Globe,
-  Hammer,
-  Layers,
-  Microscope,
-  Package,
-  Palette,
-  Pencil,
-  Rocket,
-  Search,
-  Server,
-  Shield,
-  Sparkles,
-  Star,
-  Terminal,
-  TestTube,
-  Wrench,
-} from "lucide-react-native";
+import BookOpen from "lucide-react-native/icons/book-open";
+import Boxes from "lucide-react-native/icons/boxes";
+import Brain from "lucide-react-native/icons/brain";
+import Bug from "lucide-react-native/icons/bug";
+import Cloud from "lucide-react-native/icons/cloud";
+import Code from "lucide-react-native/icons/code";
+import Compass from "lucide-react-native/icons/compass";
+import Cpu from "lucide-react-native/icons/cpu";
+import Database from "lucide-react-native/icons/database";
+import Eye from "lucide-react-native/icons/eye";
+import Feather from "lucide-react-native/icons/feather";
+import FileText from "lucide-react-native/icons/file-text";
+import FlaskConical from "lucide-react-native/icons/flask-conical";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Globe from "lucide-react-native/icons/globe";
+import Hammer from "lucide-react-native/icons/hammer";
+import Layers from "lucide-react-native/icons/layers";
+import Microscope from "lucide-react-native/icons/microscope";
+import Package from "lucide-react-native/icons/package";
+import Palette from "lucide-react-native/icons/palette";
+import Pencil from "lucide-react-native/icons/pencil";
+import Rocket from "lucide-react-native/icons/rocket";
+import Search from "lucide-react-native/icons/search";
+import Server from "lucide-react-native/icons/server";
+import Shield from "lucide-react-native/icons/shield";
+import Sparkles from "lucide-react-native/icons/sparkles";
+import Star from "lucide-react-native/icons/star";
+import Terminal from "lucide-react-native/icons/terminal";
+import TestTube from "lucide-react-native/icons/test-tube";
+import Wrench from "lucide-react-native/icons/wrench";
 import { useProviderIcon } from "@/components/provider-icons";
 import { identityForeground } from "@/styles/identity-colors";
 import { ICON_SIZE, type Theme } from "@/styles/theme";

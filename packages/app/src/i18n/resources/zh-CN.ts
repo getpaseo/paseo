@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
@@ -94,24 +95,37 @@ export const zhCN: TranslationResources = {
       filePlaceholder: "搜索文件...",
       modelPlaceholder: "搜索模型...",
       profilePlaceholder: "搜索配置文件...",
+      themePlaceholder: "搜索主题...",
       workspacePlaceholder: "搜索工作区...",
       actionPlaceholder: "搜索操作...",
       searchingFiles: "正在搜索文件...",
+      searchingArchived: "正在搜索归档…",
+      clearSearch: "清除搜索",
       noMatches: "没有匹配项",
       actions: "操作",
       agent: "Agent",
       files: "文件",
       workspaces: "工作区",
       recentWorkspaces: "最近的工作区",
+      archivedWorkspaces: "已归档的工作区",
+      moreArchivedAgents: "更多已归档的智能体",
+      moreArchivedWorkspaces: "更多已归档的工作区",
+      recentlyArchived: "最近归档",
+      showAllArchived: "显示全部已归档",
+      showAllArchivedAgents: "显示全部已归档的智能体",
+      archivedPlaceholder: "搜索归档...",
+      noArchivedWorkspaces: "没有已归档的工作区",
       tabs: {
         all: "全部",
         workspaces: "工作区",
+        archived: "已归档",
         actions: "操作",
       },
       newAgent: "新建 Agent",
       searchFiles: "搜索文件",
       switchModel: "切换模型",
       applyProfile: "应用配置文件",
+      changeTheme: "切换主题",
       open: "打开{{name}}",
       openInSidePane: "在侧边面板中打开{{name}}",
       openInFocusedPane: "在当前窗格中打开{{name}}",
@@ -124,6 +138,7 @@ export const zhCN: TranslationResources = {
       profileSearchKeywords: "配置文件 应用配置文件 代理配置文件 预设",
       modelGroupLabel: "模型",
       modelSearchKeywords: "切换模型 更改模型 设置模型 选择模型",
+      themeSearchKeywords: "主题 切换主题 更改主题 外观 颜色",
       thinkingGroupLabel: "思考",
       thinkingSearchKeywords: "推理 努力 思考",
       modeGroupLabel: "模式",
@@ -203,6 +218,7 @@ export const zhCN: TranslationResources = {
       addFile: "Upload file",
       addIssueOrPr: "添加 issue 或 PR",
       addIssueOrPr_mr: "添加 issue 或 MR",
+      attachPluginSource: "附加 {{source}}",
       dropImagesHere: "将图片拖放到这里",
       dropFilesHere: "Drop files here",
       openImage: "打开图片附件",
@@ -330,44 +346,17 @@ export const zhCN: TranslationResources = {
       unarchiving: "正在取消归档...",
     },
   },
-  sessions: {
-    title: "历史",
-    empty: "还没有会话",
-    noMatches: "没有匹配的会话",
-    tooManyMatches: "匹配过多 — 请缩小搜索范围",
-    hostLoadFailed: "{{host}}：无法加载历史",
-    searchPlaceholder: "搜索历史",
-    actions: {
-      loadMore: "加载更多",
-      clearSearch: "清除搜索",
-    },
+  archivedAgents: {
+    title: "已归档的智能体",
+    empty: "没有已归档的智能体",
+    showAll: "全部显示",
+    loading: "加载中...",
+    loadFailed: "无法加载已归档的智能体：{{message}}",
   },
   agentList: {
     fallbackTitle: "新会话",
-    dateSections: {
-      recent: "最近",
-      today: "今天",
-      yesterday: "昨天",
-      thisWeek: "本周",
-      thisMonth: "本月",
-      older: "更早",
-    },
-    status: {
-      initializing: "正在启动",
-      idle: "空闲",
-      running: "运行中",
-      error: "错误",
-      closed: "已关闭",
-    },
     badges: {
       archived: "已归档",
-      pending: "{{count}} 个待处理",
-      attention: "需要注意",
-    },
-    archiveSheet: {
-      hostOffline: "Host 离线",
-      runningAgent: "此 Agent 仍在运行。归档会停止该 Agent。",
-      archive: "归档",
     },
   },
   message: {
@@ -437,8 +426,19 @@ export const zhCN: TranslationResources = {
       answerPlaceholder: "输入你的回答...",
       otherPlaceholder: "其他...",
     },
+    waitingOnAgents: "正在等待 Agent",
+    agentHeartbeats: {
+      title: "心跳",
+      pillOne: "1 个心跳",
+      pillMany: "{{count}} 个心跳",
+      next: "下次 {{time}}",
+      paused: "已暂停",
+      runNow: "立即运行",
+      pause: "暂停",
+      resume: "继续",
+      manage: "管理心跳",
+    },
     backgroundWork: {
-      heartbeat: "心跳",
       pillOne: "1 个后台任务",
       pillMany: "{{count}} 个后台任务",
       notRunning: "已不再运行",
@@ -530,18 +530,14 @@ export const zhCN: TranslationResources = {
       hostOffline: "{{hostName}} 已离线",
       cannotReachHost: "无法连接 {{hostName}}",
       hostStatus: "Host 状态：{{status}}",
-      needsHostUpgrade: "更新你的 Host 以恢复此 workspace",
+      needsHostUpgrade: "更新你的 Host 以取消归档此 workspace",
       manageHost: "管理 Host",
       recovery: {
-        archivedTitle: "Workspace 已归档",
-        restoreDescription:
-          "恢复 {{workspaceName}} 以返回其中的代理。worktree 将使用分支 {{branch}}。",
-        restoreWithoutBranchDescription: "恢复 {{workspaceName}} 以返回其中的代理。",
-        unarchiveDescription: "{{workspaceName}} 已归档。取消归档以重新打开。",
-        restoreAction: "恢复",
+        archived: "已归档",
+        archivedAgo: "归档时间：{{time}}",
+        branch: "分支",
         unarchiveAction: "取消归档",
-        restoringTitle: "正在恢复 workspace",
-        restoringAction: "正在恢复...",
+        unarchivingAction: "正在取消归档...",
         unavailableTitle: "Workspace 不可用",
         checkFailedTitle: "无法检查 workspace",
       },
@@ -805,6 +801,7 @@ export const zhCN: TranslationResources = {
         preparingTerminal: "正在准备 Terminal 标签",
         preparingTerminalTooltip: "正在准备 Terminal...",
         newBrowser: "新建浏览器",
+        reopenClosedTab: "重新打开已关闭的标签页",
         maximizePane: "最大化窗格",
         restorePane: "还原窗格",
         closePane: "关闭窗格",
@@ -837,6 +834,9 @@ export const zhCN: TranslationResources = {
           "已重新加载 Agent，但提供方的历史记录与此对话不一致，因此未同步",
         failedToReloadAgent: "重新加载 Agent 失败",
         failedToCloseAgent: "关闭 Agent 失败",
+        agentArchived: "已归档 Agent",
+        agentsArchivedCount: "已归档 {{count}} 个 Agent",
+        undoArchive: "撤销",
       },
       confirmations: {
         unsavedTitle: "未保存的更改",
@@ -1072,6 +1072,8 @@ export const zhCN: TranslationResources = {
           deletedLines: "删除 {{count}} 行",
           unpushedCommit: "{{count}} 个未 push 的 commit",
           unpushedCommits: "{{count}} 个未 push 的 commit",
+          runningAgent: "将停止 {{count}} 个正在运行的 Agent（撤销无法恢复已停止的轮次）",
+          runningAgents: "将停止 {{count}} 个正在运行的 Agent（撤销无法恢复已停止的轮次）",
         },
       },
       diff: {
@@ -1317,11 +1319,14 @@ export const zhCN: TranslationResources = {
       projectUnavailable: "此项目已不可用",
     },
     statusGroupAccessibility: "{{label}} 分组",
+    heartbeatCount_one: "{{count}} 个心跳",
+    heartbeatCount_other: "{{count}} 个心跳",
     statusBucket: {
       needsInput: "需要输入",
       failed: "失败",
       readyToReview: "待查看",
       working: "运行中",
+      waiting: "等待中",
       done: "已完成",
     },
     display: {
@@ -1333,12 +1338,15 @@ export const zhCN: TranslationResources = {
         created: "创建时间",
         manual: "手动",
         lastPrompt: "最近提示词",
+        status: "状态",
+        statusChange: "状态变更",
         updateHost: "请更新主机以排序工作区",
       },
       grouping: {
         label: "分组",
         project: "项目",
         status: "状态",
+        none: "不分组",
         labels: "标签",
       },
       titleSource: {
@@ -1355,6 +1363,8 @@ export const zhCN: TranslationResources = {
         checks: "检查",
         services: "服务",
         labels: "标签",
+        waitingCount: "等待数量",
+        heartbeats: "心跳",
         diff: "差异统计",
         timestamp: "最近活动",
       },
@@ -1374,11 +1384,23 @@ export const zhCN: TranslationResources = {
     },
     filterEmpty: {
       title: "没有匹配的工作区",
-      description: "更改或清除侧边栏筛选以查看工作区。",
       clear: "清除筛选",
+    },
+    archived: {
+      title: "已归档",
+      unarchive: "取消归档",
+      unarchiving: "正在取消归档",
+      showAll: "显示全部",
     },
     pinned: {
       title: "已置顶",
+    },
+    noProject: {
+      title: "无项目",
+      createWorkspace: "新建无项目的 workspace",
+    },
+    plugins: {
+      title: "插件",
     },
     host: {
       noHost: "没有 Host",
@@ -1391,6 +1413,7 @@ export const zhCN: TranslationResources = {
       hosts: "Hosts",
       settings: "设置",
       closeSidebar: "关闭侧边栏",
+      more: "更多",
       moreActions: "更多操作",
     },
     footer: {
@@ -1408,7 +1431,6 @@ export const zhCN: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "历史",
       search: "搜索",
       schedules: "计划",
     },
@@ -1430,7 +1452,20 @@ export const zhCN: TranslationResources = {
       },
       confirmations: {
         removeTitle: "移除 project？",
-        removeMessage: "从侧边栏移除「{{projectName}}」？\n\n磁盘上的文件不会被更改。",
+        removeMessage:
+          "移除「{{projectName}}」？\n\n这将从 Paseo 中移除该 project。磁盘上的文件不会被更改。",
+        removeMessageWithWorkspaces:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}并关闭终端。磁盘上的文件不会被更改。",
+        removeMessageWithAgents:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}和 {{agents}}，并关闭终端。磁盘上的文件不会被更改。",
+        removeMessageWithRunningAgents:
+          "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}并停止 {{runningAgents}}（同时归档 {{agents}}并关闭终端）。磁盘上的文件不会被更改。",
+        workspaceCount_one: "{{count}} 个工作区",
+        workspaceCount_other: "{{count}} 个工作区",
+        agentCount_one: "{{count}} 个 Agent",
+        agentCount_other: "{{count}} 个 Agent",
+        runningAgentCount_one: "{{count}} 个正在运行的 Agent",
+        runningAgentCount_other: "{{count}} 个正在运行的 Agent",
         removeConfirm: "移除",
         cancel: "取消",
       },
@@ -1441,7 +1476,8 @@ export const zhCN: TranslationResources = {
       },
       empty: {
         title: "还没有 projects",
-        description: "添加 project 以开始",
+        addProjectDescription: "打开文件夹或仓库",
+        importSessionDescription: "继续过去的智能体会话",
       },
     },
     workspace: {
@@ -1462,6 +1498,7 @@ export const zhCN: TranslationResources = {
         menu: "Workspace 操作",
         newWorkspace: "新建 workspace",
         showMore: "显示更多",
+        showMoreCount: "再显示 {{count}} 个",
         showLess: "收起",
         createWorkspaceFor: "为 {{projectName}} 新建 workspace",
         copyPath: "复制路径",
@@ -1472,6 +1509,8 @@ export const zhCN: TranslationResources = {
         select: "选择",
         archive: "归档",
         archiveWorkspace: "归档工作区",
+        markAsRead: "标记为已读",
+        markAsUnread: "标记为未读",
         hideFromSidebar: "从侧边栏隐藏",
         archiving: "正在归档...",
         hiding: "正在隐藏...",
@@ -1520,6 +1559,7 @@ export const zhCN: TranslationResources = {
       branch: "分支",
       baseNotApplicable: "不适用",
       host: "主机",
+      noProject: "无项目",
     },
     titlePlaceholder: "标题（可选）",
     errors: {
@@ -1531,6 +1571,7 @@ export const zhCN: TranslationResources = {
         "{{branch}} 已在项目目录中检出。选择“项目目录”以在其中工作，或从它创建新分支。",
       branchInWorktree:
         "{{branch}} 已在 {{path}} 中检出。在“已有 worktree”中选择该 worktree，或从它创建新分支。",
+      noProjectUnsupported: "更新 host 以新建无项目的 workspace。",
     },
     tooltips: {
       project: "Choose the project",
@@ -1765,26 +1806,6 @@ export const zhCN: TranslationResources = {
       loading: "正在加载 daemon 日志...",
       unavailable: "没有可用的 daemon 日志。",
       loadFailed: "无法加载 daemon 日志：{{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "添加 project",
-        description: "打开此机器上的文件夹",
-      },
-      importSession: {
-        title: "导入会话",
-        description: "导入最近的外部 CLI 会话",
-      },
-      setupProviders: {
-        title: "设置 providers",
-        description: "配置 Claude Code、Codex 等",
-      },
-      pairDevice: {
-        title: "配对设备",
-        description: "将手机连接到此 daemon",
-      },
     },
   },
   projectPicker: {
@@ -2396,6 +2417,7 @@ export const zhCN: TranslationResources = {
     pillLabelOne: "1 个 subagent",
     pillLabelMany: "{{count}} 个 subagent",
     pillLabelWorking: "{{count}} 个运行中",
+    pillLabelWaiting: "{{count}} 个等待中",
     pillLabelFailed: "{{count}} 个失败",
     pillLabelNeedsInputOne: "1 个需要输入",
     pillLabelNeedsInputMany: "{{count}} 个需要输入",
@@ -2638,6 +2660,7 @@ export const zhCN: TranslationResources = {
       resettingNow: "正在重置",
       resetsIn: "将在 {{duration}}后重置",
       retryingIn: "将在 {{duration}}后重试",
+      deferredRetry: "触发限流 · 将在 {{duration}}后重试",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "已达到上限",
@@ -2663,6 +2686,7 @@ export const zhCN: TranslationResources = {
     },
     backToWorkspace: "返回",
     addHost: "添加主机",
+    manageHosts: "管理主机",
     enableBuiltInDaemon: "启用内置 daemon",
     projects: "项目",
     projectList: {
@@ -3019,9 +3043,17 @@ export const zhCN: TranslationResources = {
       versionDiffers: "版本与此设备不同",
       releaseChannel: {
         label: "发布通道",
-        description: "切换到 Beta 可更早获取更新并参与改进",
+        description: "main 有更改的日子会发布 Nightly 构建",
+        nightlyDescription: "在 main 有更改的日子构建，可能会出问题。",
+        leavingNightly: "在 Stable 追上之前，当前 Nightly 会保持安装",
         stable: "Stable",
-        beta: "Beta",
+        nightly: "Nightly",
+        reportIssue: "报告问题",
+        viewChanges: "查看更改",
+        confirmTitle: "切换到 Nightly？",
+        confirmMessage:
+          "main 有更改的日子会构建新的 Nightly，可能会出问题。如果你日常工作依赖 Paseo，请选择 Stable。",
+        confirmLabel: "使用 Nightly",
       },
       autoUpdate: {
         label: "自动更新",
@@ -3068,6 +3100,7 @@ export const zhCN: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "纯黑",
           auto: "系统",
         },
@@ -3093,6 +3126,12 @@ export const zhCN: TranslationResources = {
         footer: {
           title: "底部",
           description: "选择侧边栏底部显示的行及其顺序。添加项目和图标行始终显示",
+        },
+        plugins: {
+          title: "插件",
+        },
+        more: {
+          title: "“更多”菜单",
         },
         moveUp: "上移",
         moveDown: "下移",
@@ -3140,6 +3179,8 @@ export const zhCN: TranslationResources = {
       unavailableOnMobile: "键盘快捷键仅在桌面端可用",
       capturePrompt: "按下快捷键...",
       captureIndexPrompt: "请以 1 到 9 的数字结尾。",
+      captureRefused: "此快捷键在输入时生效，因此需要配合 Ctrl、Cmd 或 Alt。",
+      collidesWith: "同时用于：{{actions}}",
       unassigned: "未设置",
       actions: {
         menu: "{{name}} 的操作",
@@ -3165,6 +3206,7 @@ export const zhCN: TranslationResources = {
         archiveWorkspace: "归档工作区",
         newTab: "新建标签",
         closeCurrentTab: "关闭当前标签",
+        reopenClosedTab: "重新打开已关闭的标签页",
         jumpToWorkspace: "跳转到 workspace",
         switchRecentWorkspace: "切换最近 workspace",
         switchRecentWorkspaceReverse: "反向切换最近 workspace",
@@ -3187,6 +3229,7 @@ export const zhCN: TranslationResources = {
         newTerminal: "新建终端",
         searchFiles: "搜索文件",
         toggleCommandCenter: "切换命令中心",
+        showArchived: "显示已归档",
         showKeyboardShortcuts: "显示键盘快捷键",
         toggleLeftSidebar: "切换左侧边栏",
         toggleRightSidebar: "切换侧边面板",
@@ -3772,6 +3815,8 @@ export const zhCN: TranslationResources = {
         saving: "正在保存...",
         cancel: "取消",
       },
+      dangerZone: "危险操作",
+      removeHint: "从 Paseo 移除此 project，不会删除磁盘上的文件",
     },
   },
   externalProtocolPrompt: {
@@ -3793,4 +3838,5 @@ export const zhCN: TranslationResources = {
       cancel: "取消",
     },
   },
+  mcpServer: mcpServer["zh-CN"],
 };

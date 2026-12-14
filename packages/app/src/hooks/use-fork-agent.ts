@@ -105,6 +105,43 @@ function buildForkDraftSetup(agent: ForkAgentSource): WorkspaceDraftTabSetup | u
   };
 }
 
+/**
+ * Where a fork into a new workspace starts. An agent whose workspace belongs to no project forks
+ * into New workspace with no project, never into a project made from its directory.
+ */
+export function resolveForkNewWorkspace(input: {
+  serverId: string;
+  agent: ForkAgentSource;
+  draftId: string;
+  /** The host can create a workspace with no project. */
+  hostCreatesWithNoProject: boolean;
+}): { sourceDirectory: string | undefined; route: ReturnType<typeof buildNewWorkspaceRoute> } {
+  const { agent } = input;
+  // The fork starts where the agent is: with no project when its workspace has none.
+  if (agent.projectPlacement === null) {
+    return {
+      sourceDirectory: undefined,
+      route: buildNewWorkspaceRoute({
+        serverId: input.serverId,
+        draftId: input.draftId,
+        noProject: input.hostCreatesWithNoProject,
+      }),
+    };
+  }
+  const sourceDirectory =
+    agent.projectPlacement?.checkout?.cwd?.trim() || agent.cwd.trim() || undefined;
+  return {
+    sourceDirectory,
+    route: buildNewWorkspaceRoute({
+      serverId: input.serverId,
+      sourceDirectory,
+      displayName: agent.projectPlacement?.projectName,
+      projectId: agent.projectPlacement?.projectKey,
+      draftId: input.draftId,
+    }),
+  };
+}
+
 function buildForkDraftTabTarget(
   setup: WorkspaceDraftTabSetup | undefined,
   draftId: string,
@@ -126,6 +163,8 @@ export function useForkAgent(
   const router = useRouter();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const supportsAgentForkContext = useHostFeature(serverId, "agentForkContext") && !readOnly;
+  // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
+  const hostCreatesWithNoProject = useHostFeature(serverId, "projectlessWorkspaces");
 
   return useStableEvent(async ({ agentId, agent, workspaceId, target, boundary }) => {
     try {
@@ -168,24 +207,20 @@ export function useForkAgent(
       }
 
       const draftId = await prepareForkDraft();
-      const sourceDirectory =
-        agent.projectPlacement?.checkout?.cwd?.trim() || agent.cwd.trim() || undefined;
+      const fork = resolveForkNewWorkspace({
+        serverId,
+        agent,
+        draftId,
+        hostCreatesWithNoProject,
+      });
       if (draftSetup) {
         useWorkspaceDraftSubmissionStore.getState().setDraftSetup({
           draftId,
           setup: draftSetup,
-          sourceDirectory,
+          sourceDirectory: fork.sourceDirectory,
         });
       }
-      router.push(
-        buildNewWorkspaceRoute({
-          serverId,
-          sourceDirectory,
-          displayName: agent.projectPlacement?.projectName,
-          projectId: agent.projectPlacement?.projectKey,
-          draftId,
-        }),
-      );
+      router.push(fork.route);
     } catch (error) {
       toast?.error(toErrorMessage(error) || t("message.actions.forkFailed"));
     }

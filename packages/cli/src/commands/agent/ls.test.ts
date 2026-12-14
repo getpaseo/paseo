@@ -5,6 +5,13 @@ import { buildAgentLsFetchOptions, listAgents } from "./ls.js";
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
+// Agent 3 has one running background task plus two awaited agents; agent 1 comes from a daemon
+// that predates the count.
+const waitingOnByAgent = new Map([
+  [3, 3],
+  [2, 0],
+]);
+
 function createPagingClient() {
   const daemonAgents: AgentSnapshotPayload[] = [3, 2, 1].map((n) => ({
     id: `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`,
@@ -20,6 +27,7 @@ function createPagingClient() {
     model: null,
     lastUserMessageAt: n === 3 ? "2026-10-03T01:00:00.000Z" : null,
     backgroundWork: n === 3 ? { count: 2, runningCount: 1 } : undefined,
+    waitingOn: waitingOnByAgent.get(n),
     currentModeId: null,
     availableModes: [],
     pendingPermissions: [],
@@ -158,11 +166,15 @@ describe("runLsCommand", () => {
         lastUserMessageAt: "2026-10-03T01:00:00.000Z",
         archivedAt: null,
         backgroundWork: { count: 2, runningCount: 1 },
+        waitingOn: 3,
+        status: "closed",
       },
-      { name: "agent 2", labels: {}, workspaceId: null, lastUserMessageAt: null },
+      { name: "agent 2", labels: {}, workspaceId: null, lastUserMessageAt: null, waitingOn: 0 },
       { name: "agent 1", labels: {}, workspaceId: null },
     ]);
     expect(rows[1]).not.toHaveProperty("backgroundWork");
+    // A daemon that predates the count sends none, and the listing does not invent one.
+    expect(rows[2]).not.toHaveProperty("waitingOn");
   });
 
   it("lists agents on every page, including one updated during the listing", async () => {

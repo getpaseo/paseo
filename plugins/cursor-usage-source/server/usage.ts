@@ -261,6 +261,8 @@ export async function fetchUsage(
     balances.push({
       id: "plan_usage",
       label: "Plan usage",
+      // The dollar amounts already say what the balance is.
+      shortLabel: "",
       used: totalSpend,
       remaining,
       limit,

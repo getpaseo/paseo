@@ -108,13 +108,34 @@
 
       /* Suppress the browser's default focus outline — it appears on mouse
          clicks and looks out of place against our themed surfaces. Keep a
-         themed ring for keyboard users via :focus-visible. The ring is the active
-         theme's `ring` color, exposed by Unistyles as a CSS variable; the fallback
-         only shows before the theme mounts. */
-      *:focus {
+         themed ring for keyboard users via native :focus-visible scoped to
+         interactive controls (never containers, backdrops, menus, or
+         listboxes). Wrapping target selectors in :where() keeps specificity at
+         (0, 1, 0) so component-level Unistyles overrides (e.g. outlineWidth: 0
+         on custom-ringed inputs or outlineOffset: -2 on inset header buttons)
+         win by source order. */
+      :where(*:focus) {
         outline: none;
       }
-      *:focus-visible {
+      :where(
+        a[href],
+        button:not(:disabled),
+        input:not(:disabled),
+        select:not(:disabled),
+        textarea:not(:disabled),
+        summary,
+        [role="button"]:not([aria-disabled="true"]),
+        [role="link"]:not([aria-disabled="true"]),
+        [role="tab"]:not([aria-disabled="true"]),
+        [role="checkbox"]:not([aria-disabled="true"]),
+        [role="radio"]:not([aria-disabled="true"]),
+        [role="combobox"]:not([aria-disabled="true"]),
+        [role="slider"]:not([aria-disabled="true"])
+      ):focus-visible {
+        outline: 2px solid var(--colors-ring, #20744a);
+        outline-offset: 2px;
+      }
+      :where([role="switch"]:not([aria-disabled="true"]):focus-visible) [data-switch-track="true"] {
         outline: 2px solid var(--colors-ring, #20744a);
         outline-offset: 2px;
       }

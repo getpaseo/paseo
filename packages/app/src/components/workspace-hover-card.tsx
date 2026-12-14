@@ -8,15 +8,13 @@ import {
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  Check,
-  Copy,
-  ExternalLink,
-  FileDiff,
-  Folder,
-  GitBranch,
-  Server,
-} from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import FileDiff from "lucide-react-native/icons/file-diff";
+import Folder from "lucide-react-native/icons/folder";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Server from "lucide-react-native/icons/server";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import type { Theme } from "@/styles/theme";

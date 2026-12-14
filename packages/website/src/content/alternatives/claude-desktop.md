@@ -94,31 +94,31 @@ Claude supports voice in Claude's own mobile and app surfaces. Claude Code itsel
 
 ## Comparison
 
-|                              | Paseo                                                                                              | Claude Desktop                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| License                      | Open source (Apache-2.0)                                                                           | Not published as open source                     |
-| Account required             | No                                                                                                 | Claude account                                   |
-| Desktop app                  | Yes (one click install, daemon bundled)                                                            | Yes (macOS, Linux, Windows)                      |
-| Mobile app                   | Yes (native, full parity with desktop)                                                             | Claude app (Dispatch and Cowork)                 |
-| CLI                          | Yes (everything the app does)                                                                      | Yes (Claude Code CLI)                            |
-| Remote machines              | Yes (install the daemon anywhere)                                                                  | Yes (SSH host, Anthropic-managed cloud sessions) |
-| Built-in relay               | Yes (opt-in, end-to-end encrypted, no account)                                                     | Anthropic Remote                                 |
-| Direct network access        | Yes (LAN, Tailscale, VPN)                                                                          | -                                                |
-| SSH access                   | Yes                                                                                                | Yes                                              |
-| Providers                    | Claude Code, Codex, OpenCode, Pi, Antigravity, Muse Code, 30+ more                                 | Claude Code                                      |
-| Parallel agents              | Yes (isolated worktrees, across machines)                                                          | Yes (Git worktrees)                              |
-| Terminal agents              | Yes (run any agent in a terminal, get notified when it finishes)                                   | -                                                |
-| Agent orchestration          | Yes (agents create worktrees and launch other agents, across providers)                            | -                                                |
-| Editor                       | Yes                                                                                                | Yes (file editor)                                |
-| Terminals                    | Yes                                                                                                | Yes                                              |
-| Diff review                  | Yes (comments go to the agent)                                                                     | Yes                                              |
-| Pull requests in app         | GitHub, GitLab, Gitea, Forgejo, Codeberg                                                           | PR monitoring and merge workflows                |
-| In-app browser               | Yes (element picker, agent browser tools)                                                          | Yes (live app preview)                           |
-| Per-worktree dev server URLs | Yes (`web--fix-auth--my-app.localhost`)                                                            | No                                               |
-| Schedules and heartbeats     | Yes                                                                                                | Yes (scheduled tasks)                            |
-| Plan usage                   | Yes                                                                                                | -                                                |
-| Plugins                      | Yes (new screens, panels, agent hooks, and providers, one plugin runs on desktop, web, and mobile) | No                                               |
-| Voice                        | Yes (local dictation, realtime voice)                                                              | Yes (in Claude's mobile and app surfaces)        |
-| Telemetry                    | None                                                                                               | -                                                |
+|                              | Paseo                                                                                              | Claude Desktop                                            |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| License                      | Open source (Apache-2.0)                                                                           | Not published as open source                              |
+| Account required             | No                                                                                                 | Claude account                                            |
+| Desktop app                  | Yes (one click install, daemon bundled)                                                            | Yes (macOS, Linux, Windows)                               |
+| Mobile app                   | Yes (native, full parity with desktop)                                                             | Claude app (Dispatch and Cowork)                          |
+| CLI                          | Yes (everything the app does)                                                                      | Yes (Claude Code CLI)                                     |
+| Remote machines              | Yes (install the daemon anywhere)                                                                  | Yes (SSH host, Anthropic-managed cloud sessions)          |
+| Built-in relay               | Yes (opt-in, end-to-end encrypted, no account)                                                     | Anthropic Remote                                          |
+| Direct network access        | Yes (LAN, Tailscale, VPN)                                                                          | -                                                         |
+| SSH access                   | Yes                                                                                                | Yes                                                       |
+| Providers                    | Claude Code, Codex, OpenCode, Pi, Antigravity, Muse Code, 30+ more                                 | Claude Code                                               |
+| Parallel agents              | Yes (isolated worktrees, across machines)                                                          | Yes (Git worktrees)                                       |
+| Terminal agents              | Yes (run any agent in a terminal, get notified when it finishes)                                   | -                                                         |
+| Agent orchestration          | Yes (agents create worktrees and launch other agents, across providers)                            | Yes (Code tab subagents and messaging between sessions)   |
+| Editor                       | Yes                                                                                                | Yes (file editor)                                         |
+| Terminals                    | Yes                                                                                                | Yes                                                       |
+| Diff review                  | Yes (comments go to the agent)                                                                     | Yes                                                       |
+| Pull requests in app         | GitHub, GitLab, Gitea, Forgejo, Codeberg                                                           | PR monitoring and merge workflows                         |
+| In-app browser               | Yes (element picker, agent browser tools)                                                          | Yes (live app preview)                                    |
+| Per-worktree dev server URLs | Yes (`web--fix-auth--my-app.localhost`)                                                            | No                                                        |
+| Schedules and heartbeats     | Yes                                                                                                | Yes (scheduled tasks)                                     |
+| Plan usage                   | Yes                                                                                                | Yes (usage ring below the Code tab prompt)                |
+| Plugins                      | Yes (new screens, panels, agent hooks, and providers, one plugin runs on desktop, web, and mobile) | No                                                        |
+| Voice                        | Yes (local dictation, realtime voice)                                                              | Yes (in Claude's mobile and app surfaces)                 |
+| Telemetry                    | None                                                                                               | Claude Code metrics are on by default with the Claude API |
 
 See also: [Paseo vs Codex App](/alternatives/codex-app), [Paseo vs OpenCode Desktop](/alternatives/opencode-desktop), [Paseo vs Conductor](/alternatives/conductor).

@@ -38,16 +38,19 @@ export async function renderOmpToolResultImages(options: {
   provider: string;
   turnId?: string;
   blobDirectory?: string;
+  toolCallId?: string;
 }): Promise<AgentStreamEvent[]> {
-  const { images, provider, turnId, blobDirectory } = options;
+  const { images, provider, turnId, blobDirectory, toolCallId } = options;
   const events: AgentStreamEvent[] = [];
-  for (const image of images) {
+  for (const [imageIndex, image] of images.entries()) {
     const item = await renderProviderImageOutputAsAssistantMarkdown(image, {
       materialize: async ({ data, mimeType }) =>
         materializeProviderImage({
           data: data.startsWith("blob:") ? await readOmpImageBlob(data, blobDirectory) : data,
           mimeType,
         }),
+      toolCallId,
+      imageIndex,
     });
     if (item) events.push({ type: "timeline", provider, turnId, item });
   }

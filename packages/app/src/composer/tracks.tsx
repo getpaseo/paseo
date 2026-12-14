@@ -22,19 +22,22 @@ import {
   type MenuTriggerState,
 } from "@/components/ui/menu";
 import { StatusRing } from "@/components/status-ring";
-import { bySizing } from "@/components/ui/control-geometry";
+import { StatusWaitingRing } from "@/components/status-ring/waiting";
+import { bySizing, resolveLayoutValue } from "@/components/ui/control-geometry";
 import {
   HorizontalScrollBoundaryShades,
   useHorizontalScrollBoundary,
 } from "@/components/ui/horizontal-scroll-boundary";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { usePanelAwareHorizontalScrollGesture } from "@/mobile-panels/gestures";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
+import { pillStyles } from "@/components/ui/pill";
+import { COMPOSER_PILL_CLEARANCE } from "./pill-styles";
 
 /**
  * The strip of pills where a pane's ambient trackers and plugin actions live.
@@ -56,10 +59,15 @@ export function ComposerTrackBar({
   children: ReactNode;
   trackViewportRef?: RefObject<View | null>;
 }): ReactElement {
+  const isCompact = useIsCompactFormFactor();
   const scrollGesture = usePanelAwareHorizontalScrollGesture();
   const scrollBoundary = useHorizontalScrollBoundary();
   return (
-    <View style={styles.bar} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
+    <View
+      style={[styles.bar, isCompact ? styles.barCompact : styles.barWide]}
+      dataSet={CHAT_COLUMN_RAIL_DATASET}
+      pointerEvents="box-none"
+    >
       <View ref={trackViewportRef} style={styles.trackViewport} pointerEvents="box-none">
         <GestureDetector gesture={scrollGesture}>
           <Animated.ScrollView
@@ -181,15 +189,12 @@ function ComposerTrackPillTrigger({
   const ariaExpandedProps = isWeb ? { "aria-expanded": open } : null;
   const pillStyle = useCallback(
     ({ hovered, pressed, open: isOpen }: MenuTriggerState) => [
-      composerPillStyles.body,
-      (hovered || pressed || isOpen) && composerPillStyles.bodyActive,
+      pillStyles.body,
+      (hovered || pressed || isOpen) && pillStyles.bodyActive,
     ],
     [],
   );
-  const labelStyle = useMemo(
-    () => [composerPillStyles.label, open && composerPillStyles.labelActive],
-    [open],
-  );
+  const labelStyle = useMemo(() => [pillStyles.label, open && pillStyles.labelActive], [open]);
 
   return (
     <MenuTrigger
@@ -362,10 +367,17 @@ export function ComposerTrackMark({
       </View>
     );
   }
+  if (bucket === "waiting") {
+    return (
+      <View style={styles.ringMark}>
+        <StatusWaitingRing />
+      </View>
+    );
+  }
   return <View style={dotColorStyle(bucket)} />;
 }
 
-function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
+function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running" | "waiting">) {
   switch (bucket) {
     case "needs_input":
       return styles.dotNeedsInput;
@@ -381,7 +393,7 @@ function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
 const styles = StyleSheet.create((theme) => {
   // Colours come from the one bucket-to-colour map so the pill cannot drift from the status dots
   // everywhere else, and are baked into each variant so the style prop stays a stable object.
-  const statusDot = (bucket: Exclude<SidebarStateBucket, "running">) => ({
+  const statusDot = (bucket: Exclude<SidebarStateBucket, "running" | "waiting">) => ({
     width: STATUS_INDICATOR_FILLED_DOT_SIZE,
     height: STATUS_INDICATOR_FILLED_DOT_SIZE,
     borderRadius: theme.borderRadius.full,
@@ -398,7 +410,10 @@ const styles = StyleSheet.create((theme) => {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    minHeight: bySizing({ touch: MENU_ITEM_HEIGHT.xs, pointer: 32 }),
+    minHeight: bySizing({
+      touch: resolveLayoutValue(MENU_ITEM_HEIGHT, { compactLayout: true }),
+      pointer: 32,
+    }),
     marginHorizontal: theme.spacing[1],
     paddingHorizontal: theme.spacing[2],
     paddingVertical: bySizing({ touch: theme.spacing[2], pointer: theme.spacing[1] }),
@@ -413,10 +428,12 @@ const styles = StyleSheet.create((theme) => {
       bottom: 0,
       alignItems: "center",
       paddingHorizontal: theme.spacing[4],
-      paddingBottom: {
-        xs: COMPOSER_PILL_CLEARANCE.compact,
-        md: COMPOSER_PILL_CLEARANCE.wide,
-      },
+    },
+    barCompact: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.compact,
+    },
+    barWide: {
+      paddingBottom: COMPOSER_PILL_CLEARANCE.wide,
     },
     trackViewport: {
       width: "100%",

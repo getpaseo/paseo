@@ -19,6 +19,7 @@ import type {
   TextProps,
 } from "react-native";
 import type { PluginIconProps } from "../icons.js";
+import type { ProjectRef } from "../refs.js";
 import type { PluginIcon, PluginProviderIconProps } from "./contracts.js";
 
 export interface ModalProps {
@@ -62,6 +63,18 @@ export type IconProps = Partial<PluginIconProps> &
 export declare const Icon: ComponentType<IconProps>;
 /** Renders Paseo's icon for a built-in, catalog, or plugin-provided agent provider. */
 export declare const ProviderIcon: ComponentType<PluginProviderIconProps>;
+
+export interface ProjectIconProps {
+  project: ProjectRef;
+  /** Width and height in px. Defaults to 16. */
+  size?: number;
+  /** Fallback name for the lettered placeholder. Defaults to the project's name. */
+  displayName?: string;
+  testID?: string;
+}
+
+/** Renders Paseo's icon for a project, falling back to a colored initial square. */
+export declare const ProjectIcon: ComponentType<ProjectIconProps>;
 export declare const Modal: ModalComponent;
 export declare function useToast(): ToastApi;
 export interface StreamedTextProps extends Omit<TextProps, "children"> {
@@ -70,6 +83,16 @@ export interface StreamedTextProps extends Omit<TextProps, "children"> {
 }
 /** Plain assistant text with host-owned streaming pacing and typography. */
 export declare const StreamedText: ComponentType<StreamedTextProps>;
+
+export interface ShortcutProps {
+  /** The id of an action this plugin added. */
+  action: string;
+}
+/**
+ * The keys that run `action` on this device, with the user's changes, drawn as Paseo draws its own
+ * shortcut badges. Renders nothing when the action has no keys or no hardware keyboard is present.
+ */
+export declare const Shortcut: ComponentType<ShortcutProps>;
 
 export type { PluginIconProps } from "../icons.js";
 export type { PluginProviderIconProps } from "./contracts.js";

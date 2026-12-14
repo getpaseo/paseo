@@ -2,14 +2,12 @@ import { useCallback, useMemo, type ReactElement } from "react";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  ArrowRightToLine,
-  Copy,
-  ExternalLink,
-  FileText,
-  Globe,
-  type LucideIcon,
-} from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import FileText from "lucide-react-native/icons/file-text";
+import Globe from "lucide-react-native/icons/globe";
 import {
   useAssistantFileLinkActions,
   useAssistantFileLinkEnvironment,

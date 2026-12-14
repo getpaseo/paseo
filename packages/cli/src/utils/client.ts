@@ -5,6 +5,7 @@ import {
   type DaemonClientCore,
 } from "@getpaseo/client/node/lean";
 import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
   waitForDaemonReady,
   resolvePaseoHome,
@@ -258,15 +259,19 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
           })
         ).listen;
   const home = resolveClientPaseoHome(options.target);
+  const password = resolveDaemonPassword(host);
   const credential = resolveDaemonCredential(host, home, {
     preferLocalCredential: options.preferLocalCredential,
   });
+  const effectivePassword =
+    password ?? (credential?.kind === "password" ? credential.password : undefined);
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
-    ...(credential?.kind === "password" ? { password: credential.password } : {}),
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    ...(effectivePassword ? { password: effectivePassword } : {}),
     ...(credential?.kind === "localCredential"
       ? { localCredential: () => readLocalCredentialForTarget(home, host) ?? undefined }
       : {}),

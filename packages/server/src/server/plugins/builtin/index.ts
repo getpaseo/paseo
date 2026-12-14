@@ -17,6 +17,7 @@ export const builtinPlugins = [
   "kimi-usage-source",
   "minimax-usage-source",
   "muse-provider",
+  "omp-usage-source",
   "opencode-go-usage-source",
   "openrouter-host-usage-source",
   "tailscale-funnel",

@@ -666,9 +666,11 @@ export function createViewedTimelineOwner(input: {
       }
       streamQueue.enqueue(agentId, event);
       const turnLiveness = deriveAgentStreamTurnLiveness([event]);
-      if (turnLiveness.length === 0) return;
+      if (turnLiveness.length === 0 && !isImmediateCommitStreamEvent(event.event)) return;
       streamQueue.flushAgent(agentId);
-      input.applyTurnLiveness(agentId, turnLiveness);
+      if (turnLiveness.length > 0) {
+        input.applyTurnLiveness(agentId, turnLiveness);
+      }
       input.replica.timelineUpdated(agentId);
     },
     flushStreamAgent(agentId) {
@@ -680,6 +682,22 @@ export function createViewedTimelineOwner(input: {
       sync.dispose();
     },
   };
+}
+
+/**
+ * Queued-message handoff events commit synchronously so timeline insertion lands in the same
+ * render frame as queue-tray collapse rather than waiting for the next animation frame.
+ */
+function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]): boolean {
+  if (event.type !== "timeline") return false;
+  if (event.item.type === "user_message" || event.item.type === "provider_switch") return true;
+  if (event.item.type === "tool_call") {
+    return (
+      event.item.callId.startsWith("paseo-agent-message:") ||
+      event.item.callId.startsWith("paseo-change-request:")
+    );
+  }
+  return false;
 }
 
 /**

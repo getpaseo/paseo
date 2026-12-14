@@ -67,7 +67,7 @@ const ClaudeSpeakToolDetailSchema = z
     } satisfies ToolCallDetail;
   });
 
-const ClaudeToolDetailPass2Schema = z.union([
+const ClaudeToolDetailPass2Schema = z.discriminatedUnion("name", [
   toolDetailBranchByName("Bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("bash", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),
   toolDetailBranchByName("shell", ToolShellInputSchema, ToolShellOutputSchema, toShellToolDetail),

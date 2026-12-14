@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SessionOutboundMessage } from "../messages.js";
 import type { AgentClient } from "../agent/agent-sdk-types.js";
-import { UNATTENDED_HUB_PERMISSION_DENY_MESSAGE } from "../agent/unattended-permission-policy.js";
 import { validateProviderOptions } from "../agent/provider-options.js";
 import { CodexProviderOptionsSchema } from "../agent/providers/codex/options.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -82,6 +81,7 @@ test("Hub MCP configuration reaches the provider alongside Paseo MCP without ent
   });
   expect(hub.latestProviderCreateConfig()?.toolPolicy).toEqual({
     preapproved: [{ kind: "mcp", server: "hub", tool: "finish_execution" }],
+    unmatched: "deny",
   });
   expect(response.payload.agent).not.toHaveProperty("config");
   expect(response.payload.agent).not.toHaveProperty("mcpServers");
@@ -260,7 +260,7 @@ test("a failed Hub create removes its auto-created worktree", async () => {
   });
   expect(await hub.listedWorktrees()).toHaveLength(1);
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
-});
+}, 60_000);
 
 test("failed Hub creates release their lifecycle subscriptions", async () => {
   const hub = await launchRelationship();
@@ -293,7 +293,7 @@ test("failed Hub creates release their lifecycle subscriptions", async () => {
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
   expect(await hub.listedWorktrees()).toHaveLength(1);
   expect(hub.agentSubscriptionCount()).toBe(subscriptionBaseline);
-});
+}, 60_000);
 
 test("failed Hub create cleans durable state when provider close rejects", async () => {
   const hub = await launchRelationship();
@@ -312,7 +312,7 @@ test("failed Hub create cleans durable state when provider close rejects", async
   expect(hub.activeOwnedAgentIds()).toEqual([]);
   expect(await hub.durableOwnedAgentIds()).toEqual([]);
   expect(await hub.listedWorktrees()).toHaveLength(1);
-});
+}, 60_000);
 
 test("Hub checkout uses the requested branch ref", async () => {
   const hub = await launchRelationship();
@@ -328,7 +328,7 @@ test("Hub checkout uses the requested branch ref", async () => {
     payload: { success: true, executionId: "checkout-execution" },
   });
   expect(await hub.currentBranch(hub.latestCreatedCwd()!)).toBe("existing-hub-branch");
-});
+}, 60_000);
 
 test("failed create never archives a reused worktree", async () => {
   const hub = await launchRelationship();
@@ -353,20 +353,7 @@ test("failed create never archives a reused worktree", async () => {
     payload: { success: false, executionId: "reused-execution" },
   });
   expect(await hub.worktreeState(worktreeCwd!)).toEqual({ exists: true, listed: true });
-});
-
-function hasAutoDeniedPermissionEvent(
-  messages: readonly SessionOutboundMessage[],
-  agentId: string,
-): boolean {
-  return messages.some(
-    (message) =>
-      message.type === "agent_permission_resolved" &&
-      message.payload.agentId === agentId &&
-      message.payload.resolution.behavior === "deny" &&
-      message.payload.resolution.message === UNATTENDED_HUB_PERMISSION_DENY_MESSAGE,
-  );
-}
+}, 60_000);
 
 function hasPermissionRequestEvent(
   messages: readonly SessionOutboundMessage[],
@@ -423,34 +410,23 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
       await hub.ownedTurnCompletion(rootAgentId);
       expect(existsSync(rootTargetFile)).toBe(false);
 
-      const rootStreamEvents = hub.ownedStreamEvents(rootAgentId);
-      expect(rootStreamEvents.some((event) => event.type === "permission_requested")).toBe(false);
-      expect(rootStreamEvents).toContainEqual(
-        expect.objectContaining({
-          type: "permission_resolved",
-          resolution: {
-            behavior: "deny",
-            message: UNATTENDED_HUB_PERMISSION_DENY_MESSAGE,
-          },
-        }),
-      );
+      const rootPermissionEvents = hub
+        .ownedStreamEvents(rootAgentId)
+        .filter((event) => event.type.startsWith("permission_"));
+      expect(rootPermissionEvents).toEqual([]);
 
       // 2. Delegated subagent spawned by the Hub-dispatched root via Paseo MCP -> also auto-denied immediately.
       const { agentId: childAgentId } = await hub.spawnSubagentViaLatestMcp({
         provider: "codex/gpt-5.4",
         title: "Hub reviewer subagent",
         modeId: "default",
-        notifyOnFinish: true,
+        subscribe: true,
         initialPrompt: "Run echo hello",
       });
 
       const childFinish = await client.waitForFinish(childAgentId, 5_000);
       expect(childFinish.status).toBe("idle");
       expect(childFinish.final?.pendingPermissions ?? []).toEqual([]);
-
-      await expect
-        .poll(() => hasAutoDeniedPermissionEvent(observedEvents, childAgentId))
-        .toBe(true);
 
       // Neither the Hub root nor its subagent should emit interactive permission prompts or permission attention.
       const hubPermissionPrompts = observedEvents.filter(

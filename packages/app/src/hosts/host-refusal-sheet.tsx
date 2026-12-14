@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { AlertTriangle } from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import {

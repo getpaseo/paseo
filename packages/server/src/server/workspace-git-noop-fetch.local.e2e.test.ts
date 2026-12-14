@@ -12,6 +12,7 @@ import {
   stopGitCommandMetrics,
   waitForGitCommandMetricsIdle,
 } from "../utils/run-git-command.js";
+import { isGitVersionAtLeast, readGitVersion } from "../utils/git-version.js";
 import { fetchWorkspaceGitRemote } from "./workspace-git-fetch.js";
 import {
   WorkspaceGitServiceImpl,
@@ -161,6 +162,17 @@ function advanceOriginMain(originRoot: string): void {
   advanceOriginRef(originRoot, "refs/heads/main");
 }
 
+// A command may lead with `-c key=value` pairs; the operation is the first argument after them.
+// These count the daemon's Git commands, which differ before Git 2.41: it has no
+// `fetch --porcelain`, so refs are updated by a second fetch.
+const testWithPorcelainFetch = test.runIf(isGitVersionAtLeast(await readGitVersion(), [2, 41]));
+
+function gitOperationName(args: readonly string[]): string {
+  let index = 0;
+  while (args[index] === "-c") index += 2;
+  return args[index] ?? "";
+}
+
 async function measureFetchScenario(
   name: string,
   beforeFetch: () => void,
@@ -225,7 +237,7 @@ async function measureFetchScenario(
     );
 
     const operations = Object.fromEntries(
-      [...Map.groupBy(postFetch.submissions, (command) => command.args[0] ?? "").entries()]
+      [...Map.groupBy(postFetch.submissions, (command) => gitOperationName(command.args)).entries()]
         .map(([operation, commands]) => [operation, commands.length] as const)
         .sort(([left], [right]) => left.localeCompare(right)),
     );
@@ -310,7 +322,7 @@ async function measureExternalFetchScenario(
       0,
     );
     const operations = Object.fromEntries(
-      [...Map.groupBy(postFetch.submissions, (command) => command.args[0] ?? "").entries()]
+      [...Map.groupBy(postFetch.submissions, (command) => gitOperationName(command.args)).entries()]
         .map(([operation, commands]) => [operation, commands.length] as const)
         .sort(([left], [right]) => left.localeCompare(right)),
     );
@@ -334,126 +346,156 @@ async function measureExternalFetchScenario(
   }
 }
 
-test("a no-op fetch does not refresh sibling worktrees", async () => {
-  expect(await measureFetchScenario("a no-op fetch", () => {})).toEqual({
-    fetchCount: 1,
-    gitCommands: 3,
-    nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
-    snapshotUpdates: 0,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "a no-op fetch does not refresh sibling worktrees",
+  async () => {
+    expect(await measureFetchScenario("a no-op fetch", () => {})).toEqual({
+      fetchCount: 1,
+      gitCommands: 4,
+      nonRemoteRefsChanged: false,
+      operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
+      snapshotUpdates: 0,
+    });
+  },
+  240_000,
+);
 
-test("an origin/main update narrowly refreshes 59 sibling worktrees", async () => {
-  expect(
-    await measureFetchScenario("an origin/main update", () => {
-      advanceOriginMain(fixture.originRoot);
-    }),
-  ).toEqual({
-    fetchCount: 1,
-    gitCommands: 239,
-    nonRemoteRefsChanged: false,
-    operations: {
-      diff: 59,
-      fetch: 1,
-      "for-each-ref": 2,
-      "ls-files": 59,
-      "merge-base": 59,
-      "rev-list": 59,
-    },
-    snapshotUpdates: 59,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "an origin/main update narrowly refreshes 59 sibling worktrees",
+  async () => {
+    expect(
+      await measureFetchScenario("an origin/main update", () => {
+        advanceOriginMain(fixture.originRoot);
+      }),
+    ).toEqual({
+      fetchCount: 1,
+      gitCommands: 241,
+      nonRemoteRefsChanged: false,
+      operations: {
+        diff: 59,
+        fetch: 1,
+        "for-each-ref": 2,
+        "ls-files": 59,
+        "merge-base": 59,
+        "rev-list": 59,
+        "rev-parse": 1,
+        "update-ref": 1,
+      },
+      snapshotUpdates: 59,
+    });
+  },
+  240_000,
+);
 
-test("an overlapping external no-op fetch stays idle", async () => {
-  const result = await measureFetchScenario(
-    "an overlapping external no-op fetch",
-    () => {},
-    () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-    6_000,
-  );
-  expect(result).toEqual({
-    fetchCount: 1,
-    gitCommands: 3,
-    nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
-    snapshotUpdates: 0,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "an overlapping external no-op fetch stays idle",
+  async () => {
+    const result = await measureFetchScenario(
+      "an overlapping external no-op fetch",
+      () => {},
+      () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
+      6_000,
+    );
+    expect(result).toEqual({
+      fetchCount: 1,
+      gitCommands: 4,
+      nonRemoteRefsChanged: false,
+      operations: { fetch: 1, "for-each-ref": 2, "rev-parse": 1 },
+      snapshotUpdates: 0,
+    });
+  },
+  240_000,
+);
 
-test("an overlapping external fetch of one main update stays narrow", async () => {
-  const result = await measureFetchScenario(
-    "an overlapping external fetch of one main update",
-    () => {
-      advanceOriginMain(fixture.originRoot);
-    },
-    () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-    6_000,
-  );
-  expect(result).toEqual({
-    fetchCount: 1,
-    gitCommands: 239,
-    nonRemoteRefsChanged: false,
-    operations: {
-      diff: 59,
-      fetch: 1,
-      "for-each-ref": 2,
-      "ls-files": 59,
-      "merge-base": 59,
-      "rev-list": 59,
-    },
-    snapshotUpdates: 59,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "an overlapping external fetch of one main update stays narrow",
+  async () => {
+    const result = await measureFetchScenario(
+      "an overlapping external fetch of one main update",
+      () => {
+        advanceOriginMain(fixture.originRoot);
+      },
+      () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
+      6_000,
+    );
+    expect(result).toEqual({
+      fetchCount: 1,
+      gitCommands: 242,
+      nonRemoteRefsChanged: false,
+      operations: {
+        diff: 59,
+        fetch: 1,
+        "for-each-ref": 3,
+        "ls-files": 59,
+        "merge-base": 59,
+        "rev-list": 59,
+        "rev-parse": 1,
+        "update-ref": 1,
+      },
+      snapshotUpdates: 59,
+    });
+  },
+  240_000,
+);
 
-test("an overlapping external fetch of an unrelated branch stays idle", async () => {
-  const result = await measureFetchScenario(
-    "an overlapping external fetch of an unrelated branch",
-    () => {
-      advanceOriginRef(fixture.originRoot, "refs/heads/load/00000");
-    },
-    () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
-    6_000,
-  );
-  expect(result).toEqual({
-    fetchCount: 1,
-    gitCommands: 3,
-    nonRemoteRefsChanged: false,
-    operations: { fetch: 1, "for-each-ref": 2 },
-    snapshotUpdates: 0,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "an overlapping external fetch of an unrelated branch stays idle",
+  async () => {
+    const result = await measureFetchScenario(
+      "an overlapping external fetch of an unrelated branch",
+      () => {
+        advanceOriginRef(fixture.originRoot, "refs/heads/load/00000");
+      },
+      () => gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]),
+      6_000,
+    );
+    expect(result).toEqual({
+      fetchCount: 1,
+      gitCommands: 6,
+      nonRemoteRefsChanged: false,
+      operations: { fetch: 1, "for-each-ref": 3, "rev-parse": 1, "update-ref": 1 },
+      snapshotUpdates: 0,
+    });
+  },
+  240_000,
+);
 
-test("a second same-ref fetch during calculation stays narrow", async () => {
-  const result = await measureFetchScenario(
-    "a second same-ref fetch during calculation",
-    () => {
-      advanceOriginMain(fixture.originRoot);
-    },
-    async () => {
-      await waitForCondition("the first narrow calculation to start", () =>
-        hasSubmittedGitOperation("rev-list"),
-      );
-      advanceOriginMain(fixture.originRoot);
-      await gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]);
-    },
-    6_000,
-  );
-  expect(result).toEqual({
-    fetchCount: 1,
-    gitCommands: 475,
-    nonRemoteRefsChanged: false,
-    operations: {
-      diff: 118,
-      fetch: 1,
-      "for-each-ref": 2,
-      "ls-files": 118,
-      "merge-base": 118,
-      "rev-list": 118,
-    },
-    snapshotUpdates: 118,
-  });
-}, 240_000);
+testWithPorcelainFetch(
+  "a second same-ref fetch during calculation stays narrow",
+  async () => {
+    const result = await measureFetchScenario(
+      "a second same-ref fetch during calculation",
+      () => {
+        advanceOriginMain(fixture.originRoot);
+      },
+      async () => {
+        await waitForCondition("the first narrow calculation to start", () =>
+          hasSubmittedGitOperation("rev-list"),
+        );
+        advanceOriginMain(fixture.originRoot);
+        await gitAsync(fixture.repoRoot, ["fetch", "origin", "--prune"]);
+      },
+      6_000,
+    );
+    expect(result).toEqual({
+      fetchCount: 1,
+      gitCommands: 477,
+      nonRemoteRefsChanged: false,
+      operations: {
+        diff: 118,
+        fetch: 1,
+        "for-each-ref": 2,
+        "ls-files": 118,
+        "merge-base": 118,
+        "rev-list": 118,
+        "rev-parse": 1,
+        "update-ref": 1,
+      },
+      snapshotUpdates: 118,
+    });
+  },
+  240_000,
+);
 
 test("a standalone external fetch of an unrelated packed branch stays idle", async () => {
   const result = await measureExternalFetchScenario(

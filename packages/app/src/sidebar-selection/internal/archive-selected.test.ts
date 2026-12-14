@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import type { ToastApi } from "@/components/toast-host";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import {
@@ -25,6 +26,10 @@ function makeEntry(
     currentBranch: overrides.workspaceId,
     statusBucket: "done",
     statusEnteredAt: null,
+    waitingOn: 0,
+    heartbeatCount: 0,
+    createdAt: null,
+    lastUserMessageAt: null,
     archivingAt: null,
     diffStat: null,
     prHint: null,
@@ -239,6 +244,106 @@ describe("archiveSelectedWorkspaces", () => {
     expect(ok).toBe(false);
     expect(partialErrors).toEqual(["Host offline"]);
     expect(errors).toEqual([]);
+  });
+
+  it("warns before bulk archiving a local workspace that has a running agent", async () => {
+    const client = createFakeClient();
+    const { toast } = createFakeToast();
+    const confirmRiskyBulkArchive = vi.fn(async () => false);
+    const archiveWithUndo = vi.fn();
+    const now = new Date("2026-12-10T00:00:00.000Z");
+
+    useSessionStore.getState().initializeSession("srv", null as never, 1);
+    useSessionStore.getState().setWorkspaces(
+      "srv",
+      new Map<string, WorkspaceDescriptor>([
+        [
+          "w1",
+          {
+            createdAt: null,
+            lastUserMessageAt: null,
+            id: "w1",
+            projectId: "prj",
+            projectDisplayName: "Repo",
+            projectRootPath: "/repo",
+            workspaceDirectory: "/repo/w1",
+            projectKind: "git",
+            workspaceKind: "local_checkout",
+            name: "w1",
+            status: "running",
+            statusEnteredAt: null,
+            archivingAt: null,
+            diffStat: null,
+            scripts: [],
+          },
+        ],
+      ]),
+    );
+    useSessionStore.getState().setAgents(
+      "srv",
+      new Map<string, Agent>([
+        [
+          "a1",
+          {
+            serverId: "srv",
+            id: "a1",
+            provider: "codex",
+            status: "running",
+            turn: { phase: "open", turnId: "t1", startedAt: now, cancellationRequestId: null },
+            createdAt: now,
+            updatedAt: now,
+            lastUserMessageAt: null,
+            lastActivityAt: now,
+            capabilities: {
+              supportsStreaming: true,
+              supportsSessionPersistence: true,
+              supportsDynamicModes: false,
+              supportsMcpServers: false,
+              supportsReasoningStream: false,
+              supportsToolInvocations: true,
+            },
+            currentModeId: null,
+            availableModes: [],
+            pendingPermissions: [],
+            persistence: null,
+            title: null,
+            cwd: "/repo/w1",
+            workspaceId: "w1",
+            model: null,
+            parentAgentId: null,
+            labels: {},
+          },
+        ],
+      ]),
+    );
+
+    try {
+      const ok = await archiveSelectedWorkspaces({
+        workspaces: [makeEntry({ workspaceId: "w1", workspaceKind: "local_checkout", name: "w1" })],
+        toast,
+        onArchiveStarted: vi.fn(),
+        deps: {
+          getClient: () => client,
+          supportsUndo: () => true,
+          readWorktreeRisk: vi.fn(),
+          confirmRiskyBulkArchive,
+          archiveWithUndo,
+          archiveWithoutUndo: vi.fn(),
+          hasActiveUndo: () => false,
+          purgeWorkspaceState: vi.fn(),
+          redirectActiveWorkspace: vi.fn(),
+        },
+      });
+
+      expect(ok).toBe(false);
+      expect(confirmRiskyBulkArchive).toHaveBeenCalledWith({
+        totalCount: 1,
+        riskyWorkspaces: [{ workspaceName: "w1", runningAgentCount: 1 }],
+      });
+      expect(archiveWithUndo).not.toHaveBeenCalled();
+    } finally {
+      useSessionStore.getState().clearSession("srv");
+    }
   });
 
   it("routes a late failure from a superseded batch to fallbackErrorToast so a newer batch keeps its Undo", async () => {

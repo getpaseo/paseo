@@ -23,7 +23,7 @@ export function createWorktreeCommand(): Command {
       .option("--new-branch <name>", "New branch name (--mode branch-off)")
       .option(
         "--base <ref>",
-        "Base ref for new branch (--mode branch-off, defaults to repo default)",
+        "Base ref for new branch (--mode branch-off, defaults to repo default). A bare branch resolves remote-first; use refs/heads/<name> for local commits",
       )
       .option("--branch <name>", "Existing branch to check out (--mode checkout-branch)")
       .option("--pr-number <n>", "Pull request number (--mode checkout-pr)")

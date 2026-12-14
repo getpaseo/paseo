@@ -3,7 +3,7 @@ title: Agents with the SDK
 description: Create, run, find, reuse, parent, and archive coding agents from TypeScript.
 nav: Agents
 order: 52
-category: TypeScript SDK
+category: Guides
 ---
 
 # Agents with the SDK

@@ -1,10 +1,14 @@
+import { useMemo } from "react";
 import type { PluginFilePanelProps } from "@getpaseo/plugin/client";
 import { StyleSheet } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { usePanelTab } from "@/panels/panel-instance-attributes";
+import { usePaneFocus } from "@/panels/pane-context";
 import { PluginInstallationProvider } from "@/plugins/installation-provider";
 import { usePluginOpenScreen } from "@/plugins/navigation";
 import { SurfaceErrorBoundary } from "@/plugins/surface-error-boundary";
+import { PluginSurfaceScope } from "@/plugins/shortcuts";
 import type { BuiltinFilePanelProps, PluginFilePanel } from "./panels";
 
 type PluginFilePanelHostProps = Omit<BuiltinFilePanelProps, "tab"> & {
@@ -32,17 +36,29 @@ export function PluginFilePanelHost({
 }: PluginFilePanelHostProps) {
   const { plugin, contribution } = panel;
   const openScreen = usePluginOpenScreen(plugin);
+  const { isInteractive } = usePaneFocus();
   const Component = contribution.Component;
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-file-panel:${plugin.serverId}:${plugin.id}:${panel.id}:${props.file.path}`,
+      ephemeral: true,
+    }),
+    [panel.id, plugin.id, plugin.serverId, props.file.path],
+  );
   return (
     <BottomSafeAreaInset style={styles.container} testID="plugin-file-panel-safe-area">
       <SurfaceErrorBoundary installation={plugin} Surface={Component} key={panel.id}>
         <PluginInstallationProvider plugin={plugin}>
-          <MountedPluginFilePanel
-            {...props}
-            openScreen={openScreen}
-            panel={panel}
-            suspendPendingSave={suspendPendingSave}
-          />
+          <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+            <PluginSurfaceScope active={isInteractive}>
+              <MountedPluginFilePanel
+                {...props}
+                openScreen={openScreen}
+                panel={panel}
+                suspendPendingSave={suspendPendingSave}
+              />
+            </PluginSurfaceScope>
+          </MarkdownOccurrenceContext.Provider>
         </PluginInstallationProvider>
       </SurfaceErrorBoundary>
     </BottomSafeAreaInset>

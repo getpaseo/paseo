@@ -13,7 +13,10 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { Check, Form, Link, Link2 } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Form from "lucide-react-native/icons/form";
+import Link from "lucide-react-native/icons/link";
+import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations } from "@/runtime/host-runtime";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";

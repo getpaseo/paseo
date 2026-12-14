@@ -14,7 +14,10 @@ import {
   reloadAndWaitForDevicePresence,
   setNotificationSwitch,
   setPluginNotificationSwitch,
+  watchReportedAgentFocus,
+  writeNotifyPlugin,
 } from "../support/helpers/notification-settings";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-client";
@@ -243,6 +246,48 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
       }
       await pluginExample.cleanup().catch(() => undefined);
       await seeded.cleanup();
+    }
+  });
+
+  test("tells a plugin its notification was suppressed while the agent is on screen", async ({
+    page,
+  }) => {
+    await installBrowserNotificationRecorder(page);
+    const reportedFocus = watchReportedAgentFocus(page);
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "notification-focus-",
+      title: "Watched agent",
+    });
+    const plugin = await writeNotifyPlugin("focus-alerts");
+    const notify = () =>
+      agent.client.invokePluginRpc("focus-alerts", "notify", {
+        title: "Review is ready",
+        body: "Open the agent",
+        key: "review",
+        open: { type: "agent", agentId: agent.agentId },
+      });
+
+    try {
+      await agent.client.patchDaemonConfig({ pluginsEnabled: true });
+      await agent.client.installDirectoryPlugin(plugin.directory);
+      await openAgentRoute(page, agent);
+      await expect.poll(reportedFocus).toBe(agent.agentId);
+      await clearRecordedBrowserNotifications(page);
+
+      expect(await notify()).toEqual({ status: "suppressed", reason: "focused" });
+      expect(await readRecordedBrowserNotifications(page)).toEqual([]);
+
+      await openSettings(page);
+      await expect.poll(reportedFocus).toBeNull();
+
+      expect(await notify()).toMatchObject({ status: "sent" });
+      await expectRecordedPluginNotifications(page, [
+        { pluginId: "focus-alerts", title: "Review is ready", body: "Open the agent" },
+      ]);
+    } finally {
+      await agent.client.removePlugin("focus-alerts").catch(() => undefined);
+      await plugin.cleanup();
+      await agent.cleanup();
     }
   });
 });

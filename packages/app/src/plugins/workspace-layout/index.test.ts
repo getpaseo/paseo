@@ -1049,6 +1049,10 @@ describe("reaching the handle outside a panel", () => {
   async function select(itemId: string): Promise<void> {
     const errors: unknown[] = [];
     const contributions = buildPluginCommandCenterContributions({
+      shortcutKeys: () => null,
+      pluginName: (pluginId) => pluginId,
+      canDispatch: () => true,
+      dispatch() {},
       plugins: [installedPlugin()],
       state: createPluginClientStateSource(SERVER_ID),
       workspaceId: WORKSPACE_ID,

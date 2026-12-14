@@ -39,6 +39,9 @@
 # 14. Check first layout readiness even with a cached range (calculateItemsInView). A settled
 #     range with no rows needs no measurements, such as when a tall footer fills the viewport.
 #
+# 15. Empty data completes initial layout (calculateItemsInView), so empty chats reveal
+#     their header/footer and keep footers mounted in one slot across 0->1 rows.
+#
 # Upgrading: drop each hunk whose fix the new version ships, regenerate with
 # `npx patch-package @legendapp/list`, and copy this header back on top.
 diff --git a/node_modules/@legendapp/list/react-native.d.ts b/node_modules/@legendapp/list/react-native.d.ts
@@ -58,7 +61,7 @@ index 983e937..970ba51 100644
       * Returns a stable item type used for pooling and size estimation.
       */
 diff --git a/node_modules/@legendapp/list/react-native.js b/node_modules/@legendapp/list/react-native.js
-index eeb3fb0..ae5656e 100644
+index eeb3fb0..8f56ac7 100644
 --- a/node_modules/@legendapp/list/react-native.js
 +++ b/node_modules/@legendapp/list/react-native.js
 @@ -1497,7 +1497,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -230,6 +233,15 @@ index eeb3fb0..ae5656e 100644
    }
    return idsInView;
  }
+@@ -4658,7 +4700,7 @@ function calculateItemsInView(ctx, params = {}) {
+     const bootstrapInitialScrollState = ((_a3 = state.initialScrollSession) == null ? void 0 : _a3.kind) === "bootstrap" ? state.initialScrollSession.bootstrap : void 0;
+     const suppressInitialScrollSideEffects = !!bootstrapInitialScrollState;
+     const prevNumContainers = peek$(ctx, "numContainers");
+-    if (!data || scrollLength === 0 || !prevNumContainers) {
++    if (!data || scrollLength === 0 || (!prevNumContainers && data.length > 0)) {
+       return;
+     }
+     const includeContentContainerMinSize = Platform.OS === "web" || !isHorizontalRTL(state);
 @@ -4737,7 +4779,8 @@ function calculateItemsInView(ctx, params = {}) {
      if (projectedBufferAdjustment !== 0) {
        scheduleRenderRangeProjectionSettle(ctx);
@@ -245,8 +257,8 @@ index eeb3fb0..ae5656e 100644
      maybeEmitFirstVisibleItemChanged(state, visibleRange.startNoBuffer);
      if (!queuedInitialLayout && !state.didContainersLayout) {
 -      const isInitialLayoutReady = hasActiveInitialScroll(state) ? checkAllSizesKnown(state, state.startBuffered, state.endBuffered) : checkAllSizesKnown(state, state.startNoBuffer, state.endNoBuffer) || checkAllSizesKnown(state, state.startBuffered, state.endBuffered);
-+      // Paseo patch: a tall footer can fill the settled viewport and its render buffer.
-+      const isRenderRangeEmpty = data.length > 0 && startBuffered === null;
++      // Paseo patch: empty data or a tall footer filling the viewport still finishes initial layout.
++      const isRenderRangeEmpty = data.length === 0 || startBuffered === null;
 +      const isInitialLayoutReady = hasActiveInitialScroll(state) ? checkAllSizesKnown(state, state.startBuffered, state.endBuffered) : isRenderRangeEmpty || checkAllSizesKnown(state, state.startNoBuffer, state.endNoBuffer) || checkAllSizesKnown(state, state.startBuffered, state.endBuffered);
        if (isInitialLayoutReady) {
          setDidLayout(ctx);
@@ -386,7 +398,7 @@ index eeb3fb0..ae5656e 100644
    React2.useLayoutEffect(() => {
      const previousPins = previousAlwaysRenderIndices.current;
 diff --git a/node_modules/@legendapp/list/react-native.mjs b/node_modules/@legendapp/list/react-native.mjs
-index fe5f415..f20d5fb 100644
+index fe5f415..1f01501 100644
 --- a/node_modules/@legendapp/list/react-native.mjs
 +++ b/node_modules/@legendapp/list/react-native.mjs
 @@ -1476,7 +1476,15 @@ function getItemSize(ctx, key, index, data, useAverageSize, preferCachedSize, no
@@ -558,6 +570,15 @@ index fe5f415..f20d5fb 100644
    }
    return idsInView;
  }
+@@ -4637,7 +4679,7 @@ function calculateItemsInView(ctx, params = {}) {
+     const bootstrapInitialScrollState = ((_a3 = state.initialScrollSession) == null ? void 0 : _a3.kind) === "bootstrap" ? state.initialScrollSession.bootstrap : void 0;
+     const suppressInitialScrollSideEffects = !!bootstrapInitialScrollState;
+     const prevNumContainers = peek$(ctx, "numContainers");
+-    if (!data || scrollLength === 0 || !prevNumContainers) {
++    if (!data || scrollLength === 0 || (!prevNumContainers && data.length > 0)) {
+       return;
+     }
+     const includeContentContainerMinSize = Platform.OS === "web" || !isHorizontalRTL(state);
 @@ -4716,7 +4758,8 @@ function calculateItemsInView(ctx, params = {}) {
      if (projectedBufferAdjustment !== 0) {
        scheduleRenderRangeProjectionSettle(ctx);
@@ -573,8 +594,8 @@ index fe5f415..f20d5fb 100644
      maybeEmitFirstVisibleItemChanged(state, visibleRange.startNoBuffer);
      if (!queuedInitialLayout && !state.didContainersLayout) {
 -      const isInitialLayoutReady = hasActiveInitialScroll(state) ? checkAllSizesKnown(state, state.startBuffered, state.endBuffered) : checkAllSizesKnown(state, state.startNoBuffer, state.endNoBuffer) || checkAllSizesKnown(state, state.startBuffered, state.endBuffered);
-+      // Paseo patch: a tall footer can fill the settled viewport and its render buffer.
-+      const isRenderRangeEmpty = data.length > 0 && startBuffered === null;
++      // Paseo patch: empty data or a tall footer filling the viewport still finishes initial layout.
++      const isRenderRangeEmpty = data.length === 0 || startBuffered === null;
 +      const isInitialLayoutReady = hasActiveInitialScroll(state) ? checkAllSizesKnown(state, state.startBuffered, state.endBuffered) : isRenderRangeEmpty || checkAllSizesKnown(state, state.startNoBuffer, state.endNoBuffer) || checkAllSizesKnown(state, state.startBuffered, state.endBuffered);
        if (isInitialLayoutReady) {
          setDidLayout(ctx);

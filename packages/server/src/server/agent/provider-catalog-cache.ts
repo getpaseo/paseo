@@ -5,7 +5,11 @@ import { dirname } from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
 
-import type { AgentMode, AgentModelDefinition } from "./agent-sdk-types.js";
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentMode,
+  type AgentModelDefinition,
+} from "./agent-sdk-types.js";
 
 const CACHE_VERSION = 1 as const;
 const MAX_CACHE_ENTRIES = 64;
@@ -43,6 +47,7 @@ const AgentModeSchema = z
     description: z.string().optional(),
     icon: z.string().optional(),
     colorTier: z.string().optional(),
+    permissionTier: z.enum(AGENT_MODE_PERMISSION_TIERS).optional(),
     isUnattended: z.boolean().optional(),
   })
   .passthrough();

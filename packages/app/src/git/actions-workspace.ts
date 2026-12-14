@@ -1,6 +1,9 @@
 import type { SessionsSnapshot } from "@/stores/session-store-hooks/selectors";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
+import {
+  normalizeWorkspacePath,
+  resolveWorkspaceMapKeyByIdentity,
+} from "@/utils/workspace-identity";
 
 export interface GitActionsWorkspaceInput {
   serverId: string;
@@ -26,11 +29,12 @@ export function selectGitActionsWorkspace(
   if (workspaceKey) {
     return workspaces?.get(workspaceKey) ?? null;
   }
-  if (!input.workspaceDirectory) {
+  const normalizedWorkspaceDirectory = normalizeWorkspacePath(input.workspaceDirectory);
+  if (!normalizedWorkspaceDirectory) {
     return null;
   }
   for (const candidate of workspaces?.values() ?? []) {
-    if (candidate.workspaceDirectory === input.workspaceDirectory) {
+    if (normalizeWorkspacePath(candidate.workspaceDirectory) === normalizedWorkspaceDirectory) {
       return candidate;
     }
   }

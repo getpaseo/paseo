@@ -19,6 +19,7 @@ import { seedSessionHosts } from "@/test/seed-session";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -132,6 +133,7 @@ function mountScreen(insets: EdgeInsets, options?: { insideSheet?: boolean }) {
       pluginId={PLUGIN_ID}
       identity={IDENTITY}
       params={SCREEN_PARAMS}
+      focused
       onClose={noop}
     />
   );
@@ -144,7 +146,9 @@ function mountScreen(insets: EdgeInsets, options?: { insideSheet?: boolean }) {
   );
   act(() =>
     root?.render(
-      <SafeAreaInsetsContext.Provider value={insets}>{body}</SafeAreaInsetsContext.Provider>,
+      <CoreRegistriesProvider>
+        <SafeAreaInsetsContext.Provider value={insets}>{body}</SafeAreaInsetsContext.Provider>
+      </CoreRegistriesProvider>,
     ),
   );
   return container;

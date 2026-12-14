@@ -1,7 +1,11 @@
 import { useMemo, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { Globe, Monitor, Network, Terminal, Waypoints } from "lucide-react-native";
+import Globe from "lucide-react-native/icons/globe";
+import Monitor from "lucide-react-native/icons/monitor";
+import Network from "lucide-react-native/icons/network";
+import Terminal from "lucide-react-native/icons/terminal";
+import Waypoints from "lucide-react-native/icons/waypoints";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TailscaleIcon } from "@/components/icons/tailscale-icon";
 import {

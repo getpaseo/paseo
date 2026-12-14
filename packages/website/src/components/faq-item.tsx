@@ -3,11 +3,11 @@ import type { ReactNode } from "react";
 export function FAQItem({ question, children }: { question: string; children: ReactNode }) {
   return (
     <details className="group py-5 first:pt-4 last:pb-4">
-      <summary className="flex cursor-pointer list-none items-baseline justify-between gap-6 text-[15px] font-medium text-white/90 transition-colors hover:text-white">
+      <summary className="flex cursor-pointer list-none items-baseline justify-between gap-6 text-[15px] font-medium text-foreground/90 transition-colors hover:text-foreground">
         <span>{question}</span>
         <span
           aria-hidden="true"
-          className="shrink-0 font-mono text-base leading-none text-white/40 transition-colors group-hover:text-white/70 group-open:hidden"
+          className="shrink-0 font-mono text-base leading-none text-extra-muted-foreground transition-colors group-hover:text-muted-foreground group-open:hidden"
         >
           +
         </span>

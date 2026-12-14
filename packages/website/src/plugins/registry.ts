@@ -3,8 +3,11 @@ import type { z } from "zod";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import {
   pluginAuthorCount,
+  pluginFirstMediaImage,
   pluginFundingLinks,
-  pluginMediaKind,
+  pluginHasMediaUrl,
+  pluginLocalizedMedia,
+  pluginLocalizedText,
   pluginReleasesUrl,
   pluginReportBugUrl,
   pluginRevisions,
@@ -17,13 +20,37 @@ import {
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { DEFAULT_LOCALE, type Locale } from "~/i18n";
 import type { LocalizedMarkdown } from "~/markdown-content";
-import { CATEGORIES, type CategorySlug } from "./categories";
+import {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+} from "./categories";
 import type { InstallCounts, InstallWindow } from "./installs";
-export { CATEGORIES, type CategorySlug };
+export {
+  categoryDescription,
+  categoryLabel,
+  FALLBACK_CATEGORIES,
+  findCategory,
+  getCategory,
+  isKnownCategorySlug,
+  resolveCategories,
+  type CategorySlug,
+  type KnownCategorySlug,
+  type PluginCategory,
+};
 export type { InstallCounts, InstallWindow };
 export {
   pluginAuthorCount,
   pluginFundingLinks,
+  pluginHasMediaUrl,
+  pluginLocalizedMedia,
   pluginRevisions,
   pluginSafeHttpsUrl,
   pluginSafeLinks,
@@ -45,16 +72,9 @@ export interface Author {
   website?: string;
 }
 const DAY_MS = 24 * 60 * 60 * 1000;
-export function getCategory(slug: string): CategorySlug | null {
-  return CATEGORIES.find((category) => category === slug) ?? null;
-}
 /** The name and description in a language. Each field falls back to English on its own. */
 export function pluginListing(plugin: Plugin, locale: Locale): PluginListing {
-  const translation = plugin.translations?.[locale];
-  return {
-    name: translation?.name ?? plugin.name,
-    description: translation?.description ?? plugin.description,
-  };
+  return pluginLocalizedText(plugin, locale);
 }
 /**
  * The overview in a language. Without a translation the whole English README is shown, never a mix
@@ -66,9 +86,16 @@ export function pluginOverview(plugin: PluginDetail, locale: Locale): LocalizedM
     ? { raw: plugin.readme, locale: DEFAULT_LOCALE }
     : { raw: translation, locale };
 }
-/** The plugin's first HTTPS image, for cards and link previews; videos never stand in for one. */
-export function firstMediaImage(plugin: Plugin): string | undefined {
-  return plugin.media.find((url) => pluginOverviewUrl(url) && pluginMediaKind(url) === "image");
+/** The plugin's first HTTPS image in `locale`, for cards and link previews; videos never stand in for one. */
+export function firstMediaImage(
+  plugin: Plugin,
+  locale: Locale = DEFAULT_LOCALE,
+): string | undefined {
+  return pluginFirstMediaImage({
+    plugin,
+    locale,
+    isAllowedUrl: (url) => Boolean(pluginOverviewUrl(url)),
+  });
 }
 export function getPluginsInCategory(plugins: Plugin[], slug: string): Plugin[] {
   return plugins.filter((plugin) => plugin.categories.includes(slug));

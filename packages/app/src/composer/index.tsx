@@ -14,7 +14,7 @@ import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
   endStagedProviderSwitch,
-  getStagedProviderSwitch,
+  captureStagedProviderSwitch,
   isStagedProviderSwitchInFlight,
   settleCommittedProviderSwitch,
   settleStagedProviderSwitch,
@@ -30,6 +30,7 @@ import {
   View,
   Text,
   StyleSheet as RNStyleSheet,
+  type LayoutChangeEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import type { TFunction } from "i18next";
@@ -48,7 +49,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
+import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import {
   controlSizingForLayout,
   TOOLBAR_CONTROL_GAP,
@@ -64,17 +66,15 @@ import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
-import {
-  ArrowRightLeft,
-  Square,
-  AudioLines,
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  Image as ImageIcon,
-  ClipboardPaste,
-  Paperclip,
-} from "lucide-react-native";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import Square from "lucide-react-native/icons/square";
+import AudioLines from "lucide-react-native/icons/audio-lines";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileText from "lucide-react-native/icons/file-text";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import ImageIcon from "lucide-react-native/icons/image";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import {
@@ -85,6 +85,7 @@ import {
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import {
+  selectAgentOptimisticSteerContext,
   selectAgentSentMessages,
   selectAgentTurnPresentation,
   useSessionStore,
@@ -107,8 +108,6 @@ import {
   cancelComposerAgent,
   dispatchComposerAgentMessage,
   enqueueComposerAgentMessage,
-  findForgeItemByOption,
-  isAttachmentSelectedForForgeItem,
   openComposerAttachment,
   pickAndPersistImages,
   removeComposerAttachmentAtIndex,
@@ -120,7 +119,7 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
@@ -146,15 +145,19 @@ import {
 import { resolveAgentControlsMode } from "@/composer/agent-controls/mode";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
 import { useIsInputLive } from "./input/use-input-live";
+import type { MessageInputKeyboardActionKind } from "./input/state";
 import { resolveActiveSendBehavior } from "./input/state";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispatcher";
-import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
+import type { ActionDeclined, ActionInvocation } from "@/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { ComposerRecall } from "@/composer/recall";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
-import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import {
+  ComposerKeyboardScopeProvider,
+  useComposerKeyboardActions,
+  useComposerKeyboardScope,
+} from "@/composer/keyboard-scope";
 import { usePaneHost } from "@/panels/pane-context";
+import { useSettingsCoversWorkspace } from "@/navigation/settings-presentation/covers-workspace";
 import { OverlayDismissalScope, useDismissOverlays } from "@/components/ui/overlay-dismissal";
 import type { PaneHost } from "@/panels/panel-manifest";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -186,7 +189,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
 import { getFileTypeLabel } from "@/attachments/file-types";
-import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
+import { ComposerGithubPicker } from "./github-picker";
 import {
   AttachmentFrame,
   AttachmentLabel,
@@ -232,7 +235,6 @@ type AttachmentListUpdater =
 const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 const NO_PLUGIN_CLIENT_SLASH_COMMANDS: PluginClientSlashCommand[] = [];
 
-function noop() {}
 const noopCallback = () => {};
 
 function resolveIsComposerLocked(
@@ -250,16 +252,17 @@ function resolveIsVoiceModeForAgent(
   return voice?.isVoiceModeForAgent(serverId, agentId) ?? false;
 }
 
-function resolveKeyboardPriority(isMessageInputFocused: boolean): number {
-  return isMessageInputFocused ? 200 : 100;
-}
-
 function resolveIsDesktopWebBreakpoint(isMobile: boolean): boolean {
   return !hasSoftwareKeyboard && !isMobile;
 }
 
-function resolveCompactLayout(override: boolean | undefined, formFactor: boolean): boolean {
-  return override ?? formFactor;
+function resolveCompactLayout(input: {
+  override: boolean | undefined;
+  formFactor: boolean;
+  viewportWidth: number;
+}): boolean {
+  if (input.viewportWidth < COMPACT_CONTENT_WIDTH) return true;
+  return input.override ?? input.formFactor;
 }
 
 function resolveMessagePlaceholder(
@@ -296,13 +299,9 @@ function resolveCheckoutRemoteUrl(
   return checkoutStatus?.remoteUrl ?? null;
 }
 
-function buildCancelButtonStyle(
-  pressed: boolean,
-  isConnected: boolean,
-  isCancellingAgent: boolean,
-): object[] {
+function buildCancelButtonStyle(pressed: boolean, isConnected: boolean): object[] {
   const pressedStyle = pressed ? styles.discPressed : undefined;
-  const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
+  const disabled = !isConnected ? styles.buttonDisabled : undefined;
   return [styles.cancelButton, pressedStyle, disabled].filter((value): value is object =>
     Boolean(value),
   );
@@ -327,6 +326,19 @@ const EMPTY_AGENT_STATE = {
   sessionMetrics: EMPTY_METRICS,
   model: null,
 };
+
+function captureComposerTarget(serverId: string, agentId: string) {
+  const session = useSessionStore.getState().sessions[serverId];
+  const agent = session?.agents.get(agentId);
+  const staged = session?.serverInfo?.features?.providerSwitching
+    ? captureStagedProviderSwitch(serverId, agentId)
+    : null;
+  return {
+    currentProvider: agent?.provider ?? null,
+    currentModel: agent?.model ?? null,
+    stagedProviderSwitch: staged && staged.snapshot.provider !== agent?.provider ? staged : null,
+  };
+}
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
   return (state: ReturnType<typeof useSessionStore.getState>) => {
@@ -589,105 +601,60 @@ function focusMessageInputWithPlatformStrategy(messageInputRef: {
   });
 }
 
-interface DispatchComposerKeyboardActionArgs {
-  action: KeyboardActionDefinition;
-  isPaneFocused: boolean;
+const DECLINED: ActionDeclined = { handled: false };
+
+const COMPOSER_KEYBOARD_ACTIONS = [
+  "paseo/agent.interrupt",
+  "paseo/message-input.focus",
+  "paseo/message-input.dictation-toggle",
+  "paseo/message-input.dictation-confirm",
+  "paseo/message-input.voice-toggle",
+  "paseo/message-input.voice-mute-toggle",
+] as const;
+
+interface ComposerKeyboardActionArgs {
   messageInputRef: { current: MessageInputRef | null };
   isAgentRunning: boolean;
-  isCancellingAgent: boolean;
   isConnected: boolean;
   handleCancelAgent: () => void;
   focusMessageInputForKeyboardAction: () => void;
 }
 
-function dispatchComposerKeyboardAction(args: DispatchComposerKeyboardActionArgs): boolean {
+function runComposerKeyboardAction(
+  invocation: ActionInvocation,
+  args: ComposerKeyboardActionArgs,
+): void | ActionDeclined {
   const {
-    action,
-    isPaneFocused,
     messageInputRef,
     isAgentRunning,
-    isCancellingAgent,
     isConnected,
     handleCancelAgent,
     focusMessageInputForKeyboardAction,
   } = args;
-  if (!isPaneFocused) return false;
 
-  if (action.id === "agent.interrupt") {
-    if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return true;
-    if (!isAgentRunning || isCancellingAgent || !isConnected) return false;
+  if (invocation.actionId === "paseo/agent.interrupt") {
+    if (messageInputRef.current?.runKeyboardAction("dictation-cancel")) return;
+    if (!isAgentRunning || !isConnected) return DECLINED;
     handleCancelAgent();
-    return true;
+    return;
   }
 
-  if (action.id === "message-input.focus") {
+  if (invocation.actionId === "paseo/message-input.focus") {
     focusMessageInputForKeyboardAction();
-    return true;
+    return;
   }
 
-  const passthroughAction = resolveMessageInputPassthroughAction(action.id);
-  if (!passthroughAction) return false;
+  const passthroughAction = resolveMessageInputPassthroughAction(invocation.actionId);
+  if (!passthroughAction) return DECLINED;
   const result = messageInputRef.current?.runKeyboardAction(passthroughAction);
-  if (passthroughAction === "send" || passthroughAction === "dictation-confirm") {
-    return result ?? false;
-  }
-  return true;
+  if (passthroughAction === "dictation-confirm" && result !== true) return DECLINED;
 }
 
-function ComposerKeyboardRegistration({
-  messageInputRef,
-  isAgentRunning,
-  isCancellingAgent,
-  isConnected,
-  handleCancelAgent,
-  focusMessageInputForKeyboardAction,
-  isMessageInputFocused,
-  handlerId,
-}: Omit<DispatchComposerKeyboardActionArgs, "action" | "isPaneFocused"> & {
-  isMessageInputFocused: boolean;
-  handlerId: string;
-}) {
-  const { isActiveComposer } = useComposerKeyboardScope();
-  const handleKeyboardAction = useCallback(
-    (action: KeyboardActionDefinition): boolean =>
-      dispatchComposerKeyboardAction({
-        action,
-        isPaneFocused: isActiveComposer,
-        messageInputRef,
-        isAgentRunning,
-        isCancellingAgent,
-        isConnected,
-        handleCancelAgent,
-        focusMessageInputForKeyboardAction,
-      }),
-    [
-      focusMessageInputForKeyboardAction,
-      handleCancelAgent,
-      isActiveComposer,
-      isAgentRunning,
-      isCancellingAgent,
-      isConnected,
-      messageInputRef,
-    ],
+/** Runs the composer's keyboard actions; it sits inside the composer's action scope. */
+function ComposerKeyboardRegistration(props: ComposerKeyboardActionArgs) {
+  useComposerKeyboardActions(COMPOSER_KEYBOARD_ACTIONS, (invocation) =>
+    runComposerKeyboardAction(invocation, props),
   );
-
-  useKeyboardActionHandler({
-    handlerId,
-    actions: [
-      "agent.interrupt",
-      "message-input.focus",
-      "message-input.send",
-      "message-input.dictation-toggle",
-      "message-input.dictation-cancel",
-      "message-input.dictation-confirm",
-      "message-input.voice-toggle",
-      "message-input.voice-mute-toggle",
-    ],
-    enabled: isActiveComposer,
-    priority: resolveKeyboardPriority(isMessageInputFocused),
-    isActive: () => isActiveComposer,
-    handle: handleKeyboardAction,
-  });
   return null;
 }
 
@@ -700,17 +667,13 @@ function resolveMessageInputPassthroughAction(
   actionId: string,
 ): MessageInputKeyboardActionKind | null {
   switch (actionId) {
-    case "message-input.send":
-      return "send";
-    case "message-input.dictation-confirm":
+    case "paseo/message-input.dictation-confirm":
       return "dictation-confirm";
-    case "message-input.dictation-toggle":
+    case "paseo/message-input.dictation-toggle":
       return "dictation-toggle";
-    case "message-input.dictation-cancel":
-      return "dictation-cancel";
-    case "message-input.voice-toggle":
+    case "paseo/message-input.voice-toggle":
       return "voice-toggle";
-    case "message-input.voice-mute-toggle":
+    case "paseo/message-input.voice-mute-toggle":
       return "voice-mute-toggle";
     default:
       return null;
@@ -883,47 +846,6 @@ function WorkspaceFileAttachmentPill({
   );
 }
 
-interface GithubPickerOptionProps {
-  label: string;
-  testID: string;
-  active: boolean;
-  selected: boolean;
-  item: ForgeSearchItem;
-  onToggle: (item: ForgeSearchItem) => void;
-}
-
-function GithubPickerOption({
-  label,
-  testID,
-  active,
-  selected,
-  item,
-  onToggle,
-}: GithubPickerOptionProps) {
-  const handlePress = useCallback(() => {
-    onToggle(item);
-  }, [onToggle, item]);
-  const leadingSlot = useMemo(
-    () =>
-      item.kind === "change_request" ? (
-        <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-      ) : (
-        <ThemedCircleDot size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-      ),
-    [item.kind],
-  );
-  return (
-    <ComboboxItem
-      testID={testID}
-      label={label}
-      selected={selected}
-      active={active}
-      onPress={handlePress}
-      leadingSlot={leadingSlot}
-    />
-  );
-}
-
 interface ComposerProps {
   agentId: string;
   serverId: string;
@@ -942,6 +864,8 @@ interface ComposerProps {
   submitIcon?: "arrow" | "return";
   /** Externally controlled loading state. When true, disables the submit button. */
   isSubmitLoading?: boolean;
+  /** Disables the submit button without locking the draft, so the text stays editable. */
+  isSubmitBlocked?: boolean;
   /** When true, waits for pasted forge links to resolve before enabling submit. */
   waitForForgeAutoAttachOnSubmit?: boolean;
   submitBehavior?: "clear" | "preserve-and-lock";
@@ -1117,7 +1041,7 @@ function ComposerCancelButton({
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
         onPress={handleCancelAgent}
-        disabled={!isConnected || isCancellingAgent}
+        disabled={!isConnected}
         accessibilityLabel={accessibilityLabel}
         accessibilityRole="button"
         style={cancelButtonStyle}
@@ -1241,10 +1165,13 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   const commandCenterPanel = mobilePanelTarget === "agent-list" ? "agent" : mobilePanelTarget;
   const coveredForCommandCenter =
     isCompact && isMobilePanelCoveringHost(commandCenterPanel, paneHost);
+  // Desktop Settings covers the workspace, which stays mounted beneath it.
+  const coveredBySettings = useSettingsCoversWorkspace();
+  const isActiveComposer = isPaneFocused && !coveredByOverlayPanel && !coveredBySettings;
   return (
     <ComposerKeyboardScopeProvider
       isPaneFocused={isPaneFocused}
-      isActiveComposer={isPaneFocused && !coveredByOverlayPanel}
+      isActiveComposer={isActiveComposer}
       isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
     >
       <OverlayDismissalScope>
@@ -1273,6 +1200,7 @@ function ComposerContentImpl({
   submitButtonTestID,
   submitIcon = "arrow",
   isSubmitLoading = false,
+  isSubmitBlocked = false,
   waitForForgeAutoAttachOnSubmit = false,
   submitBehavior = "clear",
   blurOnSubmit = false,
@@ -1314,9 +1242,10 @@ function ComposerContentImpl({
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
+  const lastDockHeightRef = useRef<number | null>(null);
   const voice = useVoiceOptional();
-  const voiceToggleKeys = useShortcutKeys("voice-toggle");
-  const agentInterruptKeys = useShortcutKeys("agent-interrupt");
+  const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
+  const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
     isConnected,
@@ -1375,7 +1304,12 @@ function ComposerContentImpl({
   }, [agentId, serverId]);
 
   const isCompactFormFactor = useIsCompactFormFactor();
-  const isCompactLayout = resolveCompactLayout(isCompactLayoutOverride, isCompactFormFactor);
+  const { width: viewportWidth } = useViewportSnapshot();
+  const isCompactLayout = resolveCompactLayout({
+    override: isCompactLayoutOverride,
+    formFactor: isCompactFormFactor,
+    viewportWidth,
+  });
   const controlSizing = controlSizingForLayout(isCompactFormFactor);
   const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
   const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
@@ -1450,7 +1384,6 @@ function ComposerContentImpl({
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
   const [lightboxMetadata, setLightboxMetadata] = useState<AttachmentMetadata | null>(null);
@@ -1458,8 +1391,6 @@ function ComposerContentImpl({
   const messageInputRef = useRef<MessageInputRef>(null);
   const pluginAttachments = usePluginAttachmentPicker({
     serverId,
-    client,
-    connected: isConnected,
     attachments,
     onChangeAttachments: setSelectedAttachments,
     anchorRef: attachButtonRef,
@@ -1475,9 +1406,6 @@ function ComposerContentImpl({
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
-  const keyboardHandlerIdRef = useRef(
-    `message-input:${serverId}:${agentId}:${Math.random().toString(36).slice(2)}`,
-  );
 
   const replaceUserInput = useCallback(
     (text: string, selection?: { start: number; end: number }) => {
@@ -1504,7 +1432,7 @@ function ComposerContentImpl({
   );
   const isInputLive = useIsInputLive(messageInputRef);
   const isPanelActive = useRetainedPanelActive();
-  const { isActiveComposer } = useComposerKeyboardScope();
+  const { isActiveComposer, reportInputFocus } = useComposerKeyboardScope();
   const inputRevealed = isPanelActive && isActiveComposer;
   const isActiveComposerRef = useRef(isActiveComposer);
   isActiveComposerRef.current = isActiveComposer;
@@ -1766,12 +1694,10 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const sessionState = useSessionStore.getState().sessions[serverId];
-      const liveProvider = sessionState?.agents.get(targetAgentId)?.provider;
-      const canSwitch = sessionState?.serverInfo?.features?.providerSwitching === true;
-      const pendingSwitch = canSwitch ? getStagedProviderSwitch(serverId, targetAgentId) : null;
-      const stagedProviderSwitch =
-        pendingSwitch && pendingSwitch.provider !== liveProvider ? pendingSwitch : null;
+      const { currentProvider, currentModel, stagedProviderSwitch } = captureComposerTarget(
+        serverId,
+        targetAgentId,
+      );
       if (stagedProviderSwitch) {
         beginStagedProviderSwitch(serverId, targetAgentId);
       }
@@ -1785,9 +1711,9 @@ function ComposerContentImpl({
             supportsForgeAttachments: supportsForgeSearch,
           }),
           submission: createMessageSubmissionWriter(serverId),
-          currentProvider: liveProvider ?? null,
-          currentModel: sessionState?.agents.get(targetAgentId)?.model ?? null,
-          stagedProviderSwitch,
+          currentProvider,
+          currentModel,
+          stagedProviderSwitch: stagedProviderSwitch?.snapshot,
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1814,13 +1740,11 @@ function ComposerContentImpl({
             }
           },
           activeTurnBehavior,
-          activeTurnId:
-            activeTurnBehavior === "steer"
-              ? (selectAgentTurnPresentation(
-                  useSessionStore.getState().sessions[serverId],
-                  targetAgentId,
-                ).turnId ?? undefined)
-              : undefined,
+          ...selectAgentOptimisticSteerContext(
+            useSessionStore.getState().sessions[serverId],
+            targetAgentId,
+            activeTurnBehavior,
+          ),
         });
       } finally {
         if (stagedProviderSwitch) {
@@ -1867,6 +1791,7 @@ function ComposerContentImpl({
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
       const targetAgentId = agentIdRef.current;
+      const { stagedProviderSwitch: sent } = captureComposerTarget(serverId, targetAgentId);
       await enqueueComposerAgentMessage({
         client,
         agentId: targetAgentId,
@@ -1875,14 +1800,14 @@ function ComposerContentImpl({
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
           supportsForgeAttachments: supportsForgeSearch,
         }),
-        stagedProviderSwitch: stagedSwitch,
+        stagedProviderSwitch: sent?.snapshot,
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
-          if (stagedSwitch) settleStagedProviderSwitch(serverId, targetAgentId, stagedSwitch);
+          if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);
         },
       });
     },
-    [client, serverId, stagedSwitch, supportsForgeSearch, t],
+    [client, serverId, supportsForgeSearch, t],
   );
 
   const sendMessageWithContent = useCallback(
@@ -2147,7 +2072,6 @@ function ComposerContentImpl({
       client,
       agentId: targetAgentId,
       isAgentRunning,
-      isCancellingAgent,
       isConnected,
     });
     if (!cancellation) return;
@@ -2163,7 +2087,7 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, isAgentRunning, isConnected, serverId]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2228,9 +2152,8 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useCallback(
-    (state: PressableStateCallbackType) =>
-      buildCancelButtonStyle(state.pressed, isConnected, isCancellingAgent),
-    [isConnected, isCancellingAgent],
+    (state: PressableStateCallbackType) => buildCancelButtonStyle(state.pressed, isConnected),
+    [isConnected],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
@@ -2351,24 +2274,10 @@ function ComposerContentImpl({
     enabled: resolveGithubSearchEnabled(isGithubPickerOpen, isConnected, cwd),
   });
 
-  const githubSearchItemsRaw = githubSearchResultsQuery.data?.items;
+  const githubSearchItemsRaw = githubSearchResultsQuery.isPlaceholderData
+    ? undefined
+    : githubSearchResultsQuery.data?.items;
   const githubSearchItems = useMemo(() => githubSearchItemsRaw ?? [], [githubSearchItemsRaw]);
-  const githubSearchOptions: ComboboxOption[] = useMemo(
-    () =>
-      githubSearchItems.map((item) => {
-        const presentation = getForgePresentation(item.forge ?? "github");
-        const numberPrefix =
-          item.kind === "change_request"
-            ? presentation.numberPrefix
-            : presentation.issueNumberPrefix;
-        return {
-          id: `${item.kind}:${item.number}`,
-          label: `${numberPrefix}${item.number} ${item.title}`,
-          description: githubSearchQueryTrimmed,
-        };
-      }),
-    [githubSearchItems, githubSearchQueryTrimmed],
-  );
 
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
     const items: AttachmentMenuItem[] = [
@@ -2478,12 +2387,12 @@ function ComposerContentImpl({
 
   const handleFocusChange = useCallback(
     (focused: boolean) => {
-      setIsMessageInputFocused(focused);
+      reportInputFocus(focused);
       if (focused) {
         onAttentionInputFocus?.();
       }
     },
-    [onAttentionInputFocus],
+    [onAttentionInputFocus, reportInputFocus],
   );
 
   const handleLightboxClose = useCallback(() => {
@@ -2502,28 +2411,6 @@ function ComposerContentImpl({
       }
     },
     [setGithubSearchQuery],
-  );
-
-  const renderGithubPickerOption = useCallback(
-    ({ option, active }: { option: ComboboxOption; selected: boolean; active: boolean }) => {
-      const item = findForgeItemByOption(githubSearchItems, option.id);
-      if (!item) {
-        return <View key={option.id} />;
-      }
-      const selected = isAttachmentSelectedForForgeItem(selectedAttachments, item);
-      return (
-        <GithubPickerOption
-          key={option.id}
-          testID={`composer-github-option-${option.id}`}
-          label={option.label}
-          selected={selected}
-          active={active}
-          item={item}
-          onToggle={handleToggleGithubItem}
-        />
-      );
-    },
-    [githubSearchItems, selectedAttachments, handleToggleGithubItem],
   );
 
   // Fullscreen fills the dock slot: the chain down to the input stretches and drops
@@ -2600,7 +2487,9 @@ function ComposerContentImpl({
   const isSubmitLoadingVisible =
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && isForgeResolving);
+    isSubmitBlocked ||
+    isSubmitLoadingVisible ||
+    (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
@@ -2733,7 +2622,6 @@ function ComposerContentImpl({
         onKeyPress={handleCommandKeyPress}
         onSelectionChange={handleSelectionChange}
         onFocusChange={handleFocusChange}
-        onHeightChange={onComposerHeightChange}
         inputWrapperStyle={inputWrapperStyle}
         attachmentSlot={attachmentTray}
         inputMode={inputMode}
@@ -2744,17 +2632,25 @@ function ComposerContentImpl({
     </RenderProfile>
   );
 
+  const handleDockLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (isFullscreen) return;
+      const height = Math.round(event.nativeEvent.layout.height);
+      if (height === lastDockHeightRef.current) return;
+      lastDockHeightRef.current = height;
+      onComposerHeightChange?.(event.nativeEvent.layout.height);
+    },
+    [isFullscreen, onComposerHeightChange],
+  );
+
   return (
     <>
       <ComposerKeyboardRegistration
-        handlerId={keyboardHandlerIdRef.current}
         messageInputRef={messageInputRef}
         isAgentRunning={isAgentRunning}
-        isCancellingAgent={isCancellingAgent}
         isConnected={isConnected}
         handleCancelAgent={handleCancelAgent}
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
-        isMessageInputFocused={isMessageInputFocused}
       />
       <View
         style={
@@ -2766,6 +2662,7 @@ function ComposerContentImpl({
         <View
           style={inputAreaContainerStyle}
           dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
+          onLayout={handleDockLayout}
         >
           <View style={inputAreaContentStyle}>
             {!isFullscreen && hasAgent && supportsQueue ? (
@@ -2774,6 +2671,7 @@ function ComposerContentImpl({
                 agentId={agentId}
                 sendBehavior={appSettings.sendBehavior}
                 providerLabel={providerLabel}
+                onMessageSent={onMessageSent}
                 onRestore={handleRestoreQueuedMessage}
                 onAlreadySending={handleQueuedMessageAlreadySending}
                 onError={handleQueueError}
@@ -2802,25 +2700,21 @@ function ComposerContentImpl({
 
                 {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
                 {messageInputNode}
-                <Combobox
-                  options={githubSearchOptions}
-                  value=""
-                  onSelect={noop}
-                  keepOpenOnSelect
-                  searchable
-                  searchPlaceholder={t("composer.github.searchPlaceholder", {
-                    context: forgePresentation.changeRequestContext,
-                  })}
-                  title={t("composer.github.title", {
-                    context: forgePresentation.changeRequestContext,
-                  })}
+                <ComposerGithubPicker
+                  items={githubSearchItems}
+                  searchQuery={githubSearchQuery}
+                  searchPending={
+                    githubSearchResultsQuery.isPlaceholderData ||
+                    githubSearchResultsQuery.isFetching
+                  }
+                  emptyText={githubEmptyText}
+                  selectedAttachments={selectedAttachments}
                   open={isGithubPickerOpen}
+                  anchorRef={attachButtonRef}
+                  changeRequestContext={forgePresentation.changeRequestContext}
                   onOpenChange={handleGithubPickerOpenChange}
                   onSearchQueryChange={setGithubSearchQuery}
-                  desktopPlacement="top-start"
-                  anchorRef={attachButtonRef}
-                  emptyText={githubEmptyText}
-                  renderOption={renderGithubPickerOption}
+                  onToggleItem={handleToggleGithubItem}
                 />
                 {pluginAttachments.picker}
               </ComposerAutocompleteBinding>

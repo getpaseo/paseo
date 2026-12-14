@@ -2834,3 +2834,39 @@ test("OMP catalog sessions skip startup work that agent sessions keep", async ()
     expect(agentLaunch?.argv).not.toContain(flag);
   }
 });
+
+test("OMP resolves configured command and env for usage discovery and sessions", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({
+    logger: createTestLogger(),
+    runtime,
+    runtimeSettings: {
+      command: { mode: "replace", argv: ["/custom/bin/omp", "--profile", "broker"] },
+      env: {
+        OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+        OMP_AUTH_BROKER_TOKEN: "test-token",
+      },
+    },
+  });
+
+  const launch = await client.resolveUsageLaunch();
+  expect(launch).toMatchObject({
+    command: "/custom/bin/omp",
+    args: ["--profile", "broker"],
+    env: expect.objectContaining({
+      OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+      OMP_AUTH_BROKER_TOKEN: "test-token",
+    }),
+  });
+
+  const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
+  onTestFinished(() => session.close());
+
+  expect(session.usageSession?.()).toMatchObject({
+    provider: "omp",
+    launch: {
+      command: "/custom/bin/omp",
+      args: ["--profile", "broker"],
+    },
+  });
+});

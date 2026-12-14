@@ -139,6 +139,7 @@ describe("plugin notifications E2E", () => {
         title: "Build failed again",
         body: "Same key",
         key: "build:101",
+        open: { type: "agent", agentId: "agent-target" },
       });
       expect(duplicate).toEqual({ status: "deduplicated" });
       expect(received).toHaveLength(1);
@@ -160,24 +161,40 @@ describe("plugin notifications E2E", () => {
         appVisible: true,
       });
 
-      const focusedSend = (await client.invokePluginRpc("ci-alerts", "notify", {
+      const watchedUpdate = {
         title: "Agent update",
         body: "You are already watching this agent",
+        key: "agent-update",
         open: { type: "agent", agentId: "agent-target" },
-      })) as { status: string; notificationId?: string };
-      expect(focusedSend.status).toBe("sent");
-      await expect.poll(() => received.length).toBe(2);
-      expect(received[1]).toMatchObject({
-        notificationId: focusedSend.notificationId,
-        shouldNotify: false,
+      };
+      await expect(client.invokePluginRpc("ci-alerts", "notify", watchedUpdate)).resolves.toEqual({
+        status: "suppressed",
+        reason: "focused",
       });
+      await expect.poll(() => received.length).toBe(2);
+      expect(received[1]).toMatchObject({ title: "Agent update", shouldNotify: false });
+      expect(deliveries).toEqual([]);
 
-      // Consume remaining 8 tokens in the 10-token burst bucket
-      for (let i = 3; i <= 10; i++) {
+      // The user switches away: the same key still delivers
+      client.sendHeartbeat({
+        deviceType: "web",
+        focusedAgentId: "agent-other",
+        lastActivityAt: new Date().toISOString(),
+        appVisible: true,
+      });
+      await expect(
+        client.invokePluginRpc("ci-alerts", "notify", watchedUpdate),
+      ).resolves.toMatchObject({ status: "sent" });
+      await expect.poll(() => received.length).toBe(3);
+      expect(received[2]).toMatchObject({ title: "Agent update", shouldNotify: true });
+
+      // Consume remaining 7 tokens in that agent's 10-token burst bucket
+      for (let i = 4; i <= 10; i++) {
         await expect(
           client.invokePluginRpc("ci-alerts", "notify", {
             title: `Burst ${i}`,
             body: "Counting tokens",
+            open: { type: "agent", agentId: "agent-target" },
           }),
         ).resolves.toMatchObject({ status: "sent" });
       }
@@ -187,9 +204,95 @@ describe("plugin notifications E2E", () => {
       const rateLimited = await client.invokePluginRpc("ci-alerts", "notify", {
         title: "Burst 11",
         body: "Should be rate limited",
+        open: { type: "agent", agentId: "agent-target" },
       });
       expect(rateLimited).toEqual({ status: "rate_limited" });
       expect(received).toHaveLength(10);
+
+      // Another agent has its own dedup window and bucket
+      await expect(
+        client.invokePluginRpc("ci-alerts", "notify", {
+          title: "Build failed",
+          body: "Same key, different agent",
+          key: "build:101",
+          open: { type: "agent", agentId: "agent-quiet" },
+        }),
+      ).resolves.toMatchObject({ status: "sent" });
+      await expect.poll(() => received.length).toBe(11);
+
+      await feed.release();
+    } finally {
+      await client.close().catch(() => undefined);
+      await daemon.close();
+    }
+  }, 60_000);
+
+  test("reports sent when nobody is watching the target agent", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-away-home-"));
+    roots.push(home);
+    const deliveries: PushPayload[] = [];
+    const daemon = await createTestPaseoDaemon({
+      pushNotifications: createPushNotifications({
+        logger: pino({ level: "silent" }),
+        filePath: path.join(home, "push-tokens.json"),
+        deliver: async (_tokens, payload) => {
+          deliveries.push(payload);
+        },
+      }),
+    });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      appVersion: "0.18.0",
+    });
+    const send = () =>
+      client.invokePluginRpc("away-alerts", "notify", {
+        title: "Agent update",
+        body: "Nobody is looking",
+        open: { type: "agent", agentId: "agent-target" },
+      });
+    const sent = { status: "sent", notificationId: expect.any(String) };
+
+    try {
+      await client.connect();
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      await client.installDirectoryPlugin(await writeNotificationPlugin("away-alerts"));
+
+      // No client listens for notifications and no device has a push token
+      await expect(send()).resolves.toEqual(sent);
+
+      client.registerPushToken("ExponentPushToken[phone]", DEFAULT_NOTIFICATION_PREFERENCES);
+      const notified: boolean[] = [];
+      const feed = client.observeEvents(["plugin.notification"], { notifications: true });
+      feed.subscribe({
+        snapshot: () => undefined,
+        update: (message) => {
+          if (message.type === "plugin.notification") {
+            notified.push(message.payload.shouldNotify);
+          }
+        },
+      });
+      await feed.ready;
+
+      // The app is on the target agent but hidden: it raises the notification itself
+      client.sendHeartbeat({
+        deviceType: "web",
+        focusedAgentId: "agent-target",
+        lastActivityAt: new Date().toISOString(),
+        appVisible: false,
+      });
+      await expect(send()).resolves.toEqual(sent);
+      await expect.poll(() => notified).toEqual([true]);
+      expect(deliveries).toEqual([]);
+
+      // The app shows the target agent but the user left: the phone gets a push
+      client.sendHeartbeat({
+        deviceType: "web",
+        focusedAgentId: "agent-target",
+        lastActivityAt: new Date(Date.now() - PRESENCE_THRESHOLD_MS - 5_000).toISOString(),
+        appVisible: true,
+      });
+      await expect(send()).resolves.toEqual(sent);
+      await expect.poll(() => deliveries.length).toBe(1);
 
       await feed.release();
     } finally {

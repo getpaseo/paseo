@@ -1,6 +1,7 @@
 import React, { act, useCallback, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Pressable, Text, View } from "react-native";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
@@ -33,7 +34,7 @@ function mount(node: ReactNode): HTMLDivElement {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => root.render(node));
+  act(() => root.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
   mounted.push({ root, container });
   return container;
 }

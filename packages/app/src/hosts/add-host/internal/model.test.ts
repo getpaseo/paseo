@@ -46,4 +46,35 @@ describe("add host flow", () => {
     expect(flow.store.getState().session).toBe(session);
     expect(session.step.getState()).toEqual({ method: null });
   });
+
+  it("notifies onDismiss once on close and does not notify it on completion", () => {
+    const flow = createAddHostFlow();
+    let dismissCount = 0;
+    const added: string[] = [];
+
+    flow.open({
+      onAdded: (id) => added.push(id),
+      onDismiss: () => {
+        expect(flow.store.getState().session).toBeNull();
+        dismissCount += 1;
+      },
+    });
+    const dismissed = flow.store.getState().session!;
+    dismissed.close();
+    dismissed.close();
+    expect(dismissCount).toBe(1);
+    expect(added).toEqual([]);
+
+    flow.open({
+      onAdded: (id) => added.push(id),
+      onDismiss: () => {
+        dismissCount += 1;
+      },
+    });
+    const completed = flow.store.getState().session!;
+    completed.complete({ serverId: "host-1" });
+    completed.close();
+    expect(added).toEqual(["host-1"]);
+    expect(dismissCount).toBe(1);
+  });
 });

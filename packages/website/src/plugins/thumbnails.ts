@@ -1,4 +1,4 @@
-import { pluginMediaKind } from "@getpaseo/protocol/plugin-registry";
+import { pluginHasMediaUrl, pluginMediaKind } from "@getpaseo/protocol/plugin-registry";
 import type { Plugin } from "./registry";
 
 // The single-column grid reaches 591px just below sm (640px minus 48px padding).
@@ -18,7 +18,7 @@ function pluginThumbnailUrl(id: string, source: string, scale: 1 | 2): string {
   return `/plugins/thumb/${CARD_WIDTH * scale}/${encodeURIComponent(source)}?plugin=${encodeURIComponent(id)}`;
 }
 
-/** Only images listed in the plugin's media are eligible for transformation or original fallback. */
+/** Only images listed in the plugin's default or localized media are eligible for transformation or original fallback. */
 export async function handlePluginThumbnailRequest(
   request: Request,
   plugins: Plugin[],
@@ -39,7 +39,7 @@ export async function handlePluginThumbnailRequest(
   if (!source) return new Response("Invalid thumbnail source", { status: 400 });
 
   const plugin = plugins.find((entry) => entry.id === url.searchParams.get("plugin"));
-  if (!plugin?.media.includes(source) || pluginMediaKind(source) !== "image")
+  if (!plugin || !pluginHasMediaUrl(plugin, source) || pluginMediaKind(source) !== "image")
     return new Response("Screenshot not found", { status: 404 });
 
   const format = negotiatedFormat(request.headers.get("accept") ?? "");
@@ -86,15 +86,40 @@ function unavailableImage(): Response {
   });
 }
 
+function isAllowedSourceUrl(url: URL, rawSource: string): boolean {
+  if (SOURCE_HOSTS.has(url.hostname)) return true;
+  if (url.hostname !== "github.com") return false;
+  // Reject empty, dot, or slash-encoded segments before URL normalization collapses them (e.g. %2e%2e).
+  const rawPath = rawSource.replace(/^[a-z]+:\/\/[^/?#\\]*/i, "").split(/[?#]/, 1)[0] ?? "";
+  if (!rawPath.startsWith("/")) return false;
+  const rawSegments = rawPath.split("/").slice(1);
+  if (rawSegments.length < 5) return false;
+  const [owner, repo, mode, ...rest] = rawSegments;
+  if (mode !== "raw") return false;
+  if (!owner || owner === "." || owner === ".." || !/^[A-Za-z0-9_.-]+$/.test(owner)) return false;
+  if (!repo || repo === "." || repo === ".." || !/^[A-Za-z0-9_.-]+$/.test(repo)) return false;
+  return rest.every((segment) => {
+    if (!segment) return false;
+    try {
+      const decoded = decodeURIComponent(segment);
+      return (
+        decoded !== "." && decoded !== ".." && !decoded.includes("/") && !decoded.includes("\\")
+      );
+    } catch {
+      return false;
+    }
+  });
+}
+
 function parseSource(source: string): string | null {
   try {
     const url = new URL(source);
     if (
       url.protocol !== "https:" ||
-      !SOURCE_HOSTS.has(url.hostname) ||
       url.username ||
       url.password ||
-      url.port
+      url.port ||
+      !isAllowedSourceUrl(url, source)
     )
       return null;
     return source;

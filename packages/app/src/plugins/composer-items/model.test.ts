@@ -40,6 +40,8 @@ function installed(): InstalledPlugin {
     newWorkspaceItems: [],
     workspaceRowBadgeItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [
@@ -60,6 +62,7 @@ function installed(): InstalledPlugin {
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 

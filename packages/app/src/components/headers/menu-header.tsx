@@ -10,12 +10,13 @@ interface MenuHeaderProps {
   title?: string;
   rightContent?: ReactNode;
   borderless?: boolean;
+  testID?: string;
 }
 
-export function MenuHeader({ title, rightContent, borderless }: MenuHeaderProps) {
+export function MenuHeader({ title, rightContent, borderless, testID }: MenuHeaderProps) {
   const isCompact = useIsCompactFormFactor();
   if (isCompact) {
-    return <CompactHeader navigation="menu" title={title} actions={rightContent} />;
+    return <CompactHeader navigation="menu" title={title} actions={rightContent} testID={testID} />;
   }
   return (
     <ScreenHeader
@@ -28,6 +29,7 @@ export function MenuHeader({ title, rightContent, borderless }: MenuHeaderProps)
       right={rightContent}
       leftStyle={styles.left}
       borderless={borderless}
+      testID={testID}
     />
   );
 }

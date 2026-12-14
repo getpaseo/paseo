@@ -60,7 +60,7 @@ test("discovers only host credentials and returns credential-free inputs", async
   expect(inputSchema.safeParse({ meter: "key", token: "secret" }).success).toBe(false);
 });
 
-test("reports spend for the three UTC periods", async () => {
+test("reports spend for the three UTC periods as amounts the user can pin", async () => {
   const report = await fetchUsage(
     { meter: "key" },
     async (url, init) => {
@@ -74,10 +74,28 @@ test("reports spend for the three UTC periods", async () => {
   expect(report).toEqual({
     status: "available",
     windows: [],
-    details: [
-      { id: "spend_daily", label: "Spent today (UTC)", value: "$0.0123" },
-      { id: "spend_weekly", label: "Spent this week (UTC)", value: "$1.00" },
-      { id: "spend_monthly", label: "Spent this month (UTC)", value: "$8.00" },
+    balances: [
+      {
+        id: "spend_daily",
+        label: "Spent today (UTC)",
+        shortLabel: "today",
+        used: 0.0123,
+        unit: "usd",
+      },
+      {
+        id: "spend_weekly",
+        label: "Spent this week (UTC)",
+        shortLabel: "wk",
+        used: 1,
+        unit: "usd",
+      },
+      {
+        id: "spend_monthly",
+        label: "Spent this month (UTC)",
+        shortLabel: "mo",
+        used: 8,
+        unit: "usd",
+      },
     ],
   });
 });
@@ -95,7 +113,9 @@ test("uses the management key exclusively for account credits", async () => {
   expect(report).toEqual({
     status: "available",
     windows: [],
-    balances: [{ id: "credits", label: "Credits", remaining: 11, unit: "usd", tone: "ok" }],
+    balances: [
+      { id: "credits", label: "Credits", shortLabel: "", remaining: 11, unit: "usd", tone: "ok" },
+    ],
   });
 });
 

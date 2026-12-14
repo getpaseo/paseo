@@ -1,5 +1,6 @@
 import type { PluginTab } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { usePaneContext } from "@/panels/pane-context";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 
@@ -170,9 +171,16 @@ export function getComponentMountKey(component: object): number {
   return key;
 }
 
-/** Publishes tab state (`modified` and `title`) for the current pane tab and resets it on unmount. */
+/**
+ * Publishes tab state (`modified` and `title`) for the current pane tab and resets it on unmount.
+ *
+ * The returned tab is a new object only when `tabId` or `state` changes, so a component that reads
+ * `tab.state` re-renders on every write. `setTitle`, `setModified`, and `setState` never change
+ * identity, so a plugin can destructure them and list them as effect dependencies.
+ */
 export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
   const { tabId, state, setCurrentTabState } = usePaneContext();
+  const setState = useStableEvent(setCurrentTabState);
   const [modified, setModified] = useState(false);
   const [title, setTitleState] = useState<string | undefined>(undefined);
   const setTitle = useCallback((nextTitle: string | null) => {
@@ -189,8 +197,8 @@ export function usePanelTab(options?: { suspendPendingSave?: () => () => void })
       setModified,
       setTitle,
       state,
-      setState: setCurrentTabState,
+      setState,
     }),
-    [setCurrentTabState, setTitle, state, tabId],
+    [setState, setTitle, state, tabId],
   );
 }

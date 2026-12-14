@@ -5,11 +5,16 @@ import {
   seedMockAgentWorkspace,
   type MockAgentWorkspace,
 } from "../support/helpers/mock-agent";
+import { openSettings } from "../support/helpers/app";
 import { expectOpenTabCount } from "../support/helpers/sheet";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { expectReconnectingToastGone } from "../support/helpers/workspace-ui";
 import { getServerId } from "../support/helpers/server-id";
-import { closeMobileAgentSidebar, openMobileAgentSidebar } from "../support/helpers/sidebar";
+import {
+  closeMobileAgentSidebar,
+  openMobileAgentSidebar,
+  openWorkspaceSidebarKebab,
+} from "../support/helpers/sidebar";
 
 interface FinishedWorkspaces {
   subject: MockAgentWorkspace;
@@ -50,21 +55,20 @@ async function openWorkspace(page: Page, workspaceId: string) {
   await expect(page).toHaveURL(new RegExp(`/workspace/${workspaceId}`));
 }
 
-async function chooseReadAction(page: Page, workspaceId: string, action: "read" | "unread") {
-  await workspaceRow(page, workspaceId).hover();
-  await page.getByTestId(`sidebar-workspace-kebab-${getServerId()}:${workspaceId}`).click();
-  const item = page.getByRole("menuitem", { name: `Mark as ${action}`, exact: true });
+async function chooseReadAction(page: Page, workspaceId: string, label: string) {
+  await openWorkspaceSidebarKebab(page, workspaceId);
+  const item = page.getByRole("menuitem", { name: label, exact: true });
   await expect(item).toBeVisible();
   await item.click();
 }
 
 async function markAsUnread(page: Page, workspaceId: string) {
-  await chooseReadAction(page, workspaceId, "unread");
+  await chooseReadAction(page, workspaceId, "Mark as unread");
   await expectStatus(page, workspaceId, "attention");
 }
 
 async function markAsRead(page: Page, workspaceId: string) {
-  await chooseReadAction(page, workspaceId, "read");
+  await chooseReadAction(page, workspaceId, "Mark as read");
   await expectStatus(page, workspaceId, "done");
 }
 
@@ -338,4 +342,24 @@ test("a cached read chat acknowledges a completion that arrived while the app wa
   await expectRestoredCompactChat(page);
   await openMobileAgentSidebar(page);
   await expectStatus(page, workspaces.subject.workspaceId, "done");
+});
+
+async function switchToFrench(page: Page) {
+  await openSettings(page);
+  await page.getByRole("button", { name: "System", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Français - French", exact: true }).click();
+  await expect(page.getByText("Langue", { exact: true }).first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+}
+
+test("workspace read actions follow the selected language", async ({ page, workspaces }) => {
+  const { subject, other } = workspaces;
+  await openAgentRoute(page, other);
+  await switchToFrench(page);
+
+  await chooseReadAction(page, subject.workspaceId, "Marquer comme non lu");
+  await expectStatus(page, subject.workspaceId, "attention");
+  await chooseReadAction(page, subject.workspaceId, "Marquer comme lu");
+  await expectStatus(page, subject.workspaceId, "done");
 });

@@ -6,11 +6,13 @@ export function addAttachOptions(cmd: Command): Command {
     .argument("<id>", "Agent ID (or prefix)");
 }
 import { connectToDaemon } from "../../utils/client.js";
-import { waitForStop } from "../../utils/wait-for-stop.js";
 import {
-  fetchProjectedTimelineItems,
-  LIVE_HISTORY_FETCH_TIMEOUT_MS,
-} from "../../utils/timeline.js";
+  awaitSubscriptionReadyOrStop,
+  createStopWatcher,
+  rethrowCommandOrDisconnectError,
+} from "../../utils/wait-for-stop.js";
+import { fetchLiveTimelineHistory, LIVE_HISTORY_FETCH_TIMEOUT_MS } from "../../utils/timeline.js";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 
@@ -98,6 +100,84 @@ function printStreamEvent(event: AgentStreamEventPayload): void {
   }
 }
 
+export type AttachSessionClient = Pick<
+  DaemonClient,
+  "subscribeConnectionStatus" | "fetchAgentTimeline" | "subscribeAgentTimeline" | "close"
+>;
+
+export interface AttachSessionInput {
+  client: AttachSessionClient;
+  agentId: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * Stream initial history and live timeline updates for an attached agent until stopped.
+ */
+export async function runAttachSession({
+  client,
+  agentId,
+  signal,
+}: AttachSessionInput): Promise<void> {
+  const stopWatcher = createStopWatcher({ signal, client });
+  const { stopped } = stopWatcher;
+  let unsubscribe: (() => void) | undefined;
+
+  try {
+    if (stopWatcher.isSettled()) {
+      await stopped;
+      return;
+    }
+
+    // Print header
+    console.log(`Fetching history for agent ${agentId.substring(0, 7)}...`);
+    console.log(`(Press Ctrl+C to detach)\n`);
+
+    // Print existing output from timeline fetch.
+    const timelineItems = await fetchLiveTimelineHistory(
+      {
+        client,
+        agentId,
+        timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
+      },
+      stopped,
+    );
+    if (timelineItems === null) return;
+    for (const item of timelineItems) {
+      printTimelineItem(item);
+    }
+
+    // Subscribe to new events
+    const subscription = client.subscribeAgentTimeline(agentId, (message) => {
+      if (message.type === "agent.timeline.replacement") {
+        console.log("\n[Timeline replaced; earlier output is no longer current]");
+      } else if (message.type === "agent.timeline.rewind") {
+        console.log(
+          "\n[Conversation rewound; output since the rewound message is no longer current]",
+        );
+      } else if (message.type === "agent.timeline.subscription_restored") {
+        console.log("\n[Reconnected; live output resumed. Events may have been missed.]");
+      } else if (message.type === "agent.timeline.error") {
+        console.error(`Timeline observation stopped: ${message.payload.error}`);
+      } else {
+        printStreamEvent(message.payload.event);
+      }
+    });
+    unsubscribe = subscription;
+
+    const ready = await awaitSubscriptionReadyOrStop(subscription.ready, stopped);
+    if (!ready) return;
+    console.log(`Attached to agent ${agentId.substring(0, 7)}.`);
+
+    await stopped;
+    console.log("\n\nDetaching from agent...");
+  } finally {
+    stopWatcher.dispose();
+    unsubscribe?.();
+    await client.close().catch(() => {});
+  }
+}
+
 /**
  * Attach to a running agent's output stream
  */
@@ -122,52 +202,10 @@ export async function runAttachCommand(
       await client.close();
       process.exit(1);
     }
-    const resolvedId = fetchResult.agent.id;
-
-    // Print header
-    console.log(`Fetching history for agent ${resolvedId.substring(0, 7)}...`);
-    console.log(`(Press Ctrl+C to detach)\n`);
-
-    // Print existing output from timeline fetch.
-    try {
-      const timelineItems = await fetchProjectedTimelineItems({
-        client,
-        agentId: resolvedId,
-        timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
-      });
-      for (const item of timelineItems) {
-        printTimelineItem(item);
-      }
-    } catch (error) {
-      console.warn("Warning: failed to fetch existing timeline", error);
-    }
-
-    // Subscribe to new events
-    const unsubscribe = client.subscribeAgentTimeline(resolvedId, (message) => {
-      if (message.type === "agent.timeline.replacement") {
-        console.log("\n[Timeline replaced; earlier output is no longer current]");
-      } else if (message.type === "agent.timeline.rewind") {
-        console.log(
-          "\n[Conversation rewound; output since the rewound message is no longer current]",
-        );
-      } else if (message.type === "agent.timeline.subscription_restored") {
-        console.log("\n[Reconnected; live output resumed. Events may have been missed.]");
-      } else if (message.type === "agent.timeline.error") {
-        console.error(`Timeline observation stopped: ${message.payload.error}`);
-      } else {
-        printStreamEvent(message.payload.event);
-      }
-    });
-
-    await unsubscribe.ready;
-    console.log(`Attached to agent ${resolvedId.substring(0, 7)}.`);
-
-    await waitForStop();
-    console.log("\n\nDetaching from agent...");
-    unsubscribe();
-    await client.close();
+    await runAttachSession({ client, agentId: fetchResult.agent.id });
   } catch (err) {
     await client.close().catch(() => {});
+    rethrowCommandOrDisconnectError(err);
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Error: Failed to attach to agent: ${message}`);
     process.exit(1);

@@ -5,7 +5,12 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PaneProvider } from "@/panels/pane-context";
+import {
+  createPaneFocusContextValue,
+  PaneFocusProvider,
+  PaneProvider,
+} from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
@@ -185,9 +190,15 @@ describe("PluginPanel params, identity, revision, and tab.state delivery", () =>
       );
       if (!paneValue) return null;
       return (
-        <PaneProvider value={paneValue}>
-          <PanelComponent />
-        </PaneProvider>
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneValue}>
+            <PaneFocusProvider
+              value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+            >
+              <PanelComponent />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
       );
     }
 

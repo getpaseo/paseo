@@ -35,26 +35,46 @@ nav: 发布
 
 ### 其他语言 {#other-languages}
 
-展示页以英文和简体中文显示。英文是必需的，翻译是可选的。在 `paseo-plugin.json` 中添加翻译后的 `name` 和 `description`，以语言标签为键：
+展示页以英文和简体中文显示。英文是必需的，翻译是可选的。请在将 Paseo 设为 **设置 → 语言 → English** 后截取默认的 `media` 截图。然后在 `paseo-plugin.json` 的 `translations` 中按语言标签添加翻译后的 `name`、`description` 和 `media`。
+
+添加前（仅英文默认内容）：
 
 ```json
 {
   "id": "review-tools",
   "name": "Review tools",
   "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+添加后（英文默认内容与本地化的简体中文文案和截图）：
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
   "translations": {
-    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
   }
 }
 ```
 
-每个字段都是可选的，缺少的字段会显示英文。注册表在发布插件时检查 `translations`：键必须是除 `en` 之外的标准语言标签，每个值只能设置 `name` 或 `description`，且必须是非空字符串。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
+每个字段都是可选的。英文访问者始终看到默认字段。其他语言会按字段依次匹配精确语言标签、基础语言标签，最后回退到英文默认值。显式设置空数组 `media: []` 会停止向下回退，直接显示英文默认 `media`。如果 `translations.<locale>.media` 中只列出了视频，卡片和链接预览会使用默认 `media` 中的第一张图片。
+
+注册表在发布插件时检查 `translations`。键必须是除 `en` 之外的标准语言标签，每个条目只能设置 `name`、`description` 或 `media`。其中 `name` 和 `description` 必须是非空字符串，`media` 遵循与顶层 `media` 相同的资源路径和 URL 规则。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
 
 要翻译概览，请在 `OVERVIEW.md` 旁边发布一份以语言命名的完整副本，例如 `OVERVIEW.zh-CN.md`。脚手架的 `files` 列表已经包含 `OVERVIEW.*.md`。当标签是语言代码为两个或三个字母、且不是 `en` 的标准语言标签时，注册表会把 `OVERVIEW.<标签>.md` 当作翻译，并忽略 `OVERVIEW.backup.md`、`OVERVIEW.zh-cn.md` 这类其他名称。`OVERVIEW.old.md` 这样的三字母名称会被当作一种语言，因此不要用它命名非翻译文件。使用该语言的读者会看到翻译；其他读者会看到英文概览和一条提示。上面的概览规则同样适用于翻译，因此 `OVERVIEW.md` 变更时请同步更新翻译。审查者可以在注册表中补充或修正翻译。
 
 ## 图标和截图 {#icons-and-screenshots}
 
-主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。只有图标不满足这项要求；没有自己可视界面的插件不需要截图。
+主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。请在 **设置 → 语言 → English** 下截取默认的英文 `media` 截图，并按照[其他语言](#other-languages)中的说明将本地化截图放入 `translations.<locale>.media`。只有图标不满足这项要求。没有自己可视界面的插件不需要截图。
 
 发布之前，在 `paseo-plugin.json` 中声明本地图片：
 

@@ -1,4 +1,4 @@
-import { Gift } from "lucide-react-native";
+import Gift from "lucide-react-native/icons/gift";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";

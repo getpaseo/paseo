@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, expect, test } from "vitest";
-import { type CheckoutSnapshotFacts, getCheckoutRefDerivedState } from "./checkout-git.js";
+import {
+  type CheckoutSnapshotFacts,
+  getCheckoutRefDerivedState,
+  getCheckoutSnapshotFacts,
+} from "./checkout-git.js";
 import {
   startGitCommandMetrics,
   stopGitCommandMetrics,
@@ -188,4 +192,32 @@ test("an origin move refreshes an untracked main checkout shortstat", async () =
       new Set(["origin/main"]),
     ),
   ).toEqual({ aheadBehind: null, diffStat: null, upstreamStatus: { state: "none" } });
+});
+
+test("a fetch that moves the tracked default branch ahead makes the main checkout behind", async () => {
+  const { cwd } = seedMainCheckout();
+  git(cwd, ["reset", "--quiet", "--hard", "origin/main"]);
+  git(cwd, ["config", "branch.main.remote", "origin"]);
+  git(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
+  const facts = await getCheckoutSnapshotFacts(cwd);
+  if (!facts.isGit) throw new Error("expected a Git checkout");
+  git(cwd, [
+    "update-ref",
+    "refs/remotes/origin/main",
+    git(cwd, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote"]),
+  ]);
+
+  const result = await getCheckoutRefDerivedState(
+    cwd,
+    facts,
+    { aheadBehind: null, diffStat: null },
+    new Set(["origin/main"]),
+  );
+
+  expect(result.aheadBehind).toBeNull();
+  expect(result.upstreamStatus).toEqual({
+    state: "tracked",
+    ref: "refs/remotes/origin/main",
+    aheadBehind: { ahead: 0, behind: 1 },
+  });
 });

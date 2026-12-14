@@ -83,6 +83,7 @@ function grokCreditBalance(response: z.infer<typeof GrokUsageResponseSchema>): U
     // Only the named monthly allowance establishes a monthly credit bucket.
     id: limit === null ? "credits" : "monthly_credits",
     label: limit === null ? "Credits" : "Monthly credits",
+    shortLabel: limit === null ? "cr" : "cr mo",
     used,
     remaining: limit !== null && used !== null ? Math.max(0, limit - used) : null,
     limit,

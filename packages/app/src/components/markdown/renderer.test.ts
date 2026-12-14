@@ -1536,3 +1536,31 @@ describe("web KaTeX .woff2-only stylesheet sync", () => {
     expect(katexStylesSource).toContain(".enrm-text .katex-display{margin:0}");
   });
 });
+
+describe("strikethrough tildes", () => {
+  function struckText(node: ASTNode): string[] {
+    const text = (child: ASTNode): string =>
+      child.content ?? (child.children ?? []).map(text).join("");
+    if (node.type === "Strikethrough") return [text(node)];
+    return (node.children ?? []).flatMap(struckText);
+  }
+
+  it.each([
+    "Time window: `10:00` ~ `12:00` (UTC+8 `18:00` ~ `20:00`)",
+    "Versions 1.2 ~ 1.4 and 2.0 ~ 2.1",
+    "A ~ B ~~ C",
+  ])("keeps tildes with whitespace on both sides literal: %s", async (source) => {
+    const tree = await parseMarkdown(source, { latexMath: false });
+    expect(struckText(tree)).toEqual([]);
+  });
+
+  it.each([
+    ["~~gone~~ stays", ["gone"]],
+    ["~gone~ stays", ["gone"]],
+    ["Keep `10:00` ~ `12:00` but ~~drop this~~.", ["drop this"]],
+    ["(~~a~~) and ~b~.", ["a", "b"]],
+  ])("strikes through tilde pairs that flank text: %s", async (source, expected) => {
+    const tree = await parseMarkdown(source, { latexMath: false });
+    expect(struckText(tree)).toEqual(expected);
+  });
+});

@@ -1,10 +1,16 @@
 import type { UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import {
+  collectPinnedUploadAttachmentIds,
   collectRetainedAttachmentIds,
   retainAttachmentForGarbageCollection,
 } from "@/attachments/gc-retention";
 import { getAttachmentStore } from "@/attachments/store";
-import type { AttachmentMetadata, SaveAttachmentInput } from "@/attachments/types";
+import type {
+  AttachmentMetadata,
+  FindAttachmentInput,
+  SaveAttachmentInput,
+} from "@/attachments/types";
+import { defaultWorkspaceFileCache } from "@/attachments/workspace-file-cache";
 import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { i18n } from "@/i18n/i18next";
 
@@ -185,6 +191,16 @@ export interface PreparedImagePayload {
   attachments?: UploadedFileAttachment[];
 }
 
+export async function findExistingAttachment(
+  input: FindAttachmentInput,
+): Promise<AttachmentMetadata | null> {
+  const store = await getAttachmentStore();
+  if (!store.find) {
+    return null;
+  }
+  return await store.find(input);
+}
+
 export async function readAttachmentBytes(attachment: AttachmentMetadata): Promise<Uint8Array> {
   const store = await getAttachmentStore();
   return await store.readBytes({ attachment });
@@ -208,7 +224,17 @@ export async function uploadImageAttachments(input: {
     const uploaded: UploadedFileAttachment[] = [];
     for (const attachment of input.images ?? []) {
       const fileName = resolveUploadedImageFileName(attachment);
-      const bytes = await readAttachmentBytes(attachment);
+      let bytes: Uint8Array;
+      try {
+        bytes = await readAttachmentBytes(attachment);
+      } catch (error) {
+        // Same as encodeAttachmentsForSend: an unreadable file is dropped, the rest of the message goes.
+        console.error("[attachments] Failed to read attachment for upload", {
+          id: attachment.id,
+          error,
+        });
+        continue;
+      }
       if (bytes.byteLength > FILE_UPLOAD_MAX_BYTES) {
         throw new Error(i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName }));
       }
@@ -226,7 +252,7 @@ export async function uploadImageAttachments(input: {
       });
     }
 
-    return uploaded;
+    return uploaded.length > 0 ? uploaded : undefined;
   });
 }
 
@@ -316,6 +342,12 @@ export async function garbageCollectAttachments(input: {
       referencedIds.add(id);
     }
     for (const id of persistedDuringGarbageCollection) {
+      referencedIds.add(id);
+    }
+    for (const id of await collectPinnedUploadAttachmentIds()) {
+      referencedIds.add(id);
+    }
+    for (const id of await defaultWorkspaceFileCache.collectCachedAttachmentIds()) {
       referencedIds.add(id);
     }
     const store = await getAttachmentStore();

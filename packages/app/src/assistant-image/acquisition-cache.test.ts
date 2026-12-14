@@ -94,27 +94,47 @@ describe("assistant image acquisition cache", () => {
     expect(laterMessage).not.toBe(first);
   });
 
-  it("scopes persisted file previews to the rendered message occurrence", () => {
+  it("content-addresses persisted file previews so identical snapshots share storage and rewritten files diverge", () => {
     const first = createAssistantImageFilePreviewAttachmentId({
       serverId: "server-1",
-      occurrenceKey: "message-1:image-1",
       mimeType: "image/png",
       path: "/workspace/screenshot.png",
       size: 512,
       modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "abc123",
       contentLength: 512,
     });
-    const second = createAssistantImageFilePreviewAttachmentId({
+    const identicalReuse = createAssistantImageFilePreviewAttachmentId({
       serverId: "server-1",
-      occurrenceKey: "message-2:image-1",
       mimeType: "image/png",
       path: "/workspace/screenshot.png",
       size: 512,
       modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "abc123",
+      contentLength: 512,
+    });
+    const rewrittenContent = createAssistantImageFilePreviewAttachmentId({
+      serverId: "server-1",
+      mimeType: "image/png",
+      path: "/workspace/screenshot.png",
+      size: 512,
+      modifiedAt: "2026-07-27T12:00:00.000Z",
+      byteFingerprint: "xyz789",
+      contentLength: 512,
+    });
+    const rewrittenMtime = createAssistantImageFilePreviewAttachmentId({
+      serverId: "server-1",
+      mimeType: "image/png",
+      path: "/workspace/screenshot.png",
+      size: 512,
+      modifiedAt: "2026-07-27T12:01:00.000Z",
+      byteFingerprint: "abc123",
       contentLength: 512,
     });
 
-    expect(second).not.toBe(first);
+    expect(identicalReuse).toBe(first);
+    expect(rewrittenContent).not.toBe(first);
+    expect(rewrittenMtime).not.toBe(first);
   });
 
   it("scopes message occurrences to their agent", () => {
@@ -189,5 +209,36 @@ describe("assistant image acquisition cache", () => {
       }),
     ).rejects.toThrow("cleanup");
     expect(collectRetainedAttachmentIds()).toEqual(new Set());
+  });
+
+  it("keeps pending and resolved ephemeral scope entries intact past capacity until scope release", async () => {
+    const released: string[] = [];
+    const cache = createAssistantImageAcquisitionCache<string>({
+      capacity: 2,
+      evictOnRelease: true,
+      onRetain: (value) => () => released.push(value),
+    });
+
+    const releaseScope = cache.retainScope("ephemeral-doc");
+    const resolvers: Array<() => void> = [];
+    const reads: Array<Promise<string>> = [];
+    for (const item of ["a", "b", "c", "d"]) {
+      let resolveItem!: (value: string) => void;
+      const pending = new Promise<string>((resolve) => {
+        resolveItem = resolve;
+      });
+      resolvers.push(() => resolveItem(`url:${item}`));
+      reads.push(cache.acquire(item, () => pending, "ephemeral-doc"));
+    }
+    resolvers.forEach((resolve) => resolve());
+    const values = await Promise.all(reads);
+
+    expect(values).toEqual(["url:a", "url:b", "url:c", "url:d"]);
+    expect(released).toEqual([]);
+    expect(cache.size()).toBe(4);
+
+    releaseScope();
+    expect(released).toEqual(["url:a", "url:b", "url:c", "url:d"]);
+    expect(cache.size()).toBe(0);
   });
 });

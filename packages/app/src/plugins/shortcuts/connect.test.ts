@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { createActionRegistry, createActionScopeStore } from "@/actions";
+import { createKeybindingRegistry } from "@/keyboard";
+import type { PluginActionEntry, PluginKeybindingEntry } from "../types";
+import { connectPluginShortcuts, type PluginShortcutInstallation } from "./connect";
+
+function installation(
+  serverId: string,
+  overrides: Partial<PluginShortcutInstallation> = {},
+): PluginShortcutInstallation {
+  return {
+    id: "inbox",
+    serverId,
+    locale: "en",
+    i18n: { resolve: (text) => (typeof text === "string" ? text : "translated") },
+    actions: [{ id: "open", title: "Open Inbox", context: "global", run: () => {} }],
+    keybindings: [{ id: "open", action: "open", combo: "Mod+Shift+I" }],
+    ...overrides,
+  };
+}
+
+function setup(initial: PluginShortcutInstallation[]) {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
+  const scopes = createActionScopeStore();
+  const actions = createActionRegistry({ scopes });
+  const keybindings = createKeybindingRegistry({ actions, scopes });
+  const ran: string[] = [];
+  const disconnect = connectPluginShortcuts({
+    plugins: {
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => snapshot,
+    },
+    actions,
+    keybindings,
+    run(plugin, action) {
+      ran.push(`${plugin.serverId}:${action.id}`);
+    },
+  });
+  function publish(next: PluginShortcutInstallation[]) {
+    snapshot = next;
+    for (const listener of listeners) listener();
+  }
+  return { actions, keybindings, ran, publish, disconnect };
+}
+
+describe("connectPluginShortcuts", () => {
+  it("registers a plugin's actions and keybindings under its namespace, owned by its host", () => {
+    const { actions, keybindings, ran } = setup([installation("laptop")]);
+
+    expect(actions.getAction("plugin-inbox/open")).toMatchObject({
+      title: "Open Inbox",
+      context: "global",
+      owners: ["laptop"],
+    });
+    expect(keybindings.getBinding("plugin-inbox/open")).toMatchObject({
+      actionId: "plugin-inbox/open",
+      combo: "Mod+Shift+I",
+      owner: "laptop",
+    });
+    actions.dispatch("plugin-inbox/open");
+    expect(ran).toEqual(["laptop:open"]);
+  });
+
+  it("names a keybinding's scope in the plugin's namespace", () => {
+    const list: PluginActionEntry = { id: "list.next", title: "Next", context: "global" };
+    const next: PluginKeybindingEntry = {
+      id: "list.next",
+      action: "list.next",
+      combo: "J",
+      scope: "list",
+    };
+    const { keybindings } = setup([
+      installation("laptop", { actions: [list], keybindings: [next] }),
+    ]);
+
+    expect(keybindings.getBinding("plugin-inbox/list.next")?.when).toMatchObject({
+      scope: "plugin-inbox/list",
+    });
+  });
+
+  it("keeps one action and one keybinding for the same plugin on two hosts, and drops a host's share on removal", () => {
+    const laptop = installation("laptop");
+    const desktop = installation("desktop");
+    const { actions, keybindings, publish } = setup([laptop, desktop]);
+
+    expect(actions.getAction("plugin-inbox/open")?.owners).toEqual(["laptop", "desktop"]);
+    expect(
+      keybindings.getBindings().filter((binding) => binding.id === "plugin-inbox/open"),
+    ).toHaveLength(1);
+
+    publish([desktop]);
+    expect(actions.getAction("plugin-inbox/open")?.owners).toEqual(["desktop"]);
+    expect(keybindings.getBinding("plugin-inbox/open")?.owner).toBe("desktop");
+  });
+
+  it("follows a contribution's removal and the plugin's locale", () => {
+    const plugin = installation("laptop");
+    const { actions, keybindings, publish } = setup([plugin]);
+
+    publish([{ ...plugin, locale: "fr", i18n: { resolve: () => "Ouvrir" } }]);
+    expect(actions.getAction("plugin-inbox/open")?.title).toBe("Ouvrir");
+
+    publish([{ ...plugin, actions: [], keybindings: [] }]);
+    expect(actions.getAction("plugin-inbox/open")).toBeNull();
+    expect(keybindings.getBinding("plugin-inbox/open")).toBeNull();
+  });
+
+  it("removes everything on disconnect", () => {
+    const { actions, keybindings, disconnect } = setup([installation("laptop")]);
+    disconnect();
+    expect(actions.listActions()).toEqual([]);
+    expect(keybindings.getBindings()).toEqual([]);
+  });
+});

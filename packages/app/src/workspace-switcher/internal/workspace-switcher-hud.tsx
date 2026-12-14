@@ -1,7 +1,10 @@
 import {
+  Fragment,
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -9,7 +12,9 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { GitBranch, GitPullRequest } from "lucide-react-native";
+import { NoProjectFolderIcon } from "@/components/icons/no-project-folder-icon";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Modal } from "@/components/ui/modal";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -17,23 +22,20 @@ import { ProjectIconView } from "@/components/project-icon-view";
 import { StatusIcon } from "@/components/status-icon";
 import { isWeb } from "@/constants/platform";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
-import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useAppSettings, type WorkspaceTitleSource } from "@/hooks/use-settings";
 import { useCompactTimeAgo } from "@/hooks/use-time-ago";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { HostBadge, HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import {
+  createChordMatcher,
+  getDisplayPlatform,
   useHardwareKeyboardPresent,
+  useKeybindings,
   useOverlayRegistration,
-  usesDesktopBindings,
   type KeyboardInputEvent,
 } from "@/keyboard";
-import {
-  buildEffectiveBindings,
-  getWorkspaceSwitcherCycleKey,
-  type ChordState,
-} from "@/keyboard/keyboard-shortcuts";
+import { getWorkspaceSwitcherCycleKey } from "@/core-actions";
 import { OverlayLayerProvider, useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { createProjectIconTarget } from "@/projects/icon-target";
 import { useProjectIcons } from "@/projects/icons";
@@ -45,7 +47,7 @@ import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-disp
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useWorkspaceStatus } from "@/workspace-status";
 import type { SwitcherWorkspaceCandidate } from "./candidates";
-import { createEmptySwitcherChordState, resolveSwitcherHudKeyAction } from "./hud-key-action";
+import { resolveSwitcherHudKeyAction } from "./hud-key-action";
 import {
   getWorkspaceSwitcherSnapshot,
   subscribeWorkspaceSwitcher,
@@ -67,9 +69,11 @@ const SWITCHER_OVERLAY_KEYS = [
 ] as const;
 
 const PROJECT_ICON_SIZE = 22;
+const NO_PROJECT_ICON_SIZE = 16;
 const META_ICON_SIZE = HOST_BADGE_ICON_SIZE;
 
 const ThemedGitBranch = withUnistyles(GitBranch);
+const ThemedNoProjectFolderIcon = withUnistyles(NoProjectFolderIcon);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -95,9 +99,7 @@ export function WorkspaceSwitcherHud() {
   const visible = snapshot.phase === "visible";
   const modalLayer = useGlobalOverlayLayer("modal", visible);
   const shortcutsAvailable = useHardwareKeyboardPresent();
-  const { overrides } = useKeyboardShortcutOverrides();
-  const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
-  const isMac = getShortcutOs() === "mac";
+  const bindings = useKeybindings();
 
   const openerElementRef = useRef<HTMLElement | null>(null);
   const wasVisibleRef = useRef(false);
@@ -118,14 +120,8 @@ export function WorkspaceSwitcherHud() {
     },
   });
 
-  const chordStateRef = useRef<ChordState>(createEmptySwitcherChordState());
-
-  const resetChordState = useCallback(() => {
-    if (chordStateRef.current.timeoutId !== null) {
-      clearTimeout(chordStateRef.current.timeoutId);
-    }
-    chordStateRef.current = createEmptySwitcherChordState();
-  }, []);
+  const [chord] = useState(createChordMatcher);
+  const resetChordState = chord.reset;
 
   useEffect(() => {
     if (!visible) {
@@ -156,12 +152,9 @@ export function WorkspaceSwitcherHud() {
       const action = resolveSwitcherHudKeyAction({
         event,
         bindings,
-        isMac,
-        usesDesktopBindings,
-        chordState: chordStateRef.current,
-        onChordReset: resetChordState,
+        platform: getDisplayPlatform(),
+        chord,
       });
-      chordStateRef.current = action.nextChordState;
       if (action.kind === "none") {
         return false;
       }
@@ -183,10 +176,10 @@ export function WorkspaceSwitcherHud() {
           return true;
       }
     },
-    [bindings, commitIndex, commitSelected, handleCancel, isMac, resetChordState],
+    [bindings, chord, commitIndex, commitSelected, handleCancel],
   );
 
-  const setOverlayScope = useOverlayRegistration({
+  const overlayHandle = useOverlayRegistration({
     active: visible,
     layer: modalLayer,
     keys: SWITCHER_OVERLAY_KEYS,
@@ -201,17 +194,19 @@ export function WorkspaceSwitcherHud() {
     const seen = new Set<string>();
     const targets = [];
     for (const item of snapshot.items) {
-      const key = `${item.projectViewKey}:${item.serverId}:${item.projectId}`;
+      const project = item.project;
+      if (!project) continue;
+      const key = `${project.viewKey}:${item.serverId}:${project.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const target = createProjectIconTarget({
-        projectViewKey: item.projectViewKey,
+        projectViewKey: project.viewKey,
         placement: {
           serverId: item.serverId,
-          projectId: item.projectId,
-          iconWorkingDir: item.repoRoot,
-          customIconRevision: item.customIconRevision,
-          iconRevision: item.iconRevision,
+          projectId: project.id,
+          iconWorkingDir: project.repoRoot,
+          customIconRevision: project.customIconRevision,
+          iconRevision: project.iconRevision,
         },
       });
       if (target) targets.push(target);
@@ -222,10 +217,15 @@ export function WorkspaceSwitcherHud() {
   const {
     settings: { workspaceTitleSource },
   } = useAppSettings();
+  const rowIdPrefix = useId();
 
   if (!visible) {
     return null;
   }
+
+  const activeRowId = snapshot.items[snapshot.selectedIndex]
+    ? `${rowIdPrefix}-row-${snapshot.selectedIndex}`
+    : undefined;
 
   const releaseLabel =
     snapshot.mode === "hold" && snapshot.releaseModifier
@@ -233,7 +233,7 @@ export function WorkspaceSwitcherHud() {
       : null;
   const cycleKey =
     snapshot.mode === "hold"
-      ? getWorkspaceSwitcherCycleKey({ isMac, usesDesktopBindings, bindings })
+      ? getWorkspaceSwitcherCycleKey({ platform: getDisplayPlatform(), bindings })
       : null;
   const cycleKeyLabel = cycleKey
     ? formatShortcut([cycleKey], getShortcutOs())
@@ -251,10 +251,12 @@ export function WorkspaceSwitcherHud() {
             testID="workspace-switcher-backdrop"
           />
           <View
-            ref={setOverlayScope}
+            ref={overlayHandle.ref}
             testID="workspace-switcher-hud"
             accessibilityRole="menu"
             accessibilityLabel={t("workspaceSwitcher.title")}
+            aria-activedescendant={activeRowId}
+            tabIndex={isWeb ? -1 : undefined}
             style={styles.card}
           >
             <View style={styles.header}>
@@ -272,12 +274,17 @@ export function WorkspaceSwitcherHud() {
                 {snapshot.items.map((item, index) => (
                   <WorkspaceSwitcherRow
                     key={item.workspaceKey}
+                    rowId={`${rowIdPrefix}-row-${index}`}
                     item={item}
                     index={index}
                     selected={index === snapshot.selectedIndex}
                     showKeycap={shortcutsAvailable}
                     workspaceTitleSource={workspaceTitleSource}
-                    iconDataUri={iconDataByProjectViewKey.get(item.projectViewKey) ?? null}
+                    iconDataUri={
+                      item.project
+                        ? (iconDataByProjectViewKey.get(item.project.viewKey) ?? null)
+                        : null
+                    }
                     hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
                     onCommit={commitIndex}
                   />
@@ -356,6 +363,7 @@ const RelativeActivityTime = memo(function RelativeActivityTime({ date }: { date
 });
 
 const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
+  rowId,
   item,
   index,
   selected,
@@ -365,6 +373,7 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
   hostBadge,
   onCommit,
 }: {
+  rowId: string;
   item: SwitcherWorkspaceCandidate;
   index: number;
   selected: boolean;
@@ -383,9 +392,6 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
 
   const primaryLabel =
     workspaceTitleSource === "branch" ? (item.currentBranch ?? item.title) : item.title;
-  const initial = projectIconPlaceholderLabelFromDisplayName(item.projectName)
-    .charAt(0)
-    .toUpperCase();
   let backdrop: SurfaceBackdrop = "surface0";
   let rowStateStyle = null;
   if (selected) {
@@ -409,9 +415,11 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
       onPointerLeave={handlePointerLeave}
     >
       <PressHighlight
+        nativeID={rowId}
         accessibilityRole="menuitem"
         accessibilityState={accessibilityState}
         aria-selected={selected}
+        tabIndex={isWeb ? -1 : undefined}
         testID={`workspace-switcher-row-${item.workspaceKey}`}
         onPress={handlePress}
         style={[styles.row, rowStateStyle]}
@@ -419,13 +427,7 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
       >
         <View style={styles.leadingSlot}>
           <StatusIcon statusBucket={statusBucket} size={PROJECT_ICON_SIZE} backdrop={backdrop}>
-            <ProjectIconView
-              iconDataUri={iconDataUri}
-              initial={initial}
-              projectViewKey={item.projectViewKey}
-              size={PROJECT_ICON_SIZE}
-              textStyle={styles.projectIconFallbackText}
-            />
+            <SwitcherRowProjectIcon project={item.project} iconDataUri={iconDataUri} />
           </StatusIcon>
         </View>
 
@@ -433,43 +435,13 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
           <Text style={styles.rowTitle} numberOfLines={1}>
             {primaryLabel}
           </Text>
-          <View style={styles.metaRow}>
-            <Text style={styles.metaText} numberOfLines={1}>
-              {item.projectName}
-            </Text>
-            {showBranch && item.currentBranch ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <View style={styles.metaItem}>
-                  <ThemedGitBranch size={META_ICON_SIZE} uniProps={mutedIconMapping} />
-                  <Text style={styles.metaBranchText} numberOfLines={1}>
-                    {item.currentBranch}
-                  </Text>
-                </View>
-              </>
-            ) : null}
-            {prNumber !== null ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <View style={styles.metaPrItem}>
-                  {item.prHint ? (
-                    <PullRequestStateIcon state={item.prHint.state} size={META_ICON_SIZE} />
-                  ) : (
-                    <ThemedGitPullRequest size={META_ICON_SIZE} uniProps={mutedIconMapping} />
-                  )}
-                  <Text style={styles.metaPrText} numberOfLines={1}>
-                    #{prNumber}
-                  </Text>
-                </View>
-              </>
-            ) : null}
-            {hostBadge ? (
-              <>
-                <Text style={styles.metaSeparator}>·</Text>
-                <HostBadge badge={hostBadge} />
-              </>
-            ) : null}
-          </View>
+          <SwitcherRowMeta
+            projectName={item.project?.name ?? null}
+            branch={showBranch ? item.currentBranch : null}
+            prNumber={prNumber}
+            prHint={item.prHint}
+            hostBadge={hostBadge}
+          />
         </View>
 
         <View style={styles.trailingSlot}>
@@ -490,7 +462,109 @@ const WorkspaceSwitcherRow = memo(function WorkspaceSwitcherRow({
   );
 });
 
+function SwitcherRowProjectIcon({
+  project,
+  iconDataUri,
+}: {
+  project: SwitcherWorkspaceCandidate["project"];
+  iconDataUri: string | null;
+}) {
+  if (!project) {
+    // The glyph the sidebar's No project group leads with.
+    return (
+      <View style={styles.noProjectIcon} testID="workspace-switcher-no-project-icon">
+        <ThemedNoProjectFolderIcon size={NO_PROJECT_ICON_SIZE} uniProps={mutedIconMapping} />
+      </View>
+    );
+  }
+  return (
+    <ProjectIconView
+      iconDataUri={iconDataUri}
+      initial={projectIconPlaceholderLabelFromDisplayName(project.name).charAt(0).toUpperCase()}
+      projectViewKey={project.viewKey}
+      size={PROJECT_ICON_SIZE}
+      textStyle={styles.projectIconFallbackText}
+    />
+  );
+}
+
+// Project, branch, pull request and host, each shown only when known, with a dot between them.
+function SwitcherRowMeta({
+  projectName,
+  branch,
+  prNumber,
+  prHint,
+  hostBadge,
+}: {
+  projectName: string | null;
+  branch: string | null;
+  prNumber: number | null;
+  prHint: SwitcherWorkspaceCandidate["prHint"];
+  hostBadge: HostBadgeModel | null;
+}) {
+  const parts: { key: string; node: ReactNode }[] = [];
+  if (projectName) {
+    parts.push({
+      key: "project",
+      node: (
+        <Text style={styles.metaText} numberOfLines={1}>
+          {projectName}
+        </Text>
+      ),
+    });
+  }
+  if (branch) {
+    parts.push({
+      key: "branch",
+      node: (
+        <View style={styles.metaItem}>
+          <ThemedGitBranch size={META_ICON_SIZE} uniProps={mutedIconMapping} />
+          <Text style={styles.metaBranchText} numberOfLines={1}>
+            {branch}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (prNumber !== null) {
+    parts.push({
+      key: "pr",
+      node: (
+        <View style={styles.metaPrItem}>
+          {prHint ? (
+            <PullRequestStateIcon state={prHint.state} size={META_ICON_SIZE} />
+          ) : (
+            <ThemedGitPullRequest size={META_ICON_SIZE} uniProps={mutedIconMapping} />
+          )}
+          <Text style={styles.metaPrText} numberOfLines={1}>
+            #{prNumber}
+          </Text>
+        </View>
+      ),
+    });
+  }
+  if (hostBadge) {
+    parts.push({ key: "host", node: <HostBadge badge={hostBadge} /> });
+  }
+  return (
+    <View style={styles.metaRow}>
+      {parts.map((part, index) => (
+        <Fragment key={part.key}>
+          {index > 0 ? <Text style={styles.metaSeparator}>·</Text> : null}
+          {part.node}
+        </Fragment>
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  noProjectIcon: {
+    width: PROJECT_ICON_SIZE,
+    height: PROJECT_ICON_SIZE,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   overlay: {
     flex: 1,
     justifyContent: "center",

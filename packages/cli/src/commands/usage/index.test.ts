@@ -339,6 +339,33 @@ it("says when a failure that waits on its retry time is retried, in list and ins
   );
 });
 
+it("keeps transiently deferred reports available in list and shows deferred retry in inspect", async () => {
+  const deferred: UsageReportEntry = {
+    ...reports[0]!,
+    fetchedAt: "2026-10-09T12:01:00.000Z",
+    successfulAt: "2026-10-09T11:50:00.000Z",
+    refreshDeferred: {
+      reason: "Rate limited by Claude.",
+      retryAt: "2026-10-09T12:11:00.000Z",
+    },
+  };
+  const daemon = host([deferred]);
+  const listed = await runUsageCommand(options, { kind: "list" }, daemon.connect);
+  expect(render(listed)).toContain("available");
+  expect(render(listed)).toContain("Last successful: 2026-10-09T11:50:00.000Z");
+  expect(render(listed)).not.toContain("Retained:");
+  const inspected = await runUsageCommand(
+    options,
+    { kind: "inspect", id: deferred.id },
+    daemon.connect,
+  );
+  expect(render(inspected)).toContain("Status: available");
+  expect(render(inspected)).toContain("Last successful: 2026-10-09T11:50:00.000Z");
+  expect(render(inspected)).toContain(
+    "Refresh deferred: Rate limited by Claude. Retrying at 2026-10-09T12:11:00.000Z.",
+  );
+});
+
 it("inspects and refreshes a target-only report absent from the host list", async () => {
   const entry = reports[0]!;
   const queries: Array<{ reportIds?: string[]; forceRefresh?: boolean } | undefined> = [];

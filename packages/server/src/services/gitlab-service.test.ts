@@ -536,6 +536,27 @@ describe("createGitLabService", () => {
     expect(calls[0]).toEqual(["mr", "view", "14", "-F", "json"]);
   });
 
+  it("throws instead of classifying a merge request as same-repository when project ids are missing", async () => {
+    const withoutIds: Record<string, unknown> = { ...OPEN_MR };
+    delete withoutIds.source_project_id;
+    delete withoutIds.target_project_id;
+    const { service } = makeService(() => ok(JSON.stringify(withoutIds)));
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when only the source project id is unconfirmed on a merge request", async () => {
+    const { service } = makeService(() =>
+      ok(JSON.stringify({ ...OPEN_MR, source_project_id: null, target_project_id: 101 })),
+    );
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+    ).rejects.toThrow();
+  });
+
   it("marks fork merge request checkout targets as cross-repository", async () => {
     const { service } = makeService(() =>
       ok(
@@ -591,6 +612,27 @@ describe("createGitLabService", () => {
       "main",
       "--yes",
     ]);
+  });
+
+  it("parses a legacy merge request URL without the /-/ segment from glab output", async () => {
+    const { service } = makeService(() =>
+      ok(
+        "Creating merge request for release/v0.4.0 into main\n" +
+          "http://gitlab.example.test/group/project/merge_requests/42\n",
+      ),
+    );
+    const result = await service.createPullRequest({
+      cwd: "/repo",
+      repo: "group/project",
+      title: "Ship it",
+      head: "release/v0.4.0",
+      base: "main",
+      body: "Body",
+    });
+    expect(result).toEqual({
+      url: "http://gitlab.example.test/group/project/merge_requests/42",
+      number: 42,
+    });
   });
 
   it("merges with the requested strategy when GitLab reports the MR as mergeable", async () => {

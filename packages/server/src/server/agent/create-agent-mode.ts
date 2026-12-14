@@ -1,10 +1,12 @@
-import type {
-  AgentCreateConfigParent,
-  AgentCreateConfigUnattendedInput,
-  AgentMode,
-  AgentProvider,
-  ResolveAgentCreateConfigInput,
-  ResolveAgentCreateConfigResult,
+import {
+  AGENT_MODE_PERMISSION_TIERS,
+  type AgentCreateConfigParent,
+  type AgentCreateConfigUnattendedInput,
+  type AgentMode,
+  type AgentModePermissionTier,
+  type AgentProvider,
+  type ResolveAgentCreateConfigInput,
+  type ResolveAgentCreateConfigResult,
 } from "./agent-sdk-types.js";
 
 export interface ResolveCreateAgentModeInput {
@@ -107,10 +109,34 @@ export function isDefaultAgentCreateConfigUnattended(
   return input.availableModes.some((mode) => mode.id === input.modeId && isUnattendedMode(mode));
 }
 
+export type AgentModeRank = 1 | 2 | 3 | 4;
+
+const MODE_PERMISSION_TIER_RANK: Readonly<Record<AgentModePermissionTier, AgentModeRank>> =
+  Object.fromEntries(
+    AGENT_MODE_PERMISSION_TIERS.map((tier, index) => [tier, (index + 1) as AgentModeRank]),
+  ) as Record<AgentModePermissionTier, AgentModeRank>;
+
+function isPermissionTier(value: string | undefined): value is AgentModePermissionTier {
+  return value !== undefined && Object.hasOwn(MODE_PERMISSION_TIER_RANK, value);
+}
+
+function resolveModePermissionTier(mode: AgentMode | undefined): AgentModePermissionTier | null {
+  if (!mode) return null;
+  if (isPermissionTier(mode.permissionTier)) {
+    return mode.permissionTier;
+  }
+  // COMPAT(permissionTier): added in v0.19.3, remove after 2027-06-06 once external
+  // provider plugins declare explicit `permissionTier` on their modes.
+  if (isPermissionTier(mode.colorTier)) {
+    return mode.colorTier;
+  }
+  return null;
+}
+
 /**
  * Combines runtime/session modes with definition/catalog modes so runtime entries
  * keep their dynamic fields while inheriting static metadata (`icon`, `colorTier`,
- * `isUnattended`) from provider definitions.
+ * `permissionTier`, `isUnattended`) from provider definitions.
  */
 export function mergeAgentModeMetadata(
   primary: readonly AgentMode[] | undefined,
@@ -133,6 +159,9 @@ export function mergeAgentModeMetadata(
             ...(mode.colorTier !== undefined || fallback.colorTier !== undefined
               ? { colorTier: mode.colorTier ?? fallback.colorTier }
               : {}),
+            ...(mode.permissionTier !== undefined || fallback.permissionTier !== undefined
+              ? { permissionTier: mode.permissionTier ?? fallback.permissionTier }
+              : {}),
             ...(mode.isUnattended !== undefined || fallback.isUnattended !== undefined
               ? { isUnattended: mode.isUnattended ?? fallback.isUnattended }
               : {}),
@@ -146,15 +175,6 @@ export function mergeAgentModeMetadata(
   }
   return merged;
 }
-
-const MODE_COLOR_TIER_RANK = {
-  planning: 1,
-  safe: 2,
-  moderate: 3,
-  dangerous: 4,
-} as const;
-
-export type AgentModeRank = (typeof MODE_COLOR_TIER_RANK)[keyof typeof MODE_COLOR_TIER_RANK];
 
 export interface AgentModePrivilege {
   provider: AgentProvider;
@@ -177,7 +197,7 @@ export function classifyModePrivilege(input: {
       explicitModeId: input.modeId,
       modeId: input.modeId,
       isUnattended: true,
-      rank: MODE_COLOR_TIER_RANK.dangerous,
+      rank: MODE_PERMISSION_TIER_RANK.dangerous,
     };
   }
   let effectiveModeId = input.modeId;
@@ -191,10 +211,8 @@ export function classifyModePrivilege(input: {
   const matched = effectiveModeId
     ? input.availableModes.find((mode) => mode.id === effectiveModeId)
     : undefined;
-  const rank =
-    matched?.colorTier && Object.hasOwn(MODE_COLOR_TIER_RANK, matched.colorTier)
-      ? MODE_COLOR_TIER_RANK[matched.colorTier as keyof typeof MODE_COLOR_TIER_RANK]
-      : null;
+  const permissionTier = resolveModePermissionTier(matched);
+  const rank = permissionTier ? MODE_PERMISSION_TIER_RANK[permissionTier] : null;
   return {
     provider: input.provider,
     explicitModeId: input.modeId,

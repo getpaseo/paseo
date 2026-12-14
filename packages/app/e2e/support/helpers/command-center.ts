@@ -1,10 +1,11 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type CommandCenterTabName = "All" | "Workspaces" | "Actions";
+export type CommandCenterTabName = "All" | "Workspaces" | "Archived" | "Actions";
 
 const TAB_PLACEHOLDERS: Record<CommandCenterTabName, string> = {
   All: "Search workspaces and actions...",
   Workspaces: "Search workspaces...",
+  Archived: "Search archived...",
   Actions: "Search actions...",
 };
 
@@ -19,6 +20,21 @@ export async function openCommandCenter(page: Page): Promise<Locator> {
 export async function openCommandCenterWithShortcut(page: Page): Promise<void> {
   await page.keyboard.press("ControlOrMeta+k");
   await expect(page.getByTestId("command-center-panel")).toBeVisible();
+}
+
+/**
+ * Opens the Command Center with its keys, so the screen beneath keeps its focus, and runs the row
+ * whose title starts with `title`.
+ */
+export async function runCommandCenterItem(page: Page, title: string): Promise<void> {
+  await openCommandCenterWithShortcut(page);
+  const panel = page.getByTestId("command-center-panel");
+  await panel.getByTestId("command-center-input").fill(title);
+  await panel
+    .getByRole("button", { name: new RegExp(`^${title}`) })
+    .first()
+    .click();
+  await expect(panel).not.toBeVisible();
 }
 
 export async function closeCommandCenter(page: Page): Promise<void> {
@@ -91,6 +107,33 @@ export async function enterCommandCenterSublist(
 export async function exitCommandCenterSublist(panel: Locator, title: string): Promise<void> {
   await panel.getByRole("button", { name: title, exact: true }).click();
   await expectCommandCenterTab(panel, "All");
+}
+
+export async function enterChangeThemeSublist(panel: Locator): Promise<void> {
+  await enterCommandCenterSublist(panel, "Change theme", "Search themes...");
+}
+
+export async function expectCommandCenterThemeSelected(
+  panel: Locator,
+  themeName: string,
+): Promise<void> {
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+}
+
+export async function switchThemeViaCommandCenter(
+  page: Page,
+  query: string,
+  themeName: string,
+): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await enterChangeThemeSublist(panel);
+  await panel.getByTestId("command-center-input").fill(query);
+  await expect(panel.getByRole("button", { name: themeName, exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(panel).not.toBeVisible();
 }
 
 export function commandCenterSection(panel: Locator, title: string): Locator {

@@ -82,6 +82,9 @@ export function ZoomableImage({
       wheelActivation={wheelActivation}
     >
       <ViewportImage
+        // Expo Image leaves web draggable unset, so <img> starts a native browser drag that
+        // cancels pointer panning; disabling it here keeps pointer events intact for context menus.
+        draggable={false}
         // No transition, so the image appears together with its toolbar.
         transition={null}
         // The viewport already fits the image's aspect ratio. On Android, fill selects
