@@ -183,12 +183,13 @@ const GitHubPullRequestSummarySchema = z.object({
 const GitHubRepositoryListItemSchema = z.object({
   id: z.union([z.string(), z.number()]),
   name: z.string(),
-  nameWithOwner: z.string(),
+  full_name: z.string(),
   description: z.string().nullable().optional(),
-  isPrivate: z.boolean(),
-  updatedAt: z.string(),
-  sshUrl: z.string(),
-  url: z.string(),
+  private: z.boolean(),
+  pushed_at: z.string().nullable().optional(),
+  updated_at: z.string(),
+  ssh_url: z.string(),
+  html_url: z.string(),
 });
 
 const GitHubRepositorySearchItemSchema = z.object({
@@ -2789,15 +2790,13 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       const limit = input.limit ?? 20;
       const query = input.query.trim();
       if (query.length === 0) {
+        // `gh repo list` only covers repositories the viewer owns. The REST endpoint also returns
+        // repositories from the viewer's organizations and the ones they collaborate on.
         const [stdout, cloneProtocol] = await Promise.all([
           run(
             [
-              "repo",
-              "list",
-              "--json",
-              "id,name,nameWithOwner,description,isPrivate,updatedAt,sshUrl,url",
-              "--limit",
-              String(limit),
+              "api",
+              `user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&direction=desc&per_page=${limit}`,
             ],
             { cwd: input.cwd },
           ),
@@ -4131,9 +4130,13 @@ function parseRepositoryList(
   const parsed = z.array(GitHubRepositoryListItemSchema).parse(JSON.parse(stdout || "[]"));
   return parsed.map((repository) =>
     normalizeRepositorySummary({
-      ...repository,
-      nameWithOwner: repository.nameWithOwner,
-      cloneUrl: cloneProtocol === "ssh" ? repository.sshUrl : repository.url,
+      id: repository.id,
+      name: repository.name,
+      nameWithOwner: repository.full_name,
+      description: repository.description,
+      isPrivate: repository.private,
+      updatedAt: repository.pushed_at ?? repository.updated_at,
+      cloneUrl: cloneProtocol === "ssh" ? repository.ssh_url : repository.html_url,
     }),
   );
 }

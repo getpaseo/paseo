@@ -22,18 +22,19 @@ function createRunner(outputs: string[]): { calls: RunnerCall[]; runner: GitHubC
 }
 
 describe("GitHub repository search", () => {
-  it("lists recent owned repositories for an empty query and normalizes clone identity", async () => {
+  it("lists recent owned, organization, and collaborator repositories for an empty query", async () => {
     const runner = createRunner([
       JSON.stringify([
         {
-          id: " R_recent ",
+          id: 101,
           name: " paseo ",
-          nameWithOwner: " getpaseo/paseo ",
+          full_name: " getpaseo/paseo ",
           description: null,
-          isPrivate: false,
-          updatedAt: "2026-07-15T12:00:00Z",
-          sshUrl: " git@github.com:getpaseo/paseo.git ",
-          url: "https://github.com/getpaseo/paseo",
+          private: false,
+          pushed_at: "2026-07-15T12:00:00Z",
+          updated_at: "2026-07-01T12:00:00Z",
+          ssh_url: " git@github.com:getpaseo/paseo.git ",
+          html_url: "https://github.com/getpaseo/paseo",
         },
       ]),
       "ssh\n",
@@ -47,7 +48,7 @@ describe("GitHub repository search", () => {
       service.searchRepositories({ cwd: "/tmp", query: "  ", limit: 8 }),
     ).resolves.toEqual([
       {
-        id: "R_recent",
+        id: "101",
         name: "paseo",
         nameWithOwner: "getpaseo/paseo",
         description: null,
@@ -59,12 +60,8 @@ describe("GitHub repository search", () => {
     expect(runner.calls).toEqual([
       {
         args: [
-          "repo",
-          "list",
-          "--json",
-          "id,name,nameWithOwner,description,isPrivate,updatedAt,sshUrl,url",
-          "--limit",
-          "8",
+          "api",
+          "user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&direction=desc&per_page=8",
         ],
         options: { cwd: "/tmp", executablePath: "/usr/bin/gh" },
       },
