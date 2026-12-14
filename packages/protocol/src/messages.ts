@@ -1283,6 +1283,13 @@ export const WorkspacePinSetRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const WorkspaceProjectSetRequestSchema = z.object({
+  type: z.literal("workspace.project.set.request"),
+  workspaceId: z.string(),
+  projectId: z.string().nullable(),
+  requestId: z.string(),
+});
+
 export const WorkspaceBaseBranchSetRequestSchema = z.object({
   type: z.literal("workspace.base_branch.set.request"),
   workspaceId: z.string(),
@@ -2697,6 +2704,19 @@ export const WorkspacePinSetResponseSchema = z.object({
   payload: WorkspacePinSetResponsePayloadSchema,
 });
 
+export const WorkspaceProjectSetResponsePayloadSchema = z.object({
+  requestId: z.string(),
+  workspaceId: z.string(),
+  accepted: z.boolean(),
+  projectId: z.string().nullable(),
+  error: z.string().nullable(),
+});
+
+export const WorkspaceProjectSetResponseSchema = z.object({
+  type: z.literal("workspace.project.set.response"),
+  payload: WorkspaceProjectSetResponsePayloadSchema,
+});
+
 export const WorkspaceBaseBranchSetResponseSchema = z.object({
   type: z.literal("workspace.base_branch.set.response"),
   payload: z.object({
@@ -4045,6 +4065,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentMetadataUpdateRequestSchema,
   WorkspaceMetadataUpdateRequestSchema,
   WorkspacePinSetRequestSchema,
+  WorkspaceProjectSetRequestSchema,
   WorkspaceBaseBranchSetRequestSchema,
   WorkspaceLabelListRequestSchema,
   WorkspaceLabelAssignmentSetRequestSchema,
@@ -4706,6 +4727,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: z.boolean().optional(),
+        // COMPAT(workspaceProjectMove): added in v0.22.0, remove gate after 2027-06-15.
+        workspaceProjectMove: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: z.boolean().optional(),
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.
@@ -8643,6 +8666,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentMetadataUpdateResponseSchema,
   WorkspaceMetadataUpdateResponseSchema,
   WorkspacePinSetResponseSchema,
+  WorkspaceProjectSetResponseSchema,
   WorkspaceBaseBranchSetResponseSchema,
   WorkspaceRecoveryInspectResponseSchema,
   WorkspaceRecoveryRestoreResponseSchema,
@@ -8874,6 +8898,10 @@ export type WorkspaceTitleSetResponsePayload = z.infer<
 >;
 export type WorkspacePinSetResponse = z.infer<typeof WorkspacePinSetResponseSchema>;
 export type WorkspacePinSetResponsePayload = z.infer<typeof WorkspacePinSetResponsePayloadSchema>;
+export type WorkspaceProjectSetResponse = z.infer<typeof WorkspaceProjectSetResponseSchema>;
+export type WorkspaceProjectSetResponsePayload = z.infer<
+  typeof WorkspaceProjectSetResponsePayloadSchema
+>;
 export type WorkspaceRecoveryState = z.infer<typeof WorkspaceRecoveryStateSchema>;
 export type WorkspaceRecoveryInspectResponse = z.infer<
   typeof WorkspaceRecoveryInspectResponseSchema
@@ -9065,6 +9093,7 @@ export type ProjectIconSetRequest = z.infer<typeof ProjectIconSetRequestSchema>;
 export type ProjectRemoveRequest = z.infer<typeof ProjectRemoveRequestSchema>;
 export type WorkspaceTitleSetRequest = z.infer<typeof WorkspaceTitleSetRequestSchema>;
 export type WorkspacePinSetRequest = z.infer<typeof WorkspacePinSetRequestSchema>;
+export type WorkspaceProjectSetRequest = z.infer<typeof WorkspaceProjectSetRequestSchema>;
 export type AgentMetadataUpdateRequest = z.infer<typeof AgentMetadataUpdateRequestSchema>;
 export type WorkspaceMetadataUpdateRequest = z.infer<typeof WorkspaceMetadataUpdateRequestSchema>;
 export type AgentMetadataUpdateResponse = z.infer<typeof AgentMetadataUpdateResponseSchema>;

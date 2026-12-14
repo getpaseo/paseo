@@ -7,6 +7,7 @@ import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
 import Copy from "lucide-react-native/icons/copy";
+import FolderInput from "lucide-react-native/icons/folder-input";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
@@ -48,6 +49,11 @@ import {
   WORKSPACE_LABEL_PAGE_ID,
   type WorkspaceLabelTarget,
 } from "@/workspace-labels/picker";
+import {
+  useWorkspaceMoveProjectMenu,
+  WORKSPACE_MOVE_PROJECT_PAGE_ID,
+} from "@/components/sidebar/workspace-project-move-menu";
+import type { MovableSidebarWorkspace } from "@/components/sidebar/workspace-project-move";
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -68,6 +74,7 @@ const ThemedCircleCheck = withUnistyles(CircleCheck);
 const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
+const ThemedFolderInput = withUnistyles(FolderInput);
 
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
@@ -79,6 +86,9 @@ const selectLeadingIcon = <ThemedCheckSquare size={14} uniProps={foregroundMuted
 const archiveLeadingIcon = <ThemedArchive size={14} uniProps={foregroundMutedColorMapping} />;
 const pinLeadingIcon = <ThemedPin size={14} uniProps={foregroundMutedColorMapping} />;
 const unpinLeadingIcon = <ThemedPinOff size={14} uniProps={foregroundMutedColorMapping} />;
+const moveProjectLeadingIcon = (
+  <ThemedFolderInput size={14} uniProps={foregroundMutedColorMapping} />
+);
 
 /** Pointer-only, so it is always the kebab's pointer size. */
 const ARCHIVE_BUTTON_SIZE = 18;
@@ -125,6 +135,8 @@ export interface SidebarWorkspaceMenuProps {
   workspaceKey: string;
   serverId?: string;
   workspaceId?: string;
+  workspaceProjectViewKey?: string | null;
+  workspaceName?: string;
   workspaceLabels?: readonly string[];
   onCopyPath?: () => void;
   onCopyBranchName?: () => void;
@@ -153,6 +165,7 @@ interface SidebarWorkspaceMenuItemsProps extends Omit<
   "onArchive" | "open" | "onOpenChange"
 > {
   onArchive?: () => void;
+  showMoveToProject?: boolean;
 }
 
 type MenuSurface = "context" | "dropdown";
@@ -188,6 +201,7 @@ function SidebarWorkspaceMenuItems({
   archiveShortcutKeys,
   isPinned,
   onTogglePin,
+  showMoveToProject = false,
   openInFileManagerPath,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
@@ -262,6 +276,15 @@ function SidebarWorkspaceMenuItems({
           {isPinned ? t("sidebar.workspace.actions.unpin") : t("sidebar.workspace.actions.pin")}
         </WorkspaceMenuItem>
       ) : null}
+      {showMoveToProject ? (
+        <DropdownMenuSubTrigger
+          id={WORKSPACE_MOVE_PROJECT_PAGE_ID}
+          leading={moveProjectLeadingIcon}
+          testID={`sidebar-workspace-menu-move-project-${workspaceKey}`}
+        >
+          {t("sidebar.workspace.actions.moveToProject")}
+        </DropdownMenuSubTrigger>
+      ) : null}
       {serverId && workspaceId ? (
         <DropdownMenuSubTrigger
           id={WORKSPACE_LABEL_PAGE_ID}
@@ -308,6 +331,8 @@ export function SidebarWorkspaceMenu({
   workspaceKey,
   serverId,
   workspaceId,
+  workspaceProjectViewKey,
+  workspaceName,
   workspaceLabels,
   onCopyPath,
   onCopyBranchName,
@@ -332,7 +357,25 @@ export function SidebarWorkspaceMenu({
       serverId && workspaceId ? { serverId, workspaceId, labels: workspaceLabels ?? [] } : null,
     [serverId, workspaceId, workspaceLabels],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const movableWorkspace = useMemo<MovableSidebarWorkspace | null>(
+    () =>
+      serverId && workspaceId && workspaceProjectViewKey !== undefined
+        ? {
+            serverId,
+            workspaceId,
+            workspaceKey,
+            projectViewKey: workspaceProjectViewKey,
+            name: workspaceName ?? workspaceId,
+          }
+        : null,
+    [serverId, workspaceId, workspaceKey, workspaceName, workspaceProjectViewKey],
+  );
+  const labelPages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const moveProject = useWorkspaceMoveProjectMenu(movableWorkspace);
+  const pages = useMemo(
+    () => (moveProject.pages.length > 0 ? [...labelPages, ...moveProject.pages] : labelPages),
+    [labelPages, moveProject.pages],
+  );
   return (
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger
@@ -369,6 +412,7 @@ export function SidebarWorkspaceMenu({
           archiveShortcutKeys={archiveShortcutKeys}
           isPinned={isPinned}
           onTogglePin={onTogglePin}
+          showMoveToProject={moveProject.hasTargets}
           openInFileManagerPath={openInFileManagerPath}
         />
       </DropdownMenuContent>
@@ -452,7 +496,25 @@ export function SidebarWorkspaceContextMenu({
         : null,
     [finePointer, workspace],
   );
-  const pages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const movableWorkspace = useMemo<MovableSidebarWorkspace | null>(
+    () =>
+      finePointer
+        ? {
+            serverId: workspace.serverId,
+            workspaceId: workspace.workspaceId,
+            workspaceKey: workspace.workspaceKey,
+            projectViewKey: workspace.projectViewKey,
+            name: workspace.name,
+          }
+        : null,
+    [finePointer, workspace],
+  );
+  const labelPages = useWorkspaceLabelMenuPages(workspaceTarget);
+  const moveProject = useWorkspaceMoveProjectMenu(movableWorkspace);
+  const pages = useMemo(
+    () => (moveProject.pages.length > 0 ? [...labelPages, ...moveProject.pages] : labelPages),
+    [labelPages, moveProject.pages],
+  );
   const checkboxSpaceKeyProps = useMemo(() => {
     if (!isWeb || triggerProps.accessibilityRole !== "checkbox" || !triggerProps.onPress) {
       return {};
@@ -519,6 +581,7 @@ export function SidebarWorkspaceContextMenu({
             archiveShortcutKeys={archiveShortcutKeys}
             isPinned={isPinned}
             onTogglePin={onTogglePin}
+            showMoveToProject={moveProject.hasTargets}
             openInFileManagerPath={openInFileManagerPath}
           />
         </ContextMenuContent>

@@ -3955,10 +3955,19 @@ export class Session {
         return this.handleArchiveWorkspaceRequest(msg);
       case "project.remove.request":
         return this.handleProjectRemoveRequest(msg);
+      default:
+        return this.dispatchWorkspaceAttributeMessage(msg);
+    }
+  }
+
+  private dispatchWorkspaceAttributeMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
       case "workspace.title.set.request":
         return this.handleWorkspaceTitleSetRequest(msg.workspaceId, msg.title, msg.requestId);
       case "workspace.pin.set.request":
         return this.handleWorkspacePinSetRequest(msg.workspaceId, msg.pinned, msg.requestId);
+      case "workspace.project.set.request":
+        return this.handleWorkspaceProjectSetRequest(msg.workspaceId, msg.projectId, msg.requestId);
       case "workspace.base_branch.set.request":
         return this.handleWorkspaceBaseBranchSetRequest(msg);
       default:
@@ -4998,6 +5007,90 @@ export class Session {
         },
       });
       emitResponse(false, null, getErrorMessageOr(error, "Failed to pin workspace"));
+    }
+  }
+
+  private async handleWorkspaceProjectSetRequest(
+    workspaceId: string,
+    projectId: string | null,
+    requestId: string,
+  ): Promise<void> {
+    const logContext = { workspaceId, projectId, requestId };
+    this.sessionLogger.info(logContext, "session: workspace.project.set.request");
+    const emitResponse = (
+      accepted: boolean,
+      nextProjectId: string | null,
+      error: string | null,
+    ) => {
+      this.emit({
+        type: "workspace.project.set.response",
+        payload: { requestId, workspaceId, accepted, projectId: nextProjectId, error },
+      });
+    };
+
+    try {
+      if (projectId === null && !this.supports(CLIENT_CAPS.projectlessWorkspaces)) {
+        emitResponse(false, null, "Moving a workspace out of a project requires a newer client");
+        return;
+      }
+
+      const existing = await this.workspaceRegistry.get(workspaceId);
+      if (!existing || existing.archivedAt) {
+        emitResponse(false, null, "Workspace not found");
+        return;
+      }
+
+      if (projectId !== null) {
+        const targetProject = await this.projectRegistry.get(projectId);
+        if (!targetProject || targetProject.archivedAt) {
+          emitResponse(false, null, "Project not found");
+          return;
+        }
+      }
+
+      if (existing.projectId === projectId) {
+        emitResponse(true, existing.projectId, null);
+        return;
+      }
+
+      const previousProjectId = existing.projectId;
+      const updatedAt = new Date().toISOString();
+      const updated = await this.workspaceRegistry.update(workspaceId, (current) => {
+        if (current.archivedAt) return current;
+        return {
+          ...current,
+          projectId,
+          updatedAt,
+        };
+      });
+      if (!updated || updated.archivedAt) {
+        emitResponse(false, null, "Workspace not found");
+        return;
+      }
+
+      emitResponse(true, updated.projectId, null);
+      if (previousProjectId !== null) {
+        const previousProject = await this.projectRegistry.get(previousProjectId);
+        if (previousProject && !previousProject.archivedAt) {
+          await this.emitProjectUpdate({ kind: "upsert", project: previousProject });
+        }
+      }
+      await this.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+    } catch (error) {
+      this.sessionLogger.error(
+        { ...logContext, err: error },
+        "session: workspace.project.set.request error",
+      );
+      this.emit({
+        type: "activity_log",
+        payload: {
+          id: uuidv4(),
+          timestamp: new Date(),
+          type: "error",
+          content: `Failed to move workspace: ${getErrorMessage(error)}`,
+        },
+      });
+      emitResponse(false, null, getErrorMessageOr(error, "Failed to move workspace"));
     }
   }
 

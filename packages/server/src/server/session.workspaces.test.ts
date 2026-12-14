@@ -9091,6 +9091,195 @@ test("workspace.pin.set.request stores the pin timestamp and emits an updated de
   });
 });
 
+test("workspace.project.set.request moves a workspace between projects and preserves the emptied source project", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  session.updateClientCapabilities({
+    [CLIENT_CAPS.projectUpdates]: true,
+    [CLIENT_CAPS.projectlessWorkspaces]: true,
+  });
+  const projectA = createPersistedProjectRecord({
+    projectId: "proj-a",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "acme/alpha",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projectB = createPersistedProjectRecord({
+    projectId: "proj-b",
+    rootPath: UNREGISTERED_CWD,
+    kind: "non_git",
+    displayName: "Work",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-1",
+    projectId: projectA.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    title: "Keep my title",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map([
+    [projectA.projectId, projectA],
+    [projectB.projectId, projectB],
+  ]);
+  const workspaces = new Map([[workspace.workspaceId, workspace]]);
+  session.projectRegistry.get = async (id: string) => projects.get(id) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.workspaceRegistry.get = async (id: string) => workspaces.get(id) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values());
+  session.workspaceRegistry.update = async (id, updater) => {
+    const existing = workspaces.get(id);
+    if (!existing) return null;
+    const updated = updater(existing);
+    workspaces.set(id, updated);
+    return updated;
+  };
+  await session.handleMessage({
+    type: "fetch_workspaces_request",
+    requestId: "sub-workspaces",
+    subscribe: { subscriptionId: "sub-workspaces" },
+  });
+  emitted.length = 0;
+
+  await session.handleMessage({
+    type: "workspace.project.set.request",
+    workspaceId: workspace.workspaceId,
+    projectId: projectB.projectId,
+    requestId: "req-move-1",
+  });
+
+  const response = findByType(emitted, "workspace.project.set.response");
+  expect(response?.payload).toEqual({
+    requestId: "req-move-1",
+    workspaceId: "ws-1",
+    accepted: true,
+    projectId: "proj-b",
+    error: null,
+  });
+  expect(workspaces.get("ws-1")?.projectId).toBe("proj-b");
+  expect(workspaces.get("ws-1")?.cwd).toBe(REPO_CWD);
+  expect(workspaces.get("ws-1")?.title).toBe("Keep my title");
+  expect(findByType(emitted, "workspace_update")?.payload).toMatchObject({
+    kind: "upsert",
+    workspace: {
+      id: "ws-1",
+      projectId: "proj-b",
+      projectDisplayName: "Work",
+    },
+  });
+  expect(findByType(emitted, "project.update")?.payload).toMatchObject({
+    kind: "upsert",
+    project: {
+      projectId: "proj-a",
+    },
+  });
+
+  // Moving to null (No project) succeeds for projectless-capable clients.
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "workspace.project.set.request",
+    workspaceId: workspace.workspaceId,
+    projectId: null,
+    requestId: "req-move-null",
+  });
+  expect(findByType(emitted, "workspace.project.set.response")?.payload).toEqual({
+    requestId: "req-move-null",
+    workspaceId: "ws-1",
+    accepted: true,
+    projectId: null,
+    error: null,
+  });
+  expect(workspaces.get("ws-1")?.projectId).toBeNull();
+});
+
+test("workspace.project.set.request rejects unknown targets and projectless moves for older clients", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = asTestSession(
+    createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    }),
+  );
+  session.updateClientCapabilities({
+    [CLIENT_CAPS.projectlessWorkspaces]: false,
+  });
+  const projectA = createPersistedProjectRecord({
+    projectId: "proj-a",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "acme/alpha",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-1",
+    projectId: projectA.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspaces = new Map([[workspace.workspaceId, workspace]]);
+  session.projectRegistry.get = async (id: string) => (id === projectA.projectId ? projectA : null);
+  session.projectRegistry.list = async () => [projectA];
+  session.workspaceRegistry.get = async (id: string) => workspaces.get(id) ?? null;
+
+  await session.handleMessage({
+    type: "workspace.project.set.request",
+    workspaceId: "ws-1",
+    projectId: "proj-missing",
+    requestId: "req-bad-project",
+  });
+  expect(findByType(emitted, "workspace.project.set.response")?.payload).toEqual({
+    requestId: "req-bad-project",
+    workspaceId: "ws-1",
+    accepted: false,
+    projectId: null,
+    error: "Project not found",
+  });
+
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "workspace.project.set.request",
+    workspaceId: "ws-missing",
+    projectId: "proj-a",
+    requestId: "req-bad-ws",
+  });
+  expect(findByType(emitted, "workspace.project.set.response")?.payload).toEqual({
+    requestId: "req-bad-ws",
+    workspaceId: "ws-missing",
+    accepted: false,
+    projectId: null,
+    error: "Workspace not found",
+  });
+
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "workspace.project.set.request",
+    workspaceId: "ws-1",
+    projectId: null,
+    requestId: "req-legacy-null",
+  });
+  expect(findByType(emitted, "workspace.project.set.response")?.payload).toEqual({
+    requestId: "req-legacy-null",
+    workspaceId: "ws-1",
+    accepted: false,
+    projectId: null,
+    error: "Moving a workspace out of a project requires a newer client",
+  });
+});
+
 test("workspace.title.set.request with whitespace-only title clears the title", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const session = asTestSession(

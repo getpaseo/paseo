@@ -226,8 +226,17 @@ export class WorkspaceReconciliationService {
     // root that sees `git init`. Creating, archiving or removing one changes the watched roots.
     this.unsubscribeWorkspaceRegistry =
       this.workspaceRegistry.subscribeToMutations?.(async (mutation) => {
-        // A mutation that does not say which workspace changed may have been one with no project.
-        if (mutation.workspace && mutation.workspace.projectId !== null) return;
+        // A mutation that does not say which workspace changed may have been one with no project,
+        // and moving an unowned workspace into a project should release its watched root.
+        if (
+          mutation.workspace &&
+          mutation.workspace.projectId !== null &&
+          !this.watchers.some((target) =>
+            areEquivalentPaths(target.rootPath, mutation.workspace!.cwd),
+          )
+        ) {
+          return;
+        }
         try {
           await this.syncRootWatches();
         } catch (error) {

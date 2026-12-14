@@ -1190,6 +1190,8 @@ function StatusWorkspaceActionSlot({
             workspaceKey={workspace.workspaceKey}
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
+            workspaceProjectViewKey={workspace.projectViewKey}
+            workspaceName={workspace.name}
             workspaceLabels={workspace.labels}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}

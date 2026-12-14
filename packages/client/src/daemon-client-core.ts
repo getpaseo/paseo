@@ -4380,6 +4380,26 @@ export class DaemonClientCore {
     return { pinnedAt: payload.pinnedAt };
   }
 
+  async setWorkspaceProject(
+    workspaceId: string,
+    projectId: string | null,
+    requestId?: string,
+  ): Promise<{ projectId: string | null }> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"workspace.project.set.response">({
+        requestId,
+        message: {
+          type: "workspace.project.set.request",
+          workspaceId,
+          projectId,
+        },
+      });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "setWorkspaceProject rejected");
+    }
+    return { projectId: payload.projectId };
+  }
+
   async setWorkspaceBaseBranch(options: {
     workspaceId: string;
     baseRef: string;

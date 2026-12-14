@@ -244,6 +244,7 @@ export interface PaseoWorkspaceHandle {
   /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   setPinned(pinned: boolean): Promise<{ pinnedAt: string | null }>;
+  setProject(projectId: string | null, requestId?: string): Promise<{ projectId: string | null }>;
   setLabel(name: string, options: { assigned: boolean }): Promise<{ labels: string[] }>;
   setBaseBranch(options: {
     baseRef: string;
@@ -1054,6 +1055,8 @@ function createWorkspaceHandleFactory(
         if (current) current = { ...current, metadata };
       },
       setPinned: (pinned) => daemonClient.setWorkspacePinned(id, pinned),
+      setProject: (projectId, requestId) =>
+        daemonClient.setWorkspaceProject(id, projectId, requestId),
       setLabel: (name, options) =>
         assignWorkspaceLabel({
           client: daemonClient,

@@ -971,6 +971,35 @@ describe("workspace message schemas", () => {
     expect(parsed.type).toBe("workspace_setup_status_request");
   });
 
+  test("parses workspace.project.set request and response with project id or null", () => {
+    const moveToProject = SessionInboundMessageSchema.parse({
+      type: "workspace.project.set.request",
+      workspaceId: "ws-1",
+      projectId: "prj-2",
+      requestId: "req-move-1",
+    });
+    const moveToUnowned = SessionInboundMessageSchema.parse({
+      type: "workspace.project.set.request",
+      workspaceId: "ws-1",
+      projectId: null,
+      requestId: "req-move-2",
+    });
+    const response = SessionOutboundMessageSchema.parse({
+      type: "workspace.project.set.response",
+      payload: {
+        requestId: "req-move-1",
+        workspaceId: "ws-1",
+        accepted: true,
+        projectId: "prj-2",
+        error: null,
+      },
+    });
+
+    expect(moveToProject.type).toBe("workspace.project.set.request");
+    expect(moveToUnowned.type).toBe("workspace.project.set.request");
+    expect(response.type).toBe("workspace.project.set.response");
+  });
+
   test("parses workspace_setup_status_response payload", () => {
     const parsed = SessionOutboundMessageSchema.parse({
       type: "workspace_setup_status_response",
