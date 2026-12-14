@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import {
   MCP_SERVER_PERMISSION_PRESETS,
   MCP_SERVER_PERMISSION_PRESET_ORDER,
@@ -20,6 +21,7 @@ import {
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
 import { TokenSheet } from "./grant-sheets";
@@ -154,7 +156,9 @@ function AccessGrants({
       />
     );
   }
-  if (access.kind === "loading") return null;
+  if (access.kind === "loading") {
+    return <AccessLoadingCard />;
+  }
 
   const { credentials } = access.value;
   // Tokens stay listed while tokens are off, so the owner can still revoke them.
@@ -175,6 +179,16 @@ function AccessGrants({
       ) : null}
       {showCredentials ? <CredentialsCard model={model} credentials={credentials} /> : null}
     </>
+  );
+}
+
+function AccessLoadingCard() {
+  const { t } = useTranslation();
+  const spinner = useMemo(() => <LoadingSpinner size={14} color={styles.spinnerColor.color} />, []);
+  return (
+    <SettingsCard testID="mcp-server-access-loading">
+      <SettingsRow leading={spinner} hint={t("common.loading")} />
+    </SettingsCard>
   );
 }
 
@@ -298,3 +312,9 @@ function CredentialRow({
     </SettingsRow>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  spinnerColor: {
+    color: theme.colors.foregroundMuted,
+  },
+}));

@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { StyleSheet } from "react-native-unistyles";
 import type { McpServerStatus } from "@getpaseo/protocol/messages";
 import {
   SettingsCard,
@@ -9,6 +10,7 @@ import {
   SettingsSection,
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { AccessSection } from "./access-section";
 import { ConnectAppSheet } from "./connect-app-sheet";
 import { mcpServerModelFor, useMcpServer } from "./host";
@@ -16,10 +18,16 @@ import type { McpServerModel } from "./model";
 import { NetworkSection, ServerSection } from "./server-section";
 
 /** Settings → MCP Server for one host. */
-export function McpServerSettings({ serverId }: { serverId: string }) {
+export function McpServerSettings({
+  serverId,
+  model,
+}: {
+  serverId: string;
+  model?: McpServerModel;
+}) {
   const { t } = useTranslation();
-  const model = mcpServerModelFor(serverId);
-  const state = useMcpServer(model);
+  const resolvedModel = model ?? mcpServerModelFor(serverId);
+  const state = useMcpServer(resolvedModel);
 
   if (state.host === "offline" || state.host === "unsupported") {
     return (
@@ -40,14 +48,20 @@ export function McpServerSettings({ serverId }: { serverId: string }) {
       />
     );
   }
-  if (state.status.kind === "loading") return null;
+  if (state.status.kind === "loading") {
+    return (
+      <View style={styles.loading} testID="mcp-server-loading">
+        <LoadingSpinner size="large" color={styles.spinnerColor.color} />
+      </View>
+    );
+  }
   const status = state.status.value;
   return (
     <View>
-      <ServerSection model={model} status={status} />
-      <NetworkSection serverId={serverId} model={model} status={status} />
-      <AccessSection model={model} status={status} access={state.access} />
-      <SetupGuidesSection model={model} status={status} />
+      <ServerSection model={resolvedModel} status={status} />
+      <NetworkSection serverId={serverId} model={resolvedModel} status={status} />
+      <AccessSection model={resolvedModel} status={status} access={state.access} />
+      <SetupGuidesSection model={resolvedModel} status={status} />
     </View>
   );
 }
@@ -76,3 +90,13 @@ function SetupGuidesSection({ model, status }: { model: McpServerModel; status: 
     </SettingsSection>
   );
 }
+
+const styles = StyleSheet.create((theme) => ({
+  loading: {
+    paddingVertical: theme.spacing[8],
+    alignItems: "center",
+  },
+  spinnerColor: {
+    color: theme.colors.foregroundMuted,
+  },
+}));

@@ -528,6 +528,31 @@ export class PaseoMcpServer {
       error: exposure.error,
     };
     this.emitStatus();
+    // When a provider closes an exposure on its own, TunnelManager removes it without calling
+    // reconcile(). Tear down the internal listener for that port so no unused listener stays open.
+    if (
+      exposure.state === "closed" &&
+      this.tunnelListener.kind === "listening" &&
+      exposure.target.host === "127.0.0.1" &&
+      exposure.target.port === this.tunnelListener.port &&
+      !this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)
+    ) {
+      const portToClose = exposure.target.port;
+      const run = this.applying.then(() => this.closeOrphanedTunnelListener(portToClose));
+      this.applying = run.catch((error) => {
+        this.options.logger.error({ err: error }, "MCP Server tunnel listener cleanup failed");
+      });
+    }
+  }
+
+  private async closeOrphanedTunnelListener(port: number): Promise<void> {
+    if (
+      this.tunnelListener.kind === "listening" &&
+      this.tunnelListener.port === port &&
+      !this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)
+    ) {
+      await this.closeTunnelListener();
+    }
   }
 
   /**

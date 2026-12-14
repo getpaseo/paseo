@@ -19,6 +19,7 @@ import {
   type McpServerModel,
 } from "./model";
 import { NetworkSection, ServerSection } from "./server-section";
+import { McpServerSettings } from "./settings-page";
 import { fakeCredential, fakeStatus, fakeTunnelStatus } from "./test-fixtures";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -115,6 +116,7 @@ const LISTED_ACCESS: McpServerLoad<McpServerAccess> = {
   },
 };
 
+const LOADING_ACCESS: McpServerLoad<McpServerAccess> = { kind: "loading" };
 const EMPTY_ACCESS: McpServerLoad<McpServerAccess> = { kind: "ready", value: { credentials: [] } };
 
 const TOKENS_OFF = fakeStatus({ auth: { bearerTokens: false, defaultPermissions: [] } });
@@ -132,6 +134,12 @@ describe("access", () => {
     );
     expect(byTestId("mcp-server-create-token")).toBeTruthy();
     expect(document.querySelector('[data-testid="mcp-server-no-auth-warning"]')).toBeNull();
+  });
+
+  it("shows a loading state while tokens are still loading", () => {
+    const { model } = recordingModel();
+    mount(<AccessSection model={model} status={fakeStatus()} access={LOADING_ACCESS} />);
+    expect(byTestId("mcp-server-access-loading").textContent).toContain("Loading...");
   });
 
   it("shows an empty list before the first token", () => {
@@ -203,6 +211,12 @@ describe("tokens", () => {
 });
 
 describe("server settings", () => {
+  it("shows a loading spinner while the host status is loading", () => {
+    const { model } = recordingModel();
+    mount(<McpServerSettings serverId="srv-1" model={model} />);
+    expect(byTestId("mcp-server-loading")).toBeTruthy();
+  });
+
   it("shows live status badge and active URLs without any listen address control", () => {
     const { model } = recordingModel();
     mount(

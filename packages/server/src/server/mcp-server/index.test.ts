@@ -233,6 +233,49 @@ describe("PaseoMcpServer", () => {
     await expect(fetch(ephemeralUrl, { method: "POST" })).rejects.toThrow();
   });
 
+  test("closes the ephemeral tunnel listener when the provider closes the tunnel on its own", async () => {
+    let triggerClose!: (error?: string) => void;
+    let openedPort = 0;
+    tunnels.registerProvider({
+      id: "fake",
+      pluginId: "fake-plugin",
+      label: "Fake",
+      status: async () => ({ status: "available" }),
+      open(_exposureId, target, callbacks) {
+        openedPort = target.port;
+        triggerClose = (error?: string) => callbacks.onClosed(error);
+        queueMicrotask(() =>
+          callbacks.onEvent({
+            type: "ready",
+            url: "https://drop.tunnel.example",
+            stability: "ephemeral",
+          }),
+        );
+        return { close: async () => callbacks.onClosed() };
+      },
+    });
+
+    const ready = nextStatus((status) => status.tunnel?.state === "ready");
+    await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
+    await ready;
+    const ephemeralUrl = `http://127.0.0.1:${openedPort}/mcp`;
+    expect((await fetch(ephemeralUrl, { method: "POST" })).status).toBe(401);
+
+    const closed = nextStatus((status) => status.tunnel?.state === "closed");
+    triggerClose("tunnel exited");
+    await closed;
+    await expect
+      .poll(async () => {
+        try {
+          await fetch(ephemeralUrl, { method: "POST" });
+          return "open";
+        } catch {
+          return "closed";
+        }
+      })
+      .toBe("closed");
+  });
+
   test("refuses configuring or keeping a tunnel while Bearer tokens are off", async () => {
     // Turning tokens off while a tunnel is set is refused.
     await mcpServer.configure({ enabled: true, tunnelProviderId: "fake" }, OWNER);
