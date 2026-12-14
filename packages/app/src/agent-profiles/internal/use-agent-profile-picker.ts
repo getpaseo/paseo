@@ -4,6 +4,7 @@ import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences
 import { applyLiveAgentConfig } from "@/composer/agent-mutations";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -86,6 +87,8 @@ export function useAgentProfilePicker(
   const { serverId, availableProviders, activeProfileId = null, target } = input;
   const { t } = useTranslation();
   const { profiles, isSupported } = useAgentProfiles(serverId);
+  // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+  const attributes = useHostFeature(serverId, "agentProfileAttribution");
   // Profiles are host config, so their labels read from the host-wide catalog
   // rather than a workspace's. That is also the key the settings section uses,
   // so every composer on a host shares one query instead of adding its own.
@@ -156,7 +159,10 @@ export function useAgentProfilePicker(
       if (!profile) {
         return;
       }
-      const resolved = materializeAgentProfile(profile);
+      // Without attribution the daemon drops the id, so keep it out of the draft and staged state.
+      const resolved = attributes
+        ? materializeAgentProfile(profile)
+        : { ...materializeAgentProfile(profile), profileId: "" };
 
       if (target.kind === "draft") {
         target.controls.applyProfile(resolved);
@@ -220,7 +226,17 @@ export function useAgentProfilePicker(
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, profiles, serverId, t, target, toast],
+    [
+      applicableProfiles,
+      attributes,
+      client,
+      persistSelection,
+      profiles,
+      serverId,
+      t,
+      target,
+      toast,
+    ],
   );
 
   return useMemo(
