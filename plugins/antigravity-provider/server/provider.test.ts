@@ -60,6 +60,14 @@ function sessionClosed(sessionId: string): ProviderEventPredicate {
   return (event) => event.type === "session.closed" && event.sessionId === sessionId;
 }
 
+function userMessageText(sessionId: string, text: string): ProviderEventPredicate {
+  return (event) =>
+    event.type === "timeline.item" &&
+    event.sessionId === sessionId &&
+    event.item.type === "user_message" &&
+    event.item.text === text;
+}
+
 function toolCallWithStatus(
   sessionId: string,
   callId: string,
@@ -3280,6 +3288,297 @@ describe("subagents", () => {
           events.some(toolCallWithStatus("shutdown-child", "shutdown-child:call:0:0", "canceled")),
         )
         .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("opens a hidden baseline child before consuming its idle notice", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-baseline-wake-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/load") {
+          send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          update({ sessionUpdate: "tool_call", toolCallId: "wake-call", name: "send_message",
+            title: "Send message", kind: "other", status: "completed",
+            rawInput: { Recipient: "hidden-child", Message: "Wake up" } });
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const parentPath = await writeTranscriptLines(appDataDir, "agy-baseline-wake-1", [
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "invoke_subagent", args: { Role: '"Hidden"', Prompt: '"Old task"' } }],
+      },
+      {
+        step_index: 1,
+        type: "GENERIC",
+        status: "DONE",
+        content:
+          'Created At: 2026-12-04T14:00:00Z\nCreated the following subagent:\n{"conversationId":"hidden-child"}\n',
+      },
+    ]);
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-baseline-wake",
+        sessionId: "baseline-wake-parent",
+        persistence: { version: 1, data: { sessionId: "agy-baseline-wake-1" } },
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect
+        .poll(() => events.find(isSettledEvent), { timeout: 4_000 })
+        .toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "hidden-child", [
+        { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Follow-up reply" },
+      ]);
+      await writeFile(
+        parentPath,
+        (await readFile(parentPath, "utf8")) +
+          JSON.stringify({
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T14:00:01Z sender=system content=Subagent hidden-child has gone idle.\n</SYSTEM_MESSAGE>",
+          }) +
+          "\n",
+        "utf8",
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "baseline-wake-parent",
+        prompt: {
+          clientMessageId: "baseline-wake-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Wake it" }] },
+        },
+      });
+      await expect
+        .poll(() => events.some(timelineAssistantText("hidden-child", "Follow-up reply")))
+        .toBe(true);
+      await expect.poll(() => events.some(turnEvent("hidden-child", "completed"))).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("does not treat a quoted idle phrase in a parent message as a lifecycle notice", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-idle-quote-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-idle-quote-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-idle-quote",
+        sessionId: "idle-quote-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-idle-quote-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Talker"', Prompt: '"Chat"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T15:00:00Z\nCreated the following subagent:\n{"conversationId":"quote-talker"}\n',
+        },
+        {
+          step_index: 2,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Decoy"', Prompt: '"Other"' } }],
+        },
+        {
+          step_index: 3,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T15:00:01Z\nCreated the following subagent:\n{"conversationId":"quote-decoy"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "quote-talker", [
+        {
+          step_index: 0,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T15:00:02Z sender=agy-idle-quote-1 content=Investigate why Subagent quote-decoy has gone idle\n</SYSTEM_MESSAGE>",
+        },
+        {
+          step_index: 1,
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          content:
+            "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T15:00:03Z sender=agy-idle-quote-1 content=Subagent quote-decoy has gone idle.\n</SYSTEM_MESSAGE>",
+        },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "idle-quote-parent",
+        prompt: {
+          clientMessageId: "idle-quote-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.some(
+            userMessageText("quote-talker", "Investigate why Subagent quote-decoy has gone idle"),
+          ),
+        )
+        .toBe(true);
+      await expect
+        .poll(() =>
+          events.some(userMessageText("quote-talker", "Subagent quote-decoy has gone idle.")),
+        )
+        .toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("keeps a canceled update_steps result from replacing the plan", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-cancel-plan-1", update } });
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const message = JSON.parse(line);
+        if (message.method === "initialize") {
+          send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+        } else if (message.method === "session/new") {
+          send({ id: message.id, result: { sessionId: "agy-cancel-plan-1", modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+        } else if (message.method === "session/prompt") {
+          send({ id: message.id, result: { stopReason: "end_turn" } });
+        } else if (message.method === "session/close") {
+          send({ id: message.id, result: {} });
+        }
+      });
+    `);
+    const appDataDir = path.join(directory, "agy-data");
+    const connection = await createAntigravityProvider().connect({
+      launch: { ...launch, args: [...launch.args, "--app-data-dir", appDataDir] },
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-cancel-plan",
+        sessionId: "cancel-plan-parent",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => events.find(isSettledEvent)).toMatchObject({ type: "session.ready" });
+      await writeTranscriptLines(appDataDir, "agy-cancel-plan-1", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "invoke_subagent", args: { Role: '"Planner"', Prompt: '"Plan"' } }],
+        },
+        {
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content:
+            'Created At: 2026-12-04T16:00:00Z\nCreated the following subagent:\n{"conversationId":"plan-child"}\n',
+        },
+      ]);
+      await writeTranscriptLines(appDataDir, "plan-child", [
+        {
+          step_index: 0,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            {
+              name: "update_steps",
+              args: {
+                steps: JSON.stringify([{ title: "Never applied", status: "completed" }]),
+              },
+            },
+          ],
+        },
+        { step_index: 1, type: "GENERIC", status: "CANCELED", content: "Canceled" },
+      ]);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "cancel-plan-parent",
+        prompt: {
+          clientMessageId: "cancel-plan-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Go" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          events.some(toolCallWithStatus("plan-child", "plan-child:call:0:0", "canceled")),
+        )
+        .toBe(true);
+      expect(
+        events.some(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.sessionId === "plan-child" &&
+            event.item.type === "todo",
+        ),
+      ).toBe(false);
     } finally {
       await connection.close();
     }

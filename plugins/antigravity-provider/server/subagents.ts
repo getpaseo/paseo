@@ -32,7 +32,7 @@ const MAX_SUBAGENT_DEPTH = 8;
 const SUBAGENT_CREATED_MARKER = "Created the following subagent:";
 const MANAGE_LIST_MARKER_RE = /^You have \d+ active subagent\(s\):\r?\n/;
 const TIMESTAMP_HEADER_RE = /^(?:(?:Created At|Completed At): [^\r\n]*\r?\n)+/;
-const IDLE_NOTICE_RE = /\bSubagent\s+([^\s]+)\s+has gone idle\b/;
+const IDLE_NOTICE_RE = /^Subagent\s+([^\s]+)\s+has gone idle\.?$/;
 const SENDER_RE = /\bsender=([^\s\]]+)/;
 const SYSTEM_MESSAGE_CONTENT_RE =
   /content=([\s\S]*?)(?:\r?\n<\/SYSTEM_MESSAGE>|<\/SYSTEM_MESSAGE>|$)/;
@@ -659,6 +659,15 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async wakeChild(childId: string): Promise<void> {
+    // A hidden baseline child is opened by this wake-up. Start its turn before the parent drains
+    // its idle notice, or that notice arrives with no running turn to settle.
+    const target = this.children.get(childId);
+    let wasHidden = false;
+    if (target && !target.opened) {
+      wasHidden = true;
+      this.ensureChildOpened(target);
+      this.startChildTurn(target);
+    }
     const turnBefore = this.children.get(childId)?.turnNumber ?? 0;
     await this.pollAll(false);
     const child = this.children.get(childId);
@@ -666,7 +675,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.ensureChildOpened(child);
     // The poll can consume the follow-up reply and finish its turn; starting another would leave
     // the child stuck running with no further transcript records to settle it.
-    if (!child.running && child.turnNumber === turnBefore) this.startChildTurn(child);
+    if (!wasHidden && !child.running && child.turnNumber === turnBefore) {
+      this.startChildTurn(child);
+    }
     await this.pollAll(false);
   }
 
@@ -967,12 +978,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private async processSystemMessage(ctx: StepContext): Promise<void> {
     const content = ctx.step.content;
     if (typeof content !== "string") return;
-    const idleMatch = IDLE_NOTICE_RE.exec(content);
+    const sender = SENDER_RE.exec(content)?.[1];
+    // Only a system-authored notice settles a turn; message bodies can quote this phrase.
+    const idleMatch =
+      sender === "system" ? IDLE_NOTICE_RE.exec(extractSystemMessageBody(content)) : null;
     if (idleMatch) {
       await this.handleIdleNotice(idleMatch[1]!, ctx.emit);
       return;
     }
-    const sender = SENDER_RE.exec(content)?.[1];
     if (!sender || sender === "system") return;
     if (await this.handleSentChildMessage(ctx.owner, sender, ctx.emit)) return;
     this.handleParentMessage(ctx, sender, content);
@@ -1227,7 +1240,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     { step, stepStatus, timestamp }: StepContext,
     outputText: string | undefined,
   ): void {
-    if (pending.name === "update_steps" && pending.todoItem && stepStatus !== "ERROR") {
+    if (
+      pending.name === "update_steps" &&
+      pending.todoItem &&
+      genericToolStatus(stepStatus) === "completed"
+    ) {
       this.emitChildItem(childOwner, pending.todoItem, timestamp);
       return;
     }
