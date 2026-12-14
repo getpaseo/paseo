@@ -342,7 +342,7 @@ jobs:
     name: Build, sign and verify macOS (arm64)
     needs: plan
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && github.repository == 'frdminc/paseo' && needs.plan.outputs.include_macos == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 90
     environment: macos-fork-release
     permissions:
