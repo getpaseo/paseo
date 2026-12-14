@@ -139,6 +139,24 @@ describe("DictationStreamSender", () => {
     ]);
   });
 
+  it("hands out a copy of the recording that saving cannot change and Retry still replays", async () => {
+    const client = new FakeDaemonClient();
+    const sender = new DictationStreamSender({
+      client,
+      format: "audio/pcm;rate=16000;bits=16",
+      createDictationId: () => "d1",
+    });
+    sender.enqueueSegment("seg0");
+    sender.enqueueSegment("seg1");
+    await tick();
+
+    const saved = sender.getSegments();
+    (saved as string[]).length = 0;
+
+    expect(sender.getSegments()).toEqual(["seg0", "seg1"]);
+    expect(sender.getFinalSeq()).toBe(1);
+  });
+
   it("restarts stream and resends from seq=0 on reconnect", async () => {
     const client = new FakeDaemonClient();
     const ids = ["d1", "d2"];

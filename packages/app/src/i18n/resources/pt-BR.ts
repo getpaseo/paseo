@@ -422,6 +422,7 @@ export const ptBR: TranslationResources = {
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      saveRecording: "Salvar gravação",
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",

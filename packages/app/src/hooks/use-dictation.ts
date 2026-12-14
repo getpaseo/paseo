@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import { buildDictationRecordingWav, dictationRecordingFileName } from "@/dictation/recording-wav";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
+import { saveFileToDevice } from "@/stores/download-store";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
 import {
@@ -432,6 +434,22 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     t,
   ]);
 
+  const saveFailedDictation = useCallback(async () => {
+    const segments = senderRef.current?.getSegments() ?? [];
+    if (segments.length === 0) {
+      return;
+    }
+    try {
+      await saveFileToDevice({
+        bytes: buildDictationRecordingWav(segments),
+        fileName: dictationRecordingFileName(),
+        mimeType: "audio/wav",
+      });
+    } catch (err) {
+      reportError(err, "Failed to save dictation recording");
+    }
+  }, [reportError]);
+
   const discardFailedDictation = useCallback(() => {
     setIsProcessing(false);
     isProcessingRef.current = false;
@@ -480,6 +498,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     cancelDictation,
     confirmDictation,
     retryFailedDictation,
+    saveFailedDictation,
     discardFailedDictation,
     reset,
   };

@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Download from "lucide-react-native/icons/download";
 import Check from "lucide-react-native/icons/check";
 import Mic from "lucide-react-native/icons/mic";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -25,6 +26,7 @@ interface DictationControlsProps {
   onAccept: () => void;
   onAcceptAndSend: () => void;
   onRetry?: () => void;
+  onSaveRecording?: () => void;
   onDiscard?: () => void;
   disabled?: boolean;
 }
@@ -156,6 +158,7 @@ export function DictationOverlay({
   onAccept,
   onAcceptAndSend,
   onRetry,
+  onSaveRecording,
   onDiscard,
 }: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & { errorText?: string }) {
   const { theme } = useUnistyles();
@@ -236,6 +239,20 @@ export function DictationOverlay({
           <View style={overlayStyles.loadingContainer}>
             <LoadingSpinner size="small" color={theme.colors.accentForeground} />
           </View>
+        ) : null}
+        {!actionsDisabled && isFailed && onSaveRecording ? (
+          <Pressable
+            onPress={onSaveRecording}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.saveRecording")}
+            style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
+          >
+            <Download
+              size={theme.iconSize.lg}
+              color={theme.colors.accentForeground}
+              strokeWidth={2.5}
+            />
+          </Pressable>
         ) : null}
         {!actionsDisabled && isFailed ? (
           <Pressable

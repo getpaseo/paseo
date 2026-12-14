@@ -650,6 +650,7 @@ function MessageInputOverlay({
   onAcceptRecording,
   onAcceptAndSendRecording,
   onRetryFailedRecording,
+  onSaveFailedRecording,
   onDiscardFailedRecording,
   onRealtimeVoiceStop,
 }: {
@@ -673,6 +674,7 @@ function MessageInputOverlay({
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
   onRetryFailedRecording: () => void;
+  onSaveFailedRecording: () => void;
   onDiscardFailedRecording: () => void;
   onRealtimeVoiceStop: () => void;
 }) {
@@ -689,6 +691,7 @@ function MessageInputOverlay({
         onAccept={onAcceptRecording}
         onAcceptAndSend={onAcceptAndSendRecording}
         onRetry={dictationStatus === "failed" ? onRetryFailedRecording : undefined}
+        onSaveRecording={dictationStatus === "failed" ? onSaveFailedRecording : undefined}
         onDiscard={dictationStatus === "failed" ? onDiscardFailedRecording : undefined}
       />
     );
@@ -1679,6 +1682,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       cancelDictation,
       confirmDictation,
       retryFailedDictation,
+      saveFailedDictation,
       discardFailedDictation,
     } = useDictation({
       client,
@@ -1769,6 +1773,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleRetryFailedRecording = useCallback(() => {
       void retryFailedDictation();
     }, [retryFailedDictation]);
+
+    const handleSaveFailedRecording = useCallback(() => {
+      void saveFailedDictation();
+    }, [saveFailedDictation]);
 
     const handleDiscardFailedRecording = useCallback(() => {
       discardFailedDictation();
@@ -2406,6 +2414,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onAcceptRecording={handleAcceptRecording}
             onAcceptAndSendRecording={handleAcceptAndSendRecording}
             onRetryFailedRecording={handleRetryFailedRecording}
+            onSaveFailedRecording={handleSaveFailedRecording}
             onDiscardFailedRecording={handleDiscardFailedRecording}
             onRealtimeVoiceStop={handleRealtimeVoiceStop}
           />
@@ -2427,6 +2436,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleAcceptRecording,
         handleAcceptAndSendRecording,
         handleRetryFailedRecording,
+        handleSaveFailedRecording,
         handleDiscardFailedRecording,
         handleRealtimeVoiceStop,
       ],

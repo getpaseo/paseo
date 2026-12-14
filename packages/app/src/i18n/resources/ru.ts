@@ -422,6 +422,7 @@ export const ru: TranslationResources = {
       insertAndSend: "Вставить транскрипцию и отправить",
       failed: "Диктовка не удалась: {{error}}",
       failedRetry: "Диктовка не удалась. Нажмите «Повторить».",
+      saveRecording: "Сохранить запись",
     },
     question: {
       responseFailed: "Не удалось отправить ответ. Попробуйте ещё раз.",

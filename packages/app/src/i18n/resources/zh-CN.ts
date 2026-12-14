@@ -418,6 +418,7 @@ export const zhCN: TranslationResources = {
       insertAndSend: "插入转写并发送",
       failed: "听写失败：{{error}}",
       failedRetry: "听写失败。点按重试。",
+      saveRecording: "保存录音",
     },
     question: {
       responseFailed: "未能发送你的回复，请重试。",

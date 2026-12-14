@@ -417,6 +417,7 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      saveRecording: "Save recording",
     },
     question: {
       responseFailed: "Could not send your response. Try again.",

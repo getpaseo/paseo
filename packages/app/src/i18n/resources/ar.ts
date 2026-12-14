@@ -418,6 +418,7 @@ export const ar: TranslationResources = {
       insertAndSend: "أدخل النسخ وأرسل",
       failed: "فشل الإملاء:{{error}}",
       failedRetry: "فشل الإملاء. اضغط على إعادة المحاولة.",
+      saveRecording: "حفظ التسجيل",
     },
     question: {
       responseFailed: "تعذر إرسال ردك. حاول مرة أخرى.",
