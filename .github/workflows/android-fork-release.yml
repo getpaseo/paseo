@@ -415,7 +415,7 @@ jobs:
           sudo xcode-select -s "$best_dev"
           echo "DEVELOPER_DIR=$best_dev" >> "$GITHUB_ENV"
           export DEVELOPER_DIR="$best_dev"
-          actool_ver="$(actool --version | python3 -c 'import plistlib,sys; print(plistlib.load(sys.stdin.buffer)["com.apple.actool.version"]["short-bundle-version"])')"
+          actool_ver="$(actool --version | python3 -c 'import plistlib,sys; print(plistlib.loads(sys.stdin.buffer.read())["com.apple.actool.version"]["short-bundle-version"])')"
           echo "Selected DEVELOPER_DIR=$best_dev (actool $actool_ver)"
           [[ "$actool_ver" =~ ^([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -ge 26 ]
 
