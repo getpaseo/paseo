@@ -110,6 +110,7 @@ interface ChildState extends TranscriptOwnerState {
   running: boolean;
   closed: boolean;
   turnNumber: number;
+  lifecycleRevision: number;
   sawPlannerResponseInTurn: boolean;
   lastPlannerHadToolCalls: boolean;
   parentReceivedMessageInTurn: boolean;
@@ -660,10 +661,13 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private enqueueWake(childId: string): void {
-    void this.enqueue(() => this.wakeChild(childId));
+    // Capture when the wake is scheduled: a poll queued ahead of it may already start and finish
+    // the recipient's follow-up turn, and the wake must not start another empty turn afterwards.
+    const scheduledRevision = this.children.get(childId)?.lifecycleRevision;
+    void this.enqueue(() => this.wakeChild(childId, scheduledRevision));
   }
 
-  private async wakeChild(childId: string): Promise<void> {
+  private async wakeChild(childId: string, scheduledRevision: number | undefined): Promise<void> {
     // A hidden baseline child is opened by this wake-up. Start its turn before the parent drains
     // its idle notice, or that notice arrives with no running turn to settle.
     const target = this.children.get(childId);
@@ -681,7 +685,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     this.ensureChildOpened(child);
     // The poll can consume the follow-up reply and finish its turn; starting another would leave
     // the child stuck running with no further transcript records to settle it.
-    if (!wasHidden && !child.running && child.turnNumber === turnBefore) {
+    const unchanged =
+      scheduledRevision === undefined
+        ? child.turnNumber === turnBefore
+        : child.lifecycleRevision === scheduledRevision;
+    if (!wasHidden && !child.running && unchanged) {
       this.startChildTurn(child);
     }
     await this.pollAll(false);
@@ -1468,6 +1476,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       running: false,
       closed: false,
       turnNumber: 0,
+      lifecycleRevision: 0,
       sawPlannerResponseInTurn: false,
       lastPlannerHadToolCalls: false,
       parentReceivedMessageInTurn: false,
@@ -1511,7 +1520,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     prompt?: string;
   }): AcpInvokeInvocation | null {
     let best: AcpInvokeInvocation | null = null;
-    let bestScore = -1;
+    let bestScore = 0;
     for (const candidate of this.acpInvocations.values()) {
       if (candidate.matchedChildId !== null) continue;
       if (candidate.status === "failed" || candidate.status === "canceled") continue;
@@ -1569,6 +1578,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private startChildTurn(child: ChildState): void {
     if (!child.opened || child.closed || child.running || this.closed) return;
     child.turnNumber += 1;
+    child.lifecycleRevision += 1;
     child.running = true;
     child.sawPlannerResponseInTurn = false;
     child.lastPlannerHadToolCalls = false;
@@ -1590,6 +1600,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): void {
     if (!child.opened || !child.running || this.closed) return;
     child.running = false;
+    child.lifecycleRevision += 1;
     const turnId = `${child.id}:turn:${child.turnNumber}`;
     if (state === "failed") {
       this.emitEvent({
