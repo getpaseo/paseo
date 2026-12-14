@@ -381,13 +381,18 @@ class ObservedPlacements {
   watchedRoots(): string[] {
     return this.watches
       .filter((watch) => !watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
   }
 
   closedRoots(): string[] {
     return this.watches
       .filter((watch) => watch.closed)
-      .map((watch) => path.relative(this.home, watch.rootPath));
+      .map((watch) => this.homeRelative(watch.rootPath));
+  }
+
+  /** A path under the test home, with `/` separators on every platform. */
+  private homeRelative(absolutePath: string): string {
+    return path.relative(this.home, absolutePath).split(path.sep).join("/");
   }
 
   async placement(workspaceId: string): Promise<PersistedWorkspaceRecord | null> {
@@ -474,7 +479,7 @@ class ObservedPlacements {
     options?: WorkspaceGitCheckoutReadOptions,
   ): Promise<ProjectCheckoutLitePayload> {
     this.checkoutReadCount += 1;
-    this.checkoutReadCwds.push(path.relative(this.home, cwd).split(path.sep).join("/"));
+    this.checkoutReadCwds.push(this.homeRelative(cwd));
     if (this.gitService) return this.gitService.getCheckout(cwd, options);
     const configured = [...this.checkoutByCwd.entries()].find(([root]) =>
       areEquivalentPaths(root, cwd),
