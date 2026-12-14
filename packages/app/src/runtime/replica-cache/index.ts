@@ -446,9 +446,11 @@ const DirectoryCheckpointSchema = z.strictObject({
 
 // A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
 // directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
-// after an eviction, version 2 after another tab evicted the host. Rejecting them revalidates
-// directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 3;
+// after an eviction, version 2 after another tab evicted the host. Version 3 was written before
+// the app received workspaces with no project: the daemon left them out of those responses but
+// still advanced the cursor past them, so catching up from it would never send them. Rejecting
+// them revalidates directory contents once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 4;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
