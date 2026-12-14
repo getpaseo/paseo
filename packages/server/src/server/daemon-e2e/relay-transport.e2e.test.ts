@@ -40,6 +40,7 @@ import { HostInstructionInbox } from "../host-instructions/inbox.js";
 import * as privateFiles from "../private-files.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
+import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
@@ -66,9 +67,12 @@ const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
 function instructionMcpTransport(host: { port: number; paseoHome: string }) {
   const token = readLocalCredential(host.paseoHome);
   if (!token) throw new Error("Expected isolated daemon credential");
-  return new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${host.port}/mcp/agents`), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
-  });
+  return new StreamableHTTPClientTransport(
+    new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`),
+    {
+      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    },
+  );
 }
 
 async function checkInstructionTargetPagination({
@@ -526,7 +530,7 @@ async function waitForCapturedLog(
         const paseo = createPaseoApi(destinationClient);
         cleanup.push(() => paseo.dispose());
         const workspace = await paseo.workspaces.create({
-          source: { kind: "directory", path: destination.staticDir },
+          source: { kind: "directory", path: destination.workDir },
         });
         const agent = await workspace.agents.create({
           config: { provider: "claude/claude-test" },
@@ -536,7 +540,7 @@ async function waitForCapturedLog(
           config: { provider: "claude/claude-test" },
           background: true,
         });
-        const hiddenDirectory = await mkdtemp(path.join(destination.staticDir, "background-"));
+        const hiddenDirectory = await mkdtemp(path.join(destination.workDir, "background-"));
         const hiddenWorkspace = await paseo.workspaces.create({
           source: { kind: "directory", path: hiddenDirectory },
           background: true,
@@ -1054,7 +1058,7 @@ async function waitForCapturedLog(
         const paseo = createPaseoApi(destinationClient);
         cleanup.push(() => paseo.dispose());
         const workspace = await paseo.workspaces.create({
-          source: { kind: "directory", path: destination.staticDir },
+          source: { kind: "directory", path: destination.workDir },
         });
         const agent = await workspace.agents.create({
           config: { provider: "claude/claude-test", modeId: "default" },
@@ -1167,7 +1171,7 @@ async function waitForCapturedLog(
         };
         const destination = await createTestPaseoDaemon({ ...destinationOptions, cleanup: false });
         cleanup.push(
-          () => rm(destination.staticDir, { recursive: true, force: true }),
+          () => rm(destination.workDir, { recursive: true, force: true }),
           () => destination.close(),
         );
         const destinationClient = createHostClient(`127.0.0.1:${destination.port}`, {
@@ -1180,7 +1184,7 @@ async function waitForCapturedLog(
         const paseo = createPaseoApi(destinationClient);
         cleanup.push(() => paseo.dispose());
         const workspace = await paseo.workspaces.create({
-          source: { kind: "directory", path: destination.staticDir },
+          source: { kind: "directory", path: destination.workDir },
         });
         const agent = await workspace.agents.create({
           config: { provider: "claude/claude-test" },
@@ -1297,7 +1301,7 @@ async function waitForCapturedLog(
           relayPublicUseTls: false,
         };
         const destination = await createTestPaseoDaemon({ ...destinationOptions, cleanup: false });
-        cleanup.push(() => rm(destination.staticDir, { recursive: true, force: true }));
+        cleanup.push(() => rm(destination.workDir, { recursive: true, force: true }));
         cleanup.push(() => destination.close());
         const sourceClient = createHostClient(`127.0.0.1:${source.port}`, {
           clientId: crypto.randomUUID(),
