@@ -289,7 +289,7 @@ export class TerminalSessionController {
     return { terminalId, success: true };
   }
 
-  async killTerminalsForWorkspace(workspaceId: string): Promise<void> {
+  async killTerminalsForWorkspace(workspaceId: string, strict = false): Promise<void> {
     return killWorkspaceTerminals(
       {
         detachTerminalStream: (terminalId, options) => void this.detachStream(terminalId, options),
@@ -297,6 +297,7 @@ export class TerminalSessionController {
         terminalManager: this.terminalManager,
       },
       workspaceId,
+      strict,
     );
   }
 

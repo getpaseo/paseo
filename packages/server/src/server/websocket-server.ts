@@ -2710,6 +2710,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceRecovery: true,
         // COMPAT(workspaceArchiveUndo): added in v0.15.3, remove gate after 2027-05-06.
         workspaceArchiveUndo: true,
+        workspaceArchiveRecord: true,
+        workspaceArchiveRecordReceipt: true,
         // COMPAT(workspaceArchiveList): added in v0.21.0, remove gate after 2027-06-07.
         workspaceArchiveList: true,
         // COMPAT(archiveHeads): added in v0.21.3, remove gate after 2027-06-13.
