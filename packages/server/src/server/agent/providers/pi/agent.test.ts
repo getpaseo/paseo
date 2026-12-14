@@ -154,24 +154,28 @@ function parseEntryCapture(notification: string): unknown {
 
 async function loadPaseoExtensionListeners(
   extensionPath: string,
-  registerMcpServer: (name: string, config: unknown) => void = () => undefined,
-): Promise<Map<string, PaseoExtensionListener>> {
+  registerMcpServer: ((name: string, config: unknown) => void) | null = () => undefined,
+): Promise<{
+  listeners: Map<string, PaseoExtensionListener>;
+  commands: string[];
+}> {
   const listeners = new Map<string, PaseoExtensionListener>();
+  const commands: string[] = [];
   const extension = (await import(pathToFileURL(extensionPath).href)) as {
     default: (piApi: {
       on: (event: string, listener: PaseoExtensionListener) => void;
       events: { on: () => void };
-      registerCommand: () => void;
-      registerMcpServer: (name: string, config: unknown) => void;
+      registerCommand: (name: string) => void;
+      registerMcpServer?: (name: string, config: unknown) => void;
     }) => void;
   };
   extension.default({
     on: (event, listener) => listeners.set(event, listener),
     events: { on: () => undefined },
-    registerCommand: () => undefined,
-    registerMcpServer,
+    registerCommand: (name) => commands.push(name),
+    ...(registerMcpServer ? { registerMcpServer } : {}),
   });
-  return listeners;
+  return { listeners, commands };
 }
 
 async function readRegisteredMcpServers(extensionPath: string): Promise<Record<string, unknown>> {
@@ -186,7 +190,7 @@ async function applyPaseoExtensionSystemPrompt(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<string | undefined> {
-  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
   const result = await listeners.get("before_agent_start")?.({ systemPrompt });
   return (result as { systemPrompt?: string } | undefined)?.systemPrompt;
 }
@@ -2499,7 +2503,7 @@ describe("PiRpcAgentSession", () => {
     const session = await client.createSession(createConfig());
     const extensionPath = pi.recordedLaunches[0]?.extensionPaths[0];
     expect(extensionPath).toBeDefined();
-    const listeners = await loadPaseoExtensionListeners(extensionPath!);
+    const { listeners } = await loadPaseoExtensionListeners(extensionPath!);
     const submittedMessage = { role: "user", content: "new prompt" };
     const entries: Array<{
       type: string;
@@ -2543,7 +2547,9 @@ describe("PiRpcAgentSession", () => {
     const pi = new FakePi();
     const session = await createClient(pi).createSession(createConfig());
     onTestFinished(() => session.close());
-    const listeners = await loadPaseoExtensionListeners(pi.recordedLaunches[0]!.extensionPaths[0]!);
+    const { listeners } = await loadPaseoExtensionListeners(
+      pi.recordedLaunches[0]!.extensionPaths[0]!,
+    );
     // "abandoned" was rewound; "two" was sent from the same parent afterwards.
     const entries = [
       piUserEntry({ id: "one", parentId: null, text: "first" }),
@@ -4024,6 +4030,33 @@ describe("PiRpcAgentClient", () => {
     expect(events.eventTypes()).not.toContain("turn_failed");
   });
 
+  test("sends a prompt waiting on compaction when an extension adds context as compaction ends", async () => {
+    const { pi, session, events } = await createSession();
+    onTestFinished(() => session.close());
+    const fakeSession = pi.latestSession();
+    const compactionFinished = Promise.withResolvers<void>();
+    fakeSession.compactCompletion = compactionFinished.promise;
+    const handler = session.tryHandleOutOfBand("/compact");
+    const compaction = handler!.run({ emit: () => {} });
+    const { turnId } = await session.startTurn("continue after compaction");
+    await flushTurnScheduling();
+
+    // A session_compact handler calling pi.sendMessage() while Pi is idle appends the message
+    // before Pi answers the compact request.
+    fakeSession.emit({
+      type: "message_end",
+      message: { role: "custom", display: false, content: [{ type: "text", text: "Context" }] },
+    });
+    compactionFinished.resolve();
+    await compaction;
+    await flushTurnScheduling();
+    expect(fakeSession.prompts).toEqual([{ message: "continue after compaction", imageCount: 0 }]);
+    expect(events.turnLifecycleEvents()).toEqual([]);
+
+    fakeSession.finishTurn();
+    expect(await events.nextTurnCompletion()).toMatchObject({ type: "turn_completed", turnId });
+  });
+
   test.each(["interrupt", "close"] as const)(
     "does not send a prompt waiting on compaction after %s",
     async (action) => {
@@ -4272,8 +4305,9 @@ describe("PiRpcAgentClient", () => {
     expect(pi.recordedLaunches).toHaveLength(2);
     expect(pi.recordedLaunches[0]).toMatchObject({
       cwd: "/tmp/paseo-pi-rpc-test",
-      argv: ["pi", "--mode", "rpc"],
+      mcpConfigPath: undefined,
     });
+    expect(pi.recordedLaunches[0]!.extensionPaths).toHaveLength(1);
     const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
@@ -4360,7 +4394,8 @@ describe("PiRpcAgentClient", () => {
     );
 
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const actualLaunch = pi.recordedLaunches[1]!;
+    expect(pi.recordedLaunches).toHaveLength(1);
+    const actualLaunch = pi.recordedLaunches[0]!;
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     const extensionPath = actualLaunch.extensionPaths[0]!;
     expect(await readRegisteredMcpServers(extensionPath)).toEqual({
@@ -4394,7 +4429,8 @@ describe("PiRpcAgentClient", () => {
     onTestFinished(() => session.close());
 
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const actualLaunch = pi.recordedLaunches.at(-1)!;
+    expect(pi.recordedLaunches).toHaveLength(2);
+    const actualLaunch = pi.recordedLaunches[1]!;
     expect(actualLaunch.session).toBe(persistence.nativeHandle);
     expect(actualLaunch.argv).not.toContain("--mcp-config");
     expect(await readRegisteredMcpServers(actualLaunch.extensionPaths[0]!)).toEqual({
@@ -4437,6 +4473,8 @@ describe("PiRpcAgentClient", () => {
       createClient(pi).createSession(createConfig({ mcpServers: { [name]: config } })),
     ).rejects.toThrow(name);
     expect(pi.recordedLaunches).toHaveLength(1);
+    expect(pi.latestSession().closeCalls).toBe(1);
+    expect(existsSync(pi.recordedLaunches[0]!.extensionPaths![0]!)).toBe(false);
   });
 
   test("does not pass MCP config when pi-mcp-adapter is not loaded", async () => {
@@ -4455,9 +4493,9 @@ describe("PiRpcAgentClient", () => {
       }),
     );
 
-    expect(pi.recordedLaunches).toHaveLength(2);
+    expect(pi.recordedLaunches).toHaveLength(1);
     expect(pi.recordedLaunches[0]?.argv).not.toContain("--approve");
-    const actualLaunch = pi.recordedLaunches[1]!;
+    const actualLaunch = pi.recordedLaunches[0]!;
     expect(actualLaunch.extensionPaths).toHaveLength(1);
     expect(actualLaunch.argv).toEqual([
       "pi",
@@ -4468,6 +4506,365 @@ describe("PiRpcAgentClient", () => {
     ]);
     expect(actualLaunch.mcpConfigPath).toBeUndefined();
     expect(session.capabilities.supportsMcpServers).toBe(false);
+  });
+
+  test("skips registerMcpServer cleanly in paseo-integration.mjs when absent on older Pi", async () => {
+    const pi = new FakePi();
+    pi.queueCommands([
+      {
+        name: "mcp",
+        source: "extension",
+        sourceInfo: { path: "builtin:mcp", source: "builtin" },
+      },
+    ]);
+    const session = await createClient(pi).createSession(
+      createConfig({
+        mcpServers: {
+          paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+        },
+      }),
+    );
+    onTestFinished(() => session.close());
+
+    const extensionPath = pi.recordedLaunches[0]!.extensionPaths![0]!;
+    const loaded = await loadPaseoExtensionListeners(extensionPath, null);
+    expect(loaded.listeners.has("session_start")).toBe(true);
+    expect(loaded.commands).toEqual(["paseo_capture_entries", "paseo_tree"]);
+  });
+
+  test("launches built-in MCP sessions in one process across create, resume, and distinct worktrees", async () => {
+    const pi = new FakePi();
+    const builtinCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { path: "builtin:mcp" } },
+    ];
+    pi.queueCommands(builtinCommands);
+    pi.queueCommands(builtinCommands);
+    pi.queueCommands(builtinCommands);
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    const first = await client.createSession(createConfig({ cwd: "/tmp/paseo-wt-1", mcpServers }), {
+      env: { PASEO_AGENT_ID: "agent-1", PASEO_WORKSPACE_ID: "ws-1" },
+    });
+    onTestFinished(() => first.close());
+    const persistence = first.describePersistence()!;
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      { env: { PASEO_AGENT_ID: "agent-1", PASEO_WORKSPACE_ID: "ws-1" } },
+    );
+    onTestFinished(() => resumed.close());
+    const second = await client.createSession(
+      createConfig({ cwd: "/tmp/paseo-wt-2", mcpServers }),
+      { env: { PASEO_AGENT_ID: "agent-2", PASEO_WORKSPACE_ID: "ws-2" } },
+    );
+    onTestFinished(() => second.close());
+
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(first.capabilities.supportsMcpServers).toBe(true);
+    expect(resumed.capabilities.supportsMcpServers).toBe(true);
+    expect(second.capabilities.supportsMcpServers).toBe(true);
+    for (const launch of pi.recordedLaunches) {
+      expect(launch.mcpConfigPath).toBeUndefined();
+    }
+  });
+
+  test.each([
+    { name: "legacy", config: { type: "sse" as const, url: "https://example.com/sse" } },
+    { name: "foo.bar", config: { type: "http" as const, url: "https://example.com/mcp" } },
+  ])(
+    "allows $name when pi-mcp-adapter is active after deferred built-in validation",
+    async ({ name, config }) => {
+      const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+      onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+      const pi = new FakePi();
+      pi.queueCommands([
+        { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+      ]);
+      const launchExtensionContents: Array<Record<string, unknown>> = [];
+      const trackingRuntime = {
+        startSession: async (input: Parameters<FakePi["startSession"]>[0]) => {
+          if (input.extensionPaths?.[0]) {
+            launchExtensionContents.push(await readRegisteredMcpServers(input.extensionPaths[0]));
+          }
+          return pi.startSession(input);
+        },
+      };
+
+      const session = await new PiRpcAgentClient({
+        logger: pino({ level: "silent" }),
+        runtime: trackingRuntime,
+      }).createSession(createConfig({ mcpServers: { [name]: config } }), {
+        env: { PI_CODING_AGENT_DIR: agentDir },
+      });
+      onTestFinished(() => session.close());
+
+      expect(pi.recordedLaunches).toHaveLength(2);
+      expect(launchExtensionContents).toEqual([{}, {}]);
+      expect(existsSync(pi.recordedLaunches[0]!.extensionPaths![0]!)).toBe(false);
+      expect(pi.recordedLaunches[1]!.mcpConfigPath).toEqual(expect.any(String));
+      expect(session.capabilities.supportsMcpServers).toBe(true);
+    },
+  );
+
+  test("reuses the pi-mcp-adapter hint across create and resume despite per-agent env changes", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    const first = await client.createSession(createConfig({ mcpServers }), {
+      env: {
+        PI_CODING_AGENT_DIR: agentDir,
+        PASEO_AGENT_ID: "agent-1",
+        PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
+        PASEO_WORKSPACE_ID: "ws-1",
+      },
+    });
+    onTestFinished(() => first.close());
+    expect(pi.recordedLaunches).toHaveLength(2);
+    const persistence = first.describePersistence()!;
+
+    const second = await client.createSession(createConfig({ mcpServers }), {
+      env: {
+        PI_CODING_AGENT_DIR: agentDir,
+        PASEO_AGENT_ID: "agent-2",
+        PASEO_AGENT_CWD: "/tmp/other-agent-cwd-value",
+        PASEO_WORKSPACE_ID: "ws-2",
+      },
+    });
+    onTestFinished(() => second.close());
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(pi.recordedLaunches[2]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(await readRegisteredMcpServers(pi.recordedLaunches[2]!.extensionPaths![0]!)).toEqual({});
+    expect(second.capabilities.supportsMcpServers).toBe(true);
+
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      {
+        env: {
+          PI_CODING_AGENT_DIR: agentDir,
+          PASEO_AGENT_ID: "agent-3",
+          PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
+          PASEO_WORKSPACE_ID: "ws-3",
+        },
+      },
+    );
+    onTestFinished(() => resumed.close());
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(resumed.capabilities.supportsMcpServers).toBe(true);
+  });
+
+  test("isolates adapter hints by cwd, wrap, approveProjectResources, and non-volatile env and bounds cache size", async () => {
+    const agentDirA = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-a-"));
+    const agentDirB = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-b-"));
+    onTestFinished(() => {
+      rmSync(agentDirA, { recursive: true, force: true });
+      rmSync(agentDirB, { recursive: true, force: true });
+    });
+    const adapterCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ];
+    const builtinCommands = [
+      { name: "mcp", source: "extension" as const, sourceInfo: { path: "builtin:mcp" } },
+    ];
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    // Seed adapter hint for (cwd1, agentDirA, wrap=none, approve=false).
+    pi.queueCommands(adapterCommands);
+    const seeded = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirA },
+    });
+    await seeded.close();
+    expect(pi.recordedLaunches).toHaveLength(2);
+
+    // Different cwd -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffCwd = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-2", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirA },
+    });
+    await diffCwd.close();
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(pi.recordedLaunches[2]!.mcpConfigPath).toBeUndefined();
+
+    // Different wrap -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffWrap = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      {
+        env: { PI_CODING_AGENT_DIR: agentDirA },
+        wrap: ["env", "FOO=1"],
+      },
+    );
+    await diffWrap.close();
+    expect(pi.recordedLaunches).toHaveLength(4);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toBeUndefined();
+
+    // Different approveProjectResources -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffApprove = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      {
+        env: { PI_CODING_AGENT_DIR: agentDirA },
+        approveProjectResources: true,
+      },
+    );
+    await diffApprove.close();
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+
+    // Different non-volatile env -> must not use adapter hint.
+    pi.queueCommands(builtinCommands);
+    const diffEnv = await client.createSession(createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDirB },
+    });
+    await diffEnv.close();
+    expect(pi.recordedLaunches).toHaveLength(6);
+    expect(pi.recordedLaunches[5]!.mcpConfigPath).toBeUndefined();
+
+    // Fill cache past bound so the seeded entry is evicted.
+    for (let index = 0; index < 70; index += 1) {
+      pi.queueCommands(adapterCommands);
+      pi.queueCommands([]);
+      const session = await client.createSession(
+        createConfig({ cwd: `/tmp/pi-evict-${index}`, mcpServers }),
+        { env: { PI_CODING_AGENT_DIR: agentDirA } },
+      );
+      await session.close();
+    }
+
+    const launchesBeforeEvictedRetry = pi.recordedLaunches.length;
+    pi.queueCommands(builtinCommands);
+    const afterEviction = await client.createSession(
+      createConfig({ cwd: "/tmp/pi-cwd-1", mcpServers }),
+      { env: { PI_CODING_AGENT_DIR: agentDirA } },
+    );
+    await afterEviction.close();
+    expect(pi.recordedLaunches).toHaveLength(launchesBeforeEvictedRetry + 1);
+    expect(pi.recordedLaunches.at(-1)!.mcpConfigPath).toBeUndefined();
+  });
+
+  test("self-heals when a hinted pi-mcp-adapter is removed and Pi rejects --mcp-config", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    // Cold launch learns adapter hint.
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const initial = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    await initial.close();
+    expect(pi.recordedLaunches).toHaveLength(2);
+
+    // Adapter is uninstalled: hinted launch fails with Unknown option: --mcp-config,
+    // evicts the hint, cleans up temp files, and retries once on builtin MCP.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error(
+        "Pi RPC process exited with code 1 and signal null\nError: Unknown option: --mcp-config",
+      );
+    });
+    pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
+    const healed = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    onTestFinished(() => healed.close());
+
+    expect(pi.recordedLaunches).toHaveLength(4);
+    const failedHintedLaunch = pi.recordedLaunches[2]!;
+    const recoveredLaunch = pi.recordedLaunches[3]!;
+    expect(failedHintedLaunch.mcpConfigPath).toEqual(expect.any(String));
+    expect(existsSync(failedHintedLaunch.mcpConfigPath!)).toBe(false);
+    expect(existsSync(failedHintedLaunch.extensionPaths![0]!)).toBe(false);
+    expect(recoveredLaunch.mcpConfigPath).toBeUndefined();
+    expect(await readRegisteredMcpServers(recoveredLaunch.extensionPaths![0]!)).toEqual({
+      paseo: {
+        url: "http://127.0.0.1:6767/mcp/agents",
+        toolExposure: { speak: "direct" },
+      },
+    });
+    expect(healed.capabilities.supportsMcpServers).toBe(true);
+
+    // Next launch stays on the 1-launch builtin path because the hint was evicted.
+    pi.queueCommands([{ name: "mcp", source: "extension", sourceInfo: { path: "builtin:mcp" } }]);
+    const next = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    onTestFinished(() => next.close());
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+  });
+
+  test("self-heals hinted adapter resume on Unknown option: --mcp-config and preserves hint on unrelated errors", async () => {
+    const agentDir = mkdtempSync(path.join(tmpdir(), "paseo-pi-agent-"));
+    onTestFinished(() => rmSync(agentDir, { recursive: true, force: true }));
+    const pi = new FakePi();
+    const client = createClient(pi);
+    const mcpServers = {
+      paseo: { type: "http" as const, url: "http://127.0.0.1:6767/mcp/agents" },
+    };
+
+    pi.queueCommands([
+      { name: "mcp", source: "extension", sourceInfo: { source: "npm:pi-mcp-adapter" } },
+    ]);
+    const initial = await client.createSession(createConfig({ mcpServers }), {
+      env: { PI_CODING_AGENT_DIR: agentDir },
+    });
+    const persistence = initial.describePersistence()!;
+    await initial.close();
+
+    // Unrelated startup failure must not evict the adapter hint or retry.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error("Pi RPC process exited with code 1 and signal null\nBoom");
+    });
+    await expect(
+      client.resumeSession(persistence, { mcpServers }, { env: { PI_CODING_AGENT_DIR: agentDir } }),
+    ).rejects.toThrow("Boom");
+    expect(pi.recordedLaunches).toHaveLength(3);
+    expect(existsSync(pi.recordedLaunches[2]!.mcpConfigPath!)).toBe(false);
+
+    // Hint is still active, then Unknown option: --mcp-config triggers self-heal on resume.
+    pi.queueCommands([]);
+    pi.queueSessionSetup((session) => {
+      session.getStateError = new Error(
+        "Pi RPC process exited with code 1 and signal null\nError: Unknown option: --mcp-config",
+      );
+    });
+    pi.queueCommands([]);
+    const resumed = await client.resumeSession(
+      persistence,
+      { mcpServers },
+      { env: { PI_CODING_AGENT_DIR: agentDir } },
+    );
+    onTestFinished(() => resumed.close());
+
+    expect(pi.recordedLaunches).toHaveLength(5);
+    expect(pi.recordedLaunches[3]!.mcpConfigPath).toEqual(expect.any(String));
+    expect(existsSync(pi.recordedLaunches[3]!.mcpConfigPath!)).toBe(false);
+    expect(pi.recordedLaunches[4]!.mcpConfigPath).toBeUndefined();
+    expect(resumed.capabilities.supportsMcpServers).toBe(false);
   });
 });
 
@@ -4733,7 +5130,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     });
     onTestFinished(() => session.close());
 
-    expect(pi.recordedLaunches.map((launch) => launch.cwd)).toEqual([homedir(), homedir()]);
+    expect(pi.recordedLaunches.map((launch) => launch.cwd)).toEqual([homedir()]);
     expect(session.capabilities.supportsMcpServers).toBe(true);
   });
 
@@ -4776,9 +5173,9 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 
     const launches = fakePiProcess.readLaunches();
     const home = realpathSync.native(homedir());
-    expect(launches.map((launch) => realpathSync.native(launch.cwd))).toEqual([home, home]);
+    expect(launches.map((launch) => realpathSync.native(launch.cwd))).toEqual([home]);
     expect(session.capabilities.supportsMcpServers).toBe(true);
-    const sessionCopy = launches[1]!.session!;
+    const sessionCopy = launches[0]!.session!;
     expect(readUtf8File(sessionCopy)).toContain('"type":"model_change"');
     expect(session.describePersistence()?.nativeHandle).toBe(archived.sessionFile);
 

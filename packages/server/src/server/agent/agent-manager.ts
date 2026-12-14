@@ -538,6 +538,15 @@ export interface AwaitedAgents {
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
+export interface ArchivedQueueBoundary {
+  /** Message IDs currently queued or awaiting startup purge for `agentId`. */
+  pendingIds(agentId: string): readonly string[];
+  /** Clears the recipient's durable queue on archive and reports whether storage succeeded. */
+  clearArchived(
+    agentId: string,
+  ): Promise<{ cleared: true } | { cleared: false; unclearedIds: readonly string[] }>;
+}
+
 interface LifecycleMutationTail {
   settled: Promise<void>;
   archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
@@ -1299,6 +1308,7 @@ export class AgentManager {
     string,
     RetiredInternalAgent & { expiresAt: number }
   >();
+  private readonly sessionStoreProviders = new Map<AgentProvider, readonly AgentProvider[]>();
   private readonly clients = new Map<AgentProvider, AgentClient>();
   private readonly providerAvailabilityCache = new Map<
     AgentProvider,
@@ -1382,6 +1392,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
+  private archivedQueueBoundary?: ArchivedQueueBoundary;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
@@ -1485,10 +1496,22 @@ export class AgentManager {
     }
 
     this.clients.clear();
+    this.sessionStoreProviders.clear();
+    const stores = new Map<string, AgentProvider[]>();
     for (const [provider, client] of Object.entries(input.clients)) {
       if (client) {
         this.clients.set(provider, client);
+        const key = client.nativeSessionStoreKey?.();
+        if (!key) continue;
+        const group = stores.get(key) ?? [];
+        group.push(provider);
+        stores.set(key, group);
       }
+    }
+    for (const group of stores.values()) {
+      // The first id represents this store for import filtering and serialization.
+      group.sort();
+      for (const provider of group) this.sessionStoreProviders.set(provider, group);
     }
     this.invalidateProviderAvailability();
 
@@ -1505,6 +1528,10 @@ export class AgentManager {
     }
   }
 
+  getSessionStoreProviders(provider: AgentProvider): readonly AgentProvider[] {
+    return this.sessionStoreProviders.get(provider) ?? [provider];
+  }
+
   getRegisteredProviderIds(): AgentProvider[] {
     return Array.from(this.clients.keys());
   }
@@ -1515,6 +1542,22 @@ export class AgentManager {
 
   setAgentArchivedCallback(callback: AgentArchivedCallback): void {
     this.onAgentArchived = callback;
+  }
+
+  setArchivedQueueBoundary(boundary: ArchivedQueueBoundary): void {
+    this.archivedQueueBoundary = boundary;
+  }
+
+  /** Removes archived queue IDs whose durable queue rows were confirmed purged at startup. */
+  async removeArchivedQueueIds(agentId: string, ids: readonly string[]): Promise<void> {
+    if (!this.registry || !ids.length) return;
+    try {
+      await this.runLifecycleMutation(agentId, () =>
+        this.registry!.setArchivedQueueIds(agentId, ids, { mode: "remove" }),
+      );
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not remove purged archived queue ids");
+    }
   }
 
   setMcpBaseUrl(url: string | null): void {
@@ -4026,7 +4069,11 @@ export class AgentManager {
     record: StoredAgentRecord,
     options: { archivedAt: string; updatedAt: string },
   ): Promise<ArchivedStoredAgentRecord> {
-    const archivedRecord = buildArchivedAgentRecord(record, options);
+    const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
+    const archivedRecord = buildArchivedAgentRecord(record, {
+      ...options,
+      ...(pendingIds?.length ? { archivedQueueIds: pendingIds } : {}),
+    });
     await this.requireRegistry().upsert(archivedRecord);
     if (!record.archivedAt && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
@@ -4038,6 +4085,29 @@ export class AgentManager {
   }
 
   private async fireAgentArchived(agentId: string): Promise<void> {
+    const boundary = this.archivedQueueBoundary;
+    if (boundary) {
+      let cleared = false;
+      let unclearedIds: readonly string[] = [];
+      try {
+        const result = await boundary.clearArchived(agentId);
+        cleared = result.cleared;
+        if (!result.cleared) unclearedIds = result.unclearedIds;
+      } catch (error) {
+        this.logger.warn({ err: error, agentId }, "Could not clear archived agent's queue");
+      }
+      if (this.registry) {
+        try {
+          if (cleared) {
+            await this.registry.setArchivedQueueIds(agentId, undefined);
+          } else if (unclearedIds.length) {
+            await this.registry.setArchivedQueueIds(agentId, unclearedIds, { mode: "merge" });
+          }
+        } catch (error) {
+          this.logger.warn({ err: error, agentId }, "Could not persist archived queue ids");
+        }
+      }
+    }
     const callback = this.onAgentArchived;
     if (!callback) {
       return;
@@ -4948,20 +5018,35 @@ export class AgentManager {
     agentId: string,
     item: AgentTimelineItem,
   ): Promise<{ seq: number; epoch: string; retirementCount: number }> {
-    const agent = this.requireAgent(agentId);
+    const id = validateAgentId(agentId, "appendTimelineItem");
+    return this.runLifecycleMutation(id, () => this.appendTimelineItemUnlocked(id, item));
+  }
+
+  private async appendTimelineItemUnlocked(agentId: string, item: AgentTimelineItem) {
+    const agent = this.agents.get(agentId);
+    const stored = !agent && item.type === "plugin" ? await this.registry?.get(agentId) : null;
+    const provider = agent?.provider ?? stored?.provider;
+    if (!provider || stored?.archivedAt || stored?.internal) {
+      throw new Error(`Unknown agent '${agentId}'`);
+    }
     item = limitAgentTimelineItemContent(item);
-    this.touchUpdatedAt(agent);
-    const event: AgentStreamEvent = { type: "timeline", item, provider: agent.provider };
+    if (agent) this.touchUpdatedAt(agent);
+    const event: AgentStreamEvent = { type: "timeline", item, provider };
     const result = await this.timeline.ingest(
       { agentId },
-      { item, provider: agent.provider },
+      { item, provider },
       { publish: (commit) => this.publishTimelineEvent(agentId, event, commit) },
     );
     if (result.kind === "dropped") {
       throw new Error("Timeline item belongs to a rewound turn");
     }
     this.reportUnpublished(agentId, result);
-    await this.persistSnapshot(agent);
+    if (agent) {
+      await this.persistSnapshot(agent);
+    } else if (stored) {
+      const updated = await this.writeStoredMetadata(agentId, {});
+      this.dispatchStoredAgentState(updated);
+    }
     return { seq: result.row.seq, epoch: result.epoch, retirementCount: result.retirementCount };
   }
 
@@ -9302,6 +9387,16 @@ export class AgentManager {
       return;
     }
     try {
+      // Both archive paths have already marked this owner archived. Older imports
+      // may still reference the same native thread through another profile.
+      const providers = this.getSessionStoreProviders(provider);
+      if (providers.length > 1 && this.registry) {
+        const owners = await this.registry.listByProviderSession(
+          providers,
+          persistence.nativeHandle ?? persistence.sessionId,
+        );
+        if (owners.some((owner) => !owner.archivedAt)) return;
+      }
       await sync.call(client, persistence);
     } catch (error) {
       this.logger.warn(

@@ -46,8 +46,11 @@ interface DaemonOptions {
   /** The provider takes the prompt and the daemon dies before hearing back. */
   neverAnswers?: boolean;
   refuseStart?: () => boolean;
+  failClearRecipient?: () => boolean;
   history?: Record<string, AgentTimelineItem[]>;
   status?: Record<string, "active" | "archived" | "deleted">;
+  clearedMessageIds?: Record<string, readonly string[]>;
+  failRemove?: () => boolean;
 }
 
 /** The real store, with a way to wait until every write the delivery asked for has finished. */
@@ -81,9 +84,26 @@ function trackWrites(store: AgentMessageQueueStore) {
 /** One daemon process over `paseo.db` in `paseoHome`. Open another to restart it. */
 function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
   const database = openQueueDatabase(paseoHome);
-  const { store, settle } = trackWrites(createSqliteAgentMessageQueueStore(database));
+  const sqliteStore = createSqliteAgentMessageQueueStore(database);
+  const baseStore: AgentMessageQueueStore =
+    options.failClearRecipient || options.failRemove
+      ? {
+          ...sqliteStore,
+          async clearRecipient(recipientId) {
+            if (options.failClearRecipient?.()) throw new Error("SQLITE_BUSY");
+            return sqliteStore.clearRecipient(recipientId);
+          },
+          async remove(recipientId, ids) {
+            if (options.failRemove?.()) throw new Error("SQLITE_BUSY");
+            return sqliteStore.remove(recipientId, ids);
+          },
+        }
+      : sqliteStore;
+  const { store, settle } = trackWrites(baseStore);
   const sent: Array<{ ids: readonly string[]; behavior: string; prompt: AgentPromptInput }> = [];
   const withdrawn: string[] = [];
+  const withdrawnEvents: Array<{ recipientId: string; id: string; reason: string }> = [];
+  const purgedClearedIds: Array<{ recipientId: string; ids: readonly string[] }> = [];
   const errors: unknown[] = [];
   const timers = new Set<() => void>();
   const settleListeners = new Set<(recipientId: string) => void>();
@@ -105,7 +125,18 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       stopListeners.add(listener);
       return () => stopListeners.delete(listener);
     },
-    recipientStatus: async (recipientId) => options.status?.[recipientId] ?? "active",
+    recipientStatus: async (recipientId) => {
+      const status = options.status?.[recipientId] ?? "active";
+      if (status === "deleted") return { status: "deleted" };
+      const clearedMessageIds = options.clearedMessageIds?.[recipientId];
+      return {
+        status,
+        ...(clearedMessageIds?.length ? { clearedMessageIds } : {}),
+      };
+    },
+    onClearedMessageIdsPurged: (recipientId, ids) => {
+      purgedClearedIds.push({ recipientId, ids });
+    },
     readHistory: async (recipientId) => options.history?.[recipientId] ?? [],
     dispatch: async (request) => {
       if (!request.admit()) throw new Error("The prompt was not admitted");
@@ -123,8 +154,9 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
       errors.push(error);
     },
   });
-  delivery.onWithdrawn(({ id }) => {
-    withdrawn.push(id);
+  delivery.onWithdrawn((event) => {
+    withdrawn.push(event.id);
+    withdrawnEvents.push(event as { recipientId: string; id: string; reason: string });
   });
   return {
     delivery,
@@ -132,6 +164,8 @@ function openDaemon(paseoHome: string, options: DaemonOptions = {}) {
     errors,
     sent,
     withdrawn,
+    withdrawnEvents,
+    purgedClearedIds,
     settle,
     ids: () => sent.map((dispatch) => dispatch.ids),
     saved: async (recipientId: string) =>
@@ -368,6 +402,9 @@ test("a withdrawn message is never sent, in this daemon or after a restart", asy
   });
   await expect(live.dispatched).rejects.toMatchObject({ name: "AbortError" });
   expect(first.withdrawn).toEqual(["live"]);
+  expect(first.withdrawnEvents).toEqual([
+    { recipientId: "parent", id: "live", reason: "withdrawn" },
+  ]);
   expect(changes).toContain("parent");
   await first.delivery.close();
 
@@ -396,17 +433,24 @@ test("a message the provider is receiving can no longer be withdrawn or promoted
   expect(daemon.withdrawn).toEqual([]);
 });
 
-test("clearing a recipient drops its queue and rejects whoever is waiting on it", async () => {
+test("clearing a recipient drops its queue, rejects waiters with AbortError, and reports the closure reason", async () => {
   const daemon = openDaemon(await createHome(), { running: true });
-  const receipt = await queue(daemon.delivery, "report");
+  const archivedReceipt = await queue(daemon.delivery, "report");
+  const deletedReceipt = await queue(daemon.delivery, "gone", { recipientId: "deleted-agent" });
   await queue(daemon.delivery, "other", { recipientId: "sibling" });
 
-  await daemon.delivery.clearRecipient("parent");
+  await daemon.delivery.clearRecipient("parent", "archived");
+  await daemon.delivery.clearRecipient("deleted-agent", "deleted");
 
-  await expect(receipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
-  expect(daemon.withdrawn).toEqual(["report"]);
+  await expect(archivedReceipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  await expect(deletedReceipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  expect(daemon.withdrawnEvents).toEqual([
+    { recipientId: "parent", id: "report", reason: "archived" },
+    { recipientId: "deleted-agent", id: "gone", reason: "deleted" },
+  ]);
   expect(daemon.delivery.hasPending("parent")).toBe(false);
   expect(await daemon.saved("parent")).toEqual([]);
+  expect(await daemon.saved("deleted-agent")).toEqual([]);
   expect(await daemon.saved("sibling")).toMatchObject([{ id: "other" }]);
   await daemon.delivery.close();
 });
@@ -425,7 +469,13 @@ test("startup drops what a deleted agent, or an archived one it may not reopen, 
   });
   await second.delivery.start();
 
-  expect(second.withdrawn.sort()).toEqual(["gone", "silent"]);
+  expect(second.withdrawnEvents).toEqual(
+    expect.arrayContaining([
+      { recipientId: "deleted", id: "gone", reason: "deleted" },
+      { recipientId: "archived", id: "silent", reason: "archived" },
+    ]),
+  );
+  expect(second.withdrawnEvents).toHaveLength(2);
   expect(await second.saved("deleted")).toEqual([]);
   expect(await second.saved("archived")).toMatchObject([{ id: "reopens" }]);
   await second.delivery.close();
@@ -543,4 +593,231 @@ test("restored agent-notification source in SQLite still excludes finish notices
 
   resolveResume();
   await third.delivery.close();
+});
+
+test("clearedMessageIds purges pre-archive idle, Stop-held, and live-unarchived rows after a SQLite clear failure while preserving post-archive sends and unrelated queues across repeated restarts", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true, failClearRecipient: () => true });
+
+  await queue(first.delivery, "pre-idle", { recipientId: "archived-idle" });
+  await queue(first.delivery, "pre-held", { recipientId: "archived-held" });
+  await queue(first.delivery, "pre-reopened", { recipientId: "reopened" });
+  await queue(first.delivery, "unrelated", { recipientId: "active-other" });
+  await first.store.markHeld("archived-held");
+
+  for (const id of ["archived-idle", "archived-held", "reopened"]) {
+    await expect(first.delivery.clearRecipient(id, "archived")).rejects.toThrow("SQLITE_BUSY");
+  }
+
+  const clearedIdle = first.delivery.unclearedMessageIds("archived-idle");
+  const clearedHeld = first.delivery.unclearedMessageIds("archived-held");
+  const clearedReopened = first.delivery.unclearedMessageIds("reopened");
+  expect(clearedIdle).toEqual(["pre-idle"]);
+  expect(clearedHeld).toEqual(["pre-held"]);
+  expect(clearedReopened).toEqual(["pre-reopened"]);
+
+  // Even before restart, delivery.list() hides rows whose clear already withdrew them.
+  expect((await first.delivery.list("archived-idle")).items).toEqual([]);
+  expect((await first.delivery.list("archived-held")).items).toEqual([]);
+
+  // Closely spaced post-archive send to archived-idle and post-unarchive send to reopened.
+  await queue(first.delivery, "post-archive-new", { recipientId: "archived-idle" });
+  await queue(first.delivery, "fresh-after-unarchive", { recipientId: "reopened" });
+  await first.delivery.close();
+
+  // Restart 1 with store.remove failing: does NOT confirm purged IDs or drop the stale rows.
+  const failedStart = openDaemon(home, {
+    running: false,
+    failRemove: () => true,
+    status: {
+      "archived-idle": "archived",
+      "archived-held": "archived",
+      reopened: "active",
+      "active-other": "active",
+    },
+    clearedMessageIds: {
+      "archived-idle": clearedIdle,
+      "archived-held": clearedHeld,
+      reopened: clearedReopened,
+    },
+  });
+  await expect(failedStart.delivery.start()).rejects.toThrow("SQLITE_BUSY");
+  expect(failedStart.purgedClearedIds).toEqual([]);
+  await failedStart.delivery.close();
+
+  // Restart 2: stale rows are purged across archived and live-unarchived recipients; new + unrelated survive.
+  const second = openDaemon(home, {
+    running: false,
+    status: {
+      "archived-idle": "archived",
+      "archived-held": "archived",
+      reopened: "active",
+      "active-other": "active",
+    },
+    clearedMessageIds: {
+      "archived-idle": [...clearedIdle, "later-failed-id"],
+      "archived-held": clearedHeld,
+      reopened: clearedReopened,
+    },
+  });
+  await second.delivery.start();
+  // Only IDs actually deleted from SQLite are confirmed purged; unpurged IDs (like later-failed-id) are untouched.
+  expect(second.purgedClearedIds).toEqual(
+    expect.arrayContaining([
+      { recipientId: "archived-idle", ids: ["pre-idle"] },
+      { recipientId: "archived-held", ids: ["pre-held"] },
+      { recipientId: "reopened", ids: ["pre-reopened"] },
+    ]),
+  );
+  expect(second.purgedClearedIds).toHaveLength(3);
+  for (const id of ["archived-idle", "reopened", "active-other"]) {
+    await second.settle();
+    await second.tick();
+    await second.endTurn();
+    second.delivery.notifyTurnEnded(id);
+  }
+  await second.settle();
+  await second.tick();
+
+  expect(second.withdrawnEvents).toEqual(
+    expect.arrayContaining([
+      { recipientId: "archived-idle", id: "pre-idle", reason: "archived" },
+      { recipientId: "archived-held", id: "pre-held", reason: "archived" },
+      { recipientId: "reopened", id: "pre-reopened", reason: "archived" },
+    ]),
+  );
+  expect(second.withdrawnEvents).toHaveLength(3);
+  expect(second.ids().flat().sort()).toEqual([
+    "fresh-after-unarchive",
+    "post-archive-new",
+    "unrelated",
+  ]);
+  expect(await second.saved("archived-idle")).toEqual([]);
+  expect(await second.saved("archived-held")).toEqual([]);
+  expect(await second.saved("reopened")).toEqual([]);
+
+  // Reopening archived-held with a direct prompt must not replay pre-held.
+  await second.delivery.sendDirect(
+    { recipientId: "archived-held", prompt: "fresh-reopen" },
+    async () => ({ disposition: "turn_started" as const, started: Promise.resolve() }),
+  );
+  await second.settle();
+  expect(second.ids().flat()).not.toContain("pre-held");
+  await second.delivery.close();
+
+  // Restart 2: repeated restart neither replays nor re-announces anything.
+  const third = openDaemon(home, {
+    running: false,
+    status: { "archived-idle": "archived", "archived-held": "archived", reopened: "active" },
+    clearedMessageIds: {
+      "archived-idle": clearedIdle,
+      "archived-held": clearedHeld,
+      reopened: clearedReopened,
+    },
+  });
+  await third.delivery.start();
+  await third.settle();
+  expect(third.withdrawnEvents).toEqual([]);
+  expect(third.ids()).toEqual([]);
+  await third.delivery.close();
+});
+
+test("recreating paseo.db while agent metadata survives does not falsely discard new work on restart", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true, failClearRecipient: () => true });
+  await queue(first.delivery, "old-before-archive", { recipientId: "active-after-recreate" });
+  await expect(first.delivery.clearRecipient("active-after-recreate", "archived")).rejects.toThrow(
+    "SQLITE_BUSY",
+  );
+  const clearedIds = first.delivery.unclearedMessageIds("active-after-recreate");
+  expect(clearedIds).toEqual(["old-before-archive"]);
+  await first.delivery.close();
+
+  // Delete and recreate paseo.db while agent JSON still carries clearedIds.
+  for (const db of openDatabases.splice(0)) db.close();
+  await rm(join(home, "paseo.db"), { force: true });
+  await rm(join(home, "paseo.db-wal"), { force: true });
+  await rm(join(home, "paseo.db-shm"), { force: true });
+
+  const second = openDaemon(home, { running: true });
+  await second.delivery.start();
+  await queue(second.delivery, "new-after-db-recreate", { recipientId: "active-after-recreate" });
+  await second.delivery.close();
+
+  // Even if clearedIds is still present when restarting over the recreated DB (seq = 1), new work survives.
+  const third = openDaemon(home, {
+    running: false,
+    status: { "active-after-recreate": "active" },
+    clearedMessageIds: { "active-after-recreate": clearedIds },
+  });
+  await third.delivery.start();
+  await third.settle();
+  await third.tick();
+  expect(third.ids()).toEqual([["new-after-db-recreate"]]);
+  await third.delivery.close();
+});
+
+test("archive during store.enqueue continuation gap still captures already-committed SQLite row", async () => {
+  const home = await createHome();
+  const db = openQueueDatabase(home);
+  const sqliteStore = createSqliteAgentMessageQueueStore(db);
+  let releaseEnqueue!: () => void;
+  let committedInSqlite!: () => void;
+  const enqueueCommitted = new Promise<void>((resolve) => {
+    committedInSqlite = resolve;
+  });
+  const pausedStore: AgentMessageQueueStore = {
+    ...sqliteStore,
+    async enqueue(input) {
+      const result = await sqliteStore.enqueue(input);
+      committedInSqlite();
+      await new Promise<void>((resolve) => {
+        releaseEnqueue = resolve;
+      });
+      return result;
+    },
+    async clearRecipient() {
+      throw new Error("SQLITE_BUSY");
+    },
+    async remove() {
+      throw new Error("SQLITE_BUSY");
+    },
+  };
+  const delivery = createAgentMessageDelivery({
+    store: pausedStore,
+    isRunning: () => true,
+    dispatch: async () => "turn_started",
+    onError: () => undefined,
+  });
+
+  const enqueuePromise = delivery.enqueue({
+    recipientId: "gap-target",
+    messageId: "m-gap",
+    text: "committed before archive",
+    source: peer,
+  });
+  await enqueueCommitted;
+  // SQLite already has m-gap committed, before save()'s await continuation resumes.
+  const pendingBeforeClear = delivery.pendingMessageIds("gap-target");
+  await expect(delivery.clearRecipient("gap-target", "archived")).rejects.toThrow("SQLITE_BUSY");
+  const unclearedAfterClear = delivery.unclearedMessageIds("gap-target");
+  releaseEnqueue();
+  await enqueuePromise.catch(() => undefined);
+  await delivery.close();
+
+  expect(pendingBeforeClear).toEqual(["m-gap"]);
+  expect(unclearedAfterClear).toEqual(["m-gap"]);
+
+  // Restarting with those uncleared IDs purges m-gap from SQLite instead of replaying it.
+  const restarted = openDaemon(home, {
+    running: false,
+    status: { "gap-target": "archived" },
+    clearedMessageIds: { "gap-target": unclearedAfterClear },
+  });
+  await restarted.delivery.start();
+  await restarted.settle();
+  await restarted.tick();
+  expect(restarted.ids()).toEqual([]);
+  expect(await restarted.saved("gap-target")).toEqual([]);
+  await restarted.delivery.close();
 });
