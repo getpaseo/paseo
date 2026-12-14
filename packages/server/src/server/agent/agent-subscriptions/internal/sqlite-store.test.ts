@@ -169,6 +169,12 @@ describe("SQLite agent subscription store", () => {
           serverId: "srv_remote",
         },
         {
+          id: "old-one-shot-peer",
+          callerAgentId: "peer-1",
+          childAgentId: "busy-coordinator",
+          messageId: "msg-one-shot",
+        },
+        {
           id: "old-3",
           callerAgentId: "sender-1",
           childAgentId: "gone-target",
@@ -191,6 +197,7 @@ describe("SQLite agent subscription store", () => {
     });
 
     expect(migrated).toBe(2);
+    expect(await store.get("peer-1", "busy-coordinator", null)).toBeNull();
     expect(undelivered).toEqual([
       {
         callerAgentId: "sender-1",

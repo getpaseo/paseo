@@ -36,6 +36,23 @@ interface SubscriptionNotificationBodyInput {
   undeliveredMessageId?: string;
 }
 
+function formatUndeliveredNotificationBody(
+  params: SubscriptionNotificationBodyInput & {
+    undeliveredMessageId: string;
+    reason: "was archived" | "was deleted";
+  },
+): string {
+  const label =
+    params.title && params.title !== params.targetAgentId
+      ? `${params.targetAgentId} (${params.title})`
+      : params.targetAgentId;
+  const sections = [
+    `Agent ${label} ${params.reason} before your queued message (${params.undeliveredMessageId}) was delivered.`,
+  ];
+  if (params.serverId) sections.push(`Server: ${params.serverId}`);
+  return sections.join("\n\n");
+}
+
 export function formatSubscriptionNotificationBody(
   params: SubscriptionNotificationBodyInput,
 ): string {
@@ -43,11 +60,11 @@ export function formatSubscriptionNotificationBody(
     params.undeliveredMessageId &&
     (params.reason === "was archived" || params.reason === "was deleted")
   ) {
-    const sections = [
-      `Agent ${params.targetAgentId} ${params.reason} before your queued message (${params.undeliveredMessageId}) was delivered.`,
-    ];
-    if (params.serverId) sections.push(`Server: ${params.serverId}`);
-    return sections.join("\n\n");
+    return formatUndeliveredNotificationBody({
+      ...params,
+      undeliveredMessageId: params.undeliveredMessageId,
+      reason: params.reason,
+    });
   }
 
   if (params.reason === "host removed") {

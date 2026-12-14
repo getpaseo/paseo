@@ -269,7 +269,7 @@ export interface AgentMessageDelivery {
   clearRecipient(
     recipientId: string,
     reason: RecipientClosureReason,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; recipientTitle?: string | null },
   ): Promise<void>;
   /** Message IDs currently queued in memory or awaiting startup purge after a failed clear. */
   pendingMessageIds(recipientId: string): string[];
@@ -293,6 +293,7 @@ export interface AgentMessageDelivery {
   onWithdrawn(
     listener: (message: {
       recipientId: string;
+      recipientTitle?: string | null;
       id: string;
       reason: AgentMessageRemovalReason;
       source: AgentPromptSource | null;
@@ -311,7 +312,6 @@ export interface AgentMessageDelivery {
     options?: {
       includeNotifications?: boolean;
       excludeNotificationFrom?: ReadonlySet<string>;
-      excludeMessagesFrom?: string;
     },
   ): boolean;
   /** True when an unheld queued message is ready to drain as soon as the current turn finishes. */
@@ -572,12 +572,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     id: string,
     reason: AgentMessageRemovalReason,
     source: AgentPromptSource | null,
-    options?: { actorAgentId?: string; alreadyAnnounced?: boolean },
+    options?: { actorAgentId?: string; alreadyAnnounced?: boolean; recipientTitle?: string | null },
   ): Promise<void> {
     for (const listener of withdrawnListeners)
       try {
         await listener({
           recipientId,
+          ...(options?.recipientTitle !== undefined
+            ? { recipientTitle: options.recipientTitle }
+            : {}),
           id,
           reason,
           source,
@@ -1673,6 +1676,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           for (const [id, source] of sourcesById) {
             await announceWithdrawn(recipientId, id, reason, source, {
               actorAgentId: options?.actorAgentId,
+              recipientTitle: options?.recipientTitle,
             });
           }
         }
@@ -1728,13 +1732,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
           options?.excludeNotificationFrom &&
           message.source?.kind === "agent-notification" &&
           options.excludeNotificationFrom.has(message.source.agentId)
-        ) {
-          return false;
-        }
-        if (
-          options?.excludeMessagesFrom &&
-          message.source?.kind === "agent-message" &&
-          message.source.agentId === options.excludeMessagesFrom
         ) {
           return false;
         }

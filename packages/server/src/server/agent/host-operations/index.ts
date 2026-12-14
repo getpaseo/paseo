@@ -666,6 +666,10 @@ function workspaceSummary(workspace: FetchWorkspacesEntry) {
   };
 }
 
+function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
+  return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
+}
+
 function shouldForwardRemoteUpsert(
   prev: AgentSnapshotPayload | null,
   snapshot: AgentSnapshotPayload,
@@ -680,7 +684,7 @@ function shouldForwardRemoteUpsert(
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
     snapshot.status === "error" ||
-    (snapshot.waitingOn ?? 0) > 0 ||
+    remoteSnapshotWaitingOn(snapshot) > 0 ||
     snapshot.pendingPermissions.length > 0,
   );
 }
@@ -744,8 +748,8 @@ function remoteObservation(client: DaemonClient): HostObservation {
           if (
             prev &&
             prev.status === "idle" &&
-            (prev.waitingOn ?? 0) > 0 &&
-            (snapshot.waitingOn ?? 0) === 0
+            remoteSnapshotWaitingOn(prev) > 0 &&
+            remoteSnapshotWaitingOn(snapshot) === 0
           ) {
             updates = updates.then(() => refresh()).catch(onError);
           }

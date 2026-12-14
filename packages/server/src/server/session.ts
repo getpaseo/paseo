@@ -2700,6 +2700,10 @@ export class Session {
     if (!payload.internal && !storedRecord?.internal && !payload.archivedAt) {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
       payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
+      payload.localWaitingOn =
+        typeof this.agentManager.getAgentLocalWaitingOn === "function"
+          ? this.agentManager.getAgentLocalWaitingOn(payload.id)
+          : payload.waitingOn;
     }
     return payload;
   }
@@ -2731,6 +2735,9 @@ export class Session {
       (provider, own) => this.agentManager.effectiveOptionsFor(provider, own),
       this.agentManager.getAgentBackgroundWorkSummary(record.id),
       this.agentManager.getAgentWaitingOn(record.id),
+      typeof this.agentManager.getAgentLocalWaitingOn === "function"
+        ? this.agentManager.getAgentLocalWaitingOn(record.id)
+        : this.agentManager.getAgentWaitingOn(record.id),
     );
   }
 
@@ -4299,7 +4306,7 @@ export class Session {
           "lifecycle" in knownAgent
             ? (knownAgent.config.title ?? null)
             : (knownAgent.title ?? null);
-        this.agentManager.notifyAgentRemoved(
+        await this.agentManager.notifyAgentRemoved(
           {
             id: knownAgent.id,
             workspaceId: knownAgent.workspaceId,

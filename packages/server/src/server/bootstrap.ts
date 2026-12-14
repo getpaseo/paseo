@@ -1666,7 +1666,7 @@ async function assemblePaseoDaemon({
         actorAgentId: context?.actorAgentId,
         title: context?.title,
         wasActive: context?.wasActive ?? false,
-        wasActiveWithoutQueueFrom: context?.wasActiveWithoutQueueFrom,
+        hasQueuedMessageFrom: context?.hasQueuedMessageFrom,
       })
       .catch((err) =>
         logger.warn({ err, agentId }, "Could not update agent subscriptions on archive"),
@@ -1695,44 +1695,40 @@ async function assemblePaseoDaemon({
   );
   logger.info({ elapsed: elapsed() }, "Preparing voice and MCP runtime");
 
-  /** A deleted agent's queue and subscriptions go with it, notifying active subscribers or queued senders. */
+  /** A deleted agent's queue and subscriptions go with it, awaited before delete teardown releases its guard. */
   function connectAgentMessageLifecycle(
     agentMessages: AgentMessageDelivery,
     agentQueue: AgentQueueBackend,
     onAgentRemoved?: (agentId: string) => void,
   ): void {
-    agentManager.subscribe(
-      (event) => {
-        if (event.type !== "agent_removed") return;
-        void agentMessages
-          .clearRecipient(event.agentId, "deleted")
-          .catch((err) =>
-            logger.warn({ err, agentId: event.agentId }, "Could not clear deleted agent's queue"),
-          );
-        void agentSubscriptions
-          .onAgentClosed({
-            agentId: event.agentId,
-            reason: "deleted",
-            title: event.title,
-            wasActive: event.wasActive ?? false,
-            wasActiveWithoutQueueFrom: event.wasActiveWithoutQueueFrom,
-          })
-          .catch((err) =>
-            logger.warn(
-              { err, agentId: event.agentId },
-              "Could not update agent subscriptions on delete",
-            ),
-          );
-        agentQueue.evict({ agentId: event.agentId });
-        onAgentRemoved?.(event.agentId);
-      },
-      { replayState: false, includeInternal: true },
-    );
+    agentManager.setAgentRemovedCallback(async (agentId, context) => {
+      await agentMessages
+        .clearRecipient(
+          agentId,
+          "deleted",
+          context?.title !== undefined ? { recipientTitle: context.title } : undefined,
+        )
+        .catch((err) => logger.warn({ err, agentId }, "Could not clear deleted agent's queue"));
+      await agentSubscriptions
+        .onAgentClosed({
+          agentId,
+          reason: "deleted",
+          title: context?.title,
+          wasActive: context?.wasActive ?? false,
+          hasQueuedMessageFrom: context?.hasQueuedMessageFrom,
+        })
+        .catch((err) =>
+          logger.warn({ err, agentId }, "Could not update agent subscriptions on delete"),
+        );
+      agentQueue.evict({ agentId });
+      onAgentRemoved?.(agentId);
+    });
     agentMessages.onWithdrawn(
-      ({ recipientId, id, reason, source, actorAgentId, alreadyAnnounced }) => {
+      ({ recipientId, recipientTitle, id, reason, source, actorAgentId, alreadyAnnounced }) => {
         if (reason === "withdrawn" || alreadyAnnounced) return;
         return agentSubscriptions.onQueuedMessageDropped({
           recipientId,
+          ...(recipientTitle !== undefined ? { title: recipientTitle } : {}),
           messageId: id,
           reason,
           source,

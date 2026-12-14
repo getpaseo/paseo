@@ -45,11 +45,14 @@ function extractTurnError(
   return snapshot.lastError ?? null;
 }
 
-function isSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
+function isSnapshotActive(snapshot: AgentSnapshotPayload, isRemote: boolean): boolean {
+  const waitingOn = isRemote
+    ? (snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0)
+    : (snapshot.waitingOn ?? 0);
   return (
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
-    (snapshot.waitingOn ?? 0) > 0 ||
+    waitingOn > 0 ||
     snapshot.pendingPermissions.length > 0
   );
 }
@@ -109,7 +112,7 @@ function observeSnapshotFrame(input: {
     });
     return;
   }
-  if (isSnapshotActive(snapshot)) {
+  if (isSnapshotActive(snapshot, isRemote)) {
     buffer.push({ kind: "activity", snapshot });
     return;
   }
@@ -239,7 +242,7 @@ export async function openSubscriptionObservation(input: {
                 });
                 return undefined;
               }
-              if (result.final && isSnapshotActive(result.final)) {
+              if (result.final && isSnapshotActive(result.final, true)) {
                 buffer.pushInitial({
                   kind: "activity",
                   snapshot: result.final,

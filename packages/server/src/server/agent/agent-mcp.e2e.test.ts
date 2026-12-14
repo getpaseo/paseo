@@ -1814,23 +1814,23 @@ describe("queued send_agent_prompt closure notifications", () => {
       await env.wsClient.archiveAgent(childId);
       await env.wsClient.deleteAgent(deleteTarget.id);
 
-      // Exactly 5 notices: Child C active turn + m1 + m2 + idleMsgId + deleteMsgId.
+      // Exactly 4 notices (no duplicate closed notice for Child C when sender has queued prompts):
+      // m1 + m2 + idleMsgId + deleteMsgId, each carrying the target's title.
       await expect
         .poll(() => extractNotifications(env.prompts).length, { timeout: 10_000 })
-        .toBe(5);
+        .toBe(4);
 
       const notifications = extractNotifications(env.prompts);
-      expect(notifications.some((n) => n.text.includes(`Agent ${childId} (Child C)`))).toBe(true);
-      for (const [targetId, msgId, verb] of [
-        [childId, m1, "archived"],
-        [childId, m2, "archived"],
-        [idleTarget.id, idleMsgId, "archived"],
-        [deleteTarget.id, deleteMsgId, "deleted"],
+      for (const [targetId, title, msgId, verb] of [
+        [childId, "Child C", m1, "archived"],
+        [childId, "Child C", m2, "archived"],
+        [idleTarget.id, "Idle T", idleMsgId, "archived"],
+        [deleteTarget.id, "Delete T", deleteMsgId, "deleted"],
       ] as const) {
         const notice = notifications.find((n) => n.text.includes(`(${msgId})`));
         expect(notice).toMatchObject({
           source: { kind: "agent-notification", agentId: targetId, event: "closed" },
-          text: `Agent ${targetId} was ${verb} before your queued message (${msgId}) was delivered.\n\nServer: ${env.serverId}`,
+          text: `Agent ${targetId} (${title}) was ${verb} before your queued message (${msgId}) was delivered.\n\nServer: ${env.serverId}`,
         });
         expect(notice?.text).not.toContain("<agent-response>");
         expect(notice?.text).not.toContain("Hello world");
@@ -1845,7 +1845,7 @@ describe("queued send_agent_prompt closure notifications", () => {
       await expect.poll(() => env.daemon.agentManager.getAgent(childId)?.lifecycle).toBe("idle");
       expect(hasPrompt(env.prompts, "QUEUED_FOLLOW_UP_1")).toBe(false);
       expect(hasPrompt(env.prompts, "IDLE_QUIET_MSG")).toBe(false);
-      expect(extractNotifications(env.prompts)).toHaveLength(5);
+      expect(extractNotifications(env.prompts)).toHaveLength(4);
     } finally {
       await env.stop();
     }
@@ -1899,7 +1899,7 @@ describe("queued send_agent_prompt closure notifications", () => {
         .toBe(1);
       expect(extractNotifications(second.prompts)[0]).toMatchObject({
         source: { kind: "agent-notification", agentId: targetId, event: "closed" },
-        text: `Agent ${targetId} was archived before your queued message (${messageId}) was delivered.\n\nServer: ${second.serverId}`,
+        text: `Agent ${targetId} (Target Restart) was archived before your queued message (${messageId}) was delivered.\n\nServer: ${second.serverId}`,
       });
     } finally {
       await second.stop();

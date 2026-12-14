@@ -456,7 +456,7 @@ export type AgentManagerEvent =
       internal: boolean;
       title?: string | null;
       wasActive?: boolean;
-      wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+      hasQueuedMessageFrom?: (subscriberAgentId: string) => boolean;
     }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | {
@@ -543,6 +543,7 @@ export type AgentAttentionCallback = (event: AgentAttentionEvent) => void;
 /** Which agents each agent awaits updates from. Agent subscriptions own the answer. */
 export interface AwaitedAgents {
   awaitedCount(agentId: string): number;
+  localAwaitedCount?(agentId: string): number;
   onAwaitedChange(listener: (agentId: string) => void): () => void;
   beginAgentArchive?(agentId: string): () => void;
 }
@@ -551,12 +552,23 @@ export interface AgentArchivedContext {
   actorAgentId?: string;
   title?: string | null;
   wasActive: boolean;
-  wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+  hasQueuedMessageFrom?: (subscriberAgentId: string) => boolean;
 }
 
 export type AgentArchivedCallback = (
   agentId: string,
   context?: AgentArchivedContext,
+) => Promise<void> | void;
+
+export interface AgentRemovedContext {
+  title?: string | null;
+  wasActive: boolean;
+  hasQueuedMessageFrom?: (subscriberAgentId: string) => boolean;
+}
+
+export type AgentRemovedCallback = (
+  agentId: string,
+  context?: AgentRemovedContext,
 ) => Promise<void> | void;
 
 export type AgentDetachedCallback = (agentId: string) => Promise<void> | void;
@@ -569,7 +581,7 @@ export interface ArchivedQueueBoundary {
   /** Clears the recipient's durable queue on archive and reports whether storage succeeded. */
   clearArchived(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; recipientTitle?: string | null },
   ): Promise<{ cleared: true } | { cleared: false; unclearedIds: readonly string[] }>;
 }
 
@@ -1423,6 +1435,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
+  private onAgentRemoved?: AgentRemovedCallback;
   private onAgentDetached?: AgentDetachedCallback;
   private archivedQueueBoundary?: ArchivedQueueBoundary;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
@@ -1574,6 +1587,10 @@ export class AgentManager {
 
   setAgentArchivedCallback(callback: AgentArchivedCallback): void {
     this.onAgentArchived = callback;
+  }
+
+  setAgentRemovedCallback(callback: AgentRemovedCallback): void {
+    this.onAgentRemoved = callback;
   }
 
   setAgentDetachedCallback(callback: AgentDetachedCallback): void {
@@ -2409,6 +2426,20 @@ export class AgentManager {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
       (this.awaitedAgents?.awaitedCount(agentId) ?? 0)
+    );
+  }
+
+  /**
+   * Subset of `getAgentWaitingOn` backed by work on this host (counted background work plus local
+   * awaited agents, excluding remote-host subscriptions). Used by cross-host subscribers to prevent
+   * mutual cross-host cycles from latching at `waitingOn > 0`.
+   */
+  getAgentLocalWaitingOn(agentId: string): number {
+    return (
+      countedBackgroundWork(this.backgroundWork.summary(agentId)) +
+      (this.awaitedAgents?.localAwaitedCount?.(agentId) ??
+        this.awaitedAgents?.awaitedCount(agentId) ??
+        0)
     );
   }
 
@@ -3938,7 +3969,7 @@ export class AgentManager {
   /** Captures whether an agent currently has active work before archive/delete tears it down. */
   capturePreClosureActiveState(agentId: string): {
     wasActive: boolean;
-    wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+    hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
   } {
     const hasOwnNonQueueWork =
       this.hasInFlightRun(agentId) ||
@@ -3948,17 +3979,16 @@ export class AgentManager {
     const pendingSources = this.archivedQueueBoundary?.pendingSources?.(agentId) ?? [];
     const pendingIdCount = this.archivedQueueBoundary?.pendingIds(agentId).length ?? 0;
     const hasAnyQueue = pendingSources.length > 0 || pendingIdCount > 0;
-    const wasActive = hasOwnNonQueueWork || hasAnyQueue;
+    const queuedMessageSenders = new Set<string>();
+    for (const source of pendingSources) {
+      if (source?.kind === "agent-message") {
+        queuedMessageSenders.add(source.agentId);
+      }
+    }
     return {
-      wasActive,
-      wasActiveWithoutQueueFrom: (subscriberAgentId: string) => {
-        if (hasOwnNonQueueWork) return true;
-        if (!hasAnyQueue) return false;
-        if (pendingSources.length === 0) return true;
-        return pendingSources.some(
-          (source) => source?.kind !== "agent-message" || source.agentId !== subscriberAgentId,
-        );
-      },
+      wasActive: hasOwnNonQueueWork || hasAnyQueue,
+      hasQueuedMessageFrom: (subscriberAgentId: string) =>
+        queuedMessageSenders.has(subscriberAgentId),
     };
   }
 
@@ -4016,7 +4046,7 @@ export class AgentManager {
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
-        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
       };
     },
   ): Promise<{ archivedAt: string }> {
@@ -4164,7 +4194,7 @@ export class AgentManager {
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
-        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
       };
     },
   ): Promise<ArchivedStoredAgentRecord> {
@@ -4184,7 +4214,7 @@ export class AgentManager {
       actorAgentId: options?.actorAgentId,
       title: archivedRecord.title,
       wasActive: preClosure.wasActive,
-      wasActiveWithoutQueueFrom: preClosure.wasActiveWithoutQueueFrom,
+      hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
     });
 
     return archivedRecord;
@@ -4217,7 +4247,12 @@ export class AgentManager {
       try {
         const result = await boundary.clearArchived(
           agentId,
-          context?.actorAgentId ? { actorAgentId: context.actorAgentId } : undefined,
+          context?.actorAgentId || context?.title !== undefined
+            ? {
+                ...(context?.actorAgentId ? { actorAgentId: context.actorAgentId } : {}),
+                ...(context?.title !== undefined ? { recipientTitle: context.title } : {}),
+              }
+            : undefined,
         );
         cleared = result.cleared;
         if (!result.cleared) unclearedIds = result.unclearedIds;
@@ -4808,7 +4843,7 @@ export class AgentManager {
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
-        wasActiveWithoutQueueFrom: (subscriberAgentId: string) => boolean;
+        hasQueuedMessageFrom: (subscriberAgentId: string) => boolean;
       };
     },
   ): Promise<StoredAgentRecord> {
@@ -4845,7 +4880,7 @@ export class AgentManager {
       actorAgentId: options?.actorAgentId,
       title: nextRecord.title,
       wasActive: preClosure.wasActive,
-      wasActiveWithoutQueueFrom: preClosure.wasActiveWithoutQueueFrom,
+      hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
     });
     await this.cascadeArchiveChildren(nextRecord);
 
@@ -6831,13 +6866,13 @@ export class AgentManager {
     await this.discardRetainedAgentState(agentId);
   }
 
-  notifyAgentRemoved(
+  async notifyAgentRemoved(
     agent: Pick<StoredAgentRecord, "id" | "workspaceId" | "internal" | "title">,
     context?: {
       wasActive?: boolean;
-      wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+      hasQueuedMessageFrom?: (subscriberAgentId: string) => boolean;
     },
-  ): void {
+  ): Promise<void> {
     this.runs.discardAgentHistory(agent.id);
     this.dispatch({
       type: "agent_removed",
@@ -6846,10 +6881,23 @@ export class AgentManager {
       internal: agent.internal === true,
       ...(agent.title !== undefined ? { title: agent.title } : {}),
       ...(context?.wasActive !== undefined ? { wasActive: context.wasActive } : {}),
-      ...(context?.wasActiveWithoutQueueFrom
-        ? { wasActiveWithoutQueueFrom: context.wasActiveWithoutQueueFrom }
+      ...(context?.hasQueuedMessageFrom
+        ? { hasQueuedMessageFrom: context.hasQueuedMessageFrom }
         : {}),
     });
+    const callback = this.onAgentRemoved;
+    if (!callback) return;
+    try {
+      await callback(agent.id, {
+        ...(agent.title !== undefined ? { title: agent.title } : {}),
+        wasActive: context?.wasActive ?? false,
+        ...(context?.hasQueuedMessageFrom
+          ? { hasQueuedMessageFrom: context.hasQueuedMessageFrom }
+          : {}),
+      });
+    } catch (error) {
+      this.logger.warn({ err: error, agentId: agent.id }, "onAgentRemoved callback failed");
+    }
   }
 
   async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
@@ -9065,7 +9113,8 @@ export class AgentManager {
 
     // A handoff and the final reply can share one unread timestamp. Save the
     // notification for the reply, without changing unread state or worker delivery.
-    if (reason === "finished" && this.getAgentWaitingOn(agent.id) > 0) {
+    // Independent background tasks and PR watches stay outside #13128 suppression.
+    if (reason === "finished" && (this.awaitedAgents?.awaitedCount(agent.id) ?? 0) > 0) {
       return;
     }
 

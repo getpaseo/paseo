@@ -1080,6 +1080,12 @@ export const AgentSnapshotPayloadSchema = z.object({
    * notification from. Absent from a daemon that predates it; clients then use `backgroundWork`.
    */
   waitingOn: z.number().int().nonnegative().optional(),
+  /**
+   * Subset of `waitingOn` backed by work on this host (counted background work plus local awaited
+   * agents, excluding remote-host subscriptions). Used by cross-host subscribers so mutual
+   * cross-host subscriptions cannot cycle. Absent from older daemons.
+   */
+  localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
   capabilities: AgentCapabilityFlagsSchema,

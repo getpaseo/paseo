@@ -2631,10 +2631,11 @@ function createToolCatalog(
       throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
     }
     const targetWaitingOn = remote.waitingOn ?? 0;
+    const remoteLocalWaitingOn = remote.localWaitingOn ?? targetWaitingOn;
     const initiallyActive =
       remote.status === "running" ||
       remote.status === "initializing" ||
-      targetWaitingOn > 0 ||
+      remoteLocalWaitingOn > 0 ||
       remote.pendingPermissions.length > 0;
     let initialSettledTurnId: string | undefined;
     if (!initiallyActive) {
@@ -4346,6 +4347,10 @@ async function projectLiveAgentSnapshot(
     ...snapshot,
     ...(backgroundWork ? { backgroundWork } : {}),
     waitingOn: deps.agentManager.getAgentWaitingOn(agent.id),
+    localWaitingOn:
+      typeof deps.agentManager.getAgentLocalWaitingOn === "function"
+        ? deps.agentManager.getAgentLocalWaitingOn(agent.id)
+        : deps.agentManager.getAgentWaitingOn(agent.id),
   };
 }
 
@@ -4359,5 +4364,8 @@ function projectStoredAgentSnapshot(
     (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
     deps.agentManager.getAgentBackgroundWorkSummary(record.id),
     deps.agentManager.getAgentWaitingOn(record.id),
+    typeof deps.agentManager.getAgentLocalWaitingOn === "function"
+      ? deps.agentManager.getAgentLocalWaitingOn(record.id)
+      : deps.agentManager.getAgentWaitingOn(record.id),
   );
 }

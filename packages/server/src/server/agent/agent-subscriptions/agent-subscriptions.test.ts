@@ -1011,4 +1011,92 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(attempts).toBe(2);
     expect(h.delivered[0]?.text).toContain("Retried final result");
   });
+
+  test("cross-host mutual subscription (A <-> B) returns both to waitingOn = 0 when A finishes while H1 -> H2 -> H2 still propagates localWaitingOn", async () => {
+    const h1 = createHarness({ serverId: "srv_1" });
+    const h2 = createHarness({ serverId: "srv_2" });
+    const subs1 = h1.makeSubscriptions();
+    const subs2 = h2.makeSubscriptions();
+    activeInstances.push(subs1, subs2);
+    await subs1.start();
+    await subs2.start();
+
+    // A on srv_1 subscribes to B on srv_2; B on srv_2 subscribes to A on srv_1.
+    await subs1.subscribe({
+      subscriberAgentId: "a",
+      targetAgentId: "b",
+      targetServerId: "srv_2",
+      initiallyActive: false,
+    });
+    await subs2.subscribe({
+      subscriberAgentId: "b",
+      targetAgentId: "a",
+      targetServerId: "srv_1",
+      initiallyActive: false,
+    });
+    await vi.waitFor(() => h1.streamFor("a", "b", "srv_2") && h2.streamFor("b", "a", "srv_1"));
+    const streamAtoB = h1.streamFor("a", "b", "srv_2");
+    const streamBtoA = h2.streamFor("b", "a", "srv_1");
+
+    // 1. A starts running on srv_1 -> B sees A running -> B.awaitedCount = 1, B.localAwaitedCount = 0!
+    streamBtoA.push({
+      kind: "activity",
+      snapshot: makeSnapshot("a", { status: "running", waitingOn: 0, localWaitingOn: 0 }),
+      turnId: "a-t1",
+    });
+    await vi.waitFor(() => expect(subs2.awaitedCount("b")).toBe(1));
+    expect(subs2.localAwaitedCount("b")).toBe(0);
+
+    // B's snapshot published to srv_1 has waitingOn = 1 (from remote A) and localWaitingOn = 0.
+    // A must NOT treat B as active, so A stays at awaitedCount = 0!
+    streamAtoB.push({
+      kind: "state_change",
+      snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 0 }),
+      lastMessage: null,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(subs1.awaitedCount("a")).toBe(0);
+
+    // 2. A finishes on srv_1 -> B receives A's finish notice and BOTH return to awaitedCount = 0!
+    streamBtoA.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("a", {
+        status: "idle",
+        waitingOn: 0,
+        localWaitingOn: 0,
+        updatedAt: "2026-12-14T12:00:00.000Z",
+      }),
+      lastMessage: "A finished",
+      error: null,
+      turnId: "a-t1",
+    });
+    await vi.waitFor(() => expect(h2.delivered).toHaveLength(1));
+    expect(h2.delivered[0]?.text).toContain("A finished");
+    await vi.waitFor(() => expect(subs2.awaitedCount("b")).toBe(0));
+    expect(subs1.awaitedCount("a")).toBe(0);
+
+    // 3. H1(A) -> H2(B) -> H2(C): when B has local work on srv_2 (localWaitingOn = 1), A DOES wait on B!
+    streamAtoB.push({
+      kind: "activity",
+      snapshot: makeSnapshot("b", { status: "idle", waitingOn: 1, localWaitingOn: 1 }),
+    });
+    await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(1));
+
+    streamAtoB.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("b", {
+        status: "idle",
+        waitingOn: 0,
+        localWaitingOn: 0,
+        updatedAt: "2026-12-14T12:05:00.000Z",
+      }),
+      lastMessage: "B finished local C",
+      error: null,
+    });
+    await vi.waitFor(() => expect(h1.delivered).toHaveLength(1));
+    expect(h1.delivered[0]?.text).toContain("B finished local C");
+    await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(0));
+  });
 });

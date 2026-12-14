@@ -110,15 +110,16 @@ export interface AgentClosedInput {
   /** True when target had active turn, waitingOn > 0, pending wakeup, pending permissions, or queued prompts. */
   wasActive: boolean;
   /**
-   * Optional refined check: whether the target had active work OTHER than queued prompts from
-   * `subscriberAgentId`. When false, `subscriberAgentId` already gets the undelivered-prompt
-   * `closed` receipt, avoiding duplicate `closed` notices.
+   * Optional check: whether `subscriberAgentId` has a queued `agent-message` on this target.
+   * When true, `subscriberAgentId` already receives the `#13284` undelivered-message receipt
+   * for the closure, so `onAgentClosed` skips a duplicate `closed` notice.
    */
-  wasActiveWithoutQueueFrom?: (subscriberAgentId: string) => boolean;
+  hasQueuedMessageFrom?: (subscriberAgentId: string) => boolean;
 }
 
 export interface QueuedMessageDroppedInput {
   recipientId: string;
+  title?: string | null;
   messageId: string;
   reason: RecipientClosureReason;
   source: AgentPromptSource | null;
@@ -153,6 +154,8 @@ export interface AgentSubscriptions {
   listBySubscriber(subscriberAgentId: string): Promise<AgentSubscriptionView[]>;
   /** Number of distinct active subscribed targets currently awaited by `agentId` (cycle-safe). */
   awaitedCount(agentId: string): number;
+  /** Number of distinct local active subscribed targets awaited by `agentId` (excludes remote hops). */
+  localAwaitedCount(agentId: string): number;
   /** Called with `subscriberAgentId` whenever its `awaitedCount` changes. */
   onAwaitedChange(listener: (subscriberAgentId: string) => void): () => void;
   /** True while `agentId` awaits active targets, is registering, recovering, or receiving delivery. */
@@ -204,11 +207,15 @@ function edgeKey(
   return JSON.stringify([subscriberAgentId, targetAgentId, targetServerId ?? ""]);
 }
 
+function remoteSnapshotWaitingOn(snapshot: AgentSnapshotPayload): number {
+  return snapshot.localWaitingOn ?? snapshot.waitingOn ?? 0;
+}
+
 function isRemoteSnapshotActive(snapshot: AgentSnapshotPayload): boolean {
   return (
     snapshot.status === "running" ||
     snapshot.status === "initializing" ||
-    (snapshot.waitingOn ?? 0) > 0 ||
+    remoteSnapshotWaitingOn(snapshot) > 0 ||
     snapshot.pendingPermissions.length > 0
   );
 }
@@ -222,6 +229,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   const tasks = new Set<Promise<void>>();
   const awaitedListeners = new Set<(subscriberAgentId: string) => void>();
   const lastAwaitedCounts = new Map<string, number>();
+  const lastLocalAwaitedCounts = new Map<string, number>();
   const registering = new Map<string, number>();
   const archivingTargets = new Map<string, number>();
 
@@ -268,19 +276,25 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
    * Cycle-safe graph reachability: true iff `watch`'s target can reach real root work without
    * traversing any agent already in `visited`.
    */
-  function canWatchReachWork(watch: Watch, visited: Set<string>): boolean {
-    if (watch.awaitingInitialRun) return true;
+  function canWatchReachWork(
+    watch: Watch,
+    visited: Set<string>,
+    options?: { localOnly?: boolean },
+  ): boolean {
     const { targetAgentId, targetServerId } = watch.record;
     if (targetServerId !== null) {
+      if (options?.localOnly) return false;
+      if (watch.awaitingInitialRun) return true;
       return watch.remoteActive || watch.activeDeliveries > 0;
     }
+    if (watch.awaitingInitialRun) return true;
     if (visited.has(targetAgentId)) return false;
     if (watch.pendingHandoff || watch.activeDeliveries > 0) return true;
     if (deps.hasLocalRootWork(targetAgentId, visited)) return true;
     const nextVisited = new Set(visited);
     nextVisited.add(targetAgentId);
     for (const childWatch of outgoingWatches(targetAgentId)) {
-      if (canWatchReachWork(childWatch, nextVisited)) return true;
+      if (canWatchReachWork(childWatch, nextVisited, options)) return true;
     }
     return false;
   }
@@ -293,6 +307,18 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         activeTargets.add(
           JSON.stringify([watch.record.targetAgentId, watch.record.targetServerId ?? ""]),
         );
+      }
+    }
+    return activeTargets.size;
+  }
+
+  function localAwaitedCount(agentId: string): number {
+    const activeTargets = new Set<string>();
+    const visited = new Set<string>([agentId]);
+    for (const watch of outgoingWatches(agentId)) {
+      if (watch.record.targetServerId !== null) continue;
+      if (canWatchReachWork(watch, visited, { localOnly: true })) {
+        activeTargets.add(watch.record.targetAgentId);
       }
     }
     return activeTargets.size;
@@ -336,6 +362,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       }
     } else {
       for (const id of lastAwaitedCounts.keys()) candidates.add(id);
+      for (const id of lastLocalAwaitedCounts.keys()) candidates.add(id);
       for (const watch of watches.values()) candidates.add(watch.record.subscriberAgentId);
     }
 
@@ -345,7 +372,12 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       if (next === 0) lastAwaitedCounts.delete(subscriberId);
       else lastAwaitedCounts.set(subscriberId, next);
 
-      if (next !== previous) {
+      const nextLocal = localAwaitedCount(subscriberId);
+      const previousLocal = lastLocalAwaitedCounts.get(subscriberId) ?? 0;
+      if (nextLocal === 0) lastLocalAwaitedCounts.delete(subscriberId);
+      else lastLocalAwaitedCounts.set(subscriberId, nextLocal);
+
+      if (next !== previous || nextLocal !== previousLocal) {
         emitAwaitedChange(subscriberId);
         if (next === 0) {
           for (const watcher of incomingLocalWatches(subscriberId)) {
@@ -448,10 +480,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     return true;
   }
 
-  async function isDetachedFromParent(
+  function isDetachedFromParent(
     record: AgentSubscription,
     snapshot?: AgentSnapshotPayload | null,
-  ): Promise<boolean> {
+  ): boolean {
     if (!record.boundToParent || !snapshot) return false;
     const parent = getParentAddressFromLabels(
       snapshot.labels,
@@ -1018,7 +1050,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       const snapshot = event.kind === "outcome" ? event.final : event.snapshot;
       if (snapshot) {
         if (watch.record.targetServerId !== null) watch.remoteSnapshot = snapshot;
-        if (await isDetachedFromParent(watch.record, snapshot)) {
+        if (isDetachedFromParent(watch.record, snapshot)) {
           await removeSubscriptionAndStop(watch);
           return true;
         }
@@ -1090,81 +1122,85 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
   }
 
+  async function restoreStoredSubscription(record: AgentSubscription): Promise<void> {
+    if (!(await deps.callerIsActive(record.subscriberAgentId))) {
+      await deps.store.remove(record.id);
+      return;
+    }
+    if (record.targetServerId !== null) {
+      attachWatch(record, {
+        initiallyActive: record.lastNotifiedTurnId === null,
+        awaitingInitialRun: false,
+      });
+      return;
+    }
+    const info = await deps.getLocalTargetInfo(record.targetAgentId);
+    if (!info || info.archived) {
+      await deps.store.remove(record.id);
+      // Target disappeared while daemon was down; notify only if it had never settled.
+      if (record.lastNotifiedTurnId === null) {
+        const reason: SubscriptionNotificationReason = !info ? "was deleted" : "was archived";
+        await deliverNotification({
+          subscriberAgentId: record.subscriberAgentId,
+          targetAgentId: record.targetAgentId,
+          targetServerId: null,
+          title: info?.title ?? record.targetAgentId,
+          reason,
+          lastAssistantMessage: null,
+          messageId: `${record.id}:closed:${reason}`,
+          awaitDispatch: false,
+        });
+      }
+      return;
+    }
+    const active =
+      deps.hasLocalRootWork(record.targetAgentId, new Set([record.subscriberAgentId])) ||
+      (info.lastSettledTurnId !== null && info.lastSettledTurnId !== record.lastNotifiedTurnId) ||
+      (record.lastNotifiedTurnId === null && info.status === "error");
+    attachWatch(record, {
+      initiallyActive: active,
+      awaitingInitialRun: false,
+    });
+  }
+
   return {
     start: () =>
       serialize(async () => {
-        ensureEventHooks();
-        if (deps.paseoHome) {
-          await migrateLegacyFinishSubscriptions({
-            paseoHome: deps.paseoHome,
-            serverId: deps.serverId,
-            store: deps.store,
-            logger: deps.logger,
-            onLegacyUndelivered: async (notice) => {
-              if (!(await deps.callerIsActive(notice.callerAgentId))) return;
-              await deliverNotification({
-                subscriberAgentId: notice.callerAgentId,
-                targetAgentId: notice.childAgentId,
-                targetServerId: notice.serverId,
-                title: notice.childAgentId,
-                reason: notice.reason === "deleted" ? "was deleted" : "was archived",
-                lastAssistantMessage: null,
-                undeliveredMessageId: notice.messageId,
-                messageId: notice.messageId
-                  ? `undelivered:${notice.childAgentId}:${notice.messageId}`
-                  : undefined,
-                awaitDispatch: false,
-              });
-            },
-          });
-        }
-
-        const stored = await deps.store.list();
-        for (const record of stored) {
-          if (!(await deps.callerIsActive(record.subscriberAgentId))) {
-            await deps.store.remove(record.id);
-            continue;
-          }
-          if (record.targetServerId === null) {
-            const info = await deps.getLocalTargetInfo(record.targetAgentId);
-            if (!info || info.archived) {
-              await deps.store.remove(record.id);
-              // Target disappeared while daemon was down; notify only if it had never settled.
-              if (record.lastNotifiedTurnId === null) {
-                const reason: SubscriptionNotificationReason = !info
-                  ? "was deleted"
-                  : "was archived";
+        try {
+          ensureEventHooks();
+          if (deps.paseoHome) {
+            await migrateLegacyFinishSubscriptions({
+              paseoHome: deps.paseoHome,
+              serverId: deps.serverId,
+              store: deps.store,
+              logger: deps.logger,
+              onLegacyUndelivered: async (notice) => {
+                if (!(await deps.callerIsActive(notice.callerAgentId))) return;
                 await deliverNotification({
-                  subscriberAgentId: record.subscriberAgentId,
-                  targetAgentId: record.targetAgentId,
-                  targetServerId: null,
-                  title: info?.title ?? record.targetAgentId,
-                  reason,
+                  subscriberAgentId: notice.callerAgentId,
+                  targetAgentId: notice.childAgentId,
+                  targetServerId: notice.serverId,
+                  title: notice.childAgentId,
+                  reason: notice.reason === "deleted" ? "was deleted" : "was archived",
                   lastAssistantMessage: null,
-                  messageId: `${record.id}:closed:${reason}`,
+                  undeliveredMessageId: notice.messageId,
+                  messageId: notice.messageId
+                    ? `undelivered:${notice.childAgentId}:${notice.messageId}`
+                    : undefined,
                   awaitDispatch: false,
                 });
-              }
-              continue;
-            }
-            const active =
-              deps.hasLocalRootWork(record.targetAgentId, new Set([record.subscriberAgentId])) ||
-              (info.lastSettledTurnId !== null &&
-                info.lastSettledTurnId !== record.lastNotifiedTurnId) ||
-              (record.lastNotifiedTurnId === null && info.status === "error");
-            attachWatch(record, {
-              initiallyActive: active,
-              awaitingInitialRun: false,
-            });
-          } else {
-            attachWatch(record, {
-              initiallyActive: record.lastNotifiedTurnId === null,
-              awaitingInitialRun: false,
+              },
             });
           }
+
+          const stored = await deps.store.list();
+          for (const record of stored) {
+            await restoreStoredSubscription(record);
+          }
+        } finally {
+          recovering = false;
+          refreshAwaitedCounts();
         }
-        recovering = false;
-        refreshAwaitedCounts();
       }),
 
     subscribe: (input) => {
@@ -1258,6 +1294,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     },
 
     awaitedCount,
+    localAwaitedCount,
 
     onAwaitedChange(listener) {
       awaitedListeners.add(listener);
@@ -1334,12 +1371,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           if (!input.wasActive) {
             continue;
           }
-          // Avoid duplicating when the only active work was this subscriber's own queued prompt
+          // Avoid duplicating when this subscriber has a queued prompt on the target
           // (which independently emits the #13284 delivery-failure receipt).
-          if (
-            input.wasActiveWithoutQueueFrom &&
-            !input.wasActiveWithoutQueueFrom(record.subscriberAgentId)
-          ) {
+          if (input.hasQueuedMessageFrom?.(record.subscriberAgentId)) {
             continue;
           }
           if (!(await deps.callerIsActive(record.subscriberAgentId))) {
@@ -1374,11 +1408,15 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       if (!(await deps.callerIsActive(input.source.agentId))) return;
       const reason: SubscriptionNotificationReason =
         input.reason === "deleted" ? "was deleted" : "was archived";
+      const resolvedTitle =
+        input.title?.trim() ||
+        (await deps.getLocalTargetInfo(input.recipientId))?.title?.trim() ||
+        input.recipientId;
       await deliverNotification({
         subscriberAgentId: input.source.agentId,
         targetAgentId: input.recipientId,
         targetServerId: null,
-        title: input.recipientId,
+        title: resolvedTitle,
         reason,
         lastAssistantMessage: null,
         undeliveredMessageId: input.messageId,

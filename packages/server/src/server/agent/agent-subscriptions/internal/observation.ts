@@ -89,6 +89,7 @@ export function createSubscriptionObservation(input: {
         ): AgentSnapshotPayload => ({
           ...toAgentPayload(current, { title: stored?.title }),
           waitingOn: agentManager.getAgentWaitingOn(agentId),
+          localWaitingOn: agentManager.getAgentLocalWaitingOn(agentId),
         });
         const handleStreamEvent = (streamEvent: AgentStreamEvent) => {
           if (

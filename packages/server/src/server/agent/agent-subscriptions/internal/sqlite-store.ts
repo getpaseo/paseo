@@ -362,6 +362,10 @@ export async function migrateLegacyFinishSubscriptions(input: {
       });
       continue;
     }
+    // Drop legacy one-shot send_agent_prompt follows rather than turning them into permanent subscriptions.
+    if (record.messageId) {
+      continue;
+    }
     await input.store.upsert({
       subscriberAgentId: record.callerAgentId,
       targetAgentId: record.childAgentId,
