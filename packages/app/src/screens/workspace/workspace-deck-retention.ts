@@ -42,10 +42,7 @@ export function areWorkspaceSelectionsEqual(
   left: WorkspaceRef | null,
   right: WorkspaceRef | null,
 ): boolean {
-  return (
-    left === right ||
-    (left?.serverId === right?.serverId && left?.workspaceId === right?.workspaceId)
-  );
+  return left === right;
 }
 
 export function areRetainedWorkspaceSelectionListsEqual(

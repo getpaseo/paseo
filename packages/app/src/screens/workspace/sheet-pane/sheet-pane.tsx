@@ -77,8 +77,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     tabId: tab.tabId,
   });
   const attributes = usePanelInstanceAttributes({
-    serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
+    workspace,
     tabId: tab.tabId,
   });
   const title = attributes.title ?? descriptor.label;

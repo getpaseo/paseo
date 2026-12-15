@@ -6,6 +6,7 @@ import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resoluti
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { SplitPane } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export function resolveActiveExplorerPanelMinWidth(input: {
   target: WorkspaceTabTarget | null;
@@ -27,8 +28,7 @@ export function resolveActiveExplorerPanelMinWidth(input: {
  * plugin agent panels, and plugin file panels.
  */
 export function useExplorerActivePanelMinWidth(input: {
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef | null;
   pane: SplitPane | null;
   tabs: WorkspaceTab[];
 }): number | undefined {
@@ -41,18 +41,20 @@ export function useExplorerActivePanelMinWidth(input: {
   }, [input.pane, input.tabs]);
 
   const pluginTarget = activeTarget?.target.kind === "plugin" ? activeTarget.target : null;
-  const installedPlugin = useInstalledPlugin(input.serverId, pluginTarget?.pluginId ?? "");
+  const installedPlugin = useInstalledPlugin(
+    input.workspace?.serverId ?? "",
+    pluginTarget?.pluginId ?? "",
+  );
 
   const fileIdentity = useMemo(
     () =>
-      activeTarget?.target.kind === "file"
+      input.workspace && activeTarget?.target.kind === "file"
         ? {
-            serverId: input.serverId,
-            workspaceId: input.workspaceId,
+            workspace: input.workspace,
             tabId: activeTarget.tabId,
           }
         : null,
-    [activeTarget, input.serverId, input.workspaceId],
+    [activeTarget, input.workspace],
   );
   const fileChoice = useTabFilePanelChoice(fileIdentity);
   const { activePanel } = useFilePanelChoiceSnapshot(fileChoice);

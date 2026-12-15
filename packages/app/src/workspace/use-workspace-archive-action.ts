@@ -59,15 +59,19 @@ export function useWorkspaceArchiveAction(
     });
   }, []);
 
-  const archiveController = useWorkspaceArchive({
-    serverId: serverId ?? "",
-    workspaceId: fields?.id ?? "",
-    workspaceKind: fields?.workspaceKind ?? "directory",
-    workspaceDirectory: fields?.workspaceDirectory ?? "",
-    name: fields?.name ?? "",
-    diffStat: fields?.diffStat,
-    onArchiveStarted: redirectAfterArchive,
-  });
+  const archiveController = useWorkspaceArchive(
+    serverId && fields
+      ? {
+          serverId,
+          workspaceId: fields.id,
+          workspaceKind: fields.workspaceKind,
+          workspaceDirectory: fields.workspaceDirectory,
+          name: fields.name,
+          diffStat: fields.diffStat,
+          onArchiveStarted: redirectAfterArchive,
+        }
+      : null,
+  );
 
   const canArchive = fields !== null && fields.archivingAt === null;
 

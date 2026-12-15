@@ -37,8 +37,7 @@ const SHEET_PANE_HOST: SheetPaneHost = {
 const noop = () => undefined;
 const noSheet = () => null;
 const PANE: PaneContextValue = {
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
+  workspace: WORKSPACE_REF,
   host: "main",
   tabId: "agent_parent",
   target: { kind: "agent", agentId: "parent" },

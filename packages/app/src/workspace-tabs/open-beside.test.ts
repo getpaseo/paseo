@@ -21,8 +21,10 @@ import {
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
+import { workspaceRef } from "@/workspace/ref";
 
-const WORKSPACE_KEY = "server-1:workspace-1";
+const WORKSPACE = workspaceRef("server-1", "workspace-1");
+const WORKSPACE_KEY = WORKSPACE.key;
 
 beforeEach(() => {
   useWorkspaceLayoutStore.setState({
@@ -46,8 +48,6 @@ describe("openPreferredWorkspacePreview", () => {
 
     const tabId = openPreferredWorkspacePreview({
       workspaceKey: WORKSPACE_KEY,
-      serverId: "server-1",
-      workspaceId: "workspace-1",
       explorerSidebarPaneId: "explorer",
       lastMainPaneId: "main",
       target: { kind: "file", path: "src/preview.ts" },
@@ -75,10 +75,7 @@ describe("previews under a sheet with unsaved work", () => {
 
   afterEach(() => {
     if (sheetTabId) {
-      setPanelInstanceAttributes(
-        { serverId: "server-1", workspaceId: "workspace-1", tabId: sheetTabId },
-        { modified: false },
-      );
+      setPanelInstanceAttributes({ workspace: WORKSPACE, tabId: sheetTabId }, { modified: false });
     }
     sheetTabId = null;
   });
@@ -86,8 +83,6 @@ describe("previews under a sheet with unsaved work", () => {
   function previewFile(path: string): string | null {
     return openPreferredWorkspacePreview({
       workspaceKey: WORKSPACE_KEY,
-      serverId: "server-1",
-      workspaceId: "workspace-1",
       explorerSidebarPaneId: "explorer",
       lastMainPaneId: "main",
       target: { kind: "file", path },
@@ -110,7 +105,7 @@ describe("previews under a sheet with unsaved work", () => {
       intent: "reveal",
     });
     setPanelInstanceAttributes(
-      { serverId: "server-1", workspaceId: "workspace-1", tabId: sheetTabId ?? "" },
+      { workspace: WORKSPACE, tabId: sheetTabId ?? "" },
       { modified: true },
     );
 

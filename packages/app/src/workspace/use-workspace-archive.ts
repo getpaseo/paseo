@@ -52,18 +52,18 @@ export interface WorkspaceArchiveController {
   isShowingArchiveIndicator: boolean;
 }
 
-export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArchiveController {
-  const {
-    serverId,
-    workspaceId,
-    workspaceKind,
-    workspaceDirectory,
-    name,
-    diffStat,
-    warningLabels: customWarningLabels,
-    onArchiveStarted,
-    onSetHiding,
-  } = input;
+export function useWorkspaceArchive(
+  input: ArchiveWorkspaceInput | null,
+): WorkspaceArchiveController {
+  const serverId = input?.serverId ?? null;
+  const workspaceId = input?.workspaceId ?? null;
+  const workspaceKind = input?.workspaceKind ?? null;
+  const workspaceDirectory = input?.workspaceDirectory ?? null;
+  const name = input?.name ?? null;
+  const diffStat = input?.diffStat;
+  const customWarningLabels = input?.warningLabels;
+  const onArchiveStarted = input?.onArchiveStarted ?? null;
+  const onSetHiding = input?.onSetHiding;
   const { t } = useTranslation();
   const toast = useToast();
   const warningLabels = useMemo(
@@ -77,6 +77,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
 
   const archiveWorkspaceRecord = useCallback(
     async (options?: { force: boolean }) => {
+      if (!serverId || !workspaceId) {
+        return;
+      }
       const client = getHostRuntimeStore().getClient(serverId);
       if (!client) {
         toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
@@ -85,7 +88,7 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
       const workspace = { serverId, workspaceId };
       onSetHiding?.(true);
       try {
-        onArchiveStartedRef.current(workspace);
+        onArchiveStartedRef.current?.(workspace);
         if (supportsWorkspaceArchiveUndo(serverId)) {
           await archiveWorkspaceWithUndo({
             client,
@@ -113,6 +116,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   // Ask the host what the archive would lose (combined with any running agents).
   const confirmWorktreeArchive = useCallback(
     async (context: WorkspaceArchiveConfirmContext): Promise<{ force: boolean } | null> => {
+      if (!serverId || !workspaceId || workspaceDirectory === null || name === null) {
+        return null;
+      }
       const client = getHostRuntimeStore().getClient(serverId);
       if (!client) {
         toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
@@ -147,6 +153,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
 
   const confirmRunningAgentsArchive = useCallback(
     async (context: WorkspaceArchiveConfirmContext): Promise<{ force: boolean } | null> => {
+      if (!serverId || !workspaceId || name === null) {
+        return null;
+      }
       const { runningAgentCount } = getCurrentWorkspaceArchiveImpact({ serverId, workspaceId });
       if (runningAgentCount === 0) {
         return { force: false };
@@ -165,7 +174,8 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   );
 
   const readIsConfirming = useCallback(
-    () => isWorkspaceArchiveAttemptPending({ serverId, workspaceId }),
+    () =>
+      serverId && workspaceId ? isWorkspaceArchiveAttemptPending({ serverId, workspaceId }) : false,
     [serverId, workspaceId],
   );
   const isConfirming = useSyncExternalStore(
@@ -174,7 +184,10 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
     readIsConfirming,
   );
   const readIsShowingArchiveIndicator = useCallback(
-    () => isWorkspaceArchiveIndicatorVisible({ serverId, workspaceId }),
+    () =>
+      serverId && workspaceId
+        ? isWorkspaceArchiveIndicatorVisible({ serverId, workspaceId })
+        : false,
     [serverId, workspaceId],
   );
   const isShowingArchiveIndicator = useSyncExternalStore(
@@ -184,6 +197,9 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
   );
 
   const archive = useCallback(() => {
+    if (!serverId || !workspaceId || !workspaceKind) {
+      return;
+    }
     let confirm:
       | ((context: WorkspaceArchiveConfirmContext) => Promise<{ force: boolean } | null>)
       | undefined;

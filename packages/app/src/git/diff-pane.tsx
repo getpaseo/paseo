@@ -97,6 +97,7 @@ import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
@@ -1755,6 +1756,7 @@ export function ChangesSurface({
     });
   }, [cwd, isRefreshing, runRefresh, serverId, t, toast]);
 
+  const workspace = parseWorkspaceRef({ serverId, workspaceId });
   const {
     status,
     isStatusLoading,
@@ -1778,7 +1780,7 @@ export function ChangesSurface({
   } = useWorkingDiff({
     presentation,
     serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspace,
     cwd,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: isActive,
@@ -1947,8 +1949,7 @@ export function ChangesSurface({
         hasDiff={presentation !== "tree"}
         model={reviewFeedback.model}
         state={reviewFeedback.state}
-        serverId={serverId}
-        workspaceId={workspaceId}
+        workspace={workspace}
       />
     </View>
   );

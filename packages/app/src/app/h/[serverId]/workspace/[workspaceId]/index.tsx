@@ -22,13 +22,8 @@ import {
   shouldKeepWorkspaceDeckEntryMounted,
 } from "@/screens/workspace/workspace-deck-retention";
 import { workspaceDeckRetentionLimit } from "@/constants/resource-budget";
-import {
-  decodeHostRouteSegment,
-  decodeWorkspaceIdFromPathSegment,
-  parseWorkspaceOpenIntent,
-  type WorkspaceOpenIntent,
-} from "@/utils/host-routes";
-import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
+import { parseWorkspaceOpenIntent, type WorkspaceOpenIntent } from "@/utils/host-routes";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   replaceBrowserRouteWithCanonicalHostWorkspaceRoute,
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
@@ -100,35 +95,29 @@ export default function HostWorkspaceIndexRoute() {
 function HostWorkspaceRouteContent() {
   const navigation = useNavigation();
   const params = useLocalSearchParams<{
-    serverId?: string | string[];
-    workspaceId?: string | string[];
     open?: string | string[];
   }>();
-  const rawServerId = getParamValue(params.serverId);
-  const serverId = rawServerId ? decodeHostRouteSegment(rawServerId).trim() : "";
-  const workspaceValue = getParamValue(params.workspaceId);
-  const workspaceId = workspaceValue ? decodeWorkspaceIdFromPathSegment(workspaceValue) : null;
-  const routeWorkspace = parseWorkspaceRef({ serverId, workspaceId });
+  const activeWorkspace = useActiveWorkspaceRef();
   const openValue = getParamValue(params.open);
   // A restored workspace with no open chat has nothing else demanding its host's directory on a
   // phone, where the sidebar only demands while its panel is active. Without demand the deck
   // waits on workspace hydration that never starts.
-  useDirectoryDemand(routeWorkspace?.serverId ?? serverId);
+  useDirectoryDemand(activeWorkspace?.serverId);
   useEffect(() => {
-    if (!routeWorkspace) {
+    if (!activeWorkspace) {
       return;
     }
     stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit();
-  }, [routeWorkspace]);
+  }, [activeWorkspace]);
 
   useLayoutEffect(() => {
-    if (!openValue || !routeWorkspace) return;
+    if (!openValue || !activeWorkspace) return;
     const openIntent = parseWorkspaceOpenIntent(openValue);
     if (openIntent) {
       prepareWorkspaceTab(
         {
-          serverId: routeWorkspace.serverId,
-          workspaceId: routeWorkspace.workspaceId,
+          serverId: activeWorkspace.serverId,
+          workspaceId: activeWorkspace.workspaceId,
           target: getOpenIntentTarget(openIntent),
           pin: openIntent.kind === "agent",
         },
@@ -140,16 +129,15 @@ function HostWorkspaceRouteContent() {
         setParams: (params: { open?: string | undefined }) => void;
       },
     });
-  }, [navigation, openValue, routeWorkspace]);
+  }, [navigation, openValue, activeWorkspace]);
 
-  return <WorkspaceDeck />;
+  return <WorkspaceDeck activeSelection={activeWorkspace} />;
 }
 
-function WorkspaceDeck() {
+function WorkspaceDeck({ activeSelection }: { activeSelection: WorkspaceRef | null }) {
   // The compiler caches render-time Date.now() without this directive.
   "use no memo";
 
-  const activeSelection = useActiveWorkspaceRef();
   const [retainedSelections, setRetainedSelections] = useState<RetainedWorkspaceSelection[]>(() =>
     activeSelection ? [{ selection: activeSelection, inactiveSince: null }] : [],
   );

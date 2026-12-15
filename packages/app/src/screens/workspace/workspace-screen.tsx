@@ -297,7 +297,7 @@ function useSyncWorkspaceActiveBrowser(input: {
   );
 
   useEffect(() => {
-    if (!getIsElectron() || !input.serverId || !input.workspaceId) {
+    if (!getIsElectron()) {
       return;
     }
     void getDesktopHost()?.browser?.setWorkspaceActiveBrowser?.({
@@ -970,13 +970,11 @@ function renderWorkspaceScreenGateShell(input: {
 
 function WorkspaceDocumentTitleEffectSlot({
   tab,
-  serverId,
-  workspaceId,
+  workspace,
   isRouteFocused,
 }: {
   tab: WorkspaceTabDescriptor | null;
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   isRouteFocused: boolean;
 }) {
   if (!isRouteFocused || !isWeb || !tab) {
@@ -984,7 +982,7 @@ function WorkspaceDocumentTitleEffectSlot({
   }
 
   return (
-    <WorkspaceTabPresentationResolver tab={tab} serverId={serverId} workspaceId={workspaceId}>
+    <WorkspaceTabPresentationResolver tab={tab} workspace={workspace}>
       {(presentation) => (
         <WorkspaceDocumentTitleEffect
           label={presentation.label}
@@ -1163,12 +1161,12 @@ function resolveCommandCenterPanelTarget(target: WorkspacePanelTarget): Workspac
 }
 
 function useLastMainPane(input: {
-  workspaceKey: string | null;
+  workspaceKey: string;
   layout: WorkspaceLayout | null;
   explorerSidebarPaneId: string | null;
 }) {
-  const lastMainPaneRef = useRef<{ workspaceKey: string | null; paneId: string | null }>({
-    workspaceKey: null,
+  const lastMainPaneRef = useRef<{ workspaceKey: string; paneId: string | null }>({
+    workspaceKey: input.workspaceKey,
     paneId: null,
   });
   if (lastMainPaneRef.current.workspaceKey !== input.workspaceKey) {
@@ -1179,14 +1177,6 @@ function useLastMainPane(input: {
     lastMainPaneRef.current.paneId = focusedPaneId;
   }
   return lastMainPaneRef;
-}
-
-function isFocusedWorkspaceRoute(input: {
-  isRouteFocused: boolean;
-  serverId: string;
-  workspaceId: string;
-}): boolean {
-  return input.isRouteFocused && input.serverId !== "" && input.workspaceId !== "";
 }
 
 function resolveCenterColumnChromeState(input: {
@@ -2591,13 +2581,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   );
 
   // Shared by every handler below: these actions only exist on a focused workspace route.
-  const workspaceActionsEnabled = isFocusedWorkspaceRoute({
-    isRouteFocused,
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-  });
-
-  const workspaceHandlerOptions = { enabled: workspaceActionsEnabled };
+  const workspaceHandlerOptions = { enabled: isRouteFocused };
   useActionHandler(
     [
       "paseo/workspace.tab.close-current",
@@ -2675,10 +2659,10 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   // Gated on the same predicate as the header menu item, so the command center never lists a
   // Show setup entry the menu would hide.
   useActionHandler("paseo/workspace.setup.show", handleOpenSetupTab, {
-    enabled: workspaceActionsEnabled && showWorkspaceSetup,
+    enabled: isRouteFocused && showWorkspaceSetup,
   });
   useActionHandler("paseo/workspace.tab.reopen-closed", handleReopenClosedTab, {
-    enabled: workspaceActionsEnabled && canReopenClosedTab,
+    enabled: isRouteFocused && canReopenClosedTab,
   });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
@@ -2735,8 +2719,6 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
         onOpenPreferredTarget: (target, source) => {
           openPreferredWorkspacePreview({
             workspaceKey,
-            serverId: normalizedServerId,
-            workspaceId: normalizedWorkspaceId,
             explorerSidebarPaneId,
             lastMainPaneId,
             target,
@@ -2782,8 +2764,6 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
       panelRevisions,
       handleOpenWorkspaceFileFromPane,
       navigateToTabId,
-      normalizedServerId,
-      normalizedWorkspaceId,
       canRenderDesktopPaneSplits,
       openImportSheet,
       openInSidePane,
@@ -2802,8 +2782,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   );
   const focusedPaneTabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
   const modifiedFocusedPaneTabIds = useModifiedPanelTabIds({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     tabIds: focusedPaneTabIds,
   });
   const focusedPaneTabDescriptorMap = useStableTabDescriptorMap(tabs);
@@ -3131,8 +3110,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
           paneId={actions.pane?.id}
           tabs={headerTabs}
           activeTabKey={headerActiveTabKey}
-          normalizedServerId={normalizedServerId}
-          normalizedWorkspaceId={normalizedWorkspaceId}
+          workspace={workspace}
           onSelectSwitcherTab={handleSelectSwitcherTab}
           createTerminalDisabled={createTerminalDisabled}
           onCreateDraftTab={handleCreateDraftTab}
@@ -3150,8 +3128,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
       );
     },
     [
-      normalizedServerId,
-      normalizedWorkspaceId,
+      workspace,
       handleSelectSwitcherTab,
       createTerminalDisabled,
       handleCreateDraftTab,
@@ -3268,9 +3245,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
         compact={isMobile}
         hideCompactHeader={hideCompactSplitHeader}
         onExitFocusMode={toggleFocusMode}
-        workspaceKey={workspaceKey}
-        normalizedServerId={normalizedServerId}
-        normalizedWorkspaceId={normalizedWorkspaceId}
+        workspace={workspace}
         isWorkspaceFocused={isPaneRouteFocused}
         uiTabs={uiTabs}
         hoveredCloseTabKey={hoveredCloseTabKey}
@@ -3303,13 +3278,11 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     isMissingWorkspaceDirectory,
     renderWorkspaceScreenHeader,
     renderCompactWorkspaceHeader,
-    workspaceKey,
     desktopFocusModeEnabled,
     isMobile,
     hideCompactSplitHeader,
     toggleFocusMode,
-    normalizedServerId,
-    normalizedWorkspaceId,
+    workspace,
     isPaneRouteFocused,
     uiTabs,
     hoveredCloseTabKey,
@@ -3378,8 +3351,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
               ownsKeyboardShortcuts={false}
               isFocused={isRouteFocused}
               tabs={desktopTabRowItems}
-              normalizedServerId={normalizedServerId}
-              normalizedWorkspaceId={normalizedWorkspaceId}
+              workspace={workspace}
               setHoveredCloseTabKey={setHoveredCloseTabKey}
               onNavigateTab={navigateToTabId}
               onCloseTab={handleCloseTabById}
@@ -3412,8 +3384,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     focusedPaneIdOrUndefined,
     isRouteFocused,
     desktopTabRowItems,
-    normalizedServerId,
-    normalizedWorkspaceId,
+    workspace,
     navigateToTabId,
     handleCloseTabById,
     handleCopyResumeCommand,
@@ -3462,8 +3433,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
       <ExplorerSidebarDock
         pane={explorerPane}
         uiTabs={uiTabs}
-        normalizedServerId={normalizedServerId}
-        normalizedWorkspaceId={normalizedWorkspaceId}
+        workspace={workspace}
         isWorkspaceFocused={isPaneRouteFocused}
         paneFocusSuspended={effectivePaneFocusSuspended}
         closingTabIds={closingTabIds}
@@ -3495,8 +3465,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     explorerPane,
     workspaceKey,
     uiTabs,
-    normalizedServerId,
-    normalizedWorkspaceId,
+    workspace,
     isRouteFocused,
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
@@ -3573,8 +3542,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
         <WorkspaceToastChromeSlot active={isRouteFocused} focusMode={desktopFocusModeEnabled} />
         <WorkspaceDocumentTitleEffectSlot
           tab={activeTabDescriptor}
-          serverId={normalizedServerId}
-          workspaceId={normalizedWorkspaceId}
+          workspace={workspace}
           isRouteFocused={isRouteFocused}
         />
         <WorkspacePanelSurface
@@ -3587,8 +3555,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
               layout={workspaceLayout}
               explorerSidebarPaneId={explorerSidebarPaneId}
               allowCrossPane={layoutMode === "split-panes"}
-              normalizedServerId={normalizedServerId}
-              normalizedWorkspaceId={normalizedWorkspaceId}
+              workspace={workspace}
               uiTabs={uiTabs}
               onMoveTabToPane={handleMoveTabToPane}
               onReorderTabsInPane={handleReorderTabsInPane}

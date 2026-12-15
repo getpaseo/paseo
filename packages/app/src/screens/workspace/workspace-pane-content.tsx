@@ -71,8 +71,7 @@ export function buildWorkspacePaneContentModel({
     key: `${workspace.key}:${tab.tabId}`,
     Component: registration.component,
     paneContextValue: {
-      serverId: workspace.serverId,
-      workspaceId: workspace.workspaceId,
+      workspace,
       host,
       tabId: tab.tabId,
       target: tab.target,
@@ -143,8 +142,7 @@ export function WorkspacePaneContent({
   const openImportSheet = useStableEvent(paneContextValue.openImportSheet);
   const stablePaneContextValue = useMemo(
     () => ({
-      serverId: paneContextValue.serverId,
-      workspaceId: paneContextValue.workspaceId,
+      workspace: paneContextValue.workspace,
       host: paneContextValue.host,
       tabId: paneContextValue.tabId,
       target: paneContextValue.target,
@@ -166,12 +164,11 @@ export function WorkspacePaneContent({
       openTab,
       openPreferredTarget,
       openTargetToSide,
-      paneContextValue.serverId,
+      paneContextValue.workspace,
       paneContextValue.panelRevision,
       paneContextValue.tabId,
       paneContextValue.target,
       paneContextValue.state,
-      paneContextValue.workspaceId,
       paneContextValue.host,
       paneContextValue.openTargetToSide,
       retargetCurrentTab,

@@ -61,8 +61,7 @@ export function useActiveWorkspaceExplorerIntent(input: {
   );
   const minWidth =
     useExplorerActivePanelMinWidth({
-      serverId: activeWorkspace?.serverId ?? "",
-      workspaceId: activeWorkspace?.workspaceId ?? "",
+      workspace: activeWorkspace,
       pane: activeExplorerPane,
       tabs: activeExplorerTabs,
     }) ?? MIN_EXPLORER_SIDEBAR_WIDTH;

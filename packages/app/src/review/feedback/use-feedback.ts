@@ -5,7 +5,7 @@ import {
   clearSentReviewDraftComments,
 } from "../store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { deriveWorkspaceTabModel } from "@/screens/workspace/workspace-tab-model";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -30,15 +30,13 @@ const feedbackScope = createReviewFeedbackScope();
 export function useReviewFeedback(input: {
   reviewDraftKey: string;
   serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef | null;
   attachment: FeedbackAttachment | null;
 }) {
-  const { serverId, reviewDraftKey, workspaceId } = input;
+  const { serverId, reviewDraftKey, workspace } = input;
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();
-  const workspaceKey = workspaceId
-    ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
-    : null;
+  const workspaceKey = workspace?.key ?? null;
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const { settings } = useAppSettings();
@@ -87,20 +85,21 @@ export function useReviewFeedback(input: {
               activeTurnBehavior,
             ),
           });
-          live.current.toast.show(
-            createElement(FeedbackSentMessage, {
-              recipient,
-              serverId,
-              workspaceId: workspaceId ?? "",
-            }),
-            { variant: "success" },
-          );
+          if (workspace) {
+            live.current.toast.show(
+              createElement(FeedbackSentMessage, {
+                recipient,
+                workspace,
+              }),
+              { variant: "success" },
+            );
+          }
         },
         clearSent: (sentComments) =>
           clearSentReviewDraftComments({ key: reviewDraftKey, comments: sentComments }),
         failedMessage: () => i18n.t("review.feedback.failed"),
       }),
-    [reviewDraftKey, serverId, workspaceKey, workspaceId],
+    [reviewDraftKey, serverId, workspace, workspaceKey],
   );
   useEffect(() => {
     model.refresh();

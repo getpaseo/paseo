@@ -26,6 +26,7 @@ import {
 import { commitDiffPanelRegistration } from "@/panels/diff-panel";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { workspaceRef } from "@/workspace/ref";
 import {
   addReviewDraftComment,
   buildReviewDraftKey,
@@ -116,8 +117,7 @@ const ZERO_INSETS = { top: 0, right: 0, bottom: 0, left: 0 };
 const BOTTOM_CLEARANCE_INSETS = { top: 0, right: 0, bottom: 80, left: 0 };
 
 const COMMIT_PANE_CONTEXT: PaneContextValue = {
-  serverId: "srv-1",
-  workspaceId: "ws-1",
+  workspace: workspaceRef("srv-1", "ws-1"),
   host: "main",
   tabId: "commit-tab",
   target: { kind: "commit_diff", sha: "abc1234" },

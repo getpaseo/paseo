@@ -30,6 +30,7 @@ import {
   observeProviderSubagentTimeline,
   loadOlderProviderSubagentTimeline,
   useProviderSubagentStore,
+  type ProviderSubagentTimelineState,
 } from "@/subagents/provider-store";
 import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
@@ -37,7 +38,7 @@ import type { StreamItem } from "@/types/stream";
 import { deriveSubagentStatusBucket } from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
-import { parseWorkspaceRef } from "@/workspace/ref";
+import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -124,12 +125,7 @@ function useProviderSubagentTimelineState(input: {
   serverId: string;
   parentAgentId: string;
   subagentId: string;
-  timeline: ReturnType<typeof useProviderSubagentStore.getState>["timelines"] extends Map<
-    string,
-    infer V
-  >
-    ? V | null
-    : never;
+  timeline: ProviderSubagentTimelineState | null;
 }) {
   const { client, isConnected, supported, serverId, parentAgentId, subagentId, timeline } = input;
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -195,7 +191,8 @@ function useProviderSubagentTimelineState(input: {
 
 function ProviderSubagentPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
+  const { workspace, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   invariant(target.kind === "provider_subagent", "ProviderSubagentPanel requires provider target");
   const key = providerSubagentKey(serverId, target.parentAgentId, target.subagentId);
   const streamId = `provider:${encodeURIComponent(target.parentAgentId)}:${encodeURIComponent(target.subagentId)}`;
@@ -223,10 +220,14 @@ function ProviderSubagentPanel() {
     providerParentSubagentId: target.subagentId,
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
-  const sheetTabFor = useSubagentSheetTab(
-    parseWorkspaceRef({ serverId, workspaceId })?.key ?? null,
-    tabId,
-  );
+  const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
+  const openWorkspaceDirectory = useCallback(() => {
+    openExplorerSidebarView({
+      isCompact,
+      workspaceKey: workspace.key,
+      view: "files",
+    });
+  }, [isCompact, workspace.key]);
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
       openTab({ kind: "provider_subagent", parentAgentId, subagentId });
@@ -288,6 +289,7 @@ function ProviderSubagentPanel() {
           pendingPermissions={EMPTY_PERMISSIONS}
           isAuthoritativeHistoryReady
           onOpenWorkspaceFile={openFileInWorkspace}
+          onOpenWorkspaceDirectory={openWorkspaceDirectory}
           readOnly
           historyPagination={historyPagination}
           bottomOverlayTailClearance={childTrackClearance.tail}
