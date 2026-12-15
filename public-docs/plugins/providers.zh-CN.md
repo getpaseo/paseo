@@ -69,7 +69,7 @@ export function createProvider(): ProviderRegistration {
 
 把原生 SDK、进程和流保留在连接的实现内部。在发布之前，把它的输出转换为 `ProviderEvent` 对象。
 
-若要共享登录状态，请注册一个独立的[认证来源](/docs/plugins/reference#authentication-sources)，并在 Provider 上设置可选的 `authentication: { sourceId, credentialType }` 关联。在 Provider 后端为状态检查、目录和会话创建获取凭据。
+若要共享登录状态，请注册一个独立的[认证来源](/docs/plugins/reference#authentication-sources)，并在 Provider 上设置可选的 `authentication: { sourceId, credentialType? }` 关联。对于带凭据的来源，请在 Provider 后端为状态检查、目录和会话创建获取凭据；关联到仅登录来源时可省略 `credentialType`。
 
 ## 启动 Provider CLI {#launch-the-provider-cli}
 

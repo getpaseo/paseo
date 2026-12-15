@@ -38,5 +38,20 @@ export function registerConsumer(server: PluginServerContext) {
       throw new Error("The synthetic example does not run agents");
     },
   });
+  server.registerProvider({
+    id: "synthetic-login-only-example",
+    label: "Synthetic login-only linkage example",
+    authentication: { sourceId: "synthetic-login-only" },
+    async status() {
+      return {
+        available: false,
+        diagnostic:
+          "Demonstrates login-only authentication linkage; this is not an agent provider.",
+      };
+    },
+    async connect() {
+      throw new Error("The synthetic example does not run agents");
+    },
+  });
   return cleanup;
 }

@@ -36,11 +36,17 @@ export function describeAttempt(attempt: AuthAttempt): string {
     lines.push(attempt.step.message);
     if (attempt.step.expiresAt) lines.push(`Step deadline: ${attempt.step.expiresAt}`);
     for (const action of attempt.step.actions) {
-      lines.push(
-        action.type === "open_url"
-          ? `${action.label}: ${action.url}`
-          : `${action.instruction}: ${action.code}`,
-      );
+      switch (action.type) {
+        case "open_url":
+          lines.push(`${action.label}: ${action.url}`);
+          break;
+        case "show_code":
+          lines.push(`${action.instruction}: ${action.code}`);
+          break;
+        case "copy_command":
+          lines.push(`${action.label}: ${action.command}`);
+          break;
+      }
     }
   }
   if (attempt.prompt)

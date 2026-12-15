@@ -16,8 +16,14 @@ import { describeAttempt, observeFlow, receipt, type AttemptReceipt } from "./in
 
 function sourceDetail(source: AuthSource): string {
   const status = source.status;
-  if (status.status === "connected")
-    return `${status.accountLabel ?? ""}${status.expiresAt ? ` (expires ${status.expiresAt})` : ""}`;
+  if (status.status === "connected") {
+    let via: string | undefined;
+    if (status.via === "env_override") {
+      via = status.envKey ? `env_override (${status.envKey})` : "env_override";
+    }
+    const base = [status.accountLabel, via].filter(Boolean).join(" · ");
+    return `${base}${status.expiresAt ? `${base ? " " : ""}(expires ${status.expiresAt})` : ""}`;
+  }
   if (status.status === "sign_in_required") return status.reason;
   return status.message;
 }
@@ -121,8 +127,9 @@ async function begin(sourceId: string, options: CommandOptions, wait: boolean) {
         code: "AUTH_METHOD_REQUIRED",
         message: `Choose --method: ${source.methods.map((method) => method.id).join(", ")}`,
       };
+    const startOptions = options.open === false ? { isLocalClient: false } : undefined;
     const { attempt } = await client.authentication
-      .start(sourceId, methodId)
+      .start(sourceId, methodId, startOptions)
       .catch((error: unknown) => {
         if (!(error instanceof DaemonConnectionError)) throw error;
         throw {

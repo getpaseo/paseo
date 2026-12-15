@@ -25,7 +25,21 @@ export function createSyntheticSource(): AuthenticationSource<{
       const displayName = await flow.requestInput({
         message: "Synthetic demonstration: no real account is used.",
         actions: [
-          { type: "open_url", url: "https://example.com", label: "Example website (no sign-in)" },
+          ...(flow.isLocalClient
+            ? [
+                {
+                  type: "open_url" as const,
+                  url: "https://example.com",
+                  label: "Example website (no sign-in)",
+                },
+              ]
+            : [
+                {
+                  type: "copy_command" as const,
+                  command: "paseo auth login synthetic-auth --method demonstrate",
+                  label: "Copy local login command",
+                },
+              ]),
           {
             type: "show_code",
             code: "SYNTHETIC",
@@ -54,6 +68,59 @@ export function createSyntheticSource(): AuthenticationSource<{
     async disconnect() {
       login = undefined;
       rejected = false;
+    },
+  };
+}
+
+/**
+ * Login-only source (no vended `credential` or `acquire()`).
+ * Demonstrates `credentialBindingKey`, `copy_command`, `isLocalClient`, and `env_override` status.
+ */
+export function createLoginOnlySource(): AuthenticationSource {
+  let accountLabel: string | undefined;
+  return {
+    id: "synthetic-login-only",
+    label: "Synthetic login-only source",
+    credentialBindingKey: "synthetic:default",
+    methods: [{ id: "command", label: "Interactive command login" }],
+    async status() {
+      const envOverride = process.env.SYNTHETIC_DEMO_TOKEN;
+      if (envOverride) {
+        return {
+          status: "connected",
+          via: "env_override",
+          envKey: "SYNTHETIC_DEMO_TOKEN",
+        };
+      }
+      if (accountLabel) {
+        return {
+          status: "connected",
+          via: "login",
+          accountLabel,
+        };
+      }
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_method, flow) {
+      const label = await flow.requestInput({
+        message: flow.isLocalClient
+          ? "Local client detected. Confirm synthetic session label:"
+          : "Remote or headless client detected. Copy and run on the host or enter label:",
+        actions: [
+          {
+            type: "copy_command",
+            command: "paseo auth login synthetic-login-only --method command",
+            label: "Copy CLI login command",
+          },
+        ],
+        input: { label: "Session label", secret: false },
+      });
+      await flow.commit(async () => {
+        accountLabel = label;
+      });
+    },
+    async disconnect() {
+      accountLabel = undefined;
     },
   };
 }

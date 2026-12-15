@@ -43,7 +43,9 @@ export interface PluginSettings<Schema extends ZodType> {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
-  registerAuthenticationSource<T extends import("@getpaseo/protocol/agent-types").JsonValue>(
+  registerAuthenticationSource<
+    T extends import("@getpaseo/protocol/agent-types").JsonValue = never,
+  >(
     source: import("./authentication.js").AuthenticationSource<T>,
   ): { changed(): void };
   authentication: import("./authentication.js").PluginAuthentication;

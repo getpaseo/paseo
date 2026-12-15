@@ -4151,6 +4151,7 @@ export const AuthenticationStartRequestSchema = z.object({
   requestId: z.string(),
   sourceId: z.string(),
   methodId: z.string(),
+  isLocalClient: z.boolean().optional(),
 });
 export const AuthenticationStartResponseSchema = z.object({
   type: z.literal("authentication.start.response"),

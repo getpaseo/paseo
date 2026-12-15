@@ -415,6 +415,14 @@ export class ProviderSnapshotManager {
     this.clearProviderSnapshots(providers);
   }
 
+  /** Invalidate every provider (built-in, plugin, or derived) linked to an authentication source. */
+  invalidateAuthenticationSource(sourceId: string): void {
+    const providers = Object.entries(this.generation.definitions)
+      .filter(([, definition]) => definition.authentication?.sourceId === sourceId)
+      .map(([provider]) => provider);
+    if (providers.length > 0) this.invalidateProviders(providers);
+  }
+
   private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) catalogs.delete(provider);

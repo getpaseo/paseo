@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import Copy from "lucide-react-native/icons/copy";
 import { openRecoveryStore } from "./recovery";
 import { openAuthenticationUrl, copyAuthenticationValue } from "./actions";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -10,7 +11,9 @@ import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { SelectField } from "@/components/ui/select-field";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
@@ -20,6 +23,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   openAuthentication,
   isActiveAttempt,
+  isEnvOverrideStatus,
   canCancelAttempt,
   type AuthenticationModel,
   type AuthenticationState,
@@ -48,7 +52,7 @@ export function ProviderAuthentication({
   if (!supported) return <Alert description="Update the host to manage this provider's account" />;
   return (
     <Account
-      key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType}`}
+      key={`${serverId}:${runtime?.clientGeneration}:${entry.authentication.sourceId}:${entry.authentication.credentialType ?? ""}`}
       client={client}
       serverId={serverId}
       entry={entry}
@@ -112,7 +116,8 @@ function AccountView({
     <SettingsSection title={state.source?.label ?? "Provider account"}>
       <View style={styles.content}>
         <AccountStatus state={state} providerReady={entry.status === "ready"} />
-        {state.notice ? (
+        {state.notice &&
+        !(isEnvOverrideStatus(state.source?.status) && state.notice.kind !== "error") ? (
           <Alert variant={state.notice.kind} description={state.notice.message} />
         ) : null}
         {state.pending ? (
@@ -121,7 +126,8 @@ function AccountView({
           </Text>
         ) : null}
         {state.recovering ? <Text style={styles.muted}>Restoring sign-in...</Text> : null}
-        {state.attempt ? (
+        {state.attempt &&
+        (!isEnvOverrideStatus(state.source?.status) || isActiveAttempt(state.attempt)) ? (
           <AttemptView
             model={model}
             state={state}
@@ -151,9 +157,21 @@ function AccountStatus({
   providerReady: boolean;
 }) {
   const source = state.source;
+  const envOverride = isEnvOverrideStatus(source?.status);
+  const envKey = source?.status.status === "connected" ? source.status.envKey : undefined;
   return (
     <>
-      <Text style={styles.text}>{accountStatus(state)}</Text>
+      <View style={styles.statusRow}>
+        <Text style={styles.text}>{accountStatus(state)}</Text>
+        {envOverride ? <StatusBadge variant="muted" label="Environment override" /> : null}
+      </View>
+      {envOverride ? (
+        <Text style={styles.muted}>
+          {envKey
+            ? `Clear ${envKey} in the host environment to manage sign-in here`
+            : "Clear this variable in the host environment to manage sign-in here"}
+        </Text>
+      ) : null}
       {providerReady && source?.status.status !== "connected" ? (
         <Text style={styles.muted}>
           Provider available with its effective configuration; source sign-in is optional
@@ -175,7 +193,7 @@ function SourceControls({
   size,
   disabled,
 }: ViewProps & { source: AuthSource; state: AuthenticationState }) {
-  if (source.status.status === "unavailable") return null;
+  if (source.status.status === "unavailable" || isEnvOverrideStatus(source.status)) return null;
   let signInLabel = state.attempt ? "Retry sign-in" : "Sign in";
   if (state.attempt?.state === "succeeded") signInLabel = "Sign in again";
   return (
@@ -219,46 +237,97 @@ function SourceControls({
     </>
   );
 }
+function actionValue(action: AuthStep["actions"][number]): string {
+  switch (action.type) {
+    case "open_url":
+      return action.url;
+    case "show_code":
+      return action.code;
+    case "copy_command":
+      return action.command;
+    default:
+      return "";
+  }
+}
+
+function actionKey(action: AuthStep["actions"][number], index: number): string {
+  switch (action.type) {
+    case "open_url":
+      return `open_url:${action.url}:${index}`;
+    case "show_code":
+      return `show_code:${action.code}:${index}`;
+    case "copy_command":
+      return `copy_command:${action.command}:${index}`;
+    default:
+      return `unknown:${index}`;
+  }
+}
+
 function StepAction({
   model,
   action,
   disabled,
   size,
 }: ViewProps & { action: AuthStep["actions"][number] }) {
-  const value = action.type === "open_url" ? action.url : action.code;
+  const value = actionValue(action);
   const open = useCallback(() => {
     void model.openUrl(value);
   }, [model, value]);
   const copy = useCallback(() => {
     void model.copy(value);
   }, [model, value]);
-  if (action.type === "open_url")
-    return (
-      <View style={styles.content}>
-        <Text selectable style={styles.muted}>
-          {action.url}
-        </Text>
-        <View style={styles.actions}>
-          <Button size={size} variant="outline" disabled={disabled} onPress={open}>
-            {action.label}
-          </Button>
+  switch (action.type) {
+    case "open_url":
+      return (
+        <View style={styles.content}>
+          <Text selectable style={styles.muted}>
+            {action.url}
+          </Text>
+          <View style={styles.actions}>
+            <Button size={size} variant="outline" disabled={disabled} onPress={open}>
+              {action.label}
+            </Button>
+            <Button size={size} variant="outline" disabled={disabled} onPress={copy}>
+              Copy link
+            </Button>
+          </View>
+        </View>
+      );
+    case "show_code":
+      return (
+        <View style={styles.content}>
+          <Text style={styles.muted}>{action.instruction}</Text>
+          <Text selectable style={styles.code}>
+            {action.code}
+          </Text>
           <Button size={size} variant="outline" disabled={disabled} onPress={copy}>
-            Copy link
+            Copy code
           </Button>
         </View>
-      </View>
-    );
-  return (
-    <View style={styles.content}>
-      <Text style={styles.muted}>{action.instruction}</Text>
-      <Text selectable style={styles.code}>
-        {action.code}
-      </Text>
-      <Button size={size} variant="outline" disabled={disabled} onPress={copy}>
-        Copy code
-      </Button>
-    </View>
-  );
+      );
+    case "copy_command":
+      return (
+        <View style={styles.content}>
+          <Text style={styles.muted}>{action.label}</Text>
+          <ScrollableCodeSurface tone="surface1" horizontal>
+            {action.command}
+          </ScrollableCodeSurface>
+          <View style={styles.actions}>
+            <Button
+              size={size}
+              variant="outline"
+              leftIcon={Copy}
+              disabled={disabled}
+              onPress={copy}
+            >
+              Copy command
+            </Button>
+          </View>
+        </View>
+      );
+    default:
+      return null;
+  }
 }
 function AttemptView({
   model,
@@ -277,9 +346,9 @@ function AttemptView({
       {active && attempt.step ? (
         <>
           <Text style={styles.text}>{attempt.step.message}</Text>
-          {attempt.step.actions.map((action) => (
+          {attempt.step.actions.map((action, index) => (
             <StepAction
-              key={action.type === "open_url" ? action.url : action.code}
+              key={actionKey(action, index)}
               model={model}
               action={action}
               size={size}
@@ -330,6 +399,12 @@ function accountStatus(state: AuthenticationState) {
   if (!source) return "Authentication source unavailable";
   switch (source.status.status) {
     case "connected":
+      if (source.status.via === "env_override") {
+        const via = source.status.envKey
+          ? `Connected via ${source.status.envKey}`
+          : "Connected via environment variable";
+        return source.status.accountLabel ? `${via} · ${source.status.accountLabel}` : via;
+      }
       return source.status.accountLabel ? `Connected · ${source.status.accountLabel}` : "Connected";
     case "sign_in_required":
       return source.status.reason === "missing" ? "Signed out" : "Sign in again";
@@ -370,6 +445,12 @@ function Answer({
 }
 const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[3] },
+  statusRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },

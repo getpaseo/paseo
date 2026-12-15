@@ -25,7 +25,10 @@ import {
   copyCode,
   expectProviderReady,
   expectProviderNeedsSignIn,
+  injectUnknownAuthActionOnAttempt,
+  openLoginOnlyProviderAccount,
 } from "../support/helpers/provider-authentication";
+import { leaveProviderDetail } from "../support/helpers/settings";
 
 test("provider account completes sequential plain/secret input and refreshes linked models without a manual refresh", async ({
   authentication,
@@ -214,4 +217,60 @@ test("independent effective provider configuration stays available while the sou
   await expect(
     authentication.page.getByRole("button", { name: "Sign in", exact: true }),
   ).toHaveCount(0);
+});
+
+test("login-only source renders copy_command, skips unknown action types, and distinguishes env_override", async ({
+  authentication,
+}) => {
+  await injectUnknownAuthActionOnAttempt(authentication.page);
+  await leaveProviderDetail(authentication.page);
+  await openLoginOnlyProviderAccount(authentication.page);
+
+  await expect(authentication.page.getByText("Signed out", { exact: true })).toBeVisible();
+  await signIn(authentication, "Command login");
+
+  // Unknown future action type is skipped cleanly without crashing or showing fallback text.
+  await expect(authentication.page.getByText("Should be skipped cleanly")).toHaveCount(0);
+  await expect(authentication.page.getByText("Copy CLI command", { exact: true })).toBeVisible();
+  await expect(
+    authentication.page.getByText("paseo auth login synthetic-login-only --method command"),
+  ).toBeVisible();
+
+  await authentication.page.bringToFront();
+  await authentication.page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(authentication.page.url()).origin,
+  });
+  await authentication.page.getByRole("button", { name: "Copy command", exact: true }).click();
+  await expect(authentication.page.getByText("Copied", { exact: true })).toBeVisible();
+  expect(await authentication.page.evaluate(() => navigator.clipboard.readText())).toBe(
+    "paseo auth login synthetic-login-only --method command",
+  );
+
+  await answer(authentication, "Account label", "Login-only app account");
+  await expect(
+    authentication.page.getByText("Connected · Login-only app account", { exact: true }),
+  ).toBeVisible();
+
+  await control(authentication, "env-override");
+  await expect(
+    authentication.page.getByText("Connected via SYNTHETIC_DEMO_KEY", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    authentication.page.getByText("Environment override", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    authentication.page.getByText(
+      "Clear SYNTHETIC_DEMO_KEY in the host environment to manage sign-in here",
+      {
+        exact: true,
+      },
+    ),
+  ).toBeVisible();
+  await expect(
+    authentication.page.getByRole("button", { name: /^(Sign in|Disconnect|Revoke)/ }),
+  ).toHaveCount(0);
+  await expect(authentication.page.getByRole("button", { name: /^Sign-in method \(/ })).toHaveCount(
+    0,
+  );
+  await expect(authentication.page.getByText("Sign-in complete", { exact: true })).toHaveCount(0);
 });

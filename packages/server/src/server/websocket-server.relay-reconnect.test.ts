@@ -1426,4 +1426,48 @@ describe("relay external socket reconnect behavior", () => {
 
     await server.close();
   });
+
+  test("derives isSourceLocalClient only for direct non-routed loopback sockets", async () => {
+    const server = createServer();
+
+    const loopbackSocket = new MockSocket();
+    await attachDirectAndHello({
+      server,
+      socket: loopbackSocket,
+      clientId: "cid-local-loopback",
+    });
+
+    const externalIpSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(externalIpSocket, {
+      ...createDirectRequest(),
+      socket: { remoteAddress: "203.0.113.10" },
+    });
+    externalIpSocket.emit("message", JSON.stringify(createHelloMessage("cid-direct-external")));
+    await vi.waitFor(() => expect(externalIpSocket.sent.length).toBeGreaterThan(0));
+
+    const relaySocket = new MockSocket();
+    await attachRelayAndHello({
+      server,
+      socket: relaySocket,
+      clientId: "cid-relay-external",
+    });
+
+    const localIpcSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(localIpcSocket, {
+      headers: createDirectRequest().headers,
+      socket: {},
+      url: "/ws",
+    });
+    localIpcSocket.emit("message", JSON.stringify(createHelloMessage("cid-local-ipc")));
+    await vi.waitFor(() => expect(localIpcSocket.sent.length).toBeGreaterThan(0));
+
+    expect(sessionMock.instances).toHaveLength(4);
+    const [loopbackSession, externalSession, relaySession, ipcSession] = sessionMock.instances;
+    expect(loopbackSession?.args.isSourceLocalClient?.(loopbackSocket)).toBe(true);
+    expect(externalSession?.args.isSourceLocalClient?.(externalIpSocket)).toBe(false);
+    expect(relaySession?.args.isSourceLocalClient?.(relaySocket)).toBe(false);
+    expect(ipcSession?.args.isSourceLocalClient?.(localIpcSocket)).toBe(false);
+
+    await server.close();
+  });
 });

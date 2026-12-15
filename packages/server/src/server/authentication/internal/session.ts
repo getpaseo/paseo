@@ -12,8 +12,9 @@ export class AuthenticationSession {
     private readonly owner: string,
     private readonly delivery: SessionDelivery,
     private readonly emit: (message: SessionOutboundMessage) => void,
+    private readonly isSourceLocalClient: (source?: object) => boolean = () => false,
   ) {}
-  async handle(message: Request): Promise<void> {
+  async handle(message: Request, source?: object): Promise<void> {
     const host = this.service;
     if (!host) throw new Error("Authentication unavailable");
     const requestId = message.requestId;
@@ -39,7 +40,8 @@ export class AuthenticationSession {
         });
         return;
       }
-      case "authentication.start.request":
+      case "authentication.start.request": {
+        const isLocalClient = this.isSourceLocalClient(source) && message.isLocalClient !== false;
         this.emit({
           type: "authentication.start.response",
           payload: {
@@ -48,10 +50,12 @@ export class AuthenticationSession {
               owner: this.owner,
               sourceId: message.sourceId,
               methodId: message.methodId,
+              isLocalClient,
             }),
           },
         });
         return;
+      }
       case "authentication.observe_attempt.request": {
         const attempt = host.get({ owner: this.owner, id: message.attemptId });
         let unsubscribe = () => {};
@@ -111,11 +115,13 @@ export function createAuthenticationSession(options: {
   clientId: string;
   delivery: SessionDelivery;
   emit(message: SessionOutboundMessage): void;
+  isSourceLocalClient?: (source?: object) => boolean;
 }): AuthenticationSession {
   return new AuthenticationSession(
     options.runtime?.authentication,
     JSON.stringify([options.principalId ?? "owner", options.clientId]),
     options.delivery,
     options.emit,
+    options.isSourceLocalClient,
   );
 }

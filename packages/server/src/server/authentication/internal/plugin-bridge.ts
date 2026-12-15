@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { AuthSource } from "@getpaseo/protocol/messages";
 import type { AuthenticationService } from "../index.js";
 import type {
+  PluginAuthenticationSourceMetadata,
   PluginProcessMessage,
   PluginProcessRequest,
 } from "../../plugins/plugin-process-protocol.js";
@@ -20,7 +20,7 @@ export function createAuthenticationPluginBridge(
 ) {
   const pending = new Map<string, Pending>();
   const requests = new Map<string, AbortController>();
-  let sources: readonly Omit<AuthSource, "status">[] = [];
+  let sources: readonly PluginAuthenticationSourceMetadata[] = [];
   let closed = false;
   let withdrawn = false;
   const deliver = (message: PluginProcessRequest) => channel.send(message).catch(() => {});
@@ -104,13 +104,15 @@ export function createAuthenticationPluginBridge(
   }
   return {
     withdraw,
-    publish(metadata: readonly Omit<AuthSource, "status">[]) {
+    publish(metadata: readonly PluginAuthenticationSourceMetadata[]) {
       if (withdrawn) throw new Error("Authentication worker stopped");
       sources = metadata;
       try {
-        for (const source of sources)
+        for (const source of sources) {
+          const { credentialBindingKey, ...wireMetadata } = source;
           host.register({
-            metadata: source,
+            metadata: wireMetadata,
+            credentialBindingKey,
             port: {
               call: (operation, input, signal) => call(operation, source.id, input, signal),
               cancel: (attemptId) => {
@@ -119,6 +121,7 @@ export function createAuthenticationPluginBridge(
             },
             pluginId: channel.pluginId,
           });
+        }
       } catch (error) {
         host.unregisterPlugin(channel.pluginId);
         throw error;

@@ -520,3 +520,207 @@ test.each(["reference", "compact", "full"])(
   },
   30_000,
 );
+
+test("login-only sources, isLocalClient, env_override, copy_command, and credentialBindingKey siblings work end-to-end", async () => {
+  const daemon = await createTestPaseoDaemon({ pluginsEnabled: true });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.11.1",
+    clientId: "phase1b-e2e-owner",
+  });
+  let providerSub: { release(): Promise<void> } | undefined;
+  let sourceSub: { release(): Promise<void> } | undefined;
+  let attemptSub: { release(): Promise<void> } | undefined;
+
+  try {
+    await client.connect();
+    await client.installDirectoryPlugin(sourcePath);
+    await client.installDirectoryPlugin(secondPath);
+
+    // 1. Login-only source & sibling expose optional credentialType on source and linked providers.
+    await expect
+      .poll(async () => (await client.authentication.listSources()).sources.map((s) => s.id))
+      .toEqual(
+        expect.arrayContaining(["synthetic-auth", "synthetic-login-only", "synthetic-sibling"]),
+      );
+
+    const listed = await client.authentication.listSources();
+    const loginOnly = listed.sources.find((s) => s.id === "synthetic-login-only");
+    expect(loginOnly?.credentialType).toBeUndefined();
+
+    // acquire() on a login-only source cleanly returns unavailable across worker IPC.
+    const acquireResult = (await client.invokePluginRpc("second-consumer", "consume", {
+      sourceId: "synthetic-login-only",
+    })) as { status: string };
+    expect(acquireResult.status).toBe("unavailable");
+
+    // Providers linked without credentialType start at initial catalog count 1.
+    let primaryProvider: ProviderSnapshotEntry | undefined;
+    let siblingProvider: ProviderSnapshotEntry | undefined;
+    providerSub = client.observeEvents(["providers_snapshot_update"]);
+    await providerSub.ready;
+    providerSub.subscribe({
+      snapshot: () => {},
+      update: (message) => {
+        if (message.type === "providers_snapshot_update") {
+          primaryProvider =
+            message.payload.entries.find(
+              (entry) => entry.provider === "linked-login-only-fixture",
+            ) ?? primaryProvider;
+          siblingProvider =
+            message.payload.entries.find((entry) => entry.provider === "linked-sibling-fixture") ??
+            siblingProvider;
+        }
+      },
+    });
+    await client.getProvidersSnapshot();
+    await expect
+      .poll(() => ({
+        primary: primaryProvider?.models?.[0]?.id,
+        sibling: siblingProvider?.models?.[0]?.id,
+      }))
+      .toEqual({
+        primary: "login-only-model-1",
+        sibling: "sibling-model-1",
+      });
+
+    // 2. isLocalClient is derived true for loopback direct clients, and respects explicit false.
+    const { attempt: localAttempt } = await client.authentication.start(
+      "synthetic-login-only",
+      "command",
+    );
+    attemptSub = client.authentication.observeAttempt(localAttempt.id);
+    const localSnapshot = await attemptSub.ready;
+    let current = localSnapshot.attempt;
+    attemptSub.subscribe({
+      snapshot: (v) => {
+        current = v.attempt;
+      },
+      update: (msg) => {
+        if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
+      },
+    });
+    await expect.poll(() => current.prompt?.label).toBe("Account label");
+    expect(current.step?.actions).toEqual(
+      expect.arrayContaining([
+        {
+          type: "copy_command",
+          command: "paseo auth login synthetic-login-only --method command",
+          label: "Copy CLI command",
+        },
+        expect.objectContaining({ type: "show_code", code: "LOCAL-CLIENT" }),
+      ]),
+    );
+    await client.authentication.cancel(localAttempt.id);
+    await expect.poll(() => current.state).toBe("cancelled");
+    await attemptSub.release();
+    attemptSub = undefined;
+
+    const { attempt: headlessAttempt } = await client.authentication.start(
+      "synthetic-login-only",
+      "command",
+      { isLocalClient: false },
+    );
+    attemptSub = client.authentication.observeAttempt(headlessAttempt.id);
+    const headlessReady = await attemptSub.ready;
+    current = headlessReady.attempt;
+    attemptSub.subscribe({
+      snapshot: (v) => {
+        current = v.attempt;
+      },
+      update: (msg) => {
+        if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
+      },
+    });
+    await expect.poll(() => current.prompt?.label).toBe("Account label");
+    expect(current.step?.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "show_code", code: "REMOTE-CLIENT" }),
+      ]),
+    );
+    expect(current.step?.actions.some((action) => action.type === "open_url")).toBe(false);
+    await client.authentication.cancel(headlessAttempt.id);
+    await expect.poll(() => current.state).toBe("cancelled");
+    await attemptSub.release();
+    attemptSub = undefined;
+
+    // 3. credentialBindingKey serializes sibling flows and invalidates sibling source + linked providers together.
+    const { attempt: stagedAttempt } = await client.authentication.start(
+      "synthetic-login-only",
+      "staged",
+    );
+    attemptSub = client.authentication.observeAttempt(stagedAttempt.id);
+    current = (await attemptSub.ready).attempt;
+    attemptSub.subscribe({
+      snapshot: (v) => {
+        current = v.attempt;
+      },
+      update: (msg) => {
+        if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
+      },
+    });
+    await expect.poll(() => current.prompt?.label).toBe("Account label");
+
+    // Sibling start & disconnect must reject while shared credentialBindingKey is locked.
+    await expect(client.authentication.start("synthetic-sibling", "command")).rejects.toThrow();
+    await expect(client.authentication.disconnect("synthetic-sibling")).rejects.toThrow();
+
+    await client.authentication.input(stagedAttempt.id, current.prompt!.id, "Shared Alice");
+    await expect.poll(() => current.step?.message).toBe("Waiting for sibling lock release");
+    const beforePrimaryModel = primaryProvider?.models?.[0]?.id;
+    const beforeSiblingModel = siblingProvider?.models?.[0]?.id;
+    await client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
+    await expect.poll(() => current.state).toBe("succeeded");
+
+    // Both sibling sources report the shared login AND both sibling linked providers refreshed their catalogs.
+    await expect
+      .poll(async () => {
+        const res = await client.authentication.listSources();
+        return {
+          primary: res.sources.find((s) => s.id === "synthetic-login-only")?.status,
+          sibling: res.sources.find((s) => s.id === "synthetic-sibling")?.status,
+        };
+      })
+      .toEqual({
+        primary: { status: "connected", via: "login", accountLabel: "Shared Alice" },
+        sibling: { status: "connected", via: "login", accountLabel: "Shared Alice" },
+      });
+
+    await expect
+      .poll(() => ({
+        primaryChanged:
+          typeof primaryProvider?.models?.[0]?.id === "string" &&
+          primaryProvider.models[0].id !== beforePrimaryModel,
+        siblingChanged:
+          typeof siblingProvider?.models?.[0]?.id === "string" &&
+          siblingProvider.models[0].id !== beforeSiblingModel,
+      }))
+      .toEqual({
+        primaryChanged: true,
+        siblingChanged: true,
+      });
+
+    // 4. env_override surfaces via & envKey cleanly through source list and updates.
+    sourceSub = client.authentication.observeSources();
+    await sourceSub.ready;
+    await client.invokePluginRpc("authentication-fixture", "control", {
+      operation: "env-override",
+    });
+    await expect
+      .poll(async () => {
+        const res = await client.authentication.listSources();
+        return res.sources.find((s) => s.id === "synthetic-login-only")?.status;
+      })
+      .toEqual({
+        status: "connected",
+        via: "env_override",
+        envKey: "SYNTHETIC_DEMO_KEY",
+      });
+  } finally {
+    await attemptSub?.release();
+    await sourceSub?.release();
+    await providerSub?.release();
+    await client.close();
+    await daemon.close();
+  }
+}, 45_000);

@@ -813,13 +813,22 @@ type AuthProblem =
   | { status: "error"; message: string }
   | { status: "unavailable"; message: string };
 
-type AuthStatus = { status: "connected"; accountLabel?: string; expiresAt?: string } | AuthProblem;
+type AuthStatus =
+  | {
+      status: "connected";
+      accountLabel?: string;
+      expiresAt?: string;
+      via?: "login" | "env_override";
+      envKey?: string;
+    }
+  | AuthProblem;
 
 type CredentialResult<T> = { status: "available"; value: T; expiresAt?: string } | AuthProblem;
 
 type AuthAction =
   | { type: "open_url"; url: string; label: string }
-  | { type: "show_code"; code: string; instruction: string };
+  | { type: "show_code"; code: string; instruction: string }
+  | { type: "copy_command"; command: string; label: string };
 
 interface AuthStep {
   message: string;
@@ -831,6 +840,7 @@ interface AuthContext {
   signal: AbortSignal;
 }
 interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
   publish(step: AuthStep): void;
   requestInput(
     step: AuthStep & {
@@ -840,21 +850,22 @@ interface AuthFlowContext extends AuthContext {
   commit(save: () => Promise<void>): Promise<void>;
 }
 
-interface AuthenticationSource<T extends JsonValue> {
+interface AuthenticationSource<T extends JsonValue = never> {
   id: string;
   label: string;
   icon?: string;
-  credential: CredentialType<T>;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
   methods: readonly { id: string; label: string }[];
   status(context: AuthContext): Promise<AuthStatus>;
   authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
-  acquire(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
   disconnect(context: AuthContext): Promise<void>;
   revoke?(context: AuthContext): Promise<void>;
 }
 ```
 
-`JsonValue` 表示 JSON 兼容数据；`ZodType` 来自 `zod`。各方法必须拥有唯一的 ID 且至少声明一个方法。如果提供了 `icon`，它必须是相对于插件的 SVG 路径，且遵守前文 Provider 图标的限制。元数据、状态和问题消息属于公开展示数据，请使用安全文本，切勿在这些字段中放入原始厂商响应、token、登录 URL 或验证码。若需给出明确的登录指引，请从 `@getpaseo/plugin/server/authentication`（`/server` 同样导出）抛出 `AuthenticationError`：
+`JsonValue` 表示 JSON 兼容数据；`ZodType` 来自 `zod`。各方法必须拥有唯一的 ID 且至少声明一个方法。对于由自身 CLI 或运行时在磁盘管理凭据的仅登录来源，可同时省略 `credential` 和 `acquire`；当消费方需要通过 `server.authentication.acquire()` 获取结构化凭据时，请同时提供这两者。当多个来源共享同一底层凭据存储时，请设置可选的 `credentialBindingKey`，以便串行化登录、断开连接和吊销操作，并在变更时联动失效兄弟来源及关联 Provider。当环境变量覆盖了本地登录状态时，请在已连接状态中设置 `via: "env_override"` 与 `envKey`，界面与 CLI 会清楚提示生效的环境变量覆盖并隐藏本地登录或断开操作。如果提供了 `icon`，它必须是相对于插件的 SVG 路径，且遵守前文 Provider 图标的限制。元数据、状态和问题消息属于公开展示数据，请使用安全文本，切勿在这些字段中放入原始厂商响应、token、登录 URL 或验证码。若需给出明确的登录指引，请从 `@getpaseo/plugin/server/authentication`（`/server` 同样导出）抛出 `AuthenticationError`：
 
 ```ts
 import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
@@ -867,6 +878,8 @@ throw new AuthenticationError("Team policy forbids API keys. Contact your admini
 ### 凭据格式与获取 {#credential-formats-and-acquisition}
 
 凭据类型 ID 用于命名有文档约定的格式及其目标后端/权限范围，例如 `example.user-api-key.v1`。只向消费方提供必要的材料：API 密钥、签名值、访问 token、账号 ID、后端 URL 或请求头映射。将刷新 token、厂商登录会话、OAuth 校验器和存储位置保留在认证来源内部。双方 worker 都会使用各自本地的 schema 校验凭据。类型 ID 或 schema 不匹配属于编程错误。schema 和保存回调永远不会跨 worker 序列化。
+
+仅当发起方通过本地回环地址直连 daemon 主机且未传入 `--no-open`（`isLocalClient: false`）时，`flow.isLocalClient` 才为 `true`；远程、中继和移动端客户端始终为 `false`。请根据客户端位置与流程按需发布 `open_url`、`show_code` 和 `copy_command` 操作。对仅登录来源调用 `server.authentication.acquire()` 会返回 `{ status: "unavailable", message: ... }`。
 
 每个服务端插件都拥有相同的获取接口，包括不包含 Provider 的插件：
 
@@ -941,7 +954,7 @@ server.registerProvider({
   ...provider,
   authentication: {
     sourceId: "synthetic-auth",
-    credentialType: "synthetic.example-key.v1",
+    credentialType: "synthetic.example-key.v1", // 对于仅登录来源可省略。
   },
 });
 ```

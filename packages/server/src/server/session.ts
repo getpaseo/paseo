@@ -755,6 +755,7 @@ export interface SessionOptions {
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
+  isSourceLocalClient?: (source?: object) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -1478,6 +1479,7 @@ export class Session {
       clientId,
       delivery: this.delivery,
       emit: (msg) => this.emit(msg),
+      isSourceLocalClient: options.isSourceLocalClient,
     });
     this.usageSession = new UsageSession({
       isEnabled: () => daemonConfigStore.get().usage?.enabled !== false,
@@ -3148,7 +3150,7 @@ export class Session {
         return;
       }
       try {
-        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg);
+        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
         else await this.dispatchInboundMessage(msg, source);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));

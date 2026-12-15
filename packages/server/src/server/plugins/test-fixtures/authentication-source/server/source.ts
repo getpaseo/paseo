@@ -14,6 +14,9 @@ export function registerSource(server: PluginServerContext) {
     renewable = false;
   let release: (() => void) | undefined;
   let renewing: Promise<void> | undefined;
+  let sharedLoginOnlyAccount: string | undefined;
+  let envOverrideKey: string | undefined;
+  let releaseSibling: (() => void) | undefined;
   const source: AuthenticationSource<{ key: string; displayName: string }> = {
     id: "synthetic-auth",
     label: "Test synthetic source",
@@ -154,6 +157,103 @@ export function registerSource(server: PluginServerContext) {
     },
   };
   const registration = server.registerAuthenticationSource(source);
+  const loginOnlySource: AuthenticationSource = {
+    id: "synthetic-login-only",
+    label: "Test login-only source",
+    credentialBindingKey: "shared-binding",
+    methods: [
+      { id: "command", label: "Command login" },
+      { id: "staged", label: "Staged login" },
+    ],
+    async status() {
+      if (envOverrideKey) {
+        return { status: "connected", via: "env_override", envKey: envOverrideKey };
+      }
+      if (sharedLoginOnlyAccount) {
+        return { status: "connected", via: "login", accountLabel: sharedLoginOnlyAccount };
+      }
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(method, flow) {
+      const label = await flow.requestInput({
+        message: flow.isLocalClient
+          ? "Local sign-in with copyable command"
+          : "Headless sign-in with copyable command",
+        actions: [
+          {
+            type: "copy_command",
+            command: `paseo auth login synthetic-login-only --method ${method}`,
+            label: "Copy CLI command",
+          },
+          ...(flow.isLocalClient
+            ? [
+                {
+                  type: "open_url" as const,
+                  url: browserUrl,
+                  label: "Open login page",
+                },
+              ]
+            : []),
+          {
+            type: "show_code",
+            code: flow.isLocalClient ? "LOCAL-CLIENT" : "REMOTE-CLIENT",
+            instruction: "Locality diagnostic",
+          },
+        ],
+        input: { label: "Account label", secret: false },
+      });
+      if (method === "staged") {
+        flow.publish({ message: "Waiting for sibling lock release", actions: [] });
+        await new Promise<void>((resolve) => {
+          releaseSibling = resolve;
+        });
+      }
+      await flow.commit(async () => {
+        sharedLoginOnlyAccount = label;
+        saved++;
+      });
+    },
+    async disconnect() {
+      sharedLoginOnlyAccount = undefined;
+    },
+  };
+  const siblingSource: AuthenticationSource = {
+    id: "synthetic-sibling",
+    label: "Test sibling source",
+    credentialBindingKey: "shared-binding",
+    methods: [{ id: "command", label: "Sibling command login" }],
+    async status() {
+      if (envOverrideKey) {
+        return { status: "connected", via: "env_override", envKey: envOverrideKey };
+      }
+      if (sharedLoginOnlyAccount) {
+        return { status: "connected", via: "login", accountLabel: sharedLoginOnlyAccount };
+      }
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_method, flow) {
+      const label = await flow.requestInput({
+        message: "Sibling sign-in",
+        actions: [
+          {
+            type: "copy_command",
+            command: "paseo auth login synthetic-sibling",
+            label: "Copy sibling command",
+          },
+        ],
+        input: { label: "Sibling label", secret: false },
+      });
+      await flow.commit(async () => {
+        sharedLoginOnlyAccount = label;
+        saved++;
+      });
+    },
+    async disconnect() {
+      sharedLoginOnlyAccount = undefined;
+    },
+  };
+  const loginOnlyRegistration = server.registerAuthenticationSource(loginOnlySource);
+  const siblingRegistration = server.registerAuthenticationSource(siblingSource);
   server.handle(control, async ({ operation, url }) => {
     if (operation === "browser-url" && url) browserUrl = url;
     if (operation === "change" && login) login = { ...login, displayName: "Changed" };
@@ -166,8 +266,22 @@ export function registerSource(server: PluginServerContext) {
     if (operation === "revoke-fail") revokeFail = true;
     if (operation === "revoke-ok") revokeFail = false;
     if (operation === "renewable") renewable = true;
-    if (operation === "release") release?.();
-    if (operation !== "inspect") registration.changed();
+    if (operation === "env-override") envOverrideKey = "SYNTHETIC_DEMO_KEY";
+    if (operation === "env-override-clear") envOverrideKey = undefined;
+    if (operation === "login-only-reset") {
+      sharedLoginOnlyAccount = undefined;
+      envOverrideKey = undefined;
+    }
+    if (operation === "release") {
+      release?.();
+      releaseSibling?.();
+      releaseSibling = undefined;
+    }
+    if (operation !== "inspect") {
+      registration.changed();
+      loginOnlyRegistration.changed();
+      siblingRegistration.changed();
+    }
     return { saved, renewals };
   });
 }

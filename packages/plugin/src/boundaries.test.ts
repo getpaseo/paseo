@@ -2076,3 +2076,47 @@ describe("sidebar footer icon SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("authentication SDK boundary (Phase 1B)", () => {
+  it("supports login-only sources, isLocalClient, env_override, copy_command, and credentialBindingKey", () => {
+    expect(
+      typeErrors(`
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { AuthenticationSource, AuthFlowContext, AuthStatus, AuthAction } from "@getpaseo/plugin/server/authentication";
+
+      export default function contribute(server: PluginServerContext) {
+        const loginOnly: AuthenticationSource = {
+          id: "login-only",
+          label: "Login only",
+          credentialBindingKey: "shared-store:/tmp/store",
+          methods: [{ id: "cli", label: "CLI" }],
+          async status(): Promise<AuthStatus> {
+            return { status: "connected", via: "env_override", envKey: "DEMO_TOKEN" };
+          },
+          async authenticate(_methodId: string, flow: AuthFlowContext) {
+            const local: boolean = flow.isLocalClient;
+            // @ts-expect-error isLocalClient is readonly
+            flow.isLocalClient = false;
+            const actions: AuthAction[] = [
+              { type: "copy_command", command: "demo login", label: "Run login command" },
+            ];
+            flow.publish({ message: local ? "Local" : "Remote", actions });
+            await flow.commit(async () => {});
+          },
+          async disconnect() {},
+        };
+        server.registerAuthenticationSource(loginOnly);
+        server.registerProvider({
+          id: "login-only-provider",
+          label: "Login-only provider",
+          authentication: { sourceId: "login-only" },
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});

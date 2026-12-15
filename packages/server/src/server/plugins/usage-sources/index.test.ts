@@ -3794,3 +3794,95 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
     },
   ]);
 });
+
+test("invalidateCache clears cached reports and ignores in-flight fetches started before invalidation", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  let planLabel = "Account A";
+  let resolveFirstFetch: ((report: UsageReportEntry) => void) | undefined;
+  let fetchCalls = 0;
+
+  registry.register({
+    id: "auth-linked",
+    label: "Auth Linked",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return new Promise((resolve) => {
+          resolveFirstFetch = resolve;
+        });
+      }
+      return Promise.resolve({
+        status: "available",
+        planLabel,
+        windows: [],
+      });
+    },
+  });
+
+  // 1. Warm the report cache with Account A, invalidate, and verify fresh data is fetched.
+  const firstPending = registry.listReports();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  resolveFirstFetch?.({
+    status: "available",
+    planLabel: "Account A",
+    windows: [],
+  });
+  const warmReports = await firstPending;
+  expect(warmReports[0]?.report).toMatchObject({
+    status: "available",
+    planLabel: "Account A",
+  });
+  expect(fetchCalls).toBe(1);
+
+  planLabel = "Account B";
+  registry.invalidateCache();
+  const refreshedReports = await registry.listReports();
+  expect(refreshedReports[0]?.report).toMatchObject({
+    status: "available",
+    planLabel: "Account B",
+  });
+  expect(fetchCalls).toBe(2);
+
+  // 2. Now reset and verify an in-flight fetch started before invalidateCache() does not poison cache.
+  const registry2 = new UsageSourceRegistry(Date.now, 300_000);
+  let staleResolve: ((report: UsageReportEntry) => void) | undefined;
+  let phase: "stale" | "fresh" = "stale";
+  let calls2 = 0;
+  registry2.register({
+    id: "auth-linked-race",
+    label: "Auth Linked Race",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: () => {
+      calls2 += 1;
+      if (phase === "stale") {
+        return new Promise((resolve) => {
+          staleResolve = resolve;
+        });
+      }
+      return Promise.resolve({
+        status: "available",
+        planLabel: "Account B",
+        windows: [],
+      });
+    },
+  });
+
+  const staleList = registry2.listReports();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  phase = "fresh";
+  registry2.invalidateCache();
+  staleResolve?.({
+    status: "available",
+    planLabel: "Stale Account A",
+    windows: [],
+  });
+  await staleList;
+
+  const afterRace = await registry2.listReports();
+  expect(afterRace[0]?.report).toMatchObject({
+    status: "available",
+    planLabel: "Account B",
+  });
+  expect(calls2).toBe(2);
+});

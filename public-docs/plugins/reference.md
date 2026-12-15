@@ -1097,13 +1097,22 @@ type AuthProblem =
   | { status: "error"; message: string }
   | { status: "unavailable"; message: string };
 
-type AuthStatus = { status: "connected"; accountLabel?: string; expiresAt?: string } | AuthProblem;
+type AuthStatus =
+  | {
+      status: "connected";
+      accountLabel?: string;
+      expiresAt?: string;
+      via?: "login" | "env_override";
+      envKey?: string;
+    }
+  | AuthProblem;
 
 type CredentialResult<T> = { status: "available"; value: T; expiresAt?: string } | AuthProblem;
 
 type AuthAction =
   | { type: "open_url"; url: string; label: string }
-  | { type: "show_code"; code: string; instruction: string };
+  | { type: "show_code"; code: string; instruction: string }
+  | { type: "copy_command"; command: string; label: string };
 
 interface AuthStep {
   message: string;
@@ -1115,6 +1124,7 @@ interface AuthContext {
   signal: AbortSignal;
 }
 interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
   publish(step: AuthStep): void;
   requestInput(
     step: AuthStep & {
@@ -1124,22 +1134,30 @@ interface AuthFlowContext extends AuthContext {
   commit(save: () => Promise<void>): Promise<void>;
 }
 
-interface AuthenticationSource<T extends JsonValue> {
+interface AuthenticationSource<T extends JsonValue = never> {
   id: string;
   label: string;
   icon?: string;
-  credential: CredentialType<T>;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
   methods: readonly { id: string; label: string }[];
   status(context: AuthContext): Promise<AuthStatus>;
   authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
-  acquire(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
   disconnect(context: AuthContext): Promise<void>;
   revoke?(context: AuthContext): Promise<void>;
 }
 ```
 
 `JsonValue` is JSON-compatible data; `ZodType` comes from `zod`. Methods have unique IDs and at
-least one entry. `icon`, when supplied, is a plugin-relative SVG path with the provider icon
+least one entry. Omit both `credential` and `acquire` for a login-only source whose CLI or runtime
+manages its own credential store on disk; supply both together when consumers acquire structured
+credentials through `server.authentication.acquire()`. Set optional `credentialBindingKey` when
+multiple sources share the same underlying credential store so login, disconnect, revoke, and change
+notifications serialize and invalidate sibling sources and linked providers together. Set
+`via: "env_override"` with `envKey` when an environment variable overrides local login state so the
+UI and CLI report the active override without presenting local sign-in or disconnect controls.
+`icon`, when supplied, is a plugin-relative SVG path with the provider icon
 restrictions above. Metadata, status, and problem messages are public display data. Use safe
 messages, never a raw vendor response, token, login URL, or verification code in those fields.
 For deliberate sign-in guidance, throw `AuthenticationError` from
@@ -1164,7 +1182,11 @@ sessions, OAuth verifiers, and storage locators inside the source. Both workers 
 credential with their local schema. Type ID and schema mismatches are programming errors.
 Schemas and save callbacks are never serialized across workers.
 
-Every server plugin has the same acquisition interface, including plugins without a provider:
+`flow.isLocalClient` is `true` only when the initiating client connected directly over loopback to the
+daemon host and did not pass `--no-open` (`isLocalClient: false`); remote, relay, and mobile
+clients always see `false`. Publish `open_url`, `show_code`, and `copy_command` actions as
+appropriate for the client locality and flow. Calls to `server.authentication.acquire()` against a
+login-only source return `{ status: "unavailable", message: ... }`.
 
 ```ts
 import { z } from "zod";
@@ -1289,7 +1311,7 @@ server.registerProvider({
   ...provider,
   authentication: {
     sourceId: "synthetic-auth",
-    credentialType: "synthetic.example-key.v1",
+    credentialType: "synthetic.example-key.v1", // Optional for login-only sources.
   },
 });
 ```

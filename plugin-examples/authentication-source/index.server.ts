@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { createSyntheticSource } from "./server/source";
+import { createLoginOnlySource, createSyntheticSource } from "./server/source";
 export default function contribute(server: PluginServerContext) {
   server.registerAuthenticationSource(createSyntheticSource());
+  server.registerAuthenticationSource(createLoginOnlySource());
   return () => {};
 }

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import type { AuthenticationSource } from "@getpaseo/plugin/server/authentication";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   AuthProblemSchema,
   AuthSourceSchema,
@@ -10,6 +12,10 @@ import {
 } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { Logger } from "pino";
+import {
+  executeAuthenticationSourceOperation,
+  validateAuthenticationSource,
+} from "./internal/source-adapter.js";
 
 export interface AuthenticationSourcePort {
   call(
@@ -19,9 +25,14 @@ export interface AuthenticationSourcePort {
   ): Promise<unknown>;
   cancel(attemptId: string): void;
 }
+export interface AuthenticationSourceRegistration {
+  changed(): void;
+  unregister(): void;
+}
 type Metadata = Omit<AuthSource, "status">;
 interface Source {
   metadata: Metadata;
+  credentialBindingKey?: string;
   port: AuthenticationSourcePort;
   pluginId: string;
   lifetime: AbortController;
@@ -51,11 +62,13 @@ const problemSchema = z.discriminatedUnion("status", [
   }),
   ...AuthProblemSchema.options,
 ]);
+const credentialBindingKeySchema = z.string().min(1);
+
 function active(attempt: Attempt): boolean {
   return ["starting", "waiting", "finishing"].includes(attempt.snapshot.state);
 }
 
-/** Owns attempts and safe observations. Source workers own credentials and vendor decisions. */
+/** Owns attempts and safe observations. Registered sources own credentials and vendor decisions. */
 export class AuthenticationService {
   private readonly sources = new Map<string, Source>();
   private readonly retiringSources = new Map<string, Source>();
@@ -74,16 +87,22 @@ export class AuthenticationService {
   private now(): number {
     return (this.options.now ?? Date.now)();
   }
-  register({
+  private registerInternal({
     metadata,
+    credentialBindingKey,
     port,
     pluginId,
   }: {
     metadata: Metadata;
+    credentialBindingKey?: string;
     port: AuthenticationSourcePort;
     pluginId: string;
-  }): void {
+  }): Source {
     const parsed = AuthSourceSchema.omit({ status: true }).parse(metadata);
+    const parsedBindingKey =
+      credentialBindingKey !== undefined
+        ? credentialBindingKeySchema.parse(credentialBindingKey)
+        : undefined;
     const retiring = this.retiringSources.get(parsed.id);
     if (retiring?.saving || retiring?.mutating) throw new Error("Authentication is finishing");
     if (this.sources.has(parsed.id))
@@ -92,6 +111,7 @@ export class AuthenticationService {
       throw new Error("Duplicate authentication method");
     const source: Source = {
       metadata: parsed,
+      credentialBindingKey: parsedBindingKey,
       port,
       pluginId,
       lifetime: new AbortController(),
@@ -101,22 +121,108 @@ export class AuthenticationService {
     };
     this.sources.set(parsed.id, source);
     this.refreshStatus(parsed.id);
+    return source;
+  }
+  register({
+    metadata,
+    credentialBindingKey,
+    port,
+    pluginId,
+  }: {
+    metadata: Metadata;
+    credentialBindingKey?: string;
+    port: AuthenticationSourcePort;
+    pluginId: string;
+  }): void {
+    this.registerInternal({ metadata, credentialBindingKey, port, pluginId });
+  }
+  registerSource<T extends JsonValue>(
+    source: AuthenticationSource<T>,
+    options?: { credentialBindingKey?: string; ownerId?: string },
+  ): AuthenticationSourceRegistration {
+    const validated = validateAuthenticationSource(source);
+    const credentialBindingKey = options?.credentialBindingKey ?? validated.credentialBindingKey;
+    const ownerId = options?.ownerId ?? `in-process:${validated.metadata.id}:${randomUUID()}`;
+    const inProcessAttempts = new Map<string, AbortController>();
+    const port: AuthenticationSourcePort = {
+      call: async (operation, input, signal) => {
+        const controller = new AbortController();
+        const abort = () => controller.abort(signal.reason);
+        if (signal.aborted) {
+          controller.abort(signal.reason);
+        } else {
+          signal.addEventListener("abort", abort, { once: true });
+        }
+        let attemptId: string | undefined;
+        if (operation === "authenticate") {
+          attemptId = z.object({ attemptId: z.string() }).parse(input).attemptId;
+          inProcessAttempts.set(attemptId, controller);
+        }
+        try {
+          return await executeAuthenticationSourceOperation({
+            source: source as AuthenticationSource<JsonValue>,
+            operation,
+            input,
+            signal: controller.signal,
+            flowCallbacks: {
+              publish: (id, step) => {
+                this.publish({ pluginId: ownerId, id, raw: step });
+              },
+              requestInput: (id, step) => this.requestInput({ pluginId: ownerId, id, raw: step }),
+              admitCommit: async (id) => {
+                this.admitCommit({ pluginId: ownerId, id });
+              },
+              saved: async (id) => {
+                this.saved({ pluginId: ownerId, id });
+              },
+            },
+          });
+        } finally {
+          signal.removeEventListener("abort", abort);
+          if (attemptId !== undefined) inProcessAttempts.delete(attemptId);
+        }
+      },
+      cancel: (attemptId) => {
+        inProcessAttempts.get(attemptId)?.abort();
+      },
+    };
+    const registered = this.registerInternal({
+      metadata: validated.metadata,
+      credentialBindingKey,
+      port,
+      pluginId: ownerId,
+    });
+    return {
+      changed: () => {
+        if (this.sources.get(validated.metadata.id) === registered) {
+          this.changed(validated.metadata.id);
+        }
+      },
+      unregister: () => {
+        if (this.sources.get(validated.metadata.id) === registered) {
+          this.retireSource(validated.metadata.id, registered);
+        }
+      },
+    };
+  }
+  private retireSource(id: string, source: Source): void {
+    this.sources.delete(id);
+    if (source.saving || source.mutating) this.retiringSources.set(id, source);
+    source.lifetime.abort();
+    clearTimeout(source.expiry);
+    for (const attempt of this.attempts.values())
+      if (attempt.source === source && active(attempt))
+        this.finish({
+          attempt,
+          state: "failed",
+          error: "Authentication source stopped; check its status before retrying",
+        });
+    this.notify(id);
   }
   unregisterPlugin(pluginId: string): void {
     for (const [id, source] of this.sources) {
       if (source.pluginId !== pluginId) continue;
-      this.sources.delete(id);
-      if (source.saving || source.mutating) this.retiringSources.set(id, source);
-      source.lifetime.abort();
-      clearTimeout(source.expiry);
-      for (const attempt of this.attempts.values())
-        if (attempt.source === source && active(attempt))
-          this.finish({
-            attempt,
-            state: "failed",
-            error: "Authentication source stopped; check its status before retrying",
-          });
-      this.notify(id);
+      this.retireSource(id, source);
     }
   }
   list(): AuthSource[] {
@@ -131,11 +237,52 @@ export class AuthenticationService {
   private notify(id: string): void {
     for (const listener of this.listeners) listener(id);
   }
+  private sharesBinding(a: Source, b: Source): boolean {
+    return (
+      a.credentialBindingKey !== undefined &&
+      b.credentialBindingKey !== undefined &&
+      a.credentialBindingKey === b.credentialBindingKey
+    );
+  }
+  private findActiveSiblingSave(source: Source): Attempt | undefined {
+    if (!source.credentialBindingKey) return undefined;
+    for (const candidate of [...this.sources.values(), ...this.retiringSources.values()]) {
+      if (candidate !== source && this.sharesBinding(source, candidate) && candidate.saving) {
+        return candidate.saving;
+      }
+    }
+    return undefined;
+  }
+  private hasActiveSiblingMutationOrAttempt(source: Source): boolean {
+    if (!source.credentialBindingKey) return false;
+    for (const candidate of [...this.sources.values(), ...this.retiringSources.values()]) {
+      if (candidate !== source && this.sharesBinding(source, candidate) && candidate.mutating) {
+        return true;
+      }
+    }
+    for (const attempt of this.attempts.values()) {
+      if (
+        attempt.source !== source &&
+        this.sharesBinding(source, attempt.source) &&
+        active(attempt)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
   changed(id: string): void {
     const source = this.sources.get(id);
     if (!source) return;
     this.notify(id);
     this.refreshStatus(id);
+    if (!source.credentialBindingKey) return;
+    for (const sibling of this.sources.values()) {
+      if (sibling !== source && this.sharesBinding(source, sibling)) {
+        this.notify(sibling.metadata.id);
+        this.refreshStatus(sibling.metadata.id);
+      }
+    }
   }
   private refreshStatus(id: string): void {
     const source = this.sources.get(id);
@@ -197,6 +344,13 @@ export class AuthenticationService {
     try {
       if (!source)
         return { status: "unavailable", message: "Authentication source is unavailable" };
+      if (source.metadata.credentialType === undefined) {
+        outcome = "unavailable";
+        return {
+          status: "unavailable",
+          message: "Authentication source does not provide credentials",
+        };
+      }
       if (source.metadata.credentialType !== request.credentialType) {
         outcome = "format_mismatch";
         throw new Error("Credential type mismatch");
@@ -242,10 +396,12 @@ export class AuthenticationService {
     owner,
     sourceId,
     methodId,
+    isLocalClient = false,
   }: {
     owner: string;
     sourceId: string;
     methodId: string;
+    isLocalClient?: boolean;
   }): AuthAttempt {
     const source = this.sources.get(sourceId);
     if (!source) throw new Error("Authentication source is unavailable");
@@ -255,8 +411,10 @@ export class AuthenticationService {
         if (attempt.owner !== owner) throw new Error("Authentication source is busy");
         return structuredClone(attempt.snapshot);
       }
-    if (source.saving)
+    if (source.saving || this.findActiveSiblingSave(source))
       throw new Error("Authentication is finishing; wait for save or reload the source plugin");
+    if (this.hasActiveSiblingMutationOrAttempt(source))
+      throw new Error("Authentication source is busy");
     if (!source.metadata.methods.some((method) => method.id === methodId))
       throw new Error("Unknown authentication method");
     if (this.attempts.size >= 100) throw new Error("Too many authentication attempts; retry later");
@@ -279,41 +437,44 @@ export class AuthenticationService {
       }, this.options.attemptMs ?? 600_000),
     };
     this.attempts.set(id, attempt);
-    void source.port.call("authenticate", { attemptId: id, methodId }, source.lifetime.signal).then(
-      (output) => {
-        if (source.saving === attempt) source.saving = undefined;
-        this.forgetRetired(source);
-        if (!active(attempt)) {
-          this.retain(attempt);
+    void source.port
+      .call("authenticate", { attemptId: id, methodId, isLocalClient }, source.lifetime.signal)
+      .then(
+        (output) => {
+          if (source.saving === attempt) source.saving = undefined;
+          this.forgetRetired(source);
+          if (!active(attempt)) {
+            this.retain(attempt);
+            this.changed(sourceId);
+            return undefined;
+          }
+          const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
+          if (failure.success)
+            this.finish({ attempt, state: "failed", error: failure.data.failure });
+          else if (attempt.committed) this.finish({ attempt, state: "succeeded" });
+          else
+            this.finish({
+              attempt,
+              state: "failed",
+              error: "Authentication completed without saving",
+            });
           this.changed(sourceId);
           return undefined;
-        }
-        const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
-        if (failure.success) this.finish({ attempt, state: "failed", error: failure.data.failure });
-        else if (attempt.committed) this.finish({ attempt, state: "succeeded" });
-        else
-          this.finish({
-            attempt,
-            state: "failed",
-            error: "Authentication completed without saving",
-          });
-        this.changed(sourceId);
-        return undefined;
-      },
-      () => {
-        if (source.saving === attempt) source.saving = undefined;
-        this.forgetRetired(source);
-        if (active(attempt))
-          this.finish({
-            attempt,
-            state: "failed",
-            error: "Authentication failed; check source status and retry",
-          });
-        else this.retain(attempt);
-        this.changed(sourceId);
-        return undefined;
-      },
-    );
+        },
+        () => {
+          if (source.saving === attempt) source.saving = undefined;
+          this.forgetRetired(source);
+          if (active(attempt))
+            this.finish({
+              attempt,
+              state: "failed",
+              error: "Authentication failed; check source status and retry",
+            });
+          else this.retain(attempt);
+          this.changed(sourceId);
+          return undefined;
+        },
+      );
     return structuredClone(attempt.snapshot);
   }
   private owned({ owner, id }: { owner: string; id: string }): Attempt {
@@ -494,7 +655,13 @@ export class AuthenticationService {
       if (source.saving.owner !== owner) throw new Error("Authentication source is busy");
       throw new Error("Authentication is finishing; wait for save or reload the source plugin");
     }
-    if (source.mutating) throw new Error("Authentication source is busy");
+    const siblingSave = this.findActiveSiblingSave(source);
+    if (siblingSave) {
+      if (siblingSave.owner !== owner) throw new Error("Authentication source is busy");
+      throw new Error("Authentication is finishing; wait for save or reload the source plugin");
+    }
+    if (source.mutating || this.hasActiveSiblingMutationOrAttempt(source))
+      throw new Error("Authentication source is busy");
     if (revoke && !source.metadata.supportsRevoke) throw new Error("Revocation is unavailable");
     for (const attempt of this.attempts.values())
       if (attempt.source === source && active(attempt)) {

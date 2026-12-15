@@ -5095,3 +5095,100 @@ test("invalidated in-flight on_demand discovery does not overwrite persisted cat
     rmSync(cacheDir, { recursive: true, force: true });
   }
 });
+
+test("invalidateAuthenticationSource refreshes all providers linked to sourceId and leaves others warm", async () => {
+  let accountModel = "account-a-model";
+  const createPlugin = (id: string, sourceId: string): ProviderRegistration => ({
+    id,
+    label: id,
+    catalogRefresh: "on_demand",
+    authentication: { sourceId },
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: `${id}:${accountModel}`, label: `${id}:${accountModel}` }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: overrides,
+  });
+
+  try {
+    manager.replacePluginProviders([
+      createPlugin("shared-provider-a", "shared-source"),
+      createPlugin("shared-provider-b", "shared-source"),
+      createPlugin("unrelated-provider", "other-source"),
+    ]);
+
+    const initialA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const initialB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const initialOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(initialA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-a-model" })],
+    });
+    expect(initialB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-a-model" })],
+    });
+    expect(initialOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager.invalidateAuthenticationSource("shared-source");
+
+    const updatedA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const updatedB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const updatedOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(updatedA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-b-model" })],
+    });
+    expect(updatedB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-b-model" })],
+    });
+    // Unrelated provider keeps its cached catalog.
+    expect(updatedOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});

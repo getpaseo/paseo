@@ -184,6 +184,7 @@ export class UsageSourceRegistry {
   >();
   private readonly discoveryEpochBySource = new Map<string, number>();
   private readonly discoveryKeyEpoch = new Map<string, number>();
+  private cacheEpoch = 0;
   private readonly cache = new Map<
     string,
     { at: number; staleAt: number; entry: UsageReportEntry }
@@ -275,6 +276,22 @@ export class UsageSourceRegistry {
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.discoveryKeyEpoch.clear();
+  }
+
+  /** Invalidates both discovery and cached usage reports (e.g. after authentication state changes). */
+  invalidateCache(): void {
+    this.cacheEpoch++;
+    this.invalidateDiscovery();
+    this.cache.clear();
+    this.successful.clear();
+    this.pending.clear();
+    this.failures.clear();
+    this.backoff.clear();
+    for (const timer of this.backoffTimers.values()) clearTimeout(timer);
+    this.backoffTimers.clear();
+    this.observedAgents.clear();
+    this.byTarget.clear();
+    this.targetDiscovery.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -1383,6 +1400,7 @@ export class UsageSourceRegistry {
       }
       return Promise.resolve(promoted);
     }
+    const epochAtStart = this.cacheEpoch;
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known, discoveredReports);
@@ -1431,6 +1449,7 @@ export class UsageSourceRegistry {
         }
       }
       if (
+        epochAtStart === this.cacheEpoch &&
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {

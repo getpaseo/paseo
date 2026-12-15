@@ -21,34 +21,37 @@ export default function contribute(server: PluginServerContext) {
   const cleanup = server.authentication.onChanged("synthetic-auth", () => {
     changes++;
   });
-  server.handle(consume, async ({ mismatch, forceRefresh, retain, snapshot, initialization }) => {
-    if (initialization) return { status: startup, changes };
-    if (snapshot && retained) return { status: "available", name: retained.displayName, changes };
-    if (mismatch === "schema") {
+  server.handle(
+    consume,
+    async ({ sourceId, mismatch, forceRefresh, retain, snapshot, initialization }) => {
+      if (initialization) return { status: startup, changes };
+      if (snapshot && retained) return { status: "available", name: retained.displayName, changes };
+      if (mismatch === "schema") {
+        const result = await server.authentication.acquire({
+          sourceId: sourceId ?? "synthetic-auth",
+          credential: {
+            id: "synthetic.example-key.v1",
+            schema: z.object({ unexpected: z.string() }),
+          },
+        });
+        return { status: result.status, changes };
+      }
       const result = await server.authentication.acquire({
-        sourceId: "synthetic-auth",
+        sourceId: sourceId ?? "synthetic-auth",
+        forceRefresh,
         credential: {
-          id: "synthetic.example-key.v1",
-          schema: z.object({ unexpected: z.string() }),
+          id: mismatch === "id" ? "wrong-format" : "synthetic.example-key.v1",
+          schema: z.object({ key: z.string(), displayName: z.string() }),
         },
       });
-      return { status: result.status, changes };
-    }
-    const result = await server.authentication.acquire({
-      sourceId: "synthetic-auth",
-      forceRefresh,
-      credential: {
-        id: mismatch === "id" ? "wrong-format" : "synthetic.example-key.v1",
-        schema: z.object({ key: z.string(), displayName: z.string() }),
-      },
-    });
-    if (retain && result.status === "available") retained = result.value;
-    return {
-      status: result.status,
-      name: result.status === "available" ? result.value.displayName : undefined,
-      changes,
-    };
-  });
+      if (retain && result.status === "available") retained = result.value;
+      return {
+        status: result.status,
+        name: result.status === "available" ? result.value.displayName : undefined,
+        changes,
+      };
+    },
+  );
   const credential = {
     id: "synthetic.example-key.v1",
     schema: z.object({ key: z.string(), displayName: z.string() }),
@@ -103,6 +106,92 @@ export default function contribute(server: PluginServerContext) {
             catalog: {
               modes: [],
               models,
+            },
+          });
+        },
+        async close() {},
+      };
+    },
+  });
+  server.registerProvider({
+    id: "linked-login-only-fixture",
+    label: "Linked login-only fixture",
+    command: ["node"],
+    catalogRefresh: "on_demand",
+    authentication: { sourceId: "synthetic-login-only" },
+    async status() {
+      return { available: true };
+    },
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      let catalogCount = 0;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type !== "catalog") return;
+          catalogCount++;
+          listener?.({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: {
+              modes: [],
+              models: [
+                {
+                  id: `login-only-model-${catalogCount}`,
+                  label: `Login-only model ${catalogCount}`,
+                  isDefault: true,
+                },
+              ],
+            },
+          });
+        },
+        async close() {},
+      };
+    },
+  });
+  server.registerProvider({
+    id: "linked-sibling-fixture",
+    label: "Linked sibling fixture",
+    command: ["node"],
+    catalogRefresh: "on_demand",
+    authentication: { sourceId: "synthetic-sibling" },
+    async status() {
+      return { available: true };
+    },
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      let catalogCount = 0;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type !== "catalog") return;
+          catalogCount++;
+          listener?.({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: {
+              modes: [],
+              models: [
+                {
+                  id: `sibling-model-${catalogCount}`,
+                  label: `Sibling model ${catalogCount}`,
+                  isDefault: true,
+                },
+              ],
             },
           });
         },

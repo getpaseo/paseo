@@ -32,6 +32,10 @@ export function isActiveAttempt(attempt: AuthAttempt | null): boolean {
   return !!attempt && ["starting", "waiting", "finishing"].includes(attempt.state);
 }
 
+export function isEnvOverrideStatus(status: AuthSource["status"] | undefined): boolean {
+  return status?.status === "connected" && status.via === "env_override";
+}
+
 export function canCancelAttempt(state: AuthenticationState): boolean {
   return (
     state.online &&
@@ -56,7 +60,7 @@ function finishingGuidance(error: unknown): string | null {
 /** A view owns observations, never the daemon attempt. No challenge or answer is stored. */
 export function openAuthentication(
   sourceId: string,
-  credentialType: string,
+  credentialType: string | undefined,
   ports: AuthenticationPorts,
 ) {
   let state: AuthenticationState = {
@@ -143,7 +147,11 @@ export function openAuthentication(
   const applySources = (items: AuthSource[]) => {
     sourceRevision++;
     const source =
-      items.find((item) => item.id === sourceId && item.credentialType === credentialType) ?? null;
+      items.find(
+        (item) =>
+          item.id === sourceId &&
+          (credentialType === undefined || item.credentialType === credentialType),
+      ) ?? null;
     let methodId = state.methodId ?? state.attempt?.methodId ?? null;
     if (!source?.methods.some((method) => method.id === methodId)) {
       methodId = null;
@@ -243,6 +251,7 @@ export function openAuthentication(
         closed ||
         !state.online ||
         !state.source ||
+        isEnvOverrideStatus(state.source.status) ||
         !state.methodId ||
         state.pending ||
         state.recovering ||
@@ -335,6 +344,7 @@ export function openAuthentication(
         observeAttempt(state.attemptId);
     },
     disconnect() {
+      if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
       return action(
         "Disconnect",
         async () => {
@@ -346,6 +356,7 @@ export function openAuthentication(
       );
     },
     revoke() {
+      if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
       return action(
         "Revoke",
         async () => {

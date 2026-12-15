@@ -266,3 +266,54 @@ export async function expectProviderNeedsSignIn(journey: AuthenticationJourney) 
 export async function expectProviderReady(journey: AuthenticationJourney) {
   await expect(journey.page.getByTestId("provider-error")).toHaveCount(0);
 }
+
+export async function openLoginOnlyProviderAccount(page: Page) {
+  await openProviderDetail(page, "Linked login-only fixture");
+  await expect(page.getByText("Test login-only source", { exact: true })).toBeVisible();
+}
+
+export async function injectUnknownAuthActionOnAttempt(page: Page) {
+  const inject = (raw: string) => {
+    try {
+      const parsed = JSON.parse(raw) as {
+        type?: string;
+        message?: {
+          type?: string;
+          payload?: { attempt?: { step?: { actions?: unknown[] } } };
+        };
+      };
+      if (parsed.type !== "session" || !parsed.message) return raw;
+      const msgType = parsed.message.type;
+      if (
+        msgType !== "authentication.attempt.update" &&
+        msgType !== "authentication.observe_attempt.response"
+      ) {
+        return raw;
+      }
+      const actions = parsed.message.payload?.attempt?.step?.actions;
+      if (Array.isArray(actions)) {
+        actions.push({ type: "future_action_v99", title: "Should be skipped cleanly" });
+        return JSON.stringify(parsed);
+      }
+      return raw;
+    } catch {
+      return raw;
+    }
+  };
+
+  await page.routeWebSocket(daemonWsRoutePattern(), (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      if (typeof message === "string") {
+        socket.send(inject(message));
+        return;
+      }
+      socket.send(message);
+    });
+    socket.onMessage((message) => {
+      server.send(message);
+    });
+  });
+  await page.reload();
+  await expectProviderAccount(page);
+}

@@ -417,3 +417,254 @@ test("late save settlement after finalization timeout emits change even when sta
     host.close();
   }
 });
+
+test("registerSource supports login-only in-process sources, isLocalClient, and unavailable acquire", async () => {
+  const { AuthenticationError } = await import("@getpaseo/plugin/server/authentication");
+  const host = new AuthenticationService();
+  let signedIn = false;
+  let seenLocal: boolean | undefined;
+  let disconnectCalls = 0;
+  const reg = host.registerSource({
+    id: "in-process-login",
+    label: "In-process login",
+    methods: [
+      { id: "flow", label: "Flow" },
+      { id: "policy", label: "Policy" },
+      { id: "raw", label: "Raw" },
+    ],
+    async status() {
+      return signedIn
+        ? { status: "connected", accountLabel: "In-process user", via: "login" }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(methodId, flow) {
+      seenLocal = flow.isLocalClient;
+      if (methodId === "policy") throw new AuthenticationError("Blocked by policy");
+      if (methodId === "raw") throw new Error("SECRET_IN_PROCESS_ERROR");
+      flow.publish({
+        message: "Copy command",
+        actions: [{ type: "copy_command", command: "demo login", label: "Run" }],
+      });
+      await flow.commit(async () => {
+        signedIn = true;
+      });
+    },
+    async disconnect() {
+      disconnectCalls++;
+      signedIn = false;
+    },
+  });
+  try {
+    await expect
+      .poll(() => host.list()[0]?.status)
+      .toEqual({
+        status: "sign_in_required",
+        reason: "missing",
+      });
+    expect(host.list()[0]?.credentialType).toBeUndefined();
+    await expect(
+      host.acquire({
+        pluginId: "consumer",
+        request: { sourceId: "in-process-login", credentialType: "any.v1", forceRefresh: false },
+        signal: new AbortController().signal,
+      }),
+    ).resolves.toEqual({
+      status: "unavailable",
+      message: "Authentication source does not provide credentials",
+    });
+
+    const attempt = host.start({
+      owner: "owner",
+      sourceId: "in-process-login",
+      methodId: "flow",
+      isLocalClient: true,
+    });
+    await expect.poll(() => host.get({ owner: "owner", id: attempt.id }).state).toBe("succeeded");
+    expect(seenLocal).toBe(true);
+    await expect
+      .poll(() => host.list()[0]?.status)
+      .toEqual({
+        status: "connected",
+        accountLabel: "In-process user",
+        via: "login",
+      });
+
+    const policyAttempt = host.start({
+      owner: "owner",
+      sourceId: "in-process-login",
+      methodId: "policy",
+      isLocalClient: false,
+    });
+    await expect
+      .poll(() => host.get({ owner: "owner", id: policyAttempt.id }).state)
+      .toBe("failed");
+    expect(seenLocal).toBe(false);
+    expect(host.get({ owner: "owner", id: policyAttempt.id }).error).toBe("Blocked by policy");
+
+    const rawAttempt = host.start({
+      owner: "owner",
+      sourceId: "in-process-login",
+      methodId: "raw",
+    });
+    await expect.poll(() => host.get({ owner: "owner", id: rawAttempt.id }).state).toBe("failed");
+    expect(host.get({ owner: "owner", id: rawAttempt.id }).error).not.toContain(
+      "SECRET_IN_PROCESS_ERROR",
+    );
+
+    await host.disconnect({ owner: "owner", sourceId: "in-process-login", revoke: false });
+    expect(disconnectCalls).toBe(1);
+    reg.unregister();
+    expect(host.list()).toEqual([]);
+  } finally {
+    host.close();
+  }
+});
+
+test("credentialBindingKey serializes mutations across siblings and notifies all siblings on change", async () => {
+  const host = new AuthenticationService();
+  let sharedAccount: string | undefined;
+  let releaseSave!: () => void;
+  let saveStarted!: () => void;
+  let releaseDisconnect!: () => void;
+  let disconnectStarted!: () => void;
+
+  const regA = host.registerSource({
+    id: "sibling-a",
+    label: "Sibling A",
+    credentialBindingKey: "shared-dir:/tmp/a",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return sharedAccount
+        ? { status: "connected", accountLabel: sharedAccount }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_method, flow) {
+      await flow.commit(async () => {
+        saveStarted();
+        await new Promise<void>((resolve) => {
+          releaseSave = resolve;
+        });
+        sharedAccount = "SharedUser";
+      });
+    },
+    async disconnect() {
+      disconnectStarted();
+      await new Promise<void>((resolve) => {
+        releaseDisconnect = resolve;
+      });
+      sharedAccount = undefined;
+    },
+  });
+  const regB = host.registerSource({
+    id: "sibling-b",
+    label: "Sibling B",
+    credentialBindingKey: "shared-dir:/tmp/a",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return sharedAccount
+        ? { status: "connected", accountLabel: sharedAccount }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate() {},
+    async disconnect() {
+      sharedAccount = undefined;
+    },
+  });
+  const regIndependent = host.registerSource({
+    id: "independent",
+    label: "Independent",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_m, flow) {
+      await flow.commit(async () => {});
+    },
+    async disconnect() {},
+  });
+
+  try {
+    await expect
+      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"))
+      .toBe(true);
+    const notified: string[] = [];
+    host.subscribe((sourceId) => {
+      notified.push(sourceId);
+    });
+
+    const savePromise = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const attemptA = host.start({ owner: "owner-a", sourceId: "sibling-a", methodId: "save" });
+    await savePromise;
+
+    // Sibling B cannot start or disconnect while A is saving, even for same owner; independent source can.
+    expect(() => host.start({ owner: "owner-a", sourceId: "sibling-b", methodId: "save" })).toThrow(
+      /finishing|busy/,
+    );
+    await expect(
+      host.disconnect({ owner: "owner-a", sourceId: "sibling-b", revoke: false }),
+    ).rejects.toThrow(/finishing|busy/);
+    const indAttempt = host.start({ owner: "owner-a", sourceId: "independent", methodId: "save" });
+    await expect
+      .poll(() => host.get({ owner: "owner-a", id: indAttempt.id }).state)
+      .toBe("succeeded");
+
+    notified.length = 0;
+    releaseSave();
+    await expect
+      .poll(() => host.get({ owner: "owner-a", id: attemptA.id }).state)
+      .toBe("succeeded");
+    await expect
+      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status)
+      .toEqual({
+        status: "connected",
+        accountLabel: "SharedUser",
+      });
+    expect(notified).toContain("sibling-a");
+    expect(notified).toContain("sibling-b");
+
+    // Explicit changed() on B also notifies and refreshes A.
+    notified.length = 0;
+    sharedAccount = "UpdatedUser";
+    regB.changed();
+    await expect
+      .poll(() => host.list().find((s) => s.id === "sibling-a")?.status)
+      .toEqual({
+        status: "connected",
+        accountLabel: "UpdatedUser",
+      });
+    expect(notified).toContain("sibling-a");
+    expect(notified).toContain("sibling-b");
+
+    // Disconnect on A locks sibling B until disconnect finishes.
+    const disconnectPromise = new Promise<void>((resolve) => {
+      disconnectStarted = resolve;
+    });
+    const disconnecting = host.disconnect({
+      owner: "owner-a",
+      sourceId: "sibling-a",
+      revoke: false,
+    });
+    await disconnectPromise;
+    expect(() => host.start({ owner: "owner-a", sourceId: "sibling-b", methodId: "save" })).toThrow(
+      /busy/,
+    );
+    await expect(
+      host.disconnect({ owner: "owner-a", sourceId: "sibling-b", revoke: false }),
+    ).rejects.toThrow(/busy/);
+    releaseDisconnect();
+    await disconnecting;
+    await expect
+      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status)
+      .toEqual({
+        status: "sign_in_required",
+        reason: "missing",
+      });
+    regA.unregister();
+    regB.unregister();
+    regIndependent.unregister();
+  } finally {
+    host.close();
+  }
+});

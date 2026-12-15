@@ -35,7 +35,7 @@ import {
 export interface PluginProviderMetadata {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
-  authentication?: { sourceId: string; credentialType: string };
+  authentication?: { sourceId: string; credentialType?: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   installation?: PluginProviderInstallationMetadata;
@@ -70,6 +70,10 @@ export interface PluginUsageSourceMetadata {
 export interface PluginWorktreeManagerCapabilities {
   hasRemove: boolean;
   hasRestore: boolean;
+}
+
+export interface PluginAuthenticationSourceMetadata extends Omit<AuthSource, "status"> {
+  credentialBindingKey?: string;
 }
 
 export interface PluginTunnelProviderMetadata {
@@ -256,7 +260,7 @@ export type PluginProcessMessage =
       subscriptions?: string[];
       providers: PluginProviderMetadata[];
       usageSources?: PluginUsageSourceMetadata[];
-      authenticationSources?: Omit<AuthSource, "status">[];
+      authenticationSources?: PluginAuthenticationSourceMetadata[];
       hooks?: string[];
       worktreeManager?: PluginWorktreeManagerCapabilities | null;
       tunnelProviders?: PluginTunnelProviderMetadata[];
@@ -305,6 +309,10 @@ const tunnelProviderMetadataSchema = z
     docsUrl: z.string().optional(),
   })
   .strict();
+
+const pluginAuthenticationSourceMetadataSchema = AuthSourceSchema.omit({ status: true }).extend({
+  credentialBindingKey: z.string().min(1).optional(),
+});
 
 const providerMetadataSchema = z
   .object({
@@ -617,7 +625,7 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         subscriptions: z.array(z.string()).optional(),
         providers: z.array(providerMetadataSchema),
         usageSources: z.array(usageSourceMetadataSchema).optional(),
-        authenticationSources: z.array(AuthSourceSchema.omit({ status: true })).optional(),
+        authenticationSources: z.array(pluginAuthenticationSourceMetadataSchema).optional(),
         hooks: hooksSchema.optional(),
         worktreeManager: worktreeManagerCapabilitiesSchema.nullable().optional(),
         tunnelProviders: z.array(tunnelProviderMetadataSchema).optional(),

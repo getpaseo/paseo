@@ -3,6 +3,7 @@ import { z } from "zod";
 export const consume = defineRpc({
   name: "consume",
   input: z.object({
+    sourceId: z.string().optional(),
     initialization: z.boolean().optional(),
     mismatch: z.enum(["id", "schema"]).optional(),
     forceRefresh: z.boolean().optional(),

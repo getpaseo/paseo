@@ -24,19 +24,21 @@ export interface AuthContext {
   signal: AbortSignal;
 }
 export interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
   publish(step: AuthStep): void;
   requestInput(step: AuthStep & { input: { label: string; secret: boolean } }): Promise<string>;
   commit(save: () => Promise<void>): Promise<void>;
 }
-export interface AuthenticationSource<T extends JsonValue> {
+export interface AuthenticationSource<T extends JsonValue = never> {
   id: string;
   label: string;
   icon?: string;
-  credential: CredentialType<T>;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
   methods: readonly { id: string; label: string }[];
   status(context: AuthContext): Promise<AuthStatus>;
   authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
-  acquire(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
   disconnect(context: AuthContext): Promise<void>;
   revoke?(context: AuthContext): Promise<void>;
 }

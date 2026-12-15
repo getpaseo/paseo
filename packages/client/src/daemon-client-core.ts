@@ -8173,12 +8173,18 @@ export class DaemonClientCore {
         responseType: "authentication.list_sources.response",
       });
     },
-    start: async (sourceId: string, methodId: string) => {
+    start: async (sourceId: string, methodId: string, options?: { isLocalClient?: boolean }) => {
       this.requireAuthentication();
       const requestId = this.createRequestId();
       return this.sendCorrelatedSessionRequest({
         requestId,
-        message: { type: "authentication.start.request", requestId, sourceId, methodId },
+        message: {
+          type: "authentication.start.request",
+          requestId,
+          sourceId,
+          methodId,
+          ...(options?.isLocalClient !== undefined ? { isLocalClient: options.isLocalClient } : {}),
+        },
         responseType: "authentication.start.response",
       });
     },

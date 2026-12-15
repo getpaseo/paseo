@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
 import type { AuthAttempt } from "@getpaseo/protocol/messages";
-import { observeFlow } from "./flow.js";
+import { describeAttempt, observeFlow } from "./flow.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -291,4 +291,21 @@ test("subscription replay is newer than the initial observation reply", async ()
   a.update({ ...waiting, state: "succeeded", step: undefined });
   a.ready.resolve({ subscriptionId: "observation", requestId: "stale-initial", attempt: waiting });
   expect((await flow).attempt?.state).toBe("succeeded");
+});
+
+test("describeAttempt renders copy_command and skips unknown future action types", () => {
+  const attemptWithActions = {
+    ...waiting,
+    step: {
+      message: "Run command",
+      actions: [
+        { type: "copy_command", command: "demo auth login", label: "Sign-in command" },
+        { type: "future_action", secret: "ignored" },
+      ],
+    },
+  } as unknown as AuthAttempt;
+  const output = describeAttempt(attemptWithActions);
+  expect(output).toContain("Sign-in command: demo auth login");
+  expect(output).not.toContain("future_action");
+  expect(output).not.toContain("ignored");
 });

@@ -115,10 +115,12 @@ paseo --host devbox:6767 auth login <source-id> --method <method-id> --no-open
 ```
 
 A single method is selected automatically. On a terminal, multiple methods open a chooser.
-`login` waits, prints the source's instructions, links and codes, and asks for text or masked secret
-input. Browser links open on the CLI machine. Use `--no-open` to open the printed link yourself,
-including from a headless client. Opening a link does not confirm sign-in; the source must finish
-and save its login.
+`login` waits, prints the source's instructions, links, codes, and copyable commands, and asks for
+text or masked secret input. Browser links open on the CLI machine when connected locally over
+loopback. Use `--no-open` to keep links closed, mark the flow as headless (`isLocalClient: false`),
+and open the printed link or command yourself, including from a remote or headless client. Opening
+a link does not confirm sign-in; the source must finish and save its login. `ls` also surfaces
+environment variable overrides (`via: "env_override"`, `envKey`) when reported by the source.
 
 For scripts, start without waiting and keep the returned receipt:
 

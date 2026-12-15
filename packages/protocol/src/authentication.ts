@@ -13,6 +13,8 @@ export const AuthStatusSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("connected"),
     accountLabel: z.string().max(256).optional(),
+    via: z.enum(["login", "env_override"]).optional(),
+    envKey: z.string().min(1).max(128).optional(),
     expiresAt: timestamp.optional(),
   }),
   ...AuthProblemSchema.options,
@@ -34,6 +36,11 @@ export const AuthStepSchema = z.object({
           type: z.literal("show_code"),
           code: z.string().max(512),
           instruction: z.string().max(1024),
+        }),
+        z.object({
+          type: z.literal("copy_command"),
+          command: z.string().min(1).max(2048),
+          label: z.string().min(1).max(256),
         }),
       ]),
     )
@@ -62,14 +69,14 @@ export const AuthSourceSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1).max(256),
   icon: z.string().optional(),
-  credentialType: z.string().min(1),
+  credentialType: z.string().min(1).optional(),
   methods: z.array(z.object({ id: z.string().min(1), label: z.string().min(1) })).min(1),
   supportsRevoke: z.boolean(),
   status: AuthStatusSchema,
 });
 export const AuthenticationLinkSchema = z.object({
   sourceId: z.string().min(1),
-  credentialType: z.string().min(1),
+  credentialType: z.string().min(1).optional(),
 });
 export type AuthStatus = z.infer<typeof AuthStatusSchema>;
 export type AuthProblem = z.infer<typeof AuthProblemSchema>;

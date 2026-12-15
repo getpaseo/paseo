@@ -515,3 +515,40 @@ test("reconnect error after ready clears stale active attempt and unlocks start"
   expect(h.starts).toBe(2);
   model.close();
 });
+
+test("matches login-only source without credentialType and blocks mutations under env_override", async () => {
+  const h = harness();
+  let disconnects = 0;
+  let revokes = 0;
+  h.client.authentication.disconnect = async () => {
+    disconnects++;
+    return { requestId: "disconnect" };
+  };
+  h.client.authentication.revoke = async () => {
+    revokes++;
+    return { requestId: "revoke" };
+  };
+  const loginOnlySource: AuthSource = {
+    id: "login-only",
+    label: "Login only",
+    methods: [{ id: "browser", label: "Browser" }],
+    supportsRevoke: true,
+    status: { status: "connected", via: "env_override", envKey: "TEST_ENV_KEY" },
+  };
+  const model = openAuthentication("login-only", undefined, h.ports);
+  await flush();
+  h.sources([loginOnlySource]);
+  expect(model.getState().source?.id).toBe("login-only");
+  expect(model.getState().source?.status).toEqual({
+    status: "connected",
+    via: "env_override",
+    envKey: "TEST_ENV_KEY",
+  });
+  await model.start();
+  await model.disconnect();
+  await model.revoke();
+  expect(h.starts).toBe(0);
+  expect(disconnects).toBe(0);
+  expect(revokes).toBe(0);
+  model.close();
+});

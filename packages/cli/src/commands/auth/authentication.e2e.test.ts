@@ -727,3 +727,97 @@ test.skipIf(process.platform === "win32")(
   },
   30000,
 );
+
+test("CLI formats env_override, copy_command actions, and forwards isLocalClient from --no-open", async () => {
+  const c = await context();
+  try {
+    await c.client.installDirectoryPlugin(fixture);
+
+    // 1. Default local CLI login (no --no-open) forwards isLocalClient: true and renders copy_command.
+    const localStart = await c.run([
+      "auth",
+      "start",
+      "synthetic-login-only",
+      "--method",
+      "command",
+      "--json",
+    ]);
+    expect(localStart.code, localStart.stderr).toBe(0);
+    const localAttemptId = JSON.parse(localStart.stdout).attempt.id as string;
+    const localObserved = await c.run(["auth", "observe", localAttemptId, "--json"]);
+    const localAttempt = JSON.parse(localObserved.stdout).attempt as AuthAttempt;
+    expect(localAttempt.step?.actions).toEqual(
+      expect.arrayContaining([
+        {
+          type: "copy_command",
+          command: "paseo auth login synthetic-login-only --method command",
+          label: "Copy CLI command",
+        },
+        {
+          type: "show_code",
+          code: "LOCAL-CLIENT",
+          instruction: "Locality diagnostic",
+        },
+      ]),
+    );
+    const humanObserved = await c.run(["auth", "observe", localAttemptId]);
+    expect(humanObserved.stdout).toContain(
+      "Copy CLI command: paseo auth login synthetic-login-only --method command",
+    );
+    expect((await c.run(["auth", "cancel", localAttemptId, "--json"])).code).toBe(0);
+
+    // 2. --no-open forwards isLocalClient: false (headless/remote mode).
+    const headlessStart = await c.run([
+      "auth",
+      "login",
+      "synthetic-login-only",
+      "--method",
+      "command",
+      "--no-open",
+      "--json",
+    ]);
+    expect(headlessStart.code).toBe(2);
+    const headlessAttempt = JSON.parse(headlessStart.stdout).attempt as AuthAttempt;
+    expect(headlessAttempt.step?.actions).toEqual(
+      expect.arrayContaining([
+        {
+          type: "copy_command",
+          command: "paseo auth login synthetic-login-only --method command",
+          label: "Copy CLI command",
+        },
+        {
+          type: "show_code",
+          code: "REMOTE-CLIENT",
+          instruction: "Locality diagnostic",
+        },
+      ]),
+    );
+    await c.input(headlessAttempt.id, "Account label", "Login-only CLI account");
+    expect((await c.run(["auth", "observe", headlessAttempt.id, "--wait", "--json"])).code).toBe(0);
+
+    // 3. env_override surfaces cleanly in both JSON and human `auth ls` output.
+    await c.client.invokePluginRpc("authentication-fixture", "control", {
+      operation: "env-override",
+    });
+    await expect
+      .poll(async () => {
+        const listed = await c.run(["auth", "ls", "--json"]);
+        const sources = JSON.parse(listed.stdout) as Array<{
+          id: string;
+          status: { status: string; via?: string; envKey?: string };
+        }>;
+        return sources.find((s) => s.id === "synthetic-login-only")?.status;
+      })
+      .toEqual({
+        status: "connected",
+        via: "env_override",
+        envKey: "SYNTHETIC_DEMO_KEY",
+      });
+
+    const humanLs = await c.run(["auth", "ls"]);
+    expect(humanLs.code, humanLs.stderr).toBe(0);
+    expect(humanLs.stdout).toContain("env_override (SYNTHETIC_DEMO_KEY)");
+  } finally {
+    await c.close();
+  }
+}, 60_000);

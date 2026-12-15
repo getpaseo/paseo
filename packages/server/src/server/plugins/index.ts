@@ -182,6 +182,7 @@ export class PluginService {
         },
       });
     this.runtime.authentication?.subscribe((sourceId) => {
+      this.usageSources.invalidateCache();
       const providers = [...this.providers.values()]
         .filter((provider) => provider.authentication?.sourceId === sourceId)
         .map((provider) => provider.id);
