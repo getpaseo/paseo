@@ -2667,6 +2667,8 @@ export class VoiceAssistantWebSocketServer {
         ...(this.tunnelManager ? { workspaceScriptTunnels: true } : {}),
         // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
         ...(this.mcpServer ? { mcpServer: true } : {}),
+        // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+        ...(this.mcpServer ? { mcpServerOAuth: true } : {}),
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         usageReportUpdates: true,
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.

@@ -239,8 +239,11 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 
 The `mcp_server` module stores Bearer tokens for outside MCP clients in `mcp_server_credentials`:
 the label, the SHA-256 hash of the secret, the permissions as a JSON array, and the created,
-last-used, and expiry times. The plaintext token is never stored. See
-[mcp-server.md](mcp-server.md#tokens).
+last-used, and expiry times. The plaintext token is never stored. Version 2 adds `auth_kind`
+(`token` for owner-created tokens, `oauth` for apps that signed in) and `redirect_host`, plus
+`mcp_server_oauth_keys`, whose single row holds the key that signs OAuth client IDs. Both changes
+are additive, so an older daemon still reads the file. See
+[mcp-server.md](mcp-server.md#tokens) and [signing key](mcp-server.md#signing-key).
 
 ---
 
@@ -281,7 +284,7 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     cors: { allowedOrigins: string[] },
     relay: { enabled: boolean, endpoint: string, publicEndpoint: string, useTls: boolean, publicUseTls: boolean }, // new homes materialize enabled: false
     auth: { password: string },    // bcrypt hash, optional
-    mcpServer: { enabled: boolean, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
+    mcpServer: { enabled: boolean, tunnelProviderId: string | null, publicUrl: string | null, auth: { bearerTokens: boolean, oauth: boolean, defaultPermissions: string[] } } // tokens live in paseo.db
   },
   app: {
     baseUrl: string
