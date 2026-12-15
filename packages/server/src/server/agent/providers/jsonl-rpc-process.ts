@@ -304,7 +304,10 @@ export class JsonlRpcProcess {
       gracefulSignal: this.stopTimedOut ? "SIGKILL" : "SIGTERM",
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
-      ...(this.options.gracefulSignalScope
+      // Timed-out Stop already escalated to SIGKILL, and its tree walk has to clean up
+      // the tool processes the hung turn left behind; process scope only covers the
+      // cooperative SIGTERM close.
+      ...(this.options.gracefulSignalScope && !this.stopTimedOut
         ? { gracefulSignalScope: this.options.gracefulSignalScope }
         : {}),
       onForceSignal: () => {
