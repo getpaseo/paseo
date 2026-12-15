@@ -51,6 +51,9 @@ export function CompactAttachments({
     () => entries.find((entry) => entry.key === inspectedKey) ?? null,
     [entries, inspectedKey],
   );
+  // The entry is gone, removed from its own list or by the draft: forget it, so adding it back
+  // later does not open the list again.
+  if (inspectedKey !== null && inspected === null) setInspectedKey(null);
   const inspectedEntries = useMemo(() => (inspected ? [inspected] : []), [inspected]);
   const closeInspected = useCallback(() => setInspectedKey(null), []);
   const openChip = useCallback((entry: AttachmentEntry) => {

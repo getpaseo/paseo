@@ -348,3 +348,21 @@ it("does not open a list for a chip that has nothing more to say", () => {
   press(findByLabel("notes.csv"));
   expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
 });
+
+it("does not reopen a file's path list when the file is added back after removing it there", async () => {
+  await page.viewport(1000, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+  const kept = workspaceFile("src/kept.ts");
+  const removed = workspaceFile("src/removed.ts");
+  mount(inRow(800, <CompactAttachments entries={[kept, removed]} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+  press(find("entry-src/removed.ts").querySelector<HTMLElement>('[aria-label="removed.ts"]')!);
+  await expect.poll(() => find("attachment-list").textContent).toContain("src/removed.ts");
+
+  render(inRow(800, <CompactAttachments entries={[kept]} />));
+  await expect.poll(() => document.querySelector('[data-testid="attachment-list"]')).toBeNull();
+  render(inRow(800, <CompactAttachments entries={[kept, removed]} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+
+  expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
+});
