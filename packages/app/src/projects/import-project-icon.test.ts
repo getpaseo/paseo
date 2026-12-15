@@ -32,6 +32,56 @@ describe("project icon URL import", () => {
     expect(source.type).toBe("upload");
   });
 
+  it("prefers non-ICO icons over .ico links declared earlier in the page", async () => {
+    const requested: string[] = [];
+    const source = await importProjectIconFromUrl("https://example.com", async (input) => {
+      const url = input.toString();
+      requested.push(url);
+      if (url === "https://example.com/") {
+        return response(
+          [
+            '<link rel="icon" type="image/x-icon" href="/favicon.ico">',
+            '<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2">',
+            '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+          ].join(""),
+          "text/html",
+        );
+      }
+      return response(IMAGE.buffer, "image/png");
+    });
+
+    expect(requested).toEqual(["https://example.com/", "https://example.com/apple-touch-icon.png"]);
+    expect(source.type).toBe("upload");
+  });
+
+  it("falls back to declared .ico links when preferred icons fail", async () => {
+    const requested: string[] = [];
+    const source = await importProjectIconFromUrl("https://example.com", async (input) => {
+      const url = input.toString();
+      requested.push(url);
+      if (url === "https://example.com/") {
+        return response(
+          [
+            '<link rel="icon" href="/custom.ico?v=1">',
+            '<link rel="apple-touch-icon" href="/missing.png">',
+          ].join(""),
+          "text/html",
+        );
+      }
+      if (url === "https://example.com/missing.png") {
+        return new Response("not found", { status: 404 });
+      }
+      return response(IMAGE.buffer, "image/x-icon");
+    });
+
+    expect(requested).toEqual([
+      "https://example.com/",
+      "https://example.com/missing.png",
+      "https://example.com/custom.ico?v=1",
+    ]);
+    expect(source.type).toBe("upload");
+  });
+
   it("rejects non-HTTP URLs without fetching", async () => {
     let fetched = false;
 

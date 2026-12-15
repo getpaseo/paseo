@@ -42,21 +42,36 @@ function parseTagAttribute(tag: string, name: string): string | null {
   return match?.[1]?.trim() || null;
 }
 
+function isIcoCandidate(url: URL, type: string): boolean {
+  return (
+    type === "image/x-icon" ||
+    type === "image/vnd.microsoft.icon" ||
+    url.pathname.toLowerCase().endsWith(".ico")
+  );
+}
+
 function iconCandidates(html: string, pageUrl: URL): URL[] {
-  const candidates: URL[] = [];
+  const preferred: URL[] = [];
+  const icoFallbacks: URL[] = [];
   for (const tag of html.match(/<link\b[^>]*>/gi) ?? []) {
     const rel = parseTagAttribute(tag, "rel")?.toLowerCase() ?? "";
     const href = parseTagAttribute(tag, "href");
     const type = parseTagAttribute(tag, "type")?.toLowerCase() ?? "";
-    if (!href || !rel.includes("icon") || type.includes("svg") || href.endsWith(".svg")) continue;
+    if (!href || !rel.includes("icon") || type.includes("svg")) continue;
     try {
-      candidates.push(new URL(href, pageUrl));
+      const url = new URL(href, pageUrl);
+      if (url.pathname.toLowerCase().endsWith(".svg")) continue;
+      if (isIcoCandidate(url, type)) {
+        icoFallbacks.push(url);
+      } else {
+        preferred.push(url);
+      }
     } catch {
       // Try the next declared icon and then the conventional fallback.
     }
   }
-  candidates.push(new URL("/favicon.ico", pageUrl));
-  return candidates.slice(0, MAX_ICON_CANDIDATES);
+  icoFallbacks.push(new URL("/favicon.ico", pageUrl));
+  return [...preferred, ...icoFallbacks].slice(0, MAX_ICON_CANDIDATES);
 }
 
 /** Acquires a URL on the client and collapses it into the normal upload payload. */

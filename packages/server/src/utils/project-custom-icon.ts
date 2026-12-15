@@ -7,7 +7,12 @@ import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../server/atomic-file.js";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../server/workspace-registry.js";
-import { getImageDimensions, getProjectIcon, type ProjectIcon } from "./project-icon.js";
+import {
+  extractIcoPngFrame,
+  getImageDimensions,
+  getProjectIcon,
+  type ProjectIcon,
+} from "./project-icon.js";
 
 const MAX_ICON_BYTES = 512 * 1024;
 const ICON_TOO_LARGE_ERROR = "Icon must be 512 KB or smaller";
@@ -33,8 +38,7 @@ export async function setProjectCustomIcon(input: {
     if (input.source.type === "automatic") {
       await removeProjectCustomIcon(input);
     } else {
-      const bytes = Buffer.from(input.source.data, "base64");
-      validateIcon(bytes);
+      const { bytes } = validateIcon(Buffer.from(input.source.data, "base64"));
       await writeFileAtomic(cachePath(input.paseoHome, input.projectId), bytes);
       customIconRevision = randomUUID();
     }
@@ -114,7 +118,7 @@ export async function readProjectIconSnapshot(input: {
   if (input.project.customIconRevision) {
     let icon: ProjectIcon | null = null;
     try {
-      icon = validateIcon(await readFile(cachePath(input.paseoHome, input.project.projectId)));
+      icon = validateIcon(await readFile(cachePath(input.paseoHome, input.project.projectId))).icon;
     } catch {
       // A missing/corrupt custom icon is itself a cacheable result until the
       // registry revision changes.
@@ -185,15 +189,23 @@ function detectMimeType(buffer: Buffer): string | null {
   return null;
 }
 
-function validateIcon(buffer: Buffer): ProjectIcon {
+function validateIcon(buffer: Buffer): { bytes: Buffer; icon: ProjectIcon } {
   if (buffer.length === 0 || buffer.length > MAX_ICON_BYTES) {
     throw new Error(ICON_TOO_LARGE_ERROR);
   }
-  const mimeType = detectMimeType(buffer);
+  let mimeType = detectMimeType(buffer);
   if (!mimeType) throw new Error("Unsupported or invalid icon file");
-  const size = getImageDimensions(buffer, mimeType);
+  let normalized = buffer;
+  if (mimeType === "image/x-icon") {
+    const pngFrame = extractIcoPngFrame(buffer);
+    if (pngFrame) {
+      normalized = pngFrame;
+      mimeType = "image/png";
+    }
+  }
+  const size = getImageDimensions(normalized, mimeType);
   if (!size || size.width <= 0 || size.width !== size.height || size.width > 1024) {
     throw new Error("Icon must be a square image up to 1024×1024");
   }
-  return { data: buffer.toString("base64"), mimeType };
+  return { bytes: normalized, icon: { data: normalized.toString("base64"), mimeType } };
 }
