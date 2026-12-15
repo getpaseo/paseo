@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as pty from "node-pty";
 import pino from "pino";
+import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import type { AuthAttempt } from "@getpaseo/protocol/messages";
-import { DaemonClient } from "../../../../server/src/server/test-utils/daemon-client.js";
-import { createTestPaseoDaemon } from "../../../../server/src/server/test-utils/paseo-daemon.js";
+import { createPaseoDaemon } from "@getpaseo/server";
 
 const cli = fileURLToPath(new URL("../../../dist/index.js", import.meta.url));
 const fixture = fileURLToPath(
@@ -22,15 +22,57 @@ const fixture = fileURLToPath(
 const example = fileURLToPath(
   new URL("../../../../../plugin-examples/authentication-source", import.meta.url),
 );
-const logPath = "/tmp/plugin-auth-cli-daemon.log";
+const logPath = join(tmpdir(), "plugin-auth-cli-daemon.log");
+
+async function startAuthTestDaemon(finalizationMs: number, logger: pino.Logger) {
+  const paseoHome = await mkdtemp(join(tmpdir(), "paseo-auth-cli-daemon-"));
+  const instance = await createPaseoDaemon(
+    {
+      listen: "127.0.0.1:0",
+      paseoHome,
+      corsAllowedOrigins: [],
+      mcpEnabled: false,
+      mcpDebug: false,
+      agentClients: {},
+      agentStoragePath: join(paseoHome, "agents"),
+      relayEnabled: false,
+      pluginsEnabled: true,
+    },
+    logger,
+    {
+      authenticationOptions: { finalizationMs },
+      builtinPlugins: {
+        ids: new Set<string>(),
+        load: async () => undefined,
+      } as unknown as NonNullable<Parameters<typeof createPaseoDaemon>[2]>["builtinPlugins"],
+      lazyTerminalWorker: true,
+    },
+  );
+  try {
+    await instance.start();
+    const listenTarget = instance.getListenTarget();
+    if (!listenTarget || listenTarget.type !== "tcp") {
+      throw new Error("Test daemon did not expose a bound TCP listen target");
+    }
+    return {
+      port: listenTarget.port,
+      paseoHome,
+      close: async () => {
+        await instance.stop().catch(() => undefined);
+        await instance.agentManager.flush().catch(() => undefined);
+        await rm(paseoHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      },
+    };
+  } catch (error) {
+    await instance.stop().catch(() => undefined);
+    await rm(paseoHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    throw error;
+  }
+}
 
 async function context(finalizationMs = 30000) {
   const destination = pino.destination({ dest: logPath, sync: true, append: true });
-  const daemon = await createTestPaseoDaemon({
-    pluginsEnabled: true,
-    authenticationOptions: { finalizationMs },
-    logger: pino({ level: "trace" }, destination),
-  });
+  const daemon = await startAuthTestDaemon(finalizationMs, pino({ level: "trace" }, destination));
   const home = await mkdtemp(join(tmpdir(), "paseo-auth-cli-"));
   const env = { ...process.env, PASEO_HOME: home, TERM: "xterm-256color" };
   delete env.PASEO_HOST;
@@ -39,6 +81,10 @@ async function context(finalizationMs = 30000) {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
     clientId: "test-controller",
+    webSocketFactory: (url, options) =>
+      new WebSocket(url, options?.protocols, {
+        headers: options?.headers,
+      }) as unknown as WebSocketLike,
   });
   await client.connect();
   const host = `127.0.0.1:${daemon.port}`;
@@ -631,7 +677,7 @@ test.skipIf(process.platform === "win32")(
         return { terminal, exit, output: () => stripVTControlCharacters(output) };
       }
       const success = login();
-      await expect.poll(success.output).toContain("Compare code: SECRET_CODE");
+      await expect.poll(success.output, { timeout: 10_000 }).toContain("Compare code: SECRET_CODE");
       await expect
         .poll(async () => readFile(capture, "utf8"))
         .toBe("https://example.com/SECRET_CHALLENGE");
@@ -642,7 +688,9 @@ test.skipIf(process.platform === "win32")(
       expect(success.output()).not.toContain("BROWSER_STORED_SECRET");
 
       const cancelled = login();
-      await expect.poll(cancelled.output).toContain("Compare code: SECRET_CODE");
+      await expect
+        .poll(cancelled.output, { timeout: 10_000 })
+        .toContain("Compare code: SECRET_CODE");
       cancelled.terminal.write("\x03");
       expect(await cancelled.exit).toBe(130);
       expect(cancelled.output()).toContain("Cancellation: cancelled");

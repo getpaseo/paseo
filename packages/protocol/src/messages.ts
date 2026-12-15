@@ -4717,7 +4717,7 @@ export const ServerInfoStatusPayloadSchema = z
         daemonToolsConfig: z.boolean().optional(),
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
-        // COMPAT(pluginAuthentication): added in v0.19.0, remove gate after 2027-05-27.
+        // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
         pluginAuthentication: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),

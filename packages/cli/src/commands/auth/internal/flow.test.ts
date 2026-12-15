@@ -102,25 +102,116 @@ test("browser-only completion returns without waiting for browser launch or anot
   expect(result?.attempt?.state).toBe("succeeded");
 });
 
-for (const pending of ["browser", "prompt", "input", "bootstrap"] as const) {
-  for (const event of ["success", "interrupt", "offline"] as const) {
-    test(`${event} takes effect while ${pending} work is pending`, async () => {
+type ObservedOutcome =
+  | { value: Awaited<ReturnType<typeof observeFlow>>; error?: never }
+  | { error: unknown; value?: never };
+
+const promptWaiting: AuthAttempt = {
+  ...waiting,
+  step: undefined,
+  prompt: { id: "prompt", label: "Secret", secret: true },
+};
+
+const pendingModes = [
+  {
+    name: "browser",
+    prepareReady: (ready: ReturnType<typeof adapter>["ready"]) =>
+      ready.resolve({ subscriptionId: "observation", requestId: "initial", attempt: waiting }),
+    openBrowser: true,
+    onBrowserOpen: (
+      entered: ReturnType<typeof deferred<void>>,
+      operation: ReturnType<typeof deferred<void>>,
+    ) => {
+      entered.resolve();
+      return operation.promise;
+    },
+    onRequestInput: async () => "PRIVATE_INPUT",
+    waitReadyBeforeEvent: (entered: ReturnType<typeof deferred<void>>) => entered.promise,
+    expectedInputs: 0,
+  },
+  {
+    name: "prompt",
+    prepareReady: (ready: ReturnType<typeof adapter>["ready"]) =>
+      ready.resolve({
+        subscriptionId: "observation",
+        requestId: "initial",
+        attempt: promptWaiting,
+      }),
+    openBrowser: false,
+    onBrowserOpen: async () => {},
+    onRequestInput: async (
+      entered: ReturnType<typeof deferred<void>>,
+      operation: ReturnType<typeof deferred<void>>,
+    ) => {
+      entered.resolve();
+      await operation.promise;
+      return "PRIVATE_INPUT";
+    },
+    waitReadyBeforeEvent: (entered: ReturnType<typeof deferred<void>>) => entered.promise,
+    expectedInputs: 0,
+  },
+  {
+    name: "input",
+    prepareReady: (ready: ReturnType<typeof adapter>["ready"]) =>
+      ready.resolve({
+        subscriptionId: "observation",
+        requestId: "initial",
+        attempt: promptWaiting,
+      }),
+    openBrowser: false,
+    onBrowserOpen: async () => {},
+    onRequestInput: async () => "PRIVATE_INPUT",
+    waitReadyBeforeEvent: (entered: ReturnType<typeof deferred<void>>) => entered.promise,
+    expectedInputs: 1,
+  },
+  {
+    name: "bootstrap",
+    prepareReady: () => {},
+    openBrowser: false,
+    onBrowserOpen: async () => {},
+    onRequestInput: async () => "PRIVATE_INPUT",
+    waitReadyBeforeEvent: () => Promise.resolve(),
+    expectedInputs: 0,
+  },
+] as const;
+
+const interruptionEvents = [
+  {
+    name: "success",
+    trigger: (a: ReturnType<typeof adapter>) =>
+      a.update({ ...waiting, state: "succeeded", step: undefined }),
+    verify: (result: ObservedOutcome) => {
+      expect(result).toMatchObject({ value: { attempt: { state: "succeeded" } } });
+    },
+  },
+  {
+    name: "interrupt",
+    trigger: () => {
+      process.emit("SIGINT");
+    },
+    verify: (result: ObservedOutcome) => {
+      expect(result).toMatchObject({
+        value: { outcome: "cancelled", attempt: { state: "cancelled" } },
+      });
+      expect(process.exitCode).toBe(130);
+    },
+  },
+  {
+    name: "offline",
+    trigger: (a: ReturnType<typeof adapter>) => a.offline(),
+    verify: (result: ObservedOutcome) => {
+      expect(result).toMatchObject({ error: { code: "AUTH_HOST_OFFLINE" } });
+    },
+  },
+] as const;
+
+for (const pending of pendingModes) {
+  for (const event of interruptionEvents) {
+    test(`${event.name} takes effect while ${pending.name} work is pending`, async () => {
       const a = adapter();
       const entered = deferred<void>(),
         operation = deferred<void>();
-      if (pending !== "bootstrap")
-        a.ready.resolve({
-          subscriptionId: "observation",
-          requestId: "initial",
-          attempt:
-            pending === "input" || pending === "prompt"
-              ? {
-                  ...waiting,
-                  step: undefined,
-                  prompt: { id: "prompt", label: "Secret", secret: true },
-                }
-              : waiting,
-        });
+      pending.prepareReady(a.ready);
       let inputs = 0;
       a.client.authentication.input = async () => {
         inputs++;
@@ -137,33 +228,21 @@ for (const pending of ["browser", "prompt", "input", "bootstrap"] as const) {
           return { ...observation, release: () => operation.promise };
         }
       )(a.client.authentication.observeAttempt);
-      const flow = observeFlow(a.client, waiting.id, {
+      const flow: Promise<ObservedOutcome> = observeFlow(a.client, waiting.id, {
         wait: true,
         interactive: true,
         human: false,
-        openBrowser: pending === "browser",
+        openBrowser: pending.openBrowser,
         browser: {
-          open: () => {
-            entered.resolve();
-            return operation.promise;
-          },
+          open: () => pending.onBrowserOpen(entered, operation),
         },
-        requestInput: async () => {
-          if (pending === "prompt") {
-            entered.resolve();
-            await operation.promise;
-          }
-          return "PRIVATE_INPUT";
-        },
+        requestInput: () => pending.onRequestInput(entered, operation),
       }).then(
         (value) => ({ value }),
         (error) => ({ error }),
       );
-      if (pending === "bootstrap") await Promise.resolve();
-      else await entered.promise;
-      if (event === "success") a.update({ ...waiting, state: "succeeded", step: undefined });
-      if (event === "interrupt") process.emit("SIGINT");
-      if (event === "offline") a.offline();
+      await pending.waitReadyBeforeEvent(entered);
+      event.trigger(a);
       const result = await Promise.race([
         flow,
         new Promise<undefined>((resolve) => setTimeout(resolve, 100)),
@@ -171,18 +250,9 @@ for (const pending of ["browser", "prompt", "input", "bootstrap"] as const) {
       operation.resolve();
       a.ready.resolve({ subscriptionId: "observation", requestId: "initial", attempt: waiting });
       await flow;
-      if (pending === "prompt") expect(inputs).toBe(0);
+      expect(inputs).toBe(pending.expectedInputs);
       expect(result).toBeDefined();
-      if (event === "success")
-        expect(result).toMatchObject({ value: { attempt: { state: "succeeded" } } });
-      if (event === "interrupt") {
-        expect(result).toMatchObject({
-          value: { outcome: "cancelled", attempt: { state: "cancelled" } },
-        });
-        expect(process.exitCode).toBe(130);
-      }
-      if (event === "offline")
-        expect(result).toMatchObject({ error: { code: "AUTH_HOST_OFFLINE" } });
+      event.verify(result!);
     });
   }
 }

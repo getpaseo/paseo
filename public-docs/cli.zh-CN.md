@@ -98,6 +98,53 @@ paseo --host devbox:6767 provider diagnostic opencode
 
 诊断信息包括配置的命令、daemon 的 `PATH` 和 shell、匹配到的二进制文件、解析出的路径、版本、模型数量和 Provider 状态。对于远程 daemon，请使用全局的 `--host` 选项。这与 **设置 → 你的主机 → Providers → 对应 Provider → 诊断报告** 下显示的诊断相同。
 
+## 插件认证 {#plugin-authentication}
+
+认证来源在选定的主机上保存厂商登录状态。它们独立于 Agent Provider 和 daemon 配对。先列出它们的状态与方法 ID，再登录：
+
+```bash
+paseo auth ls
+paseo auth login <source-id> --method <method-id>
+paseo --host devbox:6767 auth login <source-id> --method <method-id> --no-open
+```
+
+只有一个方法时会自动选择。在终端中，多个方法会打开选择器。`login` 会等待并输出认证来源的说明、链接和验证码，并请求文本或隐藏输入。浏览器链接会在运行 CLI 的机器上打开。使用 `--no-open` 可让你自行打开输出的链接（包括在无界面的客户端上）。打开链接并不代表确认登录；认证来源必须完成流程并保存其登录状态。
+
+对于脚本，可在不等待的情况下启动并保留返回的凭证：
+
+```bash
+paseo auth start <source-id> --method <method-id> --json
+paseo auth observe <attempt-id> --json
+paseo auth input <attempt-id> --prompt <prompt-id> --file /secure/path/input.txt --json
+paseo auth observe <attempt-id> --wait --json
+```
+
+`observe` 返回当前尝试及其下一步命令。`--wait` 会等待完成，或在非交互式调用方必须提供输入时返回带退出码 2 的凭证。JSON、YAML 和静默输出永远不会打开终端提示。静默输出只返回来源或尝试 ID；请使用 JSON 读取提示 ID、链接、验证码和说明。`start` 会立即返回；厂商流程会在主机上继续执行。对于仅限浏览器的登录，请先执行一次 `observe` 获取 URL 和验证码，在浏览器中完成授权，再使用 `observe --wait` 确认结果。在人工终端上运行 `observe --wait` 会恢复交互式输入。
+
+输入来自 UTF-8 文件或通过 `--stdin` 使用管道，永远不要作为 token 参数传入。若要通过管道传入值，可使用密钥管理器或其他程序的输出：
+
+```bash
+secret-manager read <entry> | paseo auth input <attempt-id> --prompt <prompt-id> --stdin --json
+```
+
+末尾的一个换行符会被移除。输入长度上限为 16384 个字符。提示 ID 将本次提交绑定到单个问题；过期的提示会被拒绝。若丢失输入回复，请在重试前先 `observe`：主机可能已经接受该输入。这些命令永远不会返回已保存的凭据。登录链接和验证挑战码会有意输出给发起操作的 CLI。
+
+请在同一流程的所有命令中保持相同的目标与 CLI 主目录。`PASEO_HOME/cli-client-id` 保存着 CLI 身份；其他身份无法观察或响应该次尝试。请遵守常规的[选择一个 daemon](#select-one-daemon)规则。尝试会在 CLI 重连后保留，但不会在主机重启后保留；保留的终态结果最终会过期。如果在收到尝试 ID 之前丢失了启动回复，其结果未知：请在开始另一次登录前先检查认证来源状态。
+
+```bash
+paseo auth cancel <attempt-id>
+paseo auth disconnect <source-id>
+paseo auth revoke <source-id>
+```
+
+等待登录期间按 Ctrl-C 会请求取消并返回退出码 130。取消方法选择器也会以 130 退出，且不会启动尝试。如果丢失取消确认，Ctrl-C 仍会以 130 退出并返回 `outcome: "unknown"` 以及恢复命令。返回的凭证包含 `attemptId`；其中可选的 `attempt` 是最近已知快照，而非已取消的证明。请在启动另一次登录前先观察同一尝试。`cancel` 会报告 `cancelled`、`terminal` 或 `too_late`。一旦主机准许保存，取消就为时已晚。即使是保存结果未知的失败尝试，也可能返回 `too_late`；请等待认证来源写入器完成或重新加载其插件后再尝试登录或断开连接。切勿从尝试的失败状态推断已取消。
+
+`disconnect` 会清除本地认证来源登录状态。已有会话仍可保留已发放给它们的凭据。只有当认证来源支持远程吊销时才提供 `revoke`；它会在确认远程成功后清除本地登录。吊销失败则会保留本地登录。
+
+退出码：0 表示操作成功或仍在进行的单次尝试凭证，1 表示尝试失败/过期/已取消或命令错误，2 表示需要非交互式输入或取消已过晚，130 表示观察期间按下了 Ctrl-C。进度会输出到 stderr；JSON/YAML 凭证会输出到 stdout。
+
+若要试用仅内存示例，请安装 `plugin-examples/authentication-source`，然后运行 `paseo auth login synthetic-auth --no-open`。输入显示名称和虚构的示例密钥。该示例不使用任何厂商账号，且在其插件重启后会丢失登录状态。
+
 ## 运行 Agent {#running-agents}
 
 使用 `paseo run` 启动一个带任务的新 Agent：

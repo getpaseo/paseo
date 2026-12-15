@@ -4922,3 +4922,85 @@ test("replacing a plugin registration replaces clients and refreshes catalogs fo
     rmSync(cacheDir, { recursive: true, force: true });
   }
 });
+
+test("authentication invalidation clears persisted on_demand catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: accountModel, label: accountModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const entry1 = await manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry1).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});

@@ -44,22 +44,29 @@ export class AuthenticationSession {
           type: "authentication.start.response",
           payload: {
             requestId,
-            attempt: host.start(this.owner, message.sourceId, message.methodId),
+            attempt: host.start({
+              owner: this.owner,
+              sourceId: message.sourceId,
+              methodId: message.methodId,
+            }),
           },
         });
         return;
       case "authentication.observe_attempt.request": {
-        const attempt = host.get(this.owner, message.attemptId);
+        const attempt = host.get({ owner: this.owner, id: message.attemptId });
         let unsubscribe = () => {};
         const subscription = this.delivery.begin("authentication.attempt", undefined, () =>
           unsubscribe(),
         );
-        unsubscribe = host.observe(this.owner, message.attemptId, (next) =>
-          subscription.emit({
-            type: "authentication.attempt.update",
-            payload: { subscriptionId: subscription.id, attempt: next },
-          }),
-        );
+        unsubscribe = host.observe({
+          owner: this.owner,
+          id: message.attemptId,
+          listener: (next) =>
+            subscription.emit({
+              type: "authentication.attempt.update",
+              payload: { subscriptionId: subscription.id, attempt: next },
+            }),
+        });
         this.emit({
           type: "authentication.observe_attempt.response",
           payload: { requestId, subscriptionId: subscription.id, attempt },
@@ -71,22 +78,27 @@ export class AuthenticationSession {
           type: "authentication.input.response",
           payload: {
             requestId,
-            attempt: host.input(this.owner, message.attemptId, message.promptId, message.value),
+            attempt: host.input({
+              owner: this.owner,
+              id: message.attemptId,
+              promptId: message.promptId,
+              value: message.value,
+            }),
           },
         });
         return;
       case "authentication.cancel.request":
         this.emit({
           type: "authentication.cancel.response",
-          payload: { requestId, ...host.cancel(this.owner, message.attemptId) },
+          payload: { requestId, ...host.cancel({ owner: this.owner, id: message.attemptId }) },
         });
         return;
       case "authentication.disconnect.request":
-        await host.disconnect(this.owner, message.sourceId, false);
+        await host.disconnect({ owner: this.owner, sourceId: message.sourceId, revoke: false });
         this.emit({ type: "authentication.disconnect.response", payload: { requestId } });
         return;
       case "authentication.revoke.request":
-        await host.disconnect(this.owner, message.sourceId, true);
+        await host.disconnect({ owner: this.owner, sourceId: message.sourceId, revoke: true });
         this.emit({ type: "authentication.revoke.response", payload: { requestId } });
         return;
     }

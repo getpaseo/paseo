@@ -409,6 +409,9 @@ export class ProviderSnapshotManager {
 
   /** Invalidate credential-dependent discovery without renewing idle logins or replacing sessions. */
   invalidateProviders(providers: readonly AgentProvider[]): void {
+    for (const provider of providers) {
+      this.catalogCache?.deleteProvider(provider);
+    }
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) catalogs.delete(provider);
       if (catalogs.size === 0) this.catalogs.delete(key);

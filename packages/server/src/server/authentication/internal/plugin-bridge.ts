@@ -65,13 +65,13 @@ export function createAuthenticationPluginBridge(
     signal: AbortSignal,
   ): Promise<unknown> {
     if (message.operation === "acquire")
-      return host.acquire(
-        channel.pluginId,
-        z
+      return host.acquire({
+        pluginId: channel.pluginId,
+        request: z
           .object({ sourceId: z.string(), credentialType: z.string(), forceRefresh: z.boolean() })
           .parse(message.input),
         signal,
-      );
+      });
     if (message.operation === "changed") {
       const { sourceId } = z.object({ sourceId: z.string() }).parse(message.input);
       if (!sources.some((source) => source.id === sourceId)) throw new Error("Unknown source");
@@ -83,15 +83,15 @@ export function createAuthenticationPluginBridge(
       .parse(message.input);
     switch (message.operation) {
       case "publish":
-        host.publish(channel.pluginId, attemptId, step);
+        host.publish({ pluginId: channel.pluginId, id: attemptId, raw: step });
         return null;
       case "input":
-        return host.requestInput(channel.pluginId, attemptId, step);
+        return host.requestInput({ pluginId: channel.pluginId, id: attemptId, raw: step });
       case "commit":
-        host.admitCommit(channel.pluginId, attemptId);
+        host.admitCommit({ pluginId: channel.pluginId, id: attemptId });
         return null;
       case "saved":
-        host.saved(channel.pluginId, attemptId);
+        host.saved({ pluginId: channel.pluginId, id: attemptId });
         return null;
     }
   }
@@ -109,16 +109,16 @@ export function createAuthenticationPluginBridge(
       sources = metadata;
       try {
         for (const source of sources)
-          host.register(
-            source,
-            {
+          host.register({
+            metadata: source,
+            port: {
               call: (operation, input, signal) => call(operation, source.id, input, signal),
               cancel: (attemptId) => {
                 void deliver({ type: "auth.cancel", requestId: attemptId });
               },
             },
-            channel.pluginId,
-          );
+            pluginId: channel.pluginId,
+          });
       } catch (error) {
         host.unregisterPlugin(channel.pluginId);
         throw error;

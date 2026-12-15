@@ -74,7 +74,15 @@ export class AuthenticationService {
   private now(): number {
     return (this.options.now ?? Date.now)();
   }
-  register(metadata: Metadata, port: AuthenticationSourcePort, pluginId: string): void {
+  register({
+    metadata,
+    port,
+    pluginId,
+  }: {
+    metadata: Metadata;
+    port: AuthenticationSourcePort;
+    pluginId: string;
+  }): void {
     const parsed = AuthSourceSchema.omit({ status: true }).parse(metadata);
     const retiring = this.retiringSources.get(parsed.id);
     if (retiring?.saving || retiring?.mutating) throw new Error("Authentication is finishing");
@@ -103,11 +111,11 @@ export class AuthenticationService {
       clearTimeout(source.expiry);
       for (const attempt of this.attempts.values())
         if (attempt.source === source && active(attempt))
-          this.finish(
+          this.finish({
             attempt,
-            "failed",
-            "Authentication source stopped; check its status before retrying",
-          );
+            state: "failed",
+            error: "Authentication source stopped; check its status before retrying",
+          });
       this.notify(id);
     }
   }
@@ -175,11 +183,15 @@ export class AuthenticationService {
     } while (revision !== source.revision);
     return revision;
   }
-  async acquire(
-    pluginId: string,
-    request: { sourceId: string; credentialType: string; forceRefresh: boolean },
-    signal: AbortSignal,
-  ): Promise<z.infer<typeof problemSchema>> {
+  async acquire({
+    pluginId,
+    request,
+    signal,
+  }: {
+    pluginId: string;
+    request: { sourceId: string; credentialType: string; forceRefresh: boolean };
+    signal: AbortSignal;
+  }): Promise<z.infer<typeof problemSchema>> {
     const source = this.sources.get(request.sourceId);
     let outcome = "unavailable";
     try {
@@ -226,7 +238,15 @@ export class AuthenticationService {
       );
     }
   }
-  start(owner: string, sourceId: string, methodId: string): AuthAttempt {
+  start({
+    owner,
+    sourceId,
+    methodId,
+  }: {
+    owner: string;
+    sourceId: string;
+    methodId: string;
+  }): AuthAttempt {
     const source = this.sources.get(sourceId);
     if (!source) throw new Error("Authentication source is unavailable");
     if (source.mutating) throw new Error("Authentication source is busy");
@@ -254,7 +274,7 @@ export class AuthenticationService {
       source,
       committed: false,
       timer: setTimeout(() => {
-        this.finish(attempt, "expired");
+        this.finish({ attempt, state: "expired" });
         source.port.cancel(id);
       }, this.options.attemptMs ?? 600_000),
     };
@@ -265,13 +285,18 @@ export class AuthenticationService {
         this.forgetRetired(source);
         if (!active(attempt)) {
           this.retain(attempt);
-          this.refreshStatus(sourceId);
+          this.changed(sourceId);
           return undefined;
         }
         const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
-        if (failure.success) this.finish(attempt, "failed", failure.data.failure);
-        else if (attempt.committed) this.finish(attempt, "succeeded");
-        else this.finish(attempt, "failed", "Authentication completed without saving");
+        if (failure.success) this.finish({ attempt, state: "failed", error: failure.data.failure });
+        else if (attempt.committed) this.finish({ attempt, state: "succeeded" });
+        else
+          this.finish({
+            attempt,
+            state: "failed",
+            error: "Authentication completed without saving",
+          });
         this.changed(sourceId);
         return undefined;
       },
@@ -279,7 +304,11 @@ export class AuthenticationService {
         if (source.saving === attempt) source.saving = undefined;
         this.forgetRetired(source);
         if (active(attempt))
-          this.finish(attempt, "failed", "Authentication failed; check source status and retry");
+          this.finish({
+            attempt,
+            state: "failed",
+            error: "Authentication failed; check source status and retry",
+          });
         else this.retain(attempt);
         this.changed(sourceId);
         return undefined;
@@ -287,17 +316,25 @@ export class AuthenticationService {
     );
     return structuredClone(attempt.snapshot);
   }
-  private owned(owner: string, id: string): Attempt {
+  private owned({ owner, id }: { owner: string; id: string }): Attempt {
     const attempt = this.attempts.get(id);
     if (!attempt || attempt.owner !== owner)
       throw new Error("Authentication attempt is unavailable");
     return attempt;
   }
-  get(owner: string, id: string): AuthAttempt {
-    return structuredClone(this.owned(owner, id).snapshot);
+  get({ owner, id }: { owner: string; id: string }): AuthAttempt {
+    return structuredClone(this.owned({ owner, id }).snapshot);
   }
-  observe(owner: string, id: string, listener: (attempt: AuthAttempt) => void): () => void {
-    this.owned(owner, id);
+  observe({
+    owner,
+    id,
+    listener,
+  }: {
+    owner: string;
+    id: string;
+    listener: (attempt: AuthAttempt) => void;
+  }): () => void {
+    this.owned({ owner, id });
     let listeners = this.attemptListeners.get(id);
     if (!listeners) this.attemptListeners.set(id, (listeners = new Set()));
     listeners.add(listener);
@@ -313,10 +350,10 @@ export class AuthenticationService {
       attempt.snapshot.step?.expiresAt ? Date.parse(attempt.snapshot.step.expiresAt) : Infinity,
     );
     if (this.now() < deadline) return;
-    this.finish(attempt, "expired");
+    this.finish({ attempt, state: "expired" });
     attempt.source.port.cancel(attempt.snapshot.id);
   }
-  private workerAttempt(pluginId: string, id: string): Attempt {
+  private workerAttempt({ pluginId, id }: { pluginId: string; id: string }): Attempt {
     const attempt = this.attempts.get(id);
     if (attempt) this.expireIfNeeded(attempt);
     if (
@@ -328,21 +365,21 @@ export class AuthenticationService {
       throw new Error("Attempt is not active");
     return attempt;
   }
-  publish(pluginId: string, id: string, raw: unknown): void {
-    const attempt = this.workerAttempt(pluginId, id);
+  publish({ pluginId, id, raw }: { pluginId: string; id: string; raw: unknown }): void {
+    const attempt = this.workerAttempt({ pluginId, id });
     const step = AuthStepSchema.parse(raw);
     this.clearPrompt(attempt);
     attempt.snapshot = { ...attempt.snapshot, state: "waiting", step, prompt: undefined };
     if (step.expiresAt) {
       const remaining = Date.parse(step.expiresAt) - this.now();
       if (remaining <= 0) {
-        this.finish(attempt, "expired");
+        this.finish({ attempt, state: "expired" });
         attempt.source.port.cancel(id);
         return;
       }
       attempt.promptTimer = setTimeout(
         () => {
-          this.finish(attempt, "expired");
+          this.finish({ attempt, state: "expired" });
           attempt.source.port.cancel(id);
         },
         Math.min(remaining, 2_147_483_647),
@@ -350,12 +387,20 @@ export class AuthenticationService {
     }
     this.emitAttempt(attempt);
   }
-  requestInput(pluginId: string, id: string, raw: unknown): Promise<string> {
+  requestInput({
+    pluginId,
+    id,
+    raw,
+  }: {
+    pluginId: string;
+    id: string;
+    raw: unknown;
+  }): Promise<string> {
     const input = z
       .object({ label: z.string().max(256), secret: z.boolean() })
       .parse((raw as { input: unknown }).input);
-    this.publish(pluginId, id, raw);
-    const attempt = this.workerAttempt(pluginId, id);
+    this.publish({ pluginId, id, raw });
+    const attempt = this.workerAttempt({ pluginId, id });
     attempt.snapshot.prompt = { ...input, id: randomUUID() };
     const promise = new Promise<string>((resolve, reject) => {
       attempt.input = { resolve, reject };
@@ -363,8 +408,18 @@ export class AuthenticationService {
     this.emitAttempt(attempt);
     return promise;
   }
-  input(owner: string, id: string, promptId: string, value: string): AuthAttempt {
-    const attempt = this.owned(owner, id);
+  input({
+    owner,
+    id,
+    promptId,
+    value,
+  }: {
+    owner: string;
+    id: string;
+    promptId: string;
+    value: string;
+  }): AuthAttempt {
+    const attempt = this.owned({ owner, id });
     this.expireIfNeeded(attempt);
     if (
       attempt.snapshot.state !== "waiting" ||
@@ -379,10 +434,10 @@ export class AuthenticationService {
     this.emitAttempt(attempt);
     return structuredClone(attempt.snapshot);
   }
-  admitCommit(pluginId: string, id: string): void {
-    const attempt = this.workerAttempt(pluginId, id);
+  admitCommit({ pluginId, id }: { pluginId: string; id: string }): void {
+    const attempt = this.workerAttempt({ pluginId, id });
     if (this.now() >= Date.parse(attempt.snapshot.deadline)) {
-      this.finish(attempt, "expired");
+      this.finish({ attempt, state: "expired" });
       throw new Error("Attempt is not active");
     }
     attempt.source.saving = attempt;
@@ -397,34 +452,42 @@ export class AuthenticationService {
     this.emitAttempt(attempt);
     // Admission is irrevocable. Bound presentation; the writer remains owned until actual settlement.
     attempt.timer = setTimeout(() => {
-      this.finish(
+      this.finish({
         attempt,
-        "failed",
-        "Authentication save timed out; result unknown. Check source status",
-      );
+        state: "failed",
+        error: "Authentication save timed out; result unknown. Check source status",
+      });
       this.changed(attempt.snapshot.sourceId);
     }, this.options.finalizationMs ?? 30_000);
   }
-  saved(pluginId: string, id: string): void {
+  saved({ pluginId, id }: { pluginId: string; id: string }): void {
     const attempt = this.attempts.get(id);
     if (!attempt || attempt.pluginId !== pluginId || attempt.source.saving !== attempt)
       throw new Error("Attempt is not finalizing");
     attempt.committed = true;
   }
-  cancel(
-    owner: string,
-    id: string,
-  ): { outcome: "cancelled" | "too_late" | "terminal"; attempt: AuthAttempt } {
-    const attempt = this.owned(owner, id);
+  cancel({ owner, id }: { owner: string; id: string }): {
+    outcome: "cancelled" | "too_late" | "terminal";
+    attempt: AuthAttempt;
+  } {
+    const attempt = this.owned({ owner, id });
     if (attempt.source.saving === attempt)
       return { outcome: "too_late", attempt: structuredClone(attempt.snapshot) };
     if (!active(attempt))
       return { outcome: "terminal", attempt: structuredClone(attempt.snapshot) };
-    this.finish(attempt, "cancelled");
+    this.finish({ attempt, state: "cancelled" });
     attempt.source.port.cancel(id);
     return { outcome: "cancelled", attempt: structuredClone(attempt.snapshot) };
   }
-  async disconnect(owner: string, sourceId: string, revoke: boolean): Promise<void> {
+  async disconnect({
+    owner,
+    sourceId,
+    revoke,
+  }: {
+    owner: string;
+    sourceId: string;
+    revoke: boolean;
+  }): Promise<void> {
     const source = this.sources.get(sourceId);
     if (!source) throw new Error("Authentication source is unavailable");
     if (source.saving) {
@@ -437,7 +500,7 @@ export class AuthenticationService {
       if (attempt.source === source && active(attempt)) {
         if (attempt.owner !== owner) throw new Error("Authentication source is busy");
         if (attempt.snapshot.state === "finishing") throw new Error("Authentication is finishing");
-        this.finish(attempt, "cancelled");
+        this.finish({ attempt, state: "cancelled" });
         source.port.cancel(attempt.snapshot.id);
       }
     source.mutating = true;
@@ -469,7 +532,15 @@ export class AuthenticationService {
     attempt.input?.reject(new Error("Authentication prompt ended"));
     attempt.input = undefined;
   }
-  private finish(attempt: Attempt, state: AuthAttempt["state"], error?: string): void {
+  private finish({
+    attempt,
+    state,
+    error,
+  }: {
+    attempt: Attempt;
+    state: AuthAttempt["state"];
+    error?: string;
+  }): void {
     this.clearPrompt(attempt);
     clearTimeout(attempt.timer);
     attempt.snapshot = { ...attempt.snapshot, state, step: undefined, prompt: undefined, error };
