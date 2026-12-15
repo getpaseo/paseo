@@ -18,7 +18,12 @@ import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
-import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import {
+  isRecognizedLink,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+  splitBareUrls,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -746,6 +751,30 @@ it("leaves links outside the workspace as written", () => {
 it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title) => {
   const source = `[Open](/repo/file.ts ${title})`;
   expect(prepareMarkdownSource(source, "/repo").render()).toBe(source);
+});
+
+describe("bare URLs in plain text", () => {
+  it("splits bare URLs out of the surrounding prose", () => {
+    expect(
+      splitBareUrls(
+        "See https://github.com/getpaseo/paseo/pull/7357. Then http://localhost:8059/a",
+      ),
+    ).toEqual([
+      { text: "See ", isUrl: false },
+      { text: "https://github.com/getpaseo/paseo/pull/7357", isUrl: true },
+      { text: ". Then ", isUrl: false },
+      { text: "http://localhost:8059/a", isUrl: true },
+    ]);
+  });
+
+  it("keeps markdown syntax and non-http schemes as plain text", () => {
+    const text = "**bold** `code` ftp://example.com/a and www.example.com";
+    expect(splitBareUrls(text)).toEqual([{ text, isUrl: false }]);
+  });
+
+  it("returns no parts for empty text", () => {
+    expect(splitBareUrls("")).toEqual([]);
+  });
 });
 
 describe("shared Markdown theme colours", () => {

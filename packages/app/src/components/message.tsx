@@ -15,6 +15,12 @@ import {
 } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
+  markdownLinkSource,
+  splitBareUrls,
+  type PlainTextPart,
+} from "@/components/markdown/source";
+import { useAssistantFileLinkActions } from "@/assistant-file-links";
+import {
   isRewindableMessage,
   RewindMenu,
   useRewindAgentMutation,
@@ -309,6 +315,9 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
         }
       : {}),
   },
+  link: {
+    color: theme.colors.accentBright,
+  },
   imagePreviewContainer: {
     flexDirection: "row",
     gap: theme.spacing[2],
@@ -447,6 +456,34 @@ function UserMessageImagePill({
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
+/** A bare URL in a sent message, opened the way the same URL opens in an agent reply. */
+function UserMessageLink({ url }: { url: string }) {
+  const actions = useAssistantFileLinkActions();
+  const handlePress = useCallback(() => {
+    actions.open(markdownLinkSource(url, "text"), "preferred");
+  }, [actions, url]);
+  return (
+    <Text style={userMessageStylesheet.link} onPress={handlePress} accessibilityRole="link">
+      {url}
+    </Text>
+  );
+}
+
+/** Sent message text: plain and selectable, with bare http(s) URLs linked. */
+function UserMessageText({ parts }: { parts: PlainTextPart[] }) {
+  // Key each part by its offset in the message, which stays stable while the text does.
+  let offset = 0;
+  return parts.map((part) => {
+    const key = offset;
+    offset += part.text.length;
+    return part.isUrl ? (
+      <UserMessageLink key={key} url={part.text} />
+    ) : (
+      <React.Fragment key={key}>{part.text}</React.Fragment>
+    );
+  });
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -475,6 +512,7 @@ export const UserMessage = memo(function UserMessage({
   );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
+  const textParts = useMemo(() => splitBareUrls(message), [message]);
   const hasImages = images.length > 0;
   const hasAttachments = attachments.length > 0;
   const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
@@ -577,7 +615,7 @@ export const UserMessage = memo(function UserMessage({
                 style={userMessageStylesheet.text}
                 dataSet={MESSAGE_TEXT_DATASET}
               >
-                {message}
+                <UserMessageText parts={textParts} />
               </AppearanceText>
             ) : null}
           </MessagePreview>
