@@ -2613,9 +2613,15 @@ export class AgentManager {
         providerOptions: storedConfig.providerOptions,
         approveProjectResources: options.approveProjectResources === true,
         internal: storedConfig.internal === true,
+        hasCustomPaseoMcpServer: hasConfiguredPaseoMcpServer(storedConfig),
       },
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      resolvedAgentId,
+      launchConfig,
+      launchContext,
+      paseoToolPolicy,
+    );
     const createOptions = this.buildCreateSessionOptions(options);
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
@@ -2738,10 +2744,16 @@ export class AgentManager {
         ...agentEntityData(record ?? options),
         providerOptions: storedConfig.providerOptions,
         approveProjectResources: options?.approveProjectResources === true,
-        internal: (record ?? options)?.internal,
+        internal: isInternalResume(storedConfig, record, options),
+        hasCustomPaseoMcpServer: hasConfiguredPaseoMcpServer(storedConfig),
       },
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      resolvedAgentId,
+      launchConfig,
+      launchContext,
+      paseoToolPolicy,
+    );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.resumeSession(
       handle,
@@ -2831,9 +2843,15 @@ export class AgentManager {
         labels: input.labels ?? {},
         providerOptions: storedConfig.providerOptions,
         approveProjectResources: true,
+        hasCustomPaseoMcpServer: hasConfiguredPaseoMcpServer(storedConfig),
       },
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      resolvedAgentId,
+      launchConfig,
+      launchContext,
+      paseoToolPolicy,
+    );
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const imported = await client.importSession(
       {
@@ -3328,10 +3346,16 @@ export class AgentManager {
           metadata: source.metadata,
           providerOptions: storedConfig.providerOptions,
           approveProjectResources: true,
-          internal: source.internal,
+          internal: source.internal === true,
+          hasCustomPaseoMcpServer: hasConfiguredPaseoMcpServer(storedConfig),
         },
       );
-      const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+      const providerLaunchConfig = this.resolveProviderLaunchConfig(
+        agentId,
+        launchConfig,
+        launchContext,
+        paseoToolPolicy,
+      );
       const launchedOptions = this.launchOptionsFor({
         client: targetClient,
         own: storedConfig.providerOptions,
@@ -3558,12 +3582,14 @@ export class AgentManager {
         providerOptions: storedConfig.providerOptions,
         approveProjectResources: !existing.internal,
         internal: existing.internal === true,
+        hasCustomPaseoMcpServer: hasConfiguredPaseoMcpServer(storedConfig),
       },
     );
     const providerLaunchConfig = this.resolveReloadLaunchConfig(
       existing,
       launchConfig,
       launchContext,
+      paseoToolPolicy,
       options,
     );
 
@@ -3698,9 +3724,15 @@ export class AgentManager {
     existing: ActiveManagedAgent,
     launchConfig: AgentSessionConfig,
     launchContext: AgentLaunchContext,
+    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
     options?: { requireVoiceSpeak?: boolean },
   ): AgentSessionConfig {
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      existing.id,
+      launchConfig,
+      launchContext,
+      paseoToolPolicy,
+    );
     const mcpServers = stripInternalPaseoMcpServer(providerLaunchConfig).mcpServers ?? {};
     if (
       Object.keys(mcpServers).length > 0 &&
@@ -9324,7 +9356,7 @@ export class AgentManager {
 
   private async prepareSessionConfig(
     config: AgentSessionConfig,
-    agentId: string,
+    _agentId: string,
     options: NormalizeConfigOptions = {},
   ): Promise<PreparedSessionConfig> {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
@@ -9332,24 +9364,10 @@ export class AgentManager {
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    const voiceActive = this.hasActiveVoiceTools(agentId);
     const paseoToolPolicy = this.paseoToolsEnabled
       ? this.resolvePaseoToolPolicy(storedConfig.provider)
       : { enabled: false };
-    const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
-    const shouldInjectMcp =
-      Boolean(this.mcpBaseUrl) &&
-      storedConfig.internal !== true &&
-      (generalEnabled || voiceActive) &&
-      !storedConfig.mcpServers?.[PASEO_MCP_SERVER_NAME];
-    const mcpAuthToken = shouldInjectMcp ? this.mcpTokenRegistry.issue(agentId) : null;
-    const launchConfig = this.applyDaemonAppendSystemPrompt(
-      withRuntimePaseoMcpServer({
-        config: storedConfig,
-        mcpBaseUrl: shouldInjectMcp ? this.mcpBaseUrl : null,
-        mcpAuthToken,
-      }),
-    );
+    const launchConfig = this.applyDaemonAppendSystemPrompt(storedConfig);
     return { storedConfig, launchConfig, paseoToolPolicy };
   }
 
@@ -9364,6 +9382,8 @@ export class AgentManager {
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     voiceActive: boolean;
     purpose: PluginSessionOpenRequest["purpose"];
+    internal?: boolean;
+    hasCustomPaseoMcpServer?: boolean;
   }): {
     isInteractive: boolean;
     generalEnabled: boolean;
@@ -9371,11 +9391,23 @@ export class AgentManager {
     useNativeTools: boolean;
     capabilities: PluginSessionOpenCapabilities;
   } {
-    const { clientCapabilities, paseoToolPolicy, voiceActive, purpose } = options;
+    const {
+      clientCapabilities,
+      paseoToolPolicy,
+      voiceActive,
+      purpose,
+      internal,
+      hasCustomPaseoMcpServer,
+    } = options;
     const isInteractive = purpose === "interactive";
+    const isInternal = internal === true;
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const supportsNativeTools = clientCapabilities.supportsNativePaseoTools === true;
-    const useNativeTools = (generalEnabled || voiceActive) && supportsNativeTools;
+    const useNativeTools =
+      !isInternal &&
+      hasCustomPaseoMcpServer !== true &&
+      (generalEnabled || voiceActive) &&
+      supportsNativeTools;
     const deliversViaNative = supportsNativeTools && this.paseoToolCatalogFactory !== null;
     const deliversViaHttpMcp =
       supportsHttpMcpServers(clientCapabilities) && this.mcpBaseUrl !== null;
@@ -9385,7 +9417,11 @@ export class AgentManager {
       voiceActive,
       useNativeTools,
       capabilities: {
-        tools: isInteractive && generalEnabled && (deliversViaNative || deliversViaHttpMcp),
+        tools:
+          isInteractive &&
+          !isInternal &&
+          generalEnabled &&
+          (deliversViaNative || deliversViaHttpMcp),
         disabledTools: Object.freeze([...(paseoToolPolicy?.disabledTools ?? [])]),
         appendSystemPrompt:
           isInteractive && clientCapabilities.supportsAppendSystemPrompt !== false,
@@ -9424,6 +9460,7 @@ export class AgentManager {
       providerOptions?: ProviderOptions;
       approveProjectResources?: boolean;
       internal?: boolean;
+      hasCustomPaseoMcpServer?: boolean;
     },
   ): Promise<AgentLaunchContext> {
     let appendSystemPrompt: string[] | undefined;
@@ -9442,6 +9479,8 @@ export class AgentManager {
       paseoToolPolicy,
       voiceActive: this.hasActiveVoiceTools(agentId),
       purpose,
+      internal: opening?.internal,
+      hasCustomPaseoMcpServer: opening?.hasCustomPaseoMcpServer,
     });
     if (this.pluginSessions) {
       const request: SessionOpenWireRequest = {
@@ -9530,8 +9569,10 @@ export class AgentManager {
   }
 
   private resolveProviderLaunchConfig(
+    agentId: string,
     launchConfig: AgentSessionConfig,
     launchContext: AgentLaunchContext,
+    paseoToolPolicy: ProviderPaseoToolsPolicy | undefined,
   ): AgentSessionConfig {
     const savedServerNames = new Set(
       Object.keys(stripInternalPaseoMcpServer(launchConfig).mcpServers ?? {}),
@@ -9553,7 +9594,25 @@ export class AgentManager {
             mcpServers: { ...launchConfig.mcpServers, ...launchContext.mcpServers },
           }
         : launchConfig;
-    return launchContext.paseoTools ? stripInternalPaseoMcpServer(merged) : merged;
+    if (launchContext.paseoTools) {
+      return stripInternalPaseoMcpServer(merged);
+    }
+    const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
+    const voiceActive = this.hasActiveVoiceTools(agentId);
+    const shouldInjectMcp =
+      Boolean(this.mcpBaseUrl) &&
+      merged.internal !== true &&
+      (generalEnabled || voiceActive) &&
+      !merged.mcpServers?.[PASEO_MCP_SERVER_NAME];
+    if (!shouldInjectMcp) {
+      return stripInternalPaseoMcpServer(merged);
+    }
+    const mcpAuthToken = this.mcpTokenRegistry.issue(agentId);
+    return withRuntimePaseoMcpServer({
+      config: merged,
+      mcpBaseUrl: this.mcpBaseUrl,
+      mcpAuthToken,
+    });
   }
 
   private async requireAvailableClient(options: { provider: AgentProvider }): Promise<AgentClient> {
@@ -9712,6 +9771,18 @@ export function commandMayHaveChangedExternalState(command: string): boolean {
 
 function supportsHttpMcpServers(capabilities: AgentCapabilityFlags): boolean {
   return capabilities.supportsMcpServers === true && capabilities.supportsHttpMcpServers !== false;
+}
+
+function hasConfiguredPaseoMcpServer(config: AgentSessionConfig): boolean {
+  return Boolean(config.mcpServers?.[PASEO_MCP_SERVER_NAME]);
+}
+
+function isInternalResume(
+  storedConfig: AgentSessionConfig,
+  record: { internal?: boolean } | null,
+  options: { internal?: boolean } | undefined,
+): boolean {
+  return storedConfig.internal === true || record?.internal === true || options?.internal === true;
 }
 
 function pluginPromptContext(
