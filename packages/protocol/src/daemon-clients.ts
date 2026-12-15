@@ -47,6 +47,9 @@ export const DaemonSessionSummarySchema = z.object({
   principalId: z.string(),
   isCurrentSession: z.boolean(),
   name: z.string().nullable(),
+  // COMPAT(clientNames): added in v0.21.x; older daemons omit it. Set when the owner named this
+  // device: `name` is then the owner's name and `reportedName` is what the client reported.
+  reportedName: z.string().nullable().optional(),
   platform: z.string().nullable(),
   clientType: WSClientTypeSchema,
   appKind: z.string().nullable().optional(),
@@ -96,6 +99,27 @@ export const DaemonClientsChangedSchema = z.object({
   }),
 });
 
+export const CLIENT_DISPLAY_NAME_MAX_LENGTH = 64;
+
+export const DaemonClientsRenameRequestSchema = z.object({
+  type: z.literal("daemon.clients.rename.request"),
+  requestId: z.string(),
+  deviceKey: z.string().min(1).max(512),
+  /** The owner's name for the device, or null to show the name the client reports again. */
+  name: z.string().max(CLIENT_DISPLAY_NAME_MAX_LENGTH).nullable(),
+});
+
+export const DaemonClientsRenameResponseSchema = z.object({
+  type: z.literal("daemon.clients.rename.response"),
+  payload: z.object({
+    requestId: z.string(),
+    deviceKey: z.string(),
+    name: z.string().nullable(),
+  }),
+});
+
+export type DaemonClientsRenameRequest = z.infer<typeof DaemonClientsRenameRequestSchema>;
+export type DaemonClientsRenameResponse = z.infer<typeof DaemonClientsRenameResponseSchema>;
 export type DaemonClientsListRequest = z.infer<typeof DaemonClientsListRequestSchema>;
 export type DaemonClientsListResponse = z.infer<typeof DaemonClientsListResponseSchema>;
 export type DaemonClientsChanged = z.infer<typeof DaemonClientsChangedSchema>;

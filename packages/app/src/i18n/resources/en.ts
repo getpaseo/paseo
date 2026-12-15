@@ -2134,6 +2134,13 @@ export const en = {
     connected: {
       title: "Devices",
       thisDevice: "This device",
+      nameLabel: "Name",
+      nameReportedAs: "Reports itself as {{name}}",
+      renameAction: "Rename",
+      resetNameAction: "Reset",
+      renameTitle: "Rename device",
+      renamePlaceholder: "Device name",
+      renameSubmit: "Save",
       loading: "Loading devices...",
       empty: "No connected devices",
       unavailable: "Unable to load devices",

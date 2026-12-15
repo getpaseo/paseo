@@ -173,7 +173,7 @@ export function formatDeviceDetail(session: DaemonSessionSummary): string | null
   const primary =
     session.deviceModel ??
     session.browserName ??
-    (session.appKind === "desktop" ? session.name : null);
+    (session.appKind === "desktop" ? (session.reportedName ?? session.name) : null);
 
   if (primary && osDetail) {
     if (primary.toLowerCase() === osDetail.toLowerCase()) return primary;

@@ -2159,6 +2159,13 @@ export const es: TranslationResources = {
     connected: {
       title: "Dispositivos",
       thisDevice: "Este dispositivo",
+      nameLabel: "Nombre",
+      nameReportedAs: "Se identifica como {{name}}",
+      renameAction: "Renombrar",
+      resetNameAction: "Restablecer",
+      renameTitle: "Renombrar dispositivo",
+      renamePlaceholder: "Nombre del dispositivo",
+      renameSubmit: "Guardar",
       loading: "Cargando dispositivos...",
       empty: "No hay dispositivos conectados",
       unavailable: "No se pudieron cargar los dispositivos",

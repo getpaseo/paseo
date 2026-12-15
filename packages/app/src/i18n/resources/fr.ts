@@ -2155,6 +2155,13 @@ export const fr: TranslationResources = {
     connected: {
       title: "Appareils",
       thisDevice: "Cet appareil",
+      nameLabel: "Nom",
+      nameReportedAs: "Se présente comme {{name}}",
+      renameAction: "Renommer",
+      resetNameAction: "Réinitialiser",
+      renameTitle: "Renommer l’appareil",
+      renamePlaceholder: "Nom de l’appareil",
+      renameSubmit: "Enregistrer",
       loading: "Chargement des appareils...",
       empty: "Aucun appareil connecté",
       unavailable: "Impossible de charger les appareils",

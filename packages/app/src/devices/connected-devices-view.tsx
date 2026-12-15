@@ -7,7 +7,7 @@ import type {
   DaemonClientsSnapshot,
   DaemonSessionSummary,
 } from "@getpaseo/protocol/daemon-clients";
-import type { DaemonPermission } from "@getpaseo/protocol/messages";
+import { CLIENT_DISPLAY_NAME_MAX_LENGTH, type DaemonPermission } from "@getpaseo/protocol/messages";
 import type { HostDirectory, HostSummary } from "@getpaseo/protocol/hosts";
 import {
   SettingsCard,
@@ -16,6 +16,8 @@ import {
   SettingsRow,
   SettingsSection,
 } from "@/components/settings";
+import { AdaptiveRenameModal } from "@/components/rename-modal";
+import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
@@ -132,10 +134,14 @@ function ConnectedClientRow({
   session,
   viaHostName,
   nowMs,
+  onRename,
+  onResetName,
 }: {
   session: DaemonSessionSummary;
   viaHostName: string | null;
   nowMs: number;
+  onRename?: (session: DaemonSessionSummary) => void;
+  onResetName?: (session: DaemonSessionSummary) => void;
 }) {
   const { t } = useTranslation();
   const isReconnecting = session.socketCount === 0;
@@ -159,6 +165,9 @@ function ConnectedClientRow({
       trailing={trailing}
       testID={`devices-client-${session.sessionId}`}
     >
+      {onRename ? (
+        <DeviceNameRow session={session} onRename={onRename} onResetName={onResetName} t={t} />
+      ) : null}
       {deviceDetail ? (
         <SettingsRow label={t("devices.details.device")}>
           <Text style={styles.nestedValue}>{deviceDetail}</Text>
@@ -187,6 +196,51 @@ function ConnectedClientRow({
         </SettingsRow>
       ) : null}
     </SettingsCollapsibleRow>
+  );
+}
+
+function DeviceNameRow({
+  session,
+  onRename,
+  onResetName,
+  t,
+}: {
+  session: DaemonSessionSummary;
+  onRename: (session: DaemonSessionSummary) => void;
+  onResetName?: (session: DaemonSessionSummary) => void;
+  t: TFunction;
+}) {
+  const handleRename = useCallback(() => onRename(session), [onRename, session]);
+  const handleReset = useCallback(() => onResetName?.(session), [onResetName, session]);
+  const reportedName = session.reportedName ?? null;
+  return (
+    <SettingsRow
+      label={t("devices.connected.nameLabel")}
+      hint={
+        reportedName ? t("devices.connected.nameReportedAs", { name: reportedName }) : undefined
+      }
+    >
+      <View style={styles.nameActions}>
+        {reportedName && onResetName ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={handleReset}
+            testID={`devices-client-${session.sessionId}-reset-name`}
+          >
+            {t("devices.connected.resetNameAction")}
+          </Button>
+        ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={handleRename}
+          testID={`devices-client-${session.sessionId}-rename`}
+        >
+          {t("devices.connected.renameAction")}
+        </Button>
+      </View>
+    </SettingsRow>
   );
 }
 
@@ -429,6 +483,8 @@ function ConnectedClientsCardBody({
   connectedClients,
   hostNameBySessionId,
   nowMs,
+  onRename,
+  onResetName,
 }: {
   isOnline: boolean;
   hasServerInfo: boolean;
@@ -438,6 +494,8 @@ function ConnectedClientsCardBody({
   connectedClients: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
   nowMs: number;
+  onRename?: (session: DaemonSessionSummary) => void;
+  onResetName?: (session: DaemonSessionSummary) => void;
 }) {
   const { t } = useTranslation();
   const updateLinks = useMemo(
@@ -489,6 +547,8 @@ function ConnectedClientsCardBody({
             entry.viaSessionId ? (hostNameBySessionId.get(entry.viaSessionId) ?? null) : null
           }
           nowMs={nowMs}
+          onRename={entry.deviceKey ? onRename : undefined}
+          onResetName={entry.deviceKey ? onResetName : undefined}
         />
       ))}
     </>
@@ -563,6 +623,67 @@ function DevicesAccessSection({
   );
 }
 
+interface DeviceRenaming {
+  readonly renaming: DaemonSessionSummary | null;
+  readonly openRename?: (session: DaemonSessionSummary) => void;
+  readonly closeRename: () => void;
+  readonly submitRename: (value: string) => Promise<void>;
+  readonly resetName?: (session: DaemonSessionSummary) => void;
+}
+
+function useDeviceRenaming(serverId: string, serverInfo: DaemonServerInfo | null): DeviceRenaming {
+  const client = useHostRuntimeClient(serverId);
+  // COMPAT(clientNames): added in v0.21.x, remove gate after 2027-07-01.
+  const supportsClientNames = serverInfo?.features?.clientNames === true;
+  const [renaming, setRenaming] = useState<DaemonSessionSummary | null>(null);
+  const enabled = supportsClientNames && client !== null;
+
+  const openRename = useCallback((session: DaemonSessionSummary) => setRenaming(session), []);
+  const closeRename = useCallback(() => setRenaming(null), []);
+  const submitRename = useCallback(
+    async (value: string) => {
+      if (!client || !renaming?.deviceKey) return;
+      await client.renameConnectedClient({ deviceKey: renaming.deviceKey, name: value.trim() });
+    },
+    [client, renaming],
+  );
+  const resetName = useCallback(
+    (session: DaemonSessionSummary) => {
+      if (!client || !session.deviceKey) return;
+      void client
+        .renameConnectedClient({ deviceKey: session.deviceKey, name: null })
+        .catch(() => undefined);
+    },
+    [client],
+  );
+
+  return {
+    renaming,
+    openRename: enabled ? openRename : undefined,
+    closeRename,
+    submitRename,
+    resetName: enabled ? resetName : undefined,
+  };
+}
+
+function DeviceRenameSheet({ renaming }: { renaming: DeviceRenaming }) {
+  const { t } = useTranslation();
+  if (!renaming.openRename) return null;
+  return (
+    <AdaptiveRenameModal
+      visible={renaming.renaming !== null}
+      title={t("devices.connected.renameTitle")}
+      initialValue={renaming.renaming?.name ?? ""}
+      placeholder={t("devices.connected.renamePlaceholder")}
+      submitLabel={t("devices.connected.renameSubmit")}
+      maxLength={CLIENT_DISPLAY_NAME_MAX_LENGTH}
+      onClose={renaming.closeRename}
+      onSubmit={renaming.submitRename}
+      testID="devices-rename-modal"
+    />
+  );
+}
+
 export function ConnectedDevicesView({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const nowMs = useMinuteTick();
@@ -607,6 +728,8 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
     return grouped;
   }, [sessions]);
 
+  const deviceRenaming = useDeviceRenaming(serverId, serverInfo);
+
   const outboundHosts = outboundDirectory?.hosts ?? [];
   const hasConnectedHosts = inboundDaemons.length > 0 || outboundHosts.length > 0;
 
@@ -625,9 +748,13 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
             connectedClients={connectedClients}
             hostNameBySessionId={hostNameBySessionId}
             nowMs={nowMs}
+            onRename={deviceRenaming.openRename}
+            onResetName={deviceRenaming.resetName}
           />
         </SettingsCard>
       </SettingsSection>
+
+      <DeviceRenameSheet renaming={deviceRenaming} />
 
       {isOnline && hasConnectedHosts ? (
         <SettingsSection title={t("devices.hosts.title")}>
@@ -651,6 +778,11 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
 }
 
 const styles = StyleSheet.create((theme) => ({
+  nameActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   dotSlot: {
     width: 10,
     alignItems: "center",

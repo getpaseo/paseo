@@ -83,6 +83,7 @@ export interface DaemonSessionOptions {
     password: string | null;
     currentPassword?: string;
   }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  renameClient?: (input: { deviceKey: string; name: string | null }) => Promise<string | null>;
   logger: pino.Logger;
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
@@ -116,6 +117,7 @@ export class DaemonSession {
   private readonly observeConnectedClients: DaemonSessionOptions["observeConnectedClients"];
   private readonly getPasswordStatus: DaemonSessionOptions["getPasswordStatus"];
   private readonly setDaemonPassword: DaemonSessionOptions["setDaemonPassword"];
+  private readonly renameClient: DaemonSessionOptions["renameClient"];
   private readonly logger: pino.Logger;
   private readonly getPermissions: () => readonly DaemonPermission[];
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
@@ -140,6 +142,7 @@ export class DaemonSession {
     this.observeConnectedClients = options.observeConnectedClients;
     this.getPasswordStatus = options.getPasswordStatus;
     this.setDaemonPassword = options.setDaemonPassword;
+    this.renameClient = options.renameClient;
     this.logger = options.logger;
     this.getPermissions = options.getPermissions;
     this.hubRelationships = options.hubRelationships ?? null;
@@ -400,6 +403,32 @@ export class DaemonSession {
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to reload daemon config");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+          code: "handler_error",
+        },
+      });
+    }
+  }
+
+  async handleRenameClientRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.clients.rename.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.renameClient) {
+        throw new Error("Naming devices is unavailable");
+      }
+      const name = await this.renameClient({ deviceKey: msg.deviceKey, name: msg.name });
+      this.host.emit({
+        type: "daemon.clients.rename.response",
+        payload: { requestId: msg.requestId, deviceKey: msg.deviceKey, name },
+      });
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to rename device");
       this.host.emit({
         type: "rpc_error",
         payload: {

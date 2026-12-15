@@ -15,6 +15,8 @@ import {
   DaemonClientsListRequestSchema,
   DaemonClientsListResponseSchema,
   DaemonClientsChangedSchema,
+  DaemonClientsRenameRequestSchema,
+  DaemonClientsRenameResponseSchema,
 } from "./daemon-clients.js";
 export * from "./daemon-clients.js";
 import {
@@ -4026,6 +4028,7 @@ export const SubscriptionReleaseResponseSchema = z.object({
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonClientsListRequestSchema,
+  DaemonClientsRenameRequestSchema,
   HostsListRequestSchema,
   HostsAddRequestSchema,
   HostsUpdateRequestSchema,
@@ -4539,6 +4542,8 @@ export const ServerInfoStatusPayloadSchema = z
         tailscale: z.boolean().optional(),
         // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
         connectedClients: z.boolean().optional(),
+        // COMPAT(clientNames): added in v0.21.x, remove gate after 2027-07-01.
+        clientNames: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),
         // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
@@ -8511,6 +8516,7 @@ export const AgentSkillsImportLegacySelectionResponseSchema = z.object({
 export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonClientsListResponseSchema,
   DaemonClientsChangedSchema,
+  DaemonClientsRenameResponseSchema,
   HostsListResponseSchema,
   HostsChangedSchema,
   HostsAddResponseSchema,

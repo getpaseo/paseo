@@ -20,6 +20,21 @@ export interface BrowserHostClient {
   instanceId?: string;
   supportedCommands: readonly BrowserAutomationCommandName[];
   sendBrowserAutomationRequest(request: BrowserAutomationExecuteRequest): void | Promise<void>;
+  /** The name the daemon owner gave the device running this host; read on every listing. */
+  resolveOwnerName?: () => string | null;
+}
+
+/**
+ * Desktop hosts label themselves `<computer name> · Window <n> (<code>)`. An owner-given device
+ * name replaces the part before the first separator and keeps the window part, so agents can
+ * tell windows apart and still route by the name the owner chose.
+ */
+export function resolveBrowserHostLabel(label: string, ownerName: string | null): string {
+  if (!ownerName) return label;
+  const separator = " · ";
+  const separatorIndex = label.indexOf(separator);
+  if (separatorIndex === -1) return `${ownerName}${separator}${label}`;
+  return `${ownerName}${label.slice(separatorIndex)}`;
 }
 
 export interface BrowserToolsExecuteInput {
@@ -41,7 +56,7 @@ interface PendingBrowserToolsRequest {
 
 interface RegisteredBrowserHost {
   client: BrowserHostClient;
-  target: BrowserHostTarget;
+  readonly target: BrowserHostTarget;
   registeredAt: number;
   supportedCommands: ReadonlySet<BrowserAutomationCommandName>;
 }
@@ -80,13 +95,17 @@ export class BrowserToolsBroker {
     const registeredAt = ++this.registrationSequence;
     const label = client.label?.trim() || `${client.hostKind} · Connection ${registeredAt}`;
     const supportedCommands = new Set(client.supportedCommands);
+    const canOpenTabs = supportedCommands.has("new_tab");
     this.clients.set(browserHostId, {
       client,
-      target: Object.freeze({
-        browserHostId,
-        label,
-        canOpenTabs: supportedCommands.has("new_tab"),
-      }),
+      // A getter, so renaming the device shows up without the host registering again.
+      get target(): BrowserHostTarget {
+        return Object.freeze({
+          browserHostId,
+          label: resolveBrowserHostLabel(label, client.resolveOwnerName?.() ?? null),
+          canOpenTabs,
+        });
+      },
       registeredAt,
       supportedCommands,
     });

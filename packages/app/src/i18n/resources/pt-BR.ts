@@ -2141,6 +2141,13 @@ export const ptBR: TranslationResources = {
     connected: {
       title: "Dispositivos",
       thisDevice: "Este dispositivo",
+      nameLabel: "Nome",
+      nameReportedAs: "Identifica-se como {{name}}",
+      renameAction: "Renomear",
+      resetNameAction: "Redefinir",
+      renameTitle: "Renomear dispositivo",
+      renamePlaceholder: "Nome do dispositivo",
+      renameSubmit: "Salvar",
       loading: "Carregando dispositivos...",
       empty: "Nenhum dispositivo conectado",
       unavailable: "Não foi possível carregar os dispositivos",

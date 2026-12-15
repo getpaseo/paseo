@@ -6,7 +6,7 @@ import type {
   BrowserAutomationExecuteResponse,
 } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
-import { BrowserToolsBroker, type BrowserHostClient } from "./broker.js";
+import { BrowserToolsBroker, resolveBrowserHostLabel, type BrowserHostClient } from "./broker.js";
 
 const BROWSER_ID = "11111111-1111-4111-8111-111111111111";
 const SECOND_BROWSER_ID = "22222222-2222-4222-8222-222222222222";
@@ -1065,5 +1065,33 @@ describe("BrowserToolsBroker", () => {
       },
     });
     expect(broker.getPendingRequestCount()).toBe(0);
+  });
+});
+
+describe("browser host labels", () => {
+  test("an owner-given device name replaces the computer name and keeps the window part", () => {
+    expect(resolveBrowserHostLabel("DESKTOP-PSBM322 · Window 1 (4B225A)", "Work PC")).toBe(
+      "Work PC · Window 1 (4B225A)",
+    );
+    expect(resolveBrowserHostLabel("desktop app · Connection 3", null)).toBe(
+      "desktop app · Connection 3",
+    );
+    expect(resolveBrowserHostLabel("Custom host", "Work PC")).toBe("Work PC · Custom host");
+  });
+
+  test("listings follow a rename without the host registering again", () => {
+    const broker = createBroker();
+    let ownerName: string | null = null;
+    const client = Object.assign(
+      new FakeBrowserHostClient("host-1", { label: "DESKTOP-PSBM322 · Window 1 (4B225A)" }),
+      { resolveOwnerName: () => ownerName },
+    );
+    broker.registerClient(client);
+    const [before] = broker.listBrowserHosts();
+    expect(before.label).toBe("DESKTOP-PSBM322 · Window 1 (4B225A)");
+
+    ownerName = "Work PC";
+    const [after] = broker.listBrowserHosts();
+    expect(after).toEqual({ ...before, label: "Work PC · Window 1 (4B225A)" });
   });
 });

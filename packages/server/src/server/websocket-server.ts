@@ -27,10 +27,12 @@ import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.j
 import { ConnectedHosts } from "./connected-hosts/index.js";
 import {
   buildConnectedClientsSnapshot,
+  connectedClientDeviceKey,
   createConnectedClientsNotifier,
   type ConnectedClientIdentity,
   type ConnectedClientRecord,
 } from "./connected-clients.js";
+import { ClientNameStore } from "./client-names.js";
 import type { TunnelManager } from "./tunnels/index.js";
 import { stat } from "node:fs/promises";
 import {
@@ -614,6 +616,8 @@ interface SocketSessionOptions {
   getSessionIdForTunnel?: () => string | undefined;
   getPasswordStatus?: SessionOptions["getPasswordStatus"];
   setDaemonPassword?: SessionOptions["setDaemonPassword"];
+  renameClient?: SessionOptions["renameClient"];
+  resolveOwnClientName?: SessionOptions["resolveOwnClientName"];
 }
 
 interface ClosePhysicalSocketParams {
@@ -787,6 +791,7 @@ export class VoiceAssistantWebSocketServer {
     return createToolHosts(this.connectedHosts, permissions);
   }
   private readonly passwordStore: DaemonPasswordStore;
+  private readonly clientNames: ClientNameStore;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
@@ -1089,6 +1094,9 @@ export class VoiceAssistantWebSocketServer {
       version: this.daemonVersion,
     });
     this.passwordStore = this.resolvePasswordStore(auth, daemonConfigStore);
+    this.clientNames = new ClientNameStore(this.logger, join(paseoHome, "client-names.json"), {
+      onLoaded: () => this.connectedClientsNotifier.notify(),
+    });
     this.daemonConfigStore = daemonConfigStore;
     this.unsubscribePasswordChange = this.bindPasswordReloadListener();
     this.mcpBaseUrl = mcpBaseUrl;
@@ -1965,6 +1973,9 @@ export class VoiceAssistantWebSocketServer {
       observeConnectedClients: (listener) => this.connectedClientsNotifier.observe(listener),
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
       getPasswordStatus: () => this.passwordStore.getStatus(),
+      renameClient: (input) => this.renameClient(input),
+      resolveOwnClientName: () =>
+        this.clientNames.get(connectedClientDeviceKey(admission.principalId, clientId)),
       setDaemonPassword: (input) => {
         if (!connection) {
           throw new Error("Session connection is not initialized");
@@ -2170,7 +2181,18 @@ export class VoiceAssistantWebSocketServer {
       observeConnectedClients: options.observeConnectedClients,
       getPasswordStatus: options.getPasswordStatus,
       setDaemonPassword: options.setDaemonPassword,
+      renameClient: options.renameClient,
+      resolveOwnClientName: options.resolveOwnClientName,
     });
+  }
+
+  private async renameClient(input: {
+    deviceKey: string;
+    name: string | null;
+  }): Promise<string | null> {
+    const name = await this.clientNames.set(input.deviceKey, input.name);
+    this.connectedClientsNotifier.notify();
+    return name;
   }
 
   private toConnectedClientIdentity(
@@ -2235,6 +2257,7 @@ export class VoiceAssistantWebSocketServer {
       includeInternal: options?.includeInternal === true,
       isTailscaleEndpoint: (localEndpoint) =>
         this.daemonRuntimeConfig?.isTailscaleEndpoint?.(localEndpoint) === true,
+      resolveOwnerName: (deviceKey) => this.clientNames.get(deviceKey),
     });
   }
 
@@ -2632,6 +2655,8 @@ export class VoiceAssistantWebSocketServer {
           : {}),
         // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
         connectedClients: true,
+        // COMPAT(clientNames): added in v0.21.x, remove gate after 2027-07-01.
+        clientNames: true,
         // COMPAT(speechSettings): added in v0.12.0, remove gate after 2027-04-18.
         speechSettings: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.

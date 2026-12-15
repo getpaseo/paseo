@@ -2132,6 +2132,13 @@ export const ko: TranslationResources = {
     connected: {
       title: "기기",
       thisDevice: "이 기기",
+      nameLabel: "이름",
+      nameReportedAs: "보고된 이름: {{name}}",
+      renameAction: "이름 변경",
+      resetNameAction: "재설정",
+      renameTitle: "기기 이름 변경",
+      renamePlaceholder: "기기 이름",
+      renameSubmit: "저장",
       loading: "기기를 불러오는 중...",
       empty: "연결된 기기가 없습니다",
       unavailable: "기기를 불러올 수 없습니다",

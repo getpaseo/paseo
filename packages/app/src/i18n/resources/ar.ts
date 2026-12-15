@@ -2127,6 +2127,13 @@ export const ar: TranslationResources = {
     connected: {
       title: "الأجهزة",
       thisDevice: "هذا الجهاز",
+      nameLabel: "الاسم",
+      nameReportedAs: "يعرّف نفسه باسم {{name}}",
+      renameAction: "إعادة التسمية",
+      resetNameAction: "إعادة تعيين",
+      renameTitle: "إعادة تسمية الجهاز",
+      renamePlaceholder: "اسم الجهاز",
+      renameSubmit: "حفظ",
       loading: "جارٍ تحميل الأجهزة...",
       empty: "لا توجد أجهزة متصلة",
       unavailable: "تعذّر تحميل الأجهزة",

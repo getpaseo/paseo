@@ -2125,6 +2125,13 @@ export const ja: TranslationResources = {
     connected: {
       title: "デバイス",
       thisDevice: "このデバイス",
+      nameLabel: "名前",
+      nameReportedAs: "報告名: {{name}}",
+      renameAction: "名前を変更",
+      resetNameAction: "リセット",
+      renameTitle: "デバイス名を変更",
+      renamePlaceholder: "デバイス名",
+      renameSubmit: "保存",
       loading: "デバイスを読み込み中...",
       empty: "接続中のデバイスはありません",
       unavailable: "デバイスを読み込めません",

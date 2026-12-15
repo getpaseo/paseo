@@ -2150,6 +2150,13 @@ export const ru: TranslationResources = {
     connected: {
       title: "Устройства",
       thisDevice: "Это устройство",
+      nameLabel: "Имя",
+      nameReportedAs: "Сообщает имя {{name}}",
+      renameAction: "Переименовать",
+      resetNameAction: "Сбросить",
+      renameTitle: "Переименовать устройство",
+      renamePlaceholder: "Имя устройства",
+      renameSubmit: "Сохранить",
       loading: "Загрузка устройств...",
       empty: "Нет подключённых устройств",
       unavailable: "Не удалось загрузить устройства",

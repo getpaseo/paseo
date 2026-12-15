@@ -2082,6 +2082,13 @@ export const zhCN: TranslationResources = {
     connected: {
       title: "设备",
       thisDevice: "此设备",
+      nameLabel: "名称",
+      nameReportedAs: "自报名称：{{name}}",
+      renameAction: "重命名",
+      resetNameAction: "重置",
+      renameTitle: "重命名设备",
+      renamePlaceholder: "设备名称",
+      renameSubmit: "保存",
       loading: "正在加载设备...",
       empty: "没有已连接的设备",
       unavailable: "无法加载设备",

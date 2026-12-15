@@ -41,6 +41,15 @@ export interface ConnectedClientRecord {
 export interface BuildConnectedClientsOptions {
   includeInternal?: boolean;
   isTailscaleEndpoint?: (localEndpoint: string) => boolean;
+  /** The name the daemon owner gave this device, which replaces the one the client reports. */
+  resolveOwnerName?: (deviceKey: string) => string | null;
+}
+
+export function connectedClientDeviceKey(
+  principalId: string,
+  clientId: string | undefined,
+): string | undefined {
+  return clientId ? `client:${principalId}:${clientId}` : undefined;
 }
 
 const BIDI_CONTROL_PATTERN = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
@@ -218,18 +227,20 @@ function isInternalSession(record: ConnectedClientRecord): boolean {
 
 function toSessionSummary(
   record: ConnectedClientRecord,
-  isTailscaleEndpoint?: (localEndpoint: string) => boolean,
+  options: BuildConnectedClientsOptions,
 ): DaemonSessionSummary {
-  const transport = resolveTransport(record, isTailscaleEndpoint);
+  const transport = resolveTransport(record, options.isTailscaleEndpoint);
   const metadata = resolveClientMetadata(record);
   const { remoteIp, ipSource } = resolveObservedIp(record, transport);
-  const deviceKey = record.clientId ? `client:${record.principalId}:${record.clientId}` : undefined;
+  const deviceKey = connectedClientDeviceKey(record.principalId, record.clientId);
+  const ownerName = deviceKey ? (options.resolveOwnerName?.(deviceKey) ?? null) : null;
   return {
     sessionId: record.sessionId,
     ...(deviceKey ? { deviceKey } : {}),
     principalId: record.principalId,
     isCurrentSession: record.isCurrentSession,
-    name: metadata.name,
+    name: ownerName ?? metadata.name,
+    ...(ownerName ? { reportedName: metadata.name } : {}),
     platform: metadata.platform,
     clientType: record.clientType,
     appKind: metadata.appKind,
@@ -275,7 +286,7 @@ export function buildConnectedClientsSnapshot(
       continue;
     }
 
-    sessions.push(toSessionSummary(record, options.isTailscaleEndpoint));
+    sessions.push(toSessionSummary(record, options));
   }
 
   sessions.sort(compareSessions);

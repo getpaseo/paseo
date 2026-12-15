@@ -149,6 +149,7 @@ import type {
   DaemonGetPairingOfferResponse,
   DaemonConfigReloadResponse,
   DaemonAuthPasswordSetResponse,
+  DaemonClientsRenameResponse,
   DiagnosticsResponse,
   AgentRewindResponseMessage,
   AgentProviderSwitchRequest,
@@ -7196,6 +7197,30 @@ export class DaemonClientCore {
         type: "daemon.auth.password.set.request",
         password: input.password,
         ...(input.currentPassword !== undefined ? { currentPassword: input.currentPassword } : {}),
+      },
+    });
+  }
+
+  /** True when the host stores names the owner gives to connected devices. */
+  supportsClientNames(): boolean {
+    // COMPAT(clientNames): added in v0.21.x, remove gate after 2027-07-01.
+    return this.lastServerInfoMessage?.features?.clientNames === true;
+  }
+
+  /** Names a device on this host, or with `name: null` shows the name it reports again. */
+  async renameConnectedClient(
+    input: { deviceKey: string; name: string | null },
+    requestId?: string,
+  ): Promise<DaemonClientsRenameResponse["payload"]> {
+    if (!this.supportsClientNames()) {
+      throw new Error("Update the host to name devices.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"daemon.clients.rename.response">({
+      requestId,
+      message: {
+        type: "daemon.clients.rename.request",
+        deviceKey: input.deviceKey,
+        name: input.name,
       },
     });
   }

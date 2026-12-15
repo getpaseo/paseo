@@ -128,6 +128,19 @@ describe("device-display formatting", () => {
     expect(formatDeviceDetail(linux)).toBe("workstation · Ubuntu 24.04.1 LTS");
   });
 
+  it("titles a renamed desktop with the owner's name and keeps the reported name as Device detail", () => {
+    const renamed = makeSession({
+      name: "Work PC",
+      reportedName: "DESKTOP-PSBM322",
+      appKind: "desktop",
+      platform: "windows",
+      osName: "Windows",
+    });
+
+    expect(formatSessionTitle(renamed, t)).toBe("Work PC");
+    expect(formatDeviceDetail(renamed)).toBe("DESKTOP-PSBM322 · Windows");
+  });
+
   it("falls back cleanly for unnamed legacy 0.18.2 clients and Hub", () => {
     const legacy = makeSession({
       isCurrentSession: true,

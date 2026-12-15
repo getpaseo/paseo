@@ -337,3 +337,31 @@ describe("buildConnectedClientsSnapshot", () => {
     });
   });
 });
+
+describe("owner-given device names", () => {
+  it("shows the owner's name and keeps the reported name for devices that have one", () => {
+    const snapshot = buildConnectedClientsSnapshot(
+      [
+        makeRecord({ sessionId: "sess_named", clientId: "cid_named" }),
+        makeRecord({
+          sessionId: "sess_plain",
+          clientId: "cid_plain",
+          clientInfo: { name: "Phone", platform: "ios" },
+        }),
+        makeRecord({ sessionId: "sess_anonymous", clientInfo: { name: "Legacy" } }),
+      ],
+      {
+        resolveOwnerName: (deviceKey) =>
+          deviceKey === "client:owner:cid_named" ? "Work laptop" : null,
+      },
+    );
+    const byId = new Map(snapshot.sessions.map((session) => [session.sessionId, session]));
+    expect(byId.get("sess_named")).toMatchObject({
+      name: "Work laptop",
+      reportedName: "Mo's MacBook Pro",
+    });
+    expect(byId.get("sess_plain")?.name).toBe("Phone");
+    expect(byId.get("sess_plain")).not.toHaveProperty("reportedName");
+    expect(byId.get("sess_anonymous")?.name).toBe("Legacy");
+  });
+});

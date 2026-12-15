@@ -729,6 +729,10 @@ export interface SessionOptions {
     password: string | null;
     currentPassword?: string;
   }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
+  /** Stores the owner's name for a device (null clears it) and returns the stored name. */
+  renameClient?: (input: { deviceKey: string; name: string | null }) => Promise<string | null>;
+  /** The owner's name for the device this session belongs to, if it has one. */
+  resolveOwnClientName?: () => string | null;
 }
 
 export type SessionLifecycleIntent =
@@ -1027,6 +1031,7 @@ export class Session {
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
+  private readonly resolveOwnClientName?: () => string | null;
   private readonly hubExecutionController: HubExecutionController | null;
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send" | "accept">;
@@ -1380,6 +1385,7 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
+    this.resolveOwnClientName = options.resolveOwnClientName;
     this.daemonSession = new DaemonSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1395,6 +1401,7 @@ export class Session {
       observeConnectedClients: options.observeConnectedClients,
       getPasswordStatus: options.getPasswordStatus,
       setDaemonPassword: options.setDaemonPassword,
+      renameClient: options.renameClient,
       getObservationMetrics: () => ({
         Registrations: this.delivery.registrationCount,
         "Source registrations": this.delivery.sourceRegistrationCount(),
@@ -3025,6 +3032,7 @@ export class Session {
         instanceId: request.instanceId,
         supportedCommands: request.supportedCommands,
         sendBrowserAutomationRequest: (message) => owner.emit(message),
+        resolveOwnerName: () => this.resolveOwnClientName?.() ?? null,
       });
       if (respond)
         this.emit({
@@ -3841,6 +3849,8 @@ export class Session {
         );
       case "daemon.clients.list.request":
         return this.daemonSession.handleListClientsRequest(msg, this.delivery);
+      case "daemon.clients.rename.request":
+        return this.daemonSession.handleRenameClientRequest(msg);
       case "daemon.get_pairing_offer.request":
         return this.daemonSession.handleGetPairingOfferRequest(msg);
       case "daemon.config.reload.request":
