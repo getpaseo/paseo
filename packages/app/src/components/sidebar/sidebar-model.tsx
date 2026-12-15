@@ -6,6 +6,7 @@ import React, {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -399,12 +400,10 @@ export function SidebarModelProvider({
   );
   // Keyboard targets keep following the directory while the drawer is closed. Keep both
   // the retained list and its keyed row subscriptions on the last presented snapshot.
-  const presentedList = useRef(listValue);
   useLayoutEffect(() => {
     if (!active) return;
-    presentedList.current = listValue;
     entriesStore.publish(filteredWorkspaceEntriesByKey);
-  }, [active, entriesStore, filteredWorkspaceEntriesByKey, listValue]);
+  }, [active, entriesStore, filteredWorkspaceEntriesByKey]);
   const value = useMemo<SidebarModel>(
     () => ({
       shortcutModel,
@@ -415,11 +414,31 @@ export function SidebarModelProvider({
   return (
     <SidebarModelContext.Provider value={value}>
       <SidebarDisplayModelContext.Provider value={displayValue}>
-        <SidebarListModelContext.Provider value={active ? listValue : presentedList.current}>
+        <PresentedSidebarListProvider active={active} listValue={listValue}>
           {children}
-        </SidebarListModelContext.Provider>
+        </PresentedSidebarListProvider>
       </SidebarDisplayModelContext.Provider>
     </SidebarModelContext.Provider>
+  );
+}
+
+function PresentedSidebarListProvider({
+  active,
+  listValue,
+  children,
+}: {
+  active: boolean;
+  listValue: SidebarListModel;
+  children: ReactNode;
+}) {
+  const [presentedList, setPresentedList] = useState(listValue);
+  if (active && presentedList !== listValue) {
+    setPresentedList(listValue);
+  }
+  return (
+    <SidebarListModelContext.Provider value={presentedList}>
+      {children}
+    </SidebarListModelContext.Provider>
   );
 }
 
