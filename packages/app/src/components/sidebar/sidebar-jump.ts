@@ -10,18 +10,22 @@ interface ProjectJump {
 }
 export type SidebarJump = { kind: "workspace"; key: string } | ProjectJump;
 
+export function matchesSidebarJumpProject(
+  jump: ProjectJump,
+  project: { hosts: readonly ProjectPlacement[] },
+): boolean {
+  return project.hosts.some((host) =>
+    jump.hosts.some(
+      (placement) => placement.serverId === host.serverId && placement.projectId === host.projectId,
+    ),
+  );
+}
+
 export function resolveSidebarJumpProject<T extends { hosts: readonly ProjectPlacement[] }>(
   jump: ProjectJump,
   catalog: readonly T[],
 ): T | undefined {
-  return catalog.find((project) =>
-    project.hosts.some((host) =>
-      jump.hosts.some(
-        (placement) =>
-          placement.serverId === host.serverId && placement.projectId === host.projectId,
-      ),
-    ),
-  );
+  return catalog.find((project) => matchesSidebarJumpProject(jump, project));
 }
 export const useSidebarJump = create<{ pending: SidebarJump | null }>(() => ({ pending: null }));
 
@@ -59,6 +63,7 @@ export function takeSidebarJump(
       expandIfClipped: target.expandIfClipped,
       key: isProject ? `project:${target.projectKey}` : `workspace:${pending.key}`,
       projectKey: target.projectKey,
+      alignTop: previous?.jump === pending ? previous.alignTop : undefined,
       complete: false,
     },
   });

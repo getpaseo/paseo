@@ -233,6 +233,9 @@ export const ja: TranslationResources = {
       removeBrowserElement: "ブラウザ要素の添付ファイルを削除",
       openReview: "レビュー添付ファイルを開く",
       removeReview: "レビュー添付ファイルを削除",
+      kindImage_one: "画像 {{count}} 件",
+      kindImage_other: "画像 {{count}} 件",
+      untitledImage: "画像",
     },
     errors: {
       removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",

@@ -43,7 +43,7 @@ import {
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
-import { SidebarSelectionHost } from "@/sidebar-selection";
+import { SidebarSelectionHost, useIsSidebarSelectionMode } from "@/sidebar-selection";
 import {
   SidebarNavRows,
   useOpenNewWorkspace,
@@ -69,10 +69,11 @@ import { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
 import { SPACING, type Theme } from "@/styles/theme";
 import {
+  SidebarWorkspaceList,
   useSidebarEntriesMap,
-  useSidebarListModel,
+  useSidebarListMeta,
   type SidebarEntriesStore,
-} from "@/components/sidebar/sidebar-model";
+} from "@/components/sidebar/workspaces";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
@@ -85,7 +86,7 @@ import {
   type BuiltinSidebarItemId,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
@@ -101,7 +102,6 @@ import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
-import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
@@ -230,13 +230,14 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
   const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && state.mobilePanel.target === "agent-list",
+    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
   );
   useEffect(() => {
     if (Platform.OS !== "android" || !isCompactSidebarOpen) {
       return;
     }
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
       closeSidebar();
       return true;
     });
@@ -515,7 +516,8 @@ function SidebarSelectionHostConnector({
   active: boolean;
   entriesStore: SidebarEntriesStore;
 }) {
-  const workspaceEntriesByKey = useSidebarEntriesMap(entriesStore);
+  const selectionMode = useIsSidebarSelectionMode();
+  const workspaceEntriesByKey = useSidebarEntriesMap(entriesStore, selectionMode && active);
   return <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />;
 }
 
@@ -532,36 +534,7 @@ function SidebarWorkspaceBody({
   leading: ReactNode;
 }) {
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-  const {
-    projects,
-    unownedWorkspaces,
-    hasProjectsBeforeFilter,
-    resolvedProjectFilters,
-    entriesStore,
-    workspaceEntriesByKey,
-    isInitialLoad,
-    isRevalidating,
-    refreshAll,
-    workspaceGroups,
-    projectIconTargets,
-    pinnedGroups,
-    collapsedProjectKeys,
-    toggleProjectCollapsed,
-    groupMode,
-    shortcutModel,
-  } = useSidebarListModel();
-  const [isManualRefresh, setIsManualRefresh] = useState(false);
-
-  const handleRefresh = useCallback(() => {
-    setIsManualRefresh(true);
-    refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
-    if (!isRevalidating && isManualRefresh) {
-      setIsManualRefresh(false);
-    }
-  }, [isRevalidating, isManualRefresh]);
+  const { entriesStore, isInitialLoad } = useSidebarListMeta();
 
   const showSkeleton = isInitialLoad && !hasActiveHostFilter;
 
@@ -578,25 +551,10 @@ function SidebarWorkspaceBody({
         ) : (
           <SidebarWorkspaceList
             leading={leading}
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            unownedWorkspaces={unownedWorkspaces}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={resolvedProjectFilters.length > 0}
-            entriesStore={entriesStore}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
             onAddProject={onAddProject}
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
-            onWorkspacePress={closeSidebar}
+            onBeforeCreateNavigate={closeSidebar}
             dragGestureHostActive={active}
           />
         )}

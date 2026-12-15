@@ -1,5 +1,10 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
+import {
+  useSwitchDestination,
+  useSwitchDestinationReport,
+  type FirstContent,
+} from "@/mobile-panels/switch-cover";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -57,7 +62,7 @@ import {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
@@ -234,8 +239,44 @@ function buildChatAgentFromState(
   };
 }
 
+const SWITCH_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
+const SWITCH_DRAFT_CONTENT: FirstContent = { kind: "usable", view: "draft" };
+const SWITCH_CHAT_CONTENT: FirstContent = { kind: "usable", view: "chat" };
+const SWITCH_SYNC_WAIT: FirstContent = { kind: "waiting", reason: "sync" };
+const SWITCH_PLACEMENT_WAIT: FirstContent = { kind: "waiting", reason: "placement" };
+const SWITCH_CACHE_WAIT: FirstContent = { kind: "waiting", reason: "cache" };
+const SWITCH_AGENT_WAIT: FirstContent = { kind: "waiting", reason: "agent" };
+
+function resolveReadyChatSwitchContent(input: {
+  showHistorySyncOverlay: boolean;
+  isInitialHistoryHidden: boolean;
+  showHistorySyncError: boolean;
+  hasDraft: boolean;
+}): FirstContent {
+  if (input.showHistorySyncOverlay) return SWITCH_SYNC_WAIT;
+  if (input.isInitialHistoryHidden) return SWITCH_PLACEMENT_WAIT;
+  if (input.showHistorySyncError) return SWITCH_ERROR_CONTENT;
+  if (input.hasDraft) return SWITCH_DRAFT_CONTENT;
+  return SWITCH_CHAT_CONTENT;
+}
+
+function AgentNotFoundView() {
+  const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
+  return (
+    <View style={styles.container} testID="agent-not-found">
+      <View style={styles.errorContainer}>
+        <Text style={styles.errorText}>{t("agentPanel.states.notFound")}</Text>
+      </View>
+    </View>
+  );
+}
+
 function AgentLoadErrorView({ message, onRetry }: { message: string; onRetry: () => void }) {
   const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
   return (
     <View style={styles.container} testID="agent-load-error">
       <View style={styles.errorContainer}>
@@ -259,7 +300,6 @@ function renderConversationNonReadyView(args: {
   cwd: string | null;
   viewState: AgentScreenViewState;
   effectiveAgent: AgentScreenAgent | null;
-  t: TFunction;
   onRetryLoad: () => void;
 }): React.ReactElement | null {
   if (args.draft) {
@@ -280,18 +320,11 @@ function renderChatAgentNonReadyView(args: {
   agentId: string;
   viewState: AgentScreenViewState;
   effectiveAgent: AgentScreenAgent | null;
-  t: TFunction;
   onRetryLoad: () => void;
 }): React.ReactElement | null {
-  const { serverId, agentId, viewState, effectiveAgent, t, onRetryLoad } = args;
+  const { serverId, agentId, viewState, effectiveAgent, onRetryLoad } = args;
   if (viewState.tag === "not_found") {
-    return (
-      <View style={styles.container} testID="agent-not-found">
-        <View style={styles.errorContainer}>
-          <Text style={styles.errorText}>{t("agentPanel.states.notFound")}</Text>
-        </View>
-      </View>
-    );
+    return <AgentNotFoundView />;
   }
   if (viewState.tag === "error") {
     return <AgentLoadErrorView message={viewState.message} onRetry={onRetryLoad} />;
@@ -566,7 +599,6 @@ function AgentPanelBody({
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
-  const { t } = useTranslation();
   const agentId = resolveConversationAgentId(target);
   const { isArchivingAgent: _isArchivingAgent } = useArchiveAgent();
   const hasSession = useSessionStore((state) => Boolean(state.sessions[serverId]));
@@ -639,13 +671,7 @@ function AgentPanelBody({
   }, [agentId, agentState.id, client, hasSession, isConnected, lookupState.tag, serverId]);
 
   if (lookupState.tag === "not_found") {
-    return (
-      <View style={styles.container} testID="agent-not-found">
-        <View style={styles.errorContainer}>
-          <Text style={styles.errorText}>{t("agentPanel.states.notFound")}</Text>
-        </View>
-      </View>
-    );
+    return <AgentNotFoundView />;
   }
 
   if (lookupState.tag === "error") {
@@ -700,21 +726,30 @@ function AgentLoadingState({
   serverId,
   agentId,
   testID,
+  reportWait = true,
 }: {
   serverId: string;
   agentId: string;
   testID: string;
+  reportWait?: boolean;
 }) {
   const { t } = useTranslation();
   const isPaneVisible = useRetainedPanelActive();
+  const switchDestination = useSwitchDestination();
   const wait = useSessionStore(
     useShallow((state) => selectAgentLoadingWait(state.sessions[serverId], agentId)),
   );
   useNativeSplashHold(isPaneVisible && wait.source === "cache");
-  if (wait.source === "cache") return <LoadingState testID={testID} />;
+  useSwitchDestinationReport(
+    reportWait ? switchDestination : null,
+    wait.source === "cache" ? SWITCH_CACHE_WAIT : SWITCH_AGENT_WAIT,
+  );
+  const hideSpinner = switchDestination !== null;
+  if (wait.source === "cache") return <LoadingState testID={testID} hideSpinner={hideSpinner} />;
   return (
     <LoadingState
       testID={testID}
+      hideSpinner={hideSpinner}
       accessibilityLabel={
         wait.waitingFor === "agent"
           ? t("agentPanel.states.loadingAgent")
@@ -729,6 +764,18 @@ function AgentLoadingView(props: { serverId: string; agentId: string }) {
     <View style={styles.container}>
       <AgentLoadingState {...props} testID="agent-loading" />
     </View>
+  );
+}
+
+function shouldCoverHistorySync(
+  viewState: AgentScreenViewState,
+  hasImmediatelyRevealableHistory: boolean,
+) {
+  return (
+    viewState.tag === "ready" &&
+    viewState.sync.status === "catching_up" &&
+    viewState.sync.ui === "overlay" &&
+    !(isNative && hasImmediatelyRevealableHistory)
   );
 }
 
@@ -753,7 +800,6 @@ function ChatAgentContent({
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
-  const { t } = useTranslation();
   const tabId = surface.id;
   const agentId = resolveConversationAgentId(target);
   const isPaneVisible = useRetainedPanelActive();
@@ -792,7 +838,8 @@ function ChatAgentContent({
         replicaTimelineStatus: timeline.status,
         hasImmediatelyRevealableHistory:
           timeline.status === "painted" ||
-          (timeline.status === "synced" && timeline.older === "none"),
+          (timeline.status === "synced" &&
+            (timeline.older === "none" || (isNative && timeline.items.length > 0))),
       };
     }),
   );
@@ -1067,14 +1114,10 @@ function ChatAgentContent({
     cwd: agentState.cwd,
     viewState,
     effectiveAgent,
-    t,
     onRetryLoad: retryAgentLoad,
   });
   if (nonReadyView) return nonReadyView;
-  const showHistorySyncOverlay =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "catching_up" &&
-    viewState.sync.ui === "overlay";
+  const showHistorySyncOverlay = shouldCoverHistorySync(viewState, hasImmediatelyRevealableHistory);
   const showHistorySyncError = viewState.tag === "ready" && viewState.sync.status === "sync_error";
   const isRetryingHistorySync =
     viewState.tag === "ready" &&
@@ -1295,7 +1338,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const {
     isHidden: isInitialHistoryHidden,
     onVisibilityChange: handleInitialHistoryVisibilityChange,
-  } = useInitialHistoryOverlay(agentId, isInitialHistoryLoading);
+  } = useInitialHistoryOverlay(agentId, { isInitialHistoryLoading, draft, showHistorySyncError });
+  const switchDestination = useSwitchDestination();
+  const readySwitchContent = resolveReadyChatSwitchContent({
+    showHistorySyncOverlay,
+    isInitialHistoryHidden,
+    showHistorySyncError,
+    hasDraft: draft !== null,
+  });
+  useSwitchDestinationReport(switchDestination, readySwitchContent);
   const handleAttentionInteraction = useCallback(() => {
     onAttentionInputFocus();
     return false;
@@ -1409,7 +1460,20 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   });
 });
 
-function useInitialHistoryOverlay(agentId: string, isInitialHistoryLoading: boolean) {
+function useInitialHistoryOverlay(
+  agentId: string,
+  {
+    isInitialHistoryLoading,
+    draft,
+    showHistorySyncError,
+  }: {
+    isInitialHistoryLoading: boolean;
+    draft: DraftConversation | null;
+    showHistorySyncError: boolean;
+  },
+) {
+  // Native lists are transparent until placed, even when the replica is already warm.
+  const waitForVisibility = isNative ? !draft && !showHistorySyncError : isInitialHistoryLoading;
   const [revealedAgentId, setRevealedAgentId] = useState<string | null>(null);
   const onVisibilityChange = useCallback(
     (visible: boolean) => {
@@ -1421,7 +1485,7 @@ function useInitialHistoryOverlay(agentId: string, isInitialHistoryLoading: bool
     [agentId],
   );
   return {
-    isHidden: isInitialHistoryLoading && revealedAgentId !== agentId,
+    isHidden: waitForVisibility && revealedAgentId !== agentId,
     onVisibilityChange,
   };
 }
@@ -1438,10 +1502,17 @@ function ChatHistoryLoadingOverlay({
   showInitialHistoryOverlay: boolean;
 }) {
   const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
+  const hideSpinner = switchDestination !== null;
   if (showHistorySyncOverlay) {
     return (
       <View style={styles.historySyncOverlay}>
-        <AgentLoadingState serverId={serverId} agentId={agentId} testID="agent-history-overlay" />
+        <AgentLoadingState
+          serverId={serverId}
+          agentId={agentId}
+          testID="agent-history-overlay"
+          reportWait={false}
+        />
       </View>
     );
   }
@@ -1450,6 +1521,7 @@ function ChatHistoryLoadingOverlay({
       <View style={[styles.historySyncOverlay, styles.initialHistoryOverlay]}>
         <LoadingState
           testID="agent-initial-fill"
+          hideSpinner={hideSpinner}
           accessibilityLabel={t("agentPanel.states.loadingHistory")}
         />
       </View>
@@ -2032,6 +2104,9 @@ function AgentSessionUnavailableState({
   isUnknownDaemon?: boolean;
   t: TFunction;
 }) {
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
+
   if (isUnknownDaemon) {
     return (
       <View style={styles.container}>

@@ -7012,3 +7012,49 @@ describe("ACPAgentSession MCP tool identity", () => {
     expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
 });
+
+describe("ACPAgentClient.resolveUsageLaunch", () => {
+  test("resolves default, append, and replace command configurations with provider env", async () => {
+    const defaultClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: { env: { CURSOR_HOME: "/tmp/cursor-default" } },
+    });
+    expect(await defaultClient.resolveUsageLaunch()).toMatchObject({
+      command: "cursor-agent",
+      args: ["acp"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-default" }),
+    });
+
+    const appendClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: {
+        command: { mode: "append", args: ["--profile", "work"] },
+        env: { CURSOR_HOME: "/tmp/cursor-append" },
+      },
+    });
+    expect(await appendClient.resolveUsageLaunch()).toMatchObject({
+      command: "cursor-agent",
+      args: ["--profile", "work", "acp"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-append" }),
+    });
+
+    const replaceClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: {
+        command: { mode: "replace", argv: ["/opt/bin/cursor-wrapper", "--custom"] },
+        env: { CURSOR_HOME: "/tmp/cursor-replace" },
+      },
+    });
+    expect(await replaceClient.resolveUsageLaunch()).toMatchObject({
+      command: "/opt/bin/cursor-wrapper",
+      args: ["--custom"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-replace" }),
+    });
+  });
+});

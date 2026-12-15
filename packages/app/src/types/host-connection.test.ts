@@ -838,4 +838,54 @@ describe("upsertHostConnectionInProfiles identity replacement", () => {
       }).identityReplaced,
     ).toBe(false);
   });
+
+  it("prefers owner IPC over legacy direct TCP and replaces stale random Windows owner pipes", () => {
+    const legacy: HostProfile = {
+      ...makeHost("srv-local"),
+      connections: [{ id: "direct:localhost:6767", type: "directTcp", endpoint: "localhost:6767" }],
+      preferredConnectionId: "direct:localhost:6767",
+    };
+
+    const unixUpgraded = upsertHostConnectionInProfiles({
+      profiles: [legacy],
+      serverId: "srv-local",
+      connection: {
+        id: "socket:/run/user/1000/paseo/owner-0123456789abcdef.sock",
+        type: "directSocket",
+        path: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+      },
+      preferConnection: true,
+    });
+    expect(unixUpgraded.profiles[0].preferredConnectionId).toBe(
+      "socket:/run/user/1000/paseo/owner-0123456789abcdef.sock",
+    );
+
+    const winFirst = upsertHostConnectionInProfiles({
+      profiles: [legacy],
+      serverId: "srv-local",
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      },
+      preferConnection: true,
+    });
+    const winSecond = upsertHostConnectionInProfiles({
+      profiles: winFirst.profiles,
+      serverId: "srv-local",
+      connection: {
+        id: "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        type: "directPipe",
+        path: "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      },
+      preferConnection: true,
+    });
+    expect(winSecond.profiles[0].preferredConnectionId).toBe(
+      "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    );
+    expect(winSecond.profiles[0].connections.map((c) => c.id)).toEqual([
+      "direct:localhost:6767",
+      "pipe:\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    ]);
+  });
 });

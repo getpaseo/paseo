@@ -224,11 +224,14 @@ export function SidebarListScroll({
   leading,
   children,
   testID,
+  scrollResetKey,
 }: {
   /** Scrolls ahead of the rows, edge to edge: it keeps its own horizontal inset. */
   leading?: ReactNode;
   children: ReactNode;
   testID: string;
+  /** Incrementing this resets scroll to top without remounting the persistent native scroll host. */
+  scrollResetKey?: number;
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
@@ -341,6 +344,15 @@ export function SidebarListScroll({
     [stopFollowing, tailHeight],
   );
 
+  const prevScrollResetKeyRef = useRef(scrollResetKey);
+  useLayoutEffect(() => {
+    if (scrollResetKey !== undefined && prevScrollResetKeyRef.current !== scrollResetKey) {
+      prevScrollResetKeyRef.current = scrollResetKey;
+      stopFollowing();
+      setTailHeight(0);
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [scrollResetKey, stopFollowing]);
   const topScrimHeight = useContext(TopScrimHeightContext);
   const topScrimStyle = useMemo(
     () => (topScrimHeight > 0 ? [styles.topScrim, { height: topScrimHeight }] : null),

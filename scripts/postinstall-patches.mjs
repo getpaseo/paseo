@@ -61,6 +61,12 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/@gorhom/portal",
     patchPrefix: "@gorhom+portal+",
   },
+  // Pressable's nested hover listeners capture pointerenter.relatedTarget, which can
+  // retain an evicted workspace. Remove once useHover releases both listeners on leave.
+  {
+    nodeModulesPath: "node_modules/react-native-web",
+    patchPrefix: "react-native-web+",
+  },
   // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
   // it. The browser keeps every performance measure for the life of the page, so a development
   // session held millions of them and gigabytes of memory. Remove when react-dom is >= 19.3.0.

@@ -6,13 +6,15 @@ import type { McpServerStatus } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { SettingsCard, SettingsDetailRow } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl } from "@/utils/open-external-url";
 import {
   CONNECT_APPS,
-  connectUrl,
-  guideMode,
+  connectGuide,
   snippetText,
   type ConnectApp,
   type ConnectAppId,
+  type ConnectGuideMode,
 } from "./connect-apps";
 import { TokenCreator } from "./grant-sheets";
 import type { McpServerModel } from "./model";
@@ -23,15 +25,17 @@ function useAppName(): (app: ConnectApp) => string {
   return useCallback((app: ConnectApp) => app.name ?? t("mcpServer.connect.other"), [t]);
 }
 
-/** Setup guides for adding Paseo to an MCP client, for tokens on or off. */
+/** Setup guides for adding Paseo to an MCP client, for tokens, sign-in, or neither. */
 export function ConnectAppSheet({
   model,
   status,
+  signInSupported,
   visible,
   onClose,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  signInSupported: boolean;
   visible: boolean;
   onClose(): void;
 }) {
@@ -63,7 +67,13 @@ export function ConnectAppSheet({
       testID="mcp-server-connect"
     >
       {app ? (
-        <ConnectAppSteps key={app.id} model={model} status={status} app={app} />
+        <ConnectAppSteps
+          key={app.id}
+          model={model}
+          status={status}
+          signInSupported={signInSupported}
+          app={app}
+        />
       ) : (
         <SettingsCard>
           {CONNECT_APPS.map((entry) => (
@@ -93,28 +103,62 @@ function AppRow({
 export function ConnectAppSteps({
   model,
   status,
+  signInSupported,
   app,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
+  signInSupported: boolean;
   app: ConnectApp;
 }) {
   const { t } = useTranslation();
   const name = useAppName()(app);
-  const [token, setToken] = useState<string | null>(null);
-  const url = connectUrl(status);
-  if (!url) {
-    return (
-      <InlineAlert
-        size="sm"
-        variant="warning"
-        title={t("mcpServer.urls.none")}
-        testID="mcp-server-connect-no-url"
-      />
-    );
+  const guide = connectGuide(status, app, signInSupported);
+  if (guide.kind === "ready") {
+    return <ReadySteps model={model} app={app} name={name} url={guide.url} mode={guide.mode} />;
   }
-  const mode = guideMode(status);
+  const notice = {
+    "no-url": t("mcpServer.urls.none"),
+    "needs-public": t("mcpServer.connect.needsPublic", { app: name }),
+    "needs-sign-in": t("mcpServer.connect.needsSignIn", { app: name }),
+    "needs-host-update": t("mcpServer.connect.needsHostUpdate", { app: name }),
+  }[guide.kind];
+  return (
+    <InlineAlert
+      size="sm"
+      variant="warning"
+      title={notice}
+      testID={`mcp-server-connect-${guide.kind}`}
+    />
+  );
+}
+
+const STEPS_KEY = {
+  token: "tokenSteps",
+  signIn: "signInSteps",
+  none: "noAuthSteps",
+} as const satisfies Record<ConnectGuideMode, string>;
+
+function ReadySteps({
+  model,
+  app,
+  name,
+  url,
+  mode,
+}: {
+  model: McpServerModel;
+  app: ConnectApp;
+  name: string;
+  url: string;
+  mode: ConnectGuideMode;
+}) {
+  const { t } = useTranslation();
+  const [token, setToken] = useState<string | null>(null);
   const snippet = snippetText(app, { url, mode, token });
+  const openLink = app.open ? app.open(url) : null;
+  const open = useCallback(() => {
+    if (openLink) void openExternalUrl(openLink);
+  }, [openLink]);
 
   return (
     <View style={styles.body}>
@@ -126,23 +170,26 @@ export function ConnectAppSteps({
           testID="mcp-server-connect-no-auth"
         />
       ) : null}
-      <Steps
-        text={t(
-          mode === "token"
-            ? `mcpServer.connect.tokenSteps.${app.id}`
-            : `mcpServer.connect.noAuthSteps.${app.id}`,
-        )}
-      />
+      <Steps text={t(`mcpServer.connect.${STEPS_KEY[mode]}.${app.id}`)} />
       {mode === "token" ? (
         <TokenCreator model={model} defaultName={name} onCreated={setToken} />
       ) : null}
       <CopyBlock label={t("mcpServer.connect.url")} value={url} testID="mcp-server-connect-url" />
-      {snippet ? (
+      {snippet && app.snippet ? (
         <CopyBlock
-          label={t("mcpServer.connect.config")}
+          label={t(
+            app.snippet.kind === "message"
+              ? "mcpServer.connect.message"
+              : "mcpServer.connect.config",
+          )}
           value={snippet}
           testID="mcp-server-connect-snippet"
         />
+      ) : null}
+      {openLink ? (
+        <Button variant="default" onPress={open} testID="mcp-server-connect-open">
+          {t("mcpServer.connect.open", { app: name })}
+        </Button>
       ) : null}
     </View>
   );
