@@ -1404,6 +1404,16 @@ describe("ACP edit tool details", () => {
       ].join("\n"),
     });
   });
+
+  test("names Windows-style paths outside the session cwd without drive or backslashes", () => {
+    const detail = completedApplyPatchDetail([
+      { path: "C:\\repo\\a.txt", oldText: "", newText: "a\n" },
+      { path: "C:\\repo\\src\\b.txt", oldText: "", newText: "b\n" },
+    ]);
+    expect(detail).toMatchObject({
+      unifiedDiff: expect.stringContaining("diff --git a/repo/src/b.txt b/repo/src/b.txt"),
+    });
+  });
 });
 
 describe("ACPAgentSession Zed parity", () => {

@@ -4925,15 +4925,21 @@ function extractDiffContents(content: ToolCallContent[] | null | undefined): ACP
   return diffs;
 }
 
+/** Path shown in a git-style diff header: relative to cwd when inside it, else root-stripped. */
+function diffDisplayName(cwd: string, filePath: string): string {
+  // The agent reports paths in its own flavor, which may differ from this host's.
+  const flavor = /^[A-Za-z]:[\\/]|^\\\\/.test(filePath) ? path.win32 : path.posix;
+  const relativePath = flavor.relative(cwd, filePath);
+  const inside = !relativePath.startsWith("..") && !flavor.isAbsolute(relativePath);
+  const name = inside ? relativePath : filePath.replace(/^([A-Za-z]:)?[\\/]+/, "");
+  return name.replaceAll("\\", "/");
+}
+
 /** One patch that touched several files, as the git-style diff the timeline renders per file. */
 function diffContentsToUnifiedDiff(diffs: ACPDiffContent[], cwd: string): string {
   const files: string[] = [];
   for (const { path: filePath, oldText, newText } of diffs) {
-    const relativePath = path.relative(cwd, filePath);
-    const name =
-      relativePath.startsWith("..") || path.isAbsolute(relativePath)
-        ? filePath.replace(/^\/+/, "")
-        : relativePath;
+    const name = diffDisplayName(cwd, filePath);
     const lines = [
       `diff --git a/${name} b/${name}`,
       oldText ? `--- a/${name}` : "--- /dev/null",
