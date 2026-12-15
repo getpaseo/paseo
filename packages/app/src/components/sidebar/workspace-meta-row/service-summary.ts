@@ -23,18 +23,17 @@ export interface WorkspaceServiceSummary {
 export function selectWorkspaceServiceSummary(
   scripts: SidebarWorkspaceEntry["scripts"],
 ): WorkspaceServiceSummary | null {
-  let firstHealthy: WorkspaceServiceSummary | null = null;
+  let firstRunning: WorkspaceScript | undefined;
   for (const script of scripts) {
     if (script.lifecycle !== "running") continue;
     if ((script.type ?? "service") !== "service") continue;
 
-    const summary: WorkspaceServiceSummary = { name: script.scriptName, health: script.health };
     if (script.health === "unhealthy") {
-      return summary;
+      return { name: script.scriptName, health: script.health };
     }
-    firstHealthy ??= summary;
+    firstRunning ??= script;
   }
-  return firstHealthy;
+  return firstRunning ? { name: firstRunning.scriptName, health: firstRunning.health } : null;
 }
 
 /**
