@@ -430,6 +430,45 @@ describe("ToastViewport", () => {
     });
     expect(dismissCount).toBe(1);
   });
+
+  it("reports replaced vs dismissed onDismiss reasons and fires whenIdle once the host clears", () => {
+    vi.useFakeTimers();
+    const { api: toast } = mountToastHost();
+    const reasons: Array<string | undefined> = [];
+    let idleRan = false;
+    const showQueuedWarning = () => {
+      idleRan = true;
+      toast.show("Queued folder warning", { variant: "warning", durationMs: 5000 });
+    };
+    const handleUndoDismiss = (reason?: string) => {
+      reasons.push(reason);
+      if (reason === "replaced") {
+        toast.whenIdle?.(showQueuedWarning);
+      }
+    };
+
+    act(() => {
+      toast.show("Undo toast", {
+        durationMs: 6000,
+        onDismiss: handleUndoDismiss,
+      });
+    });
+
+    // Replacing with an error toast must NOT run whenIdle immediately or hide the error.
+    act(() => {
+      toast.error("Host disconnected");
+    });
+    expect(reasons).toEqual(["replaced"]);
+    expect(idleRan).toBe(false);
+    expect(shownMessage()).toBe("Host disconnected");
+
+    // Once the 3200ms error toast times out, whenIdle runs and shows the queued warning.
+    act(() => {
+      vi.advanceTimersByTime(3200);
+    });
+    expect(idleRan).toBe(true);
+    expect(shownMessage()).toBe("Queued folder warning");
+  });
 });
 
 function readOpacity(element: HTMLElement): number {

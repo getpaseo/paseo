@@ -55,7 +55,14 @@ function workspace(id: string): WorkspaceDescriptor {
 /** A toast host with one slot, like the app's: a new toast replaces the shown one. */
 function createToastHost() {
   let shown: { content: ReactNode; options?: ToastShowOptions; dismiss: () => void } | null = null;
+  const idleCallbacks: Array<() => void> = [];
   const errors: string[] = [];
+  const flushIdle = () => {
+    if (shown !== null || idleCallbacks.length === 0) return;
+    for (const callback of idleCallbacks.splice(0)) {
+      callback();
+    }
+  };
   const api: ToastApi = {
     show: (content, options) => {
       const previous = shown;
@@ -65,17 +72,25 @@ function createToastHost() {
         dismiss: () => {
           if (shown !== entry) return;
           shown = null;
-          options?.onDismiss?.();
+          options?.onDismiss?.("dismissed");
+          flushIdle();
         },
       };
       shown = entry;
-      previous?.options?.onDismiss?.();
+      previous?.options?.onDismiss?.("replaced");
       return entry.dismiss;
     },
     copied: () => {},
     error: (message) => {
       errors.push(message);
-      api.show(message);
+      api.show(message, { variant: "error" });
+    },
+    whenIdle: (callback) => {
+      if (shown === null) {
+        callback();
+        return;
+      }
+      idleCallbacks.push(callback);
     },
   };
   return {
@@ -871,6 +886,39 @@ describe("archiveWorkspacesWithUndo", () => {
       durationMs: toast.shownDurationMs,
     }).toEqual({
       toast: null,
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      durationMs: 5000,
+    });
+  });
+
+  it("does not overwrite a replacing error toast with a late folder warning, and shows the warning after the error dismisses", async () => {
+    vi.useFakeTimers();
+    const host = createClient();
+    const toast = createToastHost();
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    vi.advanceTimersByTime(5900);
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    await archive;
+
+    // Another action reports an error on the same toast host, replacing the Undo toast.
+    toast.api.error("Host disconnected");
+    expect({
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+    }).toEqual({
+      variant: "error",
+      message: "Host disconnected",
+    });
+
+    // Once the error toast dismisses, the queued folder warning appears for a full 5s.
+    toast.timeOut();
+    expect({
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+      durationMs: toast.shownDurationMs,
+    }).toEqual({
       variant: "warning",
       message: "Workspace archived. Its folder is still on disk: /repo/project/a",
       durationMs: 5000,

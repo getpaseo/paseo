@@ -1,4 +1,4 @@
-import type { DismissToast, ToastApi } from "@/components/toast-host";
+import type { DismissToast, ToastApi, ToastDismissReason } from "@/components/toast-host";
 import { i18n } from "@/i18n/i18next";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
@@ -55,7 +55,7 @@ interface UndoWindowInput {
     toast: ToastApi,
     directory: WorkspaceDirectoryLeftBehind,
   ) => void;
-  onSettled: (toast: ToastApi) => void;
+  onSettled: (toast: ToastApi, reason?: ToastDismissReason) => void;
 }
 
 /** Active Undo window per toast host, so independent hosts (sidebar vs app-shell) stay isolated. */
@@ -82,10 +82,19 @@ function isWindowActiveOnHost(window: UndoWindow, toast: ToastApi): boolean {
   return window.phase === "open" && activeWindowByHost.get(toast) === window;
 }
 
-function handleUndoWindowSettled(toast: ToastApi): void {
-  if (!activeWindowByHost.has(toast)) {
-    flushDirectoryLeftBehindNotices(toast);
+function handleUndoWindowSettled(toast: ToastApi, reason?: ToastDismissReason): void {
+  if (activeWindowByHost.has(toast)) return;
+  if (reason === "replaced") {
+    // Another toast (such as an error) just replaced this Undo toast; wait until the host clears
+    // instead of overwriting the replacing toast before it renders.
+    toast.whenIdle?.(() => {
+      if (!activeWindowByHost.has(toast)) {
+        flushDirectoryLeftBehindNotices(toast);
+      }
+    });
+    return;
   }
+  flushDirectoryLeftBehindNotices(toast);
 }
 
 /**
@@ -170,11 +179,11 @@ class UndoWindow {
         durationMs: WORKSPACE_ARCHIVE_UNDO_WINDOW_MS,
         testID: "workspace-archived-toast",
         updateKey: this.toastUpdateKey,
-        onDismiss: () => {
+        onDismiss: (reason) => {
           // Replacing our own toast on a fake host that ignores updateKey must not close the undo
           // window or purge surviving workspaces.
           if (this.toastToken !== token) return;
-          this.close();
+          this.close(reason);
         },
       },
     );
@@ -238,7 +247,7 @@ class UndoWindow {
     }
   }
 
-  readonly close = (): void => {
+  readonly close = (reason?: ToastDismissReason): void => {
     if (this.phase !== "open") return;
     this.phase = "closed";
     unregisterOpenWindow(this, this.input.toast);
@@ -248,7 +257,7 @@ class UndoWindow {
     for (const directory of this.lateDirectoriesLeftBehind.splice(0)) {
       presentDirectoryLeftBehindNotice(this.input.toast, directory, { defer: true });
     }
-    this.input.onSettled(this.input.toast);
+    this.input.onSettled(this.input.toast, reason);
   };
 
   /** Commits unless the workspace is back by now, for example restored from another client. */

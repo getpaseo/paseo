@@ -55,6 +55,8 @@ export type ToastVariant = "default" | "info" | "success" | "warning" | "error";
  */
 export type ToastLayout = "default" | "action";
 
+export type ToastDismissReason = "dismissed" | "replaced";
+
 export interface ToastShowOptions {
   icon?: ReactNode;
   variant?: ToastVariant;
@@ -68,7 +70,7 @@ export interface ToastShowOptions {
    */
   updateKey?: object;
   /** Runs once when this toast leaves the screen: timed out, dismissed, or replaced. */
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 export interface ToastState {
@@ -81,7 +83,7 @@ export interface ToastState {
   layout?: ToastLayout;
   durationMs: number | null;
   testID?: string;
-  onDismiss?: () => void;
+  onDismiss?: (reason?: ToastDismissReason) => void;
 }
 
 /** Dismisses the toast it was returned for; a no-op once another toast replaced it. */
@@ -97,6 +99,8 @@ export interface ToastApi {
   show: (content: ReactNode, options?: ToastShowOptions) => DismissToast;
   copied: (label?: string) => void;
   error: (message: string) => void;
+  /** Runs `callback` immediately when no toast is shown, or once the current toast clears. */
+  whenIdle?: (callback: () => void) => void;
 }
 
 type ToastViewportPlacement = "app-shell" | "panel" | "sidebar";
@@ -223,7 +227,15 @@ export function useToastHost(): {
   const { t } = useTranslation();
   const [toast, setToastState] = useState<ToastState | null>(null);
   const toastRef = useRef<ToastState | null>(null);
+  const idleCallbacksRef = useRef<Array<() => void>>([]);
   const idRef = useRef(0);
+
+  const flushIdleCallbacks = useCallback(() => {
+    if (toastRef.current !== null || idleCallbacksRef.current.length === 0) return;
+    for (const callback of idleCallbacksRef.current.splice(0)) {
+      callback();
+    }
+  }, []);
 
   const setToast = useCallback(
     (next: ToastState | null, options?: { notifyPreviousDismiss?: boolean }) => {
@@ -232,11 +244,22 @@ export function useToastHost(): {
       toastRef.current = next;
       setToastState(next);
       if (options?.notifyPreviousDismiss !== false) {
-        previous?.onDismiss?.();
+        previous?.onDismiss?.(next === null ? "dismissed" : "replaced");
+      }
+      if (next === null) {
+        flushIdleCallbacks();
       }
     },
-    [],
+    [flushIdleCallbacks],
   );
+
+  const whenIdle = useCallback((callback: () => void) => {
+    if (toastRef.current === null) {
+      callback();
+      return;
+    }
+    idleCallbacksRef.current.push(callback);
+  }, []);
 
   const dismiss = useCallback<DismissToastById>(
     (id) => {
@@ -293,8 +316,9 @@ export function useToastHost(): {
           icon: <ThemedCheckCircle size={18} uniProps={foregroundIcon} />,
         }),
       error: (message: string) => show(message, { variant: "error", durationMs: 3200 }),
+      whenIdle,
     }),
-    [show, t],
+    [show, t, whenIdle],
   );
 
   return { api, toast, dismiss };
