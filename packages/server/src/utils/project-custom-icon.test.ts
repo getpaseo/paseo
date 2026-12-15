@@ -96,7 +96,95 @@ function nonSquarePng(): Buffer {
   return wide;
 }
 
+function pngWithSize(size: number): Buffer {
+  const png = Buffer.from(PNG_1X1);
+  png.writeUInt32BE(size, 16);
+  png.writeUInt32BE(size, 20);
+  return png;
+}
+
+function makeIco(
+  frames: ReadonlyArray<{ width: number; height: number; payload: Buffer }>,
+): Buffer {
+  const header = Buffer.alloc(6);
+  header.writeUInt16LE(0, 0); // reserved
+  header.writeUInt16LE(1, 2); // type: icon
+  header.writeUInt16LE(frames.length, 4);
+
+  const entries: Buffer[] = [];
+  let offset = 6 + frames.length * 16;
+  for (const frame of frames) {
+    const entry = Buffer.alloc(16);
+    entry[0] = frame.width === 256 ? 0 : frame.width;
+    entry[1] = frame.height === 256 ? 0 : frame.height;
+    entry.writeUInt32LE(frame.payload.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    entries.push(entry);
+    offset += frame.payload.length;
+  }
+
+  return Buffer.concat([header, ...entries, ...frames.map((frame) => frame.payload)]);
+}
+
 describe("ProjectIconStore and ProjectIconReader", () => {
+  it("extracts and stores the largest PNG frame from an uploaded ICO container", async () => {
+    const target = await createProjectFixture();
+    const smallPng = pngWithSize(16);
+    const largePng = pngWithSize(48);
+    const ico = makeIco([
+      { width: 16, height: 16, payload: smallPng },
+      { width: 48, height: 48, payload: largePng },
+    ]);
+
+    await target.set({ type: "upload", data: ico.toString("base64") });
+
+    const expected = { data: largePng.toString("base64"), mimeType: "image/png" };
+    await expect(target.read()).resolves.toEqual(expected);
+
+    const restarted = new ProjectIconStore({
+      paseoHome: target.paseoHome,
+      readCustomIconFile: async (path) => {
+        const bytes = await readFile(path);
+        expect(bytes).toEqual(largePng);
+        return bytes;
+      },
+    });
+    expect((await restarted.getSnapshot(target.record())).icon).toEqual(expected);
+  });
+
+  it("unwraps a previously cached PNG-bearing ICO file on read", async () => {
+    const png32 = pngWithSize(32);
+    const ico = makeIco([{ width: 32, height: 32, payload: png32 }]);
+    const target = await createProjectFixture({ readCustomIconFile: async () => ico });
+    target.setRecord({ ...target.record(), customIconRevision: "legacy" });
+    const snapshot = await target.snapshot();
+    expect(snapshot.icon).toEqual({ data: png32.toString("base64"), mimeType: "image/png" });
+    await target.set({ type: "upload", data: png32.toString("base64") });
+    expect((await target.snapshot()).revision).toBe(snapshot.revision);
+  });
+
+  it("keeps BMP-only ICO containers as x-icon", async () => {
+    const target = await createProjectFixture();
+    const ico = makeIco([{ width: 16, height: 16, payload: Buffer.alloc(32, 0x42) }]);
+
+    await target.set({ type: "upload", data: ico.toString("base64") });
+
+    await expect(target.read()).resolves.toEqual({
+      data: ico.toString("base64"),
+      mimeType: "image/x-icon",
+    });
+  });
+
+  it("rejects an ICO container whose extracted PNG frame is non-square", async () => {
+    const target = await createProjectFixture();
+    const ico = makeIco([{ width: 2, height: 1, payload: nonSquarePng() }]);
+
+    await expect(target.set({ type: "upload", data: ico.toString("base64") })).rejects.toThrow(
+      "square image up to 1024×1024",
+    );
+    expect(target.revision()).toBeNull();
+  });
+
   it("stores uploaded bytes as the custom icon and serves warm reads without re-reading disk", async () => {
     let customReads = 0;
     const target = await createProjectFixture({
