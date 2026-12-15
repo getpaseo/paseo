@@ -570,3 +570,9 @@ test("patched react-native-gesture-handler Android root view passes mouse button
   const extensions = readFileSync(path.resolve(gestureHandlerDir, "react/Extensions.kt"), "utf8");
   assert.match(extensions, /fun MotionEvent\.isButtonAction\(\)[\s\S]*?ACTION_BUTTON_PRESS/);
 });
+
+test("patched node-pty sets ConPTY worker connection timeout to 30 seconds", () => {
+  const serverRequire = createRequire(path.resolve("packages/server/package.json"));
+  const ptyAgent = readFileSync(serverRequire.resolve("node-pty/lib/windowsPtyAgent.js"), "utf8");
+  assert.match(ptyAgent, /\bCONNECTION_TIMEOUT\s*=\s*30000\b/);
+});
