@@ -20,6 +20,7 @@ import {
   gotoProviderPage,
   openClientHostSettings,
   openSettingsHost,
+  openSettingsSection,
   openHostSection,
   expectHostLabelDisplayed,
   clickEditHostLabel,
@@ -113,6 +114,42 @@ test.describe("Settings host page", () => {
     await expect(updateFailure).toContainText("Update failed");
     await expect(updateFailure).toContainText("Failed to update the daemon:");
     await expect(updateButton).toBeEnabled();
+  });
+
+  test("localizes the remote daemon update flow in Simplified Chinese", async ({
+    page,
+    outdatedDaemon,
+  }) => {
+    await seedSavedSettingsHosts(page, [outdatedDaemon]);
+    await page.reload();
+    await openSettings(page);
+    await openSettingsSection(page, "general");
+    await page.getByRole("button", { name: "System", exact: true }).click();
+    await page
+      .getByRole("menuitem", { name: "简体中文 - Simplified Chinese", exact: true })
+      .click();
+    await openSettingsHost(page, outdatedDaemon.serverId);
+
+    const identity = page.getByTestId("host-page-identity");
+    await expect(identity.getByText("在线", { exact: true })).toBeVisible();
+    const updateCard = page.getByTestId("host-page-update-card");
+    await expect(updateCard.getByText("更新守护进程", { exact: true })).toBeVisible();
+    await expect(updateCard.getByText("将守护进程更新到最新版本并重启")).toBeVisible();
+
+    const updateButton = page.getByTestId("host-page-update-button");
+    await expect(updateButton).toHaveText("更新");
+    const [confirmationMessage] = await Promise.all([
+      page.waitForEvent("dialog").then(async (dialog) => {
+        const message = dialog.message();
+        await dialog.accept();
+        return message;
+      }),
+      updateButton.click(),
+    ]);
+    expect(confirmationMessage).toContain("运行中的智能体会短暂中断。");
+
+    await expect(page.getByTestId("host-page-update-error")).toContainText("更新失败");
+    await expect(page.getByTestId("host-page-update-error")).toContainText("无法更新守护进程：");
   });
 
   test("a saved host rejected for its password reconnects in place from its settings page", async ({
