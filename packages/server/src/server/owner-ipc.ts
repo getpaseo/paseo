@@ -25,6 +25,10 @@ export function isOwnerSocket(socket: Socket): boolean {
   return ownerSockets.has(socket);
 }
 
+// sockaddr_un.sun_path is 104 bytes on macOS (103 path bytes + NUL); Node truncates
+// longer paths silently instead of throwing ENAMETOOLONG.
+const MAX_UNIX_SOCKET_PATH_BYTES = 103;
+
 function resolveUnixOwnerSocketPath(
   paseoHome: string,
   options?: Pick<StartOwnerListenerOptions, "env" | "tmpDir" | "uid">,
@@ -35,10 +39,16 @@ function resolveUnixOwnerSocketPath(
   }
   const env = options?.env ?? process.env;
   const xdg = env.XDG_RUNTIME_DIR?.trim();
-  const directory =
+  const preferredDirectory =
     xdg && isAbsolute(xdg) ? join(xdg, "paseo") : join(options?.tmpDir ?? tmpdir(), `paseo-${uid}`);
   const homeHash = createHash("sha256").update(resolve(paseoHome)).digest("hex").slice(0, 16);
-  return { directory, socketPath: join(directory, `owner-${homeHash}.sock`), uid };
+  const fileName = `owner-${homeHash}.sock`;
+  const candidate = join(preferredDirectory, fileName);
+  if (Buffer.byteLength(candidate) <= MAX_UNIX_SOCKET_PATH_BYTES) {
+    return { directory: preferredDirectory, socketPath: candidate, uid };
+  }
+  const shortDirectory = join("/tmp", `paseo-${uid}`);
+  return { directory: shortDirectory, socketPath: join(shortDirectory, fileName), uid };
 }
 
 export function isUnixOwnerEndpoint(

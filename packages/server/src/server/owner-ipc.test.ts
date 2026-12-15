@@ -27,7 +27,7 @@ describe("owner-ipc", () => {
   test.skipIf(process.platform === "win32")(
     "Unix uses XDG_RUNTIME_DIR/paseo with 0700 dir and 0600 socket without chmodding PASEO_HOME",
     async () => {
-      const root = await mkdtemp(join(tmpdir(), "paseo-owner-xdg-"));
+      const root = await mkdtemp(join("/tmp", "p-own-xdg-"));
       const xdgRuntimeDir = join(root, "xdg");
       // Deliberately long PASEO_HOME (> 110 bytes) with mode 0755 to verify no symlink hack and no home chmod.
       const paseoHome = join(
@@ -82,7 +82,7 @@ describe("owner-ipc", () => {
   test.skipIf(process.platform === "win32")(
     "Unix falls back to os.tmpdir()/paseo-<uid> when XDG_RUNTIME_DIR is unset and tolerates ENOENT on close",
     async () => {
-      const root = await mkdtemp(join(tmpdir(), "paseo-owner-tmp-"));
+      const root = await mkdtemp(join("/tmp", "p-own-tmp-"));
       const customTmp = join(root, "tmp");
       const paseoHome = join(root, "home");
       await mkdir(customTmp, { recursive: true });
@@ -114,7 +114,7 @@ describe("owner-ipc", () => {
   test.skipIf(process.platform === "win32")(
     "Unix refuses non-socket files, refuses symlinked IPC dir, and removes stale sockets",
     async () => {
-      const root = await mkdtemp(join(tmpdir(), "paseo-owner-stale-"));
+      const root = await mkdtemp(join("/tmp", "p-own-stale-"));
       const xdgRuntimeDir = join(root, "xdg");
       const paseoHome = join(root, "home");
       await mkdir(paseoHome, { recursive: true });
@@ -168,9 +168,57 @@ describe("owner-ipc", () => {
   );
 
   test.skipIf(process.platform === "win32")(
+    "Unix switches to /tmp/paseo-<uid> when XDG_RUNTIME_DIR or tmpDir would exceed the 103-byte sun_path limit",
+    async () => {
+      const root = await mkdtemp(join("/tmp", "p-own-long-"));
+      const longXdg = join(
+        root,
+        "a-very-long-xdg-runtime-dir-path-exceeding-seventy-bytes-for-macos-sun-path-limit",
+      );
+      const longTmp = join(
+        root,
+        "a-very-long-os-tmpdir-path-exceeding-seventy-bytes-like-macos-var-folders-t",
+      );
+      const paseoHomeA = join(root, "home-a");
+      const paseoHomeB = join(root, "home-b");
+      await mkdir(longXdg, { recursive: true });
+      await mkdir(longTmp, { recursive: true });
+      await mkdir(paseoHomeA, { recursive: true });
+      await mkdir(paseoHomeB, { recursive: true });
+
+      const uid = process.getuid!();
+      const expectedDir = join("/tmp", `paseo-${uid}`);
+      let listenerA: Awaited<ReturnType<typeof startOwnerListener>> = null;
+      let listenerB: Awaited<ReturnType<typeof startOwnerListener>> = null;
+
+      try {
+        listenerA = await startOwnerListener(paseoHomeA, createHttpServer(), {
+          env: { XDG_RUNTIME_DIR: longXdg },
+        });
+        listenerB = await startOwnerListener(paseoHomeB, createHttpServer(), {
+          env: {},
+          tmpDir: longTmp,
+        });
+        for (const listener of [listenerA, listenerB]) {
+          expect(listener).not.toBeNull();
+          const endpoint = listener!.endpoint;
+          expect(Buffer.byteLength(endpoint)).toBeLessThanOrEqual(103);
+          expect(dirname(endpoint)).toBe(expectedDir);
+          expect((await stat(dirname(endpoint))).mode & 0o777).toBe(0o700);
+          expect((await stat(endpoint)).mode & 0o777).toBe(0o600);
+        }
+      } finally {
+        await listenerA?.close();
+        await listenerB?.close();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
     "removeStaleUnixSocket uses generic Unix socket wording for non-owner sockets",
     async () => {
-      const root = await mkdtemp(join(tmpdir(), "paseo-stale-generic-"));
+      const root = await mkdtemp(join("/tmp", "p-stale-"));
       const socketPath = join(root, "custom.sock");
       const server = createHttpServer();
       await new Promise<void>((resolve) => server.listen(socketPath, resolve));
