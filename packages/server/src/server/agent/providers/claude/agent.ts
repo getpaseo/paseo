@@ -463,6 +463,18 @@ type ClaudeConversationRewindTarget =
   | { kind: "fresh-session" }
   | { kind: "fork"; messageId: string; cut: ConversationRewindCut };
 
+type ClaudeExternalMcpLaunchPlan =
+  | { status: "none" }
+  | { status: "included"; names: string[] }
+  | { status: "skipped"; names: string[]; version?: string };
+
+interface ClaudeMcpLaunchPlan {
+  mcpServers?: Record<string, ClaudeSdkMcpServerConfig>;
+  mcpServersDelivery?: "initialize";
+  external: ClaudeExternalMcpLaunchPlan;
+  paseoMcpServer: McpServer | null;
+}
+
 const CLAUDE_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: true,
   supportsSessionPersistence: true,
@@ -3651,7 +3663,6 @@ class ClaudeAgentSession implements AgentSession {
     // available; waiting for interrupt/return here delays our process-tree cleanup
     // beyond the daemon's close deadline when the provider stops answering.
     this.detachQuery();
-    await this.closeActivePaseoMcpServer();
     // Terminate the entire process tree (claude + MCP children) to prevent
     // orphan accumulation. The SDK's internal cleanup may only kill the
     // direct child process.
@@ -4146,23 +4157,19 @@ class ClaudeAgentSession implements AgentSession {
   private detachQuery(): void {
     this.query = null;
     this.input = null;
+    const server = this.activePaseoMcpServer;
+    this.activePaseoMcpServer = null;
+    if (server) {
+      void server.close().catch(() => {
+        /* ignore */
+      });
+    }
     // A steer belongs to the query that accepted it. A foreground prompt can
     // already be waiting for a replacement query in startTurn().
     for (const [uuid, kind] of this.unstartedMessages) {
       if (kind === "steer") this.unstartedMessages.delete(uuid);
     }
     this.permissionClearingSteerUuids.clear();
-  }
-
-  private async closeActivePaseoMcpServer(): Promise<void> {
-    const server = this.activePaseoMcpServer;
-    this.activePaseoMcpServer = null;
-    if (!server) {
-      return;
-    }
-    await server.close().catch(() => {
-      /* ignore */
-    });
   }
 
   private emitSkippedExternalMcpWarning(serverNames: readonly string[], version?: string): void {
@@ -4191,10 +4198,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private async retireQuery(): Promise<void> {
     const oldQuery = this.query;
-    if (!oldQuery) {
-      await this.closeActivePaseoMcpServer();
-      return;
-    }
+    if (!oldQuery) return;
     const oldInput = this.input;
     for (const finish of this.backgroundStops.values()) finish("connection lost");
     // Null out query/input BEFORE awaiting the old iterator's return so the
@@ -4213,7 +4217,6 @@ class ClaudeAgentSession implements AgentSession {
     } catch {
       /* ignore */
     }
-    await this.closeActivePaseoMcpServer();
     // Tree-kill the old process tree now that the SDK has cleaned up.
     // If we skip this, MCP children of the previous claude process can
     // survive as orphans when the session spawns a replacement query.
@@ -4282,11 +4285,8 @@ class ClaudeAgentSession implements AgentSession {
     });
   }
 
-  private async initializeLaunchedQuery(
-    query: Query,
-    waitForExternalMcpInit: boolean,
-  ): Promise<void> {
-    if (waitForExternalMcpInit) {
+  private async initializeLaunchedQuery(query: Query, hasExternalMcp: boolean): Promise<void> {
+    if (hasExternalMcp && typeof query.initializationResult === "function") {
       await query.initializationResult();
       if (this.closed) {
         throw new Error("Claude session is closed");
@@ -4318,37 +4318,28 @@ class ClaudeAgentSession implements AgentSession {
 
   private getExternalMcpFallbackVersion(
     error: unknown,
-    externalMcpServerNames: readonly string[],
-    alreadySkipped: boolean | undefined,
+    external: ClaudeExternalMcpLaunchPlan,
+    skipExternalMcp: { version?: string } | undefined,
   ): { reportedVersion?: string } | null {
-    if (this.closed || alreadySkipped || externalMcpServerNames.length === 0) {
+    if (this.closed || skipExternalMcp || external.status !== "included") {
       return null;
     }
     return matchClaudeSdkMcpInitializeVersionError(error);
   }
 
-  private recordExternalMcpLaunchOutcome(
-    externalMcpServerNames: readonly string[],
-    skippedExternalMcp: { serverNames: string[]; version?: string } | null,
-  ): void {
-    if (externalMcpServerNames.length > 0) {
+  private recordExternalMcpLaunchOutcome(external: ClaudeExternalMcpLaunchPlan): void {
+    if (external.status === "included") {
       this.warnedSkippedExternalMcpKey = null;
       return;
     }
-    if (skippedExternalMcp) {
-      this.emitSkippedExternalMcpWarning(
-        skippedExternalMcp.serverNames,
-        skippedExternalMcp.version,
-      );
+    if (external.status === "skipped") {
+      this.emitSkippedExternalMcpWarning(external.names, external.version);
     }
   }
 
   private async launchQuery(
     launchMode: PermissionMode,
-    launchOptions?: {
-      skipExternalMcpServers?: boolean;
-      skippedExternalMcpVersion?: string;
-    },
+    skipExternalMcp?: { version?: string },
   ): Promise<Query> {
     if (this.queryRestartNeeded && this.query) {
       await this.retireQuery();
@@ -4370,8 +4361,8 @@ class ClaudeAgentSession implements AgentSession {
     let built: Awaited<ReturnType<ClaudeAgentSession["buildOptions"]>>;
     let pendingPaseoMcpServer: McpServer | null = null;
     try {
-      built = await this.buildOptions(launchMode, launchOptions);
-      pendingPaseoMcpServer = built.paseoMcpServer;
+      built = await this.buildOptions(launchMode, skipExternalMcp);
+      pendingPaseoMcpServer = built.mcpPlan.paseoMcpServer;
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(built.options) }, "claude query");
@@ -4413,41 +4404,29 @@ class ClaudeAgentSession implements AgentSession {
       this.queryStarting = false;
     }
 
-    const waitForExternalMcpInit =
-      built.externalMcpServerNames.length > 0 && typeof query.initializationResult === "function";
-    const needsPostLaunchInit =
-      waitForExternalMcpInit ||
-      this.resolveFastModeSetting() !== null ||
-      (this.independentUltracode && this.resolveUltracodeSetting() !== undefined);
-
-    if (needsPostLaunchInit) {
-      try {
-        await this.initializeLaunchedQuery(query, waitForExternalMcpInit);
-      } catch (error) {
-        // A half-set-up query must not serve the next attempt, which would skip this setup and
-        // the receipt commit below.
-        if (this.query === query) await this.retireQuery();
-        // The launch failed before any prompt reached Claude Code, so its record is unchanged.
-        this.restoreUnboundPromptSnapshot(
-          built.promptSnapshot,
-          previousPromptSnapshot,
-          previousUnboundAppendHash,
-        );
-        const retryVersion = this.getExternalMcpFallbackVersion(
-          error,
-          built.externalMcpServerNames,
-          launchOptions?.skipExternalMcpServers,
-        );
-        if (retryVersion !== null) {
-          return this.launchQuery(launchMode, {
-            skipExternalMcpServers: true,
-            skippedExternalMcpVersion: retryVersion.reportedVersion,
-          });
-        }
-        throw normalizeClaudeSdkError(error);
+    try {
+      await this.initializeLaunchedQuery(query, built.mcpPlan.external.status === "included");
+    } catch (error) {
+      // A half-set-up query must not serve the next attempt, which would skip this setup and
+      // the receipt commit below.
+      if (this.query === query) await this.retireQuery();
+      // The launch failed before any prompt reached Claude Code, so its record is unchanged.
+      this.restoreUnboundPromptSnapshot(
+        built.promptSnapshot,
+        previousPromptSnapshot,
+        previousUnboundAppendHash,
+      );
+      const retryVersion = this.getExternalMcpFallbackVersion(
+        error,
+        built.mcpPlan.external,
+        skipExternalMcp,
+      );
+      if (retryVersion !== null) {
+        return this.launchQuery(launchMode, { version: retryVersion.reportedVersion });
       }
+      throw normalizeClaudeSdkError(error);
     }
-    this.recordExternalMcpLaunchOutcome(built.externalMcpServerNames, built.skippedExternalMcp);
+    this.recordExternalMcpLaunchOutcome(built.mcpPlan.external);
     // Only a launch whose setup finished changes what Claude Code's record holds.
     if (built.promptSnapshot.unboundAppendHash === null && this.query === query) {
       this.commitPromptSnapshot(built.promptSnapshot);
@@ -4619,16 +4598,11 @@ class ClaudeAgentSession implements AgentSession {
 
   private async buildOptions(
     permissionMode: PermissionMode,
-    launchOptions?: {
-      skipExternalMcpServers?: boolean;
-      skippedExternalMcpVersion?: string;
-    },
+    skipExternalMcp?: { version?: string },
   ): Promise<{
     options: ClaudeOptions;
     promptSnapshot: ClaudePromptSnapshotPlan;
-    externalMcpServerNames: string[];
-    skippedExternalMcp: { serverNames: string[]; version?: string } | null;
-    paseoMcpServer: McpServer | null;
+    mcpPlan: ClaudeMcpLaunchPlan;
   }> {
     const { thinking, effort } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
@@ -4709,7 +4683,7 @@ class ClaudeAgentSession implements AgentSession {
     const mcpPlan = await this.resolveMcpServersForLaunch({
       claudeBinary,
       sdkEnv,
-      launchOptions,
+      skipExternalMcp,
     });
     if (mcpPlan.mcpServers) {
       base.mcpServers = mcpPlan.mcpServers;
@@ -4734,42 +4708,33 @@ class ClaudeAgentSession implements AgentSession {
     return {
       options: base,
       promptSnapshot,
-      externalMcpServerNames: mcpPlan.externalMcpServerNames,
-      skippedExternalMcp: mcpPlan.skippedExternalMcp,
-      paseoMcpServer: mcpPlan.paseoMcpServer,
+      mcpPlan,
     };
   }
 
   private async resolveMcpServersForLaunch(params: {
     claudeBinary: string;
     sdkEnv: Record<string, string>;
-    launchOptions?: {
-      skipExternalMcpServers?: boolean;
-      skippedExternalMcpVersion?: string;
-    };
-  }): Promise<{
-    mcpServers?: Record<string, ClaudeSdkMcpServerConfig>;
-    mcpServersDelivery?: "initialize";
-    externalMcpServerNames: string[];
-    skippedExternalMcp: { serverNames: string[]; version?: string } | null;
-    paseoMcpServer: McpServer | null;
-  }> {
+    skipExternalMcp?: { version?: string };
+  }): Promise<ClaudeMcpLaunchPlan> {
     const resolvedMcpServers: Record<string, ClaudeSdkMcpServerConfig> = {};
     const configuredExternal = this.config.mcpServers
       ? this.normalizeMcpServers(this.config.mcpServers)
       : {};
     const configuredExternalNames = Object.keys(configuredExternal).sort();
-    let externalMcpServerNames: string[] = [];
-    let skippedExternalMcp: { serverNames: string[]; version?: string } | null = null;
+    let external: ClaudeExternalMcpLaunchPlan = { status: "none" };
     let mcpServersDelivery: "initialize" | undefined;
 
     if (configuredExternalNames.length > 0) {
-      if (params.launchOptions?.skipExternalMcpServers) {
-        skippedExternalMcp = {
-          serverNames: configuredExternalNames,
-          version: params.launchOptions.skippedExternalMcpVersion,
+      if (params.skipExternalMcp) {
+        external = {
+          status: "skipped",
+          names: configuredExternalNames,
+          version: params.skipExternalMcp.version,
         };
       } else {
+        // Re-probing on relaunch (including unreadable `--version` wrappers) is intentional so
+        // mid-session Claude Code upgrades are picked up automatically.
         const version = await this.resolveMcpServersLaunchVersion({
           executable: params.claudeBinary,
           cwd: this.config.cwd,
@@ -4779,11 +4744,12 @@ class ClaudeAgentSession implements AgentSession {
         });
         if (supportsClaudeMcpServersViaInitialize(version)) {
           Object.assign(resolvedMcpServers, configuredExternal);
-          externalMcpServerNames = configuredExternalNames;
+          external = { status: "included", names: configuredExternalNames };
           mcpServersDelivery = "initialize";
         } else {
-          skippedExternalMcp = {
-            serverNames: configuredExternalNames,
+          external = {
+            status: "skipped",
+            names: configuredExternalNames,
             version,
           };
         }
@@ -4809,8 +4775,7 @@ class ClaudeAgentSession implements AgentSession {
     return {
       mcpServers: Object.keys(resolvedMcpServers).length > 0 ? resolvedMcpServers : undefined,
       mcpServersDelivery,
-      externalMcpServerNames,
-      skippedExternalMcp,
+      external,
       paseoMcpServer,
     };
   }

@@ -1602,6 +1602,53 @@ describe("ClaudeAgentSession features", () => {
     },
   );
 
+  test("propagates non-version initialize failures without retrying when external MCP servers are configured", async () => {
+    const initError = new Error("EPIPE: broken pipe");
+    const launches: Array<{ options: Record<string, unknown> }> = [];
+    const queryFactory: ClaudeQueryFactory = vi.fn((input) => {
+      launches.push(input as unknown as { options: Record<string, unknown> });
+      const reject = async (): Promise<never> => {
+        throw initError;
+      };
+      return {
+        close: vi.fn(),
+        return: async () => undefined,
+        initializationResult: reject,
+        applyFlagSettings: reject,
+        setModel: reject,
+        setPermissionMode: reject,
+        supportedCommands: reject,
+        supportedModels: async () => [],
+        getContextUsage: async () => undefined,
+        [Symbol.asyncIterator]: () => ({ next: reject }),
+      } as unknown as ReturnType<ClaudeQueryFactory>;
+    });
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+      resolveVersion: async () => "2.1.326",
+    });
+    const session = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      mcpServers: { docs: { type: "http", url: "http://127.0.0.1:9999/mcp" } },
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      await expect(session.listCommands?.()).rejects.toThrow("EPIPE: broken pipe");
+      expect(launches).toHaveLength(1);
+      expect(events.filter((e) => e.type === "timeline" && e.item.type === "notification")).toEqual(
+        [],
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   test("passes extra Claude Code CLI arguments to the SDK", async () => {
     const { queryFactory, launches } = createQueryMock();
     const client = new ClaudeAgentClient({

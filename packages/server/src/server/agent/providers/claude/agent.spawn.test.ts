@@ -224,7 +224,7 @@ describe("Claude spawn override", () => {
         },
       },
     );
-    await (session as unknown as { ensureQuery(): Promise<unknown> }).ensureQuery();
+    await session.listCommands?.();
     await session.close();
     if (!capturedOptions) {
       throw new Error("Claude query options were not captured");
