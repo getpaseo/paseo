@@ -150,6 +150,7 @@ import {
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
+import { useWorkspaceSwitchLayout } from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import {
@@ -3558,9 +3559,10 @@ function WorkspaceScreenContent({
     },
   );
 
+  const handleWorkspaceLayout = useWorkspaceSwitchLayout(normalizedServerId, normalizedWorkspaceId);
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
-      <View style={containerStyle}>
+      <View style={containerStyle} onLayout={handleWorkspaceLayout}>
         <WorkspaceToastChromeSlot active={isRouteFocused} focusMode={desktopFocusModeEnabled} />
         <WorkspaceDocumentTitleEffectSlot
           tab={activeTabDescriptor}

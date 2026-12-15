@@ -85,7 +85,7 @@ import {
   type BuiltinSidebarItemId,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
@@ -230,13 +230,14 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
   const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && state.mobilePanel.target === "agent-list",
+    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
   );
   useEffect(() => {
     if (Platform.OS !== "android" || !isCompactSidebarOpen) {
       return;
     }
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
       closeSidebar();
       return true;
     });
