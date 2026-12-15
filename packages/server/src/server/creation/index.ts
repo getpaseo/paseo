@@ -40,6 +40,8 @@ interface CreationRequest {
   exists: (kind: "workspace" | "agent", id: string) => Promise<boolean>;
   /** Side-effect-free preparation, journaled before any resource provisioning. */
   prepare?: () => Promise<void>;
+  /** Check the caller before exposing a receipt or subscribing it to progress. */
+  authorizeExisting?: () => void;
   provision?: (
     workspaceId: string,
   ) => Promise<{ workspace: WorkspaceDescriptorPayload; setupSkippedReason?: string }>;
@@ -78,16 +80,20 @@ export class CreationService {
 
   async create(input: CreationInput, observer?: Observer): Promise<CreationSnapshot> {
     const identity = identityFor(input.kind, input.key);
+    const registerObserver = observer ? () => this.observe(identity, observer) : () => undefined;
+    let unsubscribe: (() => void) | undefined;
     const admitted = this.admission.then(async () => {
       await mkdir(this.directory, { recursive: true });
       const fingerprint = digest(input.request);
       let record = await this.read(identity);
       if (!record) record = await this.readLegacyAgent(input, fingerprint);
+      if (record) input.authorizeExisting?.();
       if (record && record.fingerprint !== fingerprint)
         throw new Error(`${input.kind}_request_key_conflict`);
+      unsubscribe = registerObserver();
       const running = this.active.get(identity);
       if (running && record) return { completion: running, snapshot: record.snapshot };
-      if (record && !running) await this.adoptSavedAgent(identity, record, input);
+      if (record) await this.adoptSavedAgent(identity, record, input);
       if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
       if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
         return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
@@ -127,14 +133,12 @@ export class CreationService {
       () => undefined,
       () => undefined,
     );
-    // Install before admission starts, so even a fast local provision cannot outrun observation.
-    const unsubscribe = observer ? this.observe(identity, observer) : () => {};
     try {
       const { completion, snapshot } = await admitted;
       if (observer) this.notify(observer, snapshot);
       return await completion;
     } finally {
-      unsubscribe();
+      unsubscribe?.();
     }
   }
 
@@ -170,7 +174,7 @@ export class CreationService {
           } else {
             await this.publish(identity, record, {
               phase: "failed",
-              failedStage: interruptedStage(kind, record),
+              failedStage: interruptedStage({ kind, record }),
               outcomeUnknown: true,
               error: `${kind}_request_outcome_unknown`,
             });
@@ -243,7 +247,7 @@ export class CreationService {
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
       const { code, message } = toWireError(error);
-      const rejectedBeforeProvision = isPreProvisionRejection(error, code);
+      const rejectedBeforeProvision = isPreProvisionRejection({ error, code });
       const unknown =
         !preparing &&
         (stage === "prompt" ||
@@ -411,7 +415,7 @@ export class CreationService {
     return result;
   }
 }
-function isPreProvisionRejection(error: unknown, code: string): boolean {
+function isPreProvisionRejection({ error, code }: { error: unknown; code: string }): boolean {
   const cause = error instanceof WorktreeRequestError ? (error.cause ?? error) : error;
   return (
     code === "directory_not_found" ||
@@ -444,10 +448,13 @@ function hasCommittedCreation(record: Record): boolean {
   );
 }
 
-function interruptedStage(
-  kind: CreationSnapshot["kind"],
-  record: Record,
-): NonNullable<Record["inFlight"]> {
+function interruptedStage({
+  kind,
+  record,
+}: {
+  kind: CreationSnapshot["kind"];
+  record: Record;
+}): NonNullable<Record["inFlight"]> {
   if (record.inFlight) return record.inFlight;
   if (record.snapshot.agent) return "prompt";
   if (kind === "workspace" && !record.snapshot.workspace) return "workspace";

@@ -129,6 +129,29 @@ test("workspace readiness is observable before provider startup and duplicate re
   expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
 });
 
+test("authorization guards an existing creation before joining it or receiving progress", async () => {
+  const f = await fixture();
+  const first = f.service.create(f.input, f.observe);
+  const deniedUpdates: CreationSnapshot[] = [];
+  const denied = {
+    ...f.input,
+    authorizeExisting: () => {
+      throw new CreationPermissionError("Denied by fixture");
+    },
+  };
+  try {
+    await f.ready.promise;
+    await expect(
+      f.service.create(denied, (snapshot) => deniedUpdates.push(snapshot)),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+  } finally {
+    f.provider.resolve();
+    await first;
+  }
+  expect(deniedUpdates).toEqual([]);
+  expect(f.calls).toEqual(["workspace", "agent", "prompt"]);
+});
+
 test("a failed agent startup retries only that stage with the reserved IDs", async () => {
   const f = await fixture();
   let attempts = 0;
@@ -538,8 +561,10 @@ test.each([
   {
     code: "invalid_branch_name",
     error: new WorktreeRequestError({
-      code: "invalid_branch_name",
-      message: "Invalid branch name",
+      error: {
+        code: "invalid_branch_name",
+        message: "Invalid branch name",
+      },
     }),
   },
   {
@@ -559,7 +584,9 @@ test.each([
   { code: "missing_checkout_target", error: new MissingCheckoutTargetError() },
   {
     code: "unknown_branch",
-    error: new WorktreeRequestError({ code: "unknown_branch", message: "Unknown branch: deleted" }),
+    error: new WorktreeRequestError({
+      error: { code: "unknown_branch", message: "Unknown branch: deleted" },
+    }),
   },
 ])(
   "keeps $code validation conclusively retryable after receipt reload ($error.name)",

@@ -5323,6 +5323,7 @@ export class Session {
           hasAgent: Boolean(agentInput),
           hasPrompt: hasInitialCreationPrompt(agentInput),
           exists: this.creationResourceExists,
+          authorizeExisting: requireAgentAuthorization,
           prepare: async () => {
             preResolvedAgentPrompt = agentInput
               ? await resolveAgentPrompt({

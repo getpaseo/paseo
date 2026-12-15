@@ -1,9 +1,14 @@
 import { toWireError, type WireError } from "./wire-error.js";
 
+interface WorktreeRequestErrorOptions {
+  error: WireError;
+  cause?: unknown;
+}
+
 export class WorktreeRequestError extends Error {
   readonly code: string;
 
-  constructor(error: WireError, cause?: unknown) {
+  constructor({ error, cause }: WorktreeRequestErrorOptions) {
     super(error.message, { cause });
     this.name = "WorktreeRequestError";
     this.code = error.code;
@@ -11,5 +16,5 @@ export class WorktreeRequestError extends Error {
 }
 
 export function toWorktreeRequestError(error: unknown): WorktreeRequestError {
-  return new WorktreeRequestError(toWireError(error), error);
+  return new WorktreeRequestError({ error: toWireError(error), cause: error });
 }
