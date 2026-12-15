@@ -7,7 +7,6 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
 import { readPersistedConfig, savePersistedConfig } from "./persisted-config.js";
 
-import { ownerEndpoint } from "./owner-endpoint.js";
 function waitForClose(ws: WebSocket, timeoutMs = 5_000): Promise<{ code: number; reason: string }> {
   return new Promise((resolve, reject) => {
     if (ws.readyState === WebSocket.CLOSED) {
@@ -87,7 +86,7 @@ describe("live daemon password management and session eviction", () => {
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-desktop",
-      socketPath: ownerEndpoint(testDaemon.paseoHome),
+      socketPath: testDaemon.ownerEndpoint,
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -343,7 +342,7 @@ describe("live daemon password management and session eviction", () => {
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-cli",
-      socketPath: ownerEndpoint(testDaemon.paseoHome),
+      socketPath: testDaemon.ownerEndpoint,
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -397,7 +396,7 @@ describe("live daemon password management and session eviction", () => {
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-env-check",
-      socketPath: ownerEndpoint(testDaemon.paseoHome),
+      socketPath: testDaemon.ownerEndpoint,
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -437,7 +436,7 @@ describe("live daemon password management and session eviction", () => {
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: sharedClientId,
-      socketPath: ownerEndpoint(testDaemon.paseoHome),
+      socketPath: testDaemon.ownerEndpoint,
       reconnect: { enabled: false },
     });
     await localClient.connect();

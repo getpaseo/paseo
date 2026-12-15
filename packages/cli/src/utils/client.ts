@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
+import path from "node:path";
 import {
   createLeanHostClient,
   parseHostTarget,
@@ -7,6 +9,7 @@ import {
 import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
+  readDaemonInstance,
   waitForDaemonReady,
   resolvePaseoHome,
   type DaemonInstance,
@@ -14,8 +17,7 @@ import {
 import { describeDaemonTarget, type DaemonTarget } from "./daemon-target.js";
 export type { DaemonTarget } from "./daemon-target.js";
 import {
-  buildDaemonWebSocketUrl,
-  normalizeHostPort,
+  normalizeLoopbackToLocalhost,
   parseConnectionUri,
 } from "@getpaseo/protocol/daemon-endpoints";
 import { getOrCreateCliClientId } from "./client-id.js";
@@ -41,9 +43,6 @@ export function defaultConnectTimeout(target: DaemonTarget, directTimeout = 15_0
   }
   return directTimeout;
 }
-type TransportTarget =
-  | { type: "tcp"; url: string }
-  | { type: "ipc"; url: string; socketPath: string };
 
 export function getDaemonHost(options: ConnectOptions): string {
   return describeDaemonTarget(options.target);
@@ -97,107 +96,58 @@ function tlsUrlForBareHost(host: string): string | null {
   }
 }
 
-export function normalizeDaemonHost(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  if (trimmed.startsWith("tcp://")) {
-    try {
-      const parsed = parseConnectionUri(trimmed);
-      const endpoint = normalizeHostPort(
-        parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
-      );
-      const query = new URLSearchParams();
-      if (parsed.useTls) {
-        query.set("ssl", "true");
-      }
-      if (parsed.password) {
-        query.set("password", parsed.password);
-      }
-      const queryString = query.toString();
-      const suffix = queryString ? `?${queryString}` : "";
-      return `tcp://${endpoint}${suffix}`;
-    } catch {
-      return null;
-    }
-  }
-
-  if (
-    trimmed.startsWith("unix://") ||
-    trimmed.startsWith("pipe://") ||
-    trimmed.startsWith("\\\\.\\pipe\\")
-  ) {
-    return trimmed.startsWith("\\\\.\\pipe\\") ? `pipe://${trimmed}` : trimmed;
-  }
-
-  if (trimmed.startsWith("/") || trimmed.startsWith("~")) {
-    return `unix://${trimmed}`;
-  }
-
-  // Windows absolute paths (e.g. C:\Users\foo) are filesystem paths, not TCP or IPC targets.
-  if (/^[A-Za-z]:[/\\]/.test(trimmed)) {
-    return null;
-  }
-
-  if (/^\d+$/.test(trimmed)) {
-    return `127.0.0.1:${trimmed}`;
-  }
-
-  return trimmed.includes(":") ? trimmed : null;
-}
-
-function stripIpcPrefix(trimmed: string): string {
-  if (trimmed.startsWith("unix://")) return trimmed.slice("unix://".length).trim();
-  if (trimmed.startsWith("pipe://")) return trimmed.slice("pipe://".length).trim();
-  return trimmed;
-}
-
-export function resolveDaemonTarget(host: string): TransportTarget {
-  const trimmed = normalizeDaemonHost(host);
-  if (!trimmed) {
-    throw new Error(`Invalid daemon target: ${host}`);
-  }
-  if (
-    trimmed.startsWith("unix://") ||
-    trimmed.startsWith("pipe://") ||
-    trimmed.startsWith("\\\\.\\pipe\\")
-  ) {
-    const socketPath = stripIpcPrefix(trimmed);
-    if (!socketPath) {
-      throw new Error("Invalid IPC daemon target: missing socket path");
-    }
-    const isUnixSocket = trimmed.startsWith("unix://");
-    return {
-      type: "ipc",
-      url: isUnixSocket ? `ws+unix://${socketPath}:/ws` : "ws://localhost/ws",
-      socketPath,
-    };
-  }
-
-  if (trimmed.startsWith("tcp://")) {
-    const parsed = parseConnectionUri(trimmed);
-    const endpoint = normalizeHostPort(
-      parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
-    );
-    return {
-      type: "tcp",
-      url: buildDaemonWebSocketUrl(endpoint, { useTls: parsed.useTls }),
-    };
-  }
-
-  return {
-    type: "tcp",
-    url: `ws://${trimmed}/ws`,
-  };
-}
-
 export function resolveDaemonPassword(host: string): string | undefined {
   const fromUri = parseHostTarget(host).password;
   if (fromUri) return fromUri;
   const fromEnv = process.env.PASEO_PASSWORD;
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
+}
+
+// COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
+// Client-only fallback for authenticating against an already-running pre-IPC daemon
+// whose paseo.pid publishes `listen` with no `ownerEndpoint` (status, stop --keep-terminals,
+// restart, and Desktop auto-upgrade version probing). New daemons never accept this token.
+const LEGACY_LOCAL_CREDENTIAL_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+function readLegacyLocalCredential(home: string): string | undefined {
+  try {
+    const token = readFileSync(path.join(home, "local-credential"), "utf8").trim();
+    return LEGACY_LOCAL_CREDENTIAL_PATTERN.test(token) ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeLegacyTarget(target: string): string | null {
+  try {
+    const trimmed = target.trim();
+    if (trimmed.startsWith("tcp://")) {
+      const parsed = parseConnectionUri(trimmed);
+      const endpoint = parsed.isIpv6
+        ? `[${parsed.host}]:${parsed.port}`
+        : `${parsed.host}:${parsed.port}`;
+      return normalizeLoopbackToLocalhost(endpoint);
+    }
+    if (trimmed.startsWith("unix://") || trimmed.startsWith("pipe://")) return trimmed;
+    if (trimmed.startsWith("/")) return `unix://${trimmed}`;
+    if (trimmed.startsWith("\\\\.\\pipe\\")) return `pipe://${trimmed}`;
+    if (/^\d+$/.test(trimmed)) return `localhost:${trimmed}`;
+    return normalizeLoopbackToLocalhost(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLegacyLocalCredentialForPreIpcEndpoint(
+  home: string,
+  host: string,
+): Promise<string | undefined> {
+  const instance = await readDaemonInstance(home).catch(() => null);
+  if (!instance || instance.ownerEndpoint || !instance.listen) return undefined;
+  const selected = normalizeLegacyTarget(host);
+  const listening = normalizeLegacyTarget(instance.listen);
+  if (!selected || !listening || selected !== listening) return undefined;
+  return readLegacyLocalCredential(home);
 }
 
 function mapNodePlatform(platform: NodeJS.Platform): HelloClientPlatform {
@@ -232,13 +182,21 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   const timeout = options.timeout ?? defaultConnectTimeout(options.target);
   const home = resolveClientPaseoHome(options.target);
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
-  // Already running supervisors publish only listen. Never retry a failed owner socket over TCP.
+  // Already running pre-IPC supervisors publish only listen (no ownerEndpoint).
+  // Never retry a failed owner socket over TCP.
   const target =
     options.target.kind === "instance"
       ? await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance })
       : { listen: options.target.host, ownerEndpoint: undefined };
   const host = target.ownerEndpoint ?? target.listen;
   const password = target.ownerEndpoint ? undefined : resolveDaemonPassword(host);
+  let legacyLocalCredential: string | undefined;
+  if (!target.ownerEndpoint && !password) {
+    legacyLocalCredential =
+      options.target.kind === "instance"
+        ? readLegacyLocalCredential(home)
+        : await resolveLegacyLocalCredentialForPreIpcEndpoint(home, host);
+  }
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
@@ -246,6 +204,7 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
     appVersion: resolveCliVersion(),
     capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
     ...(password ? { password } : {}),
+    ...(legacyLocalCredential ? { legacyLocalCredential } : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },
   });

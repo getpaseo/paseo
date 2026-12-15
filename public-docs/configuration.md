@@ -197,8 +197,6 @@ Legacy fields `log.level` and `log.format` are still supported and map to the ne
 
 A daemon password protects network access, including browser sessions and explicit targets such as `--host localhost:6767`. Health checks at `/api/health` remain public. The local CLI and Desktop connect through a private socket or named pipe and need no password.
 
-**Upgrading a running daemon** — If the old daemon predates local IPC and has a password, set `PASEO_PASSWORD` for the old daemon’s `paseo daemon stop` command. Save your work first because stopping closes terminals. Start the updated daemon from Desktop or with `paseo daemon start` after clearing the variable. A worker restart alone leaves the old supervisor running.
-
 The easiest way to set a password is with the CLI:
 
 ```bash

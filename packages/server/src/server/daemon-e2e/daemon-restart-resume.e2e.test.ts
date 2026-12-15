@@ -160,7 +160,7 @@ test.each([false, true])(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: ownerRequest(first.paseoHome),
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -493,7 +493,7 @@ test.each([false, true])(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
           {
-            requestInit: ownerRequest(first.paseoHome),
+            requestInit: ownerRequest(first.ownerEndpoint!),
           },
         ),
       );
@@ -545,7 +545,7 @@ test("Stop holds the queue and its finish notice across a restart until the next
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${first.port}/_internal/mcp/agents?callerAgentId=${parent.id}`),
         {
-          requestInit: ownerRequest(first.paseoHome),
+          requestInit: ownerRequest(first.ownerEndpoint!),
         },
       ),
     );

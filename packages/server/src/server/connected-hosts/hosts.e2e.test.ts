@@ -46,7 +46,7 @@ function mcpTransport(
 ): StreamableHTTPClientTransport {
   const url = new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`);
   if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
-  const requestInit = ownerRequest(host.paseoHome);
+  const requestInit = ownerRequest(host.ownerEndpoint!);
   return new StreamableHTTPClientTransport(url, {
     requestInit,
   });

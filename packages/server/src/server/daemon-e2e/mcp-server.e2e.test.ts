@@ -324,7 +324,7 @@ describe("MCP Server", () => {
     // While MCP Server is disabled, /mcp/agents returns 404 even over IPC.
     const disabledAlias = await fetch(aliasUrl, {
       method: "POST",
-      ...ownerRequest(daemon.paseoHome),
+      ...ownerRequest(daemon.ownerEndpoint!),
       headers: {
         "Content-Type": "application/json",
       },
@@ -362,7 +362,7 @@ describe("MCP Server", () => {
       (
         await fetch(aliasUrl, {
           method: "POST",
-          ...ownerRequest(daemon.paseoHome),
+          ...ownerRequest(daemon.ownerEndpoint!),
         })
       ).status,
     ).toBe(401);

@@ -20,7 +20,7 @@ test("an attended MCP caller can discover and supply a cross-provider child mode
       modeId: "auto",
       title: "Attended parent",
     });
-    const localRequest = ownerRequest(ctx.daemon.paseoHome);
+    const localRequest = ownerRequest(ctx.daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(
@@ -112,7 +112,7 @@ async function connectAgentMcp(
   callerAgentId: string,
 ): Promise<Client> {
   const mcp = new Client({ name: "agent-caller-policy-test", version: "1" });
-  const localRequest = ownerRequest(daemon.paseoHome);
+  const localRequest = ownerRequest(daemon.ownerEndpoint!);
   await mcp.connect(
     new StreamableHTTPClientTransport(
       new URL(

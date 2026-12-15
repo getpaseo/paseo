@@ -51,8 +51,7 @@ $PASEO_HOME/
 ├── config.json                          # Daemon configuration
 ├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
 ├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
-├── paseo.pid                            # Daemon PID lock file
-├── owner.sock                           # Unix owner endpoint (see SECURITY.md)
+├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
 ├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
 ├── daemon.log                           # Default log file (path configurable)
 ├── agents/

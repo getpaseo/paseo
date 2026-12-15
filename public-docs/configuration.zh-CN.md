@@ -188,8 +188,6 @@ daemon 日志默认使用独立的控制台输出和文件输出：
 
 daemon 密码保护网络访问，包括浏览器会话和 `--host localhost:6767` 等显式指定的网络地址。`/api/health` 健康检查仍然公开。本机 CLI 和桌面应用通过私有套接字或命名管道连接，无需密码。
 
-**升级正在运行的 daemon** — 如果旧版 daemon 尚不支持本地 IPC 且已设置密码，请先保存工作，因为停止 daemon 会关闭终端。为 `paseo daemon stop` 命令设置 `PASEO_PASSWORD` 以停止旧版 daemon。清除该变量后，通过桌面应用或 `paseo daemon start` 启动新版 daemon。仅重启工作进程会保留旧版监督进程。
-
 设置密码最简单的方式是使用 CLI：
 
 ```bash

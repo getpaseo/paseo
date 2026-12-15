@@ -710,7 +710,7 @@ test("setup details follow one workspace/source and restore after reconnect with
   const workspaces: Array<{ id: string; workspaceDirectory?: string }> = [];
   const mcp = new Client({ name: "setup-test", version: "1.0.0" });
   try {
-    const localRequest = ownerRequest(daemon.paseoHome);
+    const localRequest = ownerRequest(daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),
@@ -1052,7 +1052,7 @@ test("worktree creation refreshes remote defaults and preserves explicit local b
       return git(writer, "rev-parse", "HEAD");
     };
     await client.connect();
-    const localRequest = ownerRequest(daemon.paseoHome);
+    const localRequest = ownerRequest(daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
         new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),

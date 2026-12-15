@@ -49,7 +49,7 @@ test.each(["codex", "claude"] as const)(
       StatusSchema.parse(await call("get_agent_status", { agentId })).snapshot;
     try {
       await client.connect();
-      const localRequest = ownerRequest(daemon.paseoHome);
+      const localRequest = ownerRequest(daemon.ownerEndpoint!);
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(`http://127.0.0.1:${daemon.port}/_internal/mcp/agents`),

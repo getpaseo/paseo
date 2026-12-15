@@ -20,13 +20,13 @@ const CallToolResultSchema = z.object({
 
 async function createAgentAs(
   port: number,
-  paseoHome: string,
+  ownerEndpoint: string,
   callerAgentId: string,
   args: Record<string, unknown>,
 ) {
   const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
-  const requestInit = ownerRequest(paseoHome);
+  const requestInit = ownerRequest(ownerEndpoint);
   const mcp = await experimental_createMCPClient({
     transport: new StreamableHTTPClientTransport(url, {
       requestInit,
@@ -79,7 +79,7 @@ describe("daemon E2E (real claude) - finish notification across a background wak
         title: "Finish caller",
         modeId: "full-access",
       });
-      const childId = await createAgentAs(daemon.port, daemon.paseoHome, caller.id, {
+      const childId = await createAgentAs(daemon.port, daemon.ownerEndpoint!, caller.id, {
         relationship: { kind: "subagent" },
         workspace: { kind: "current" },
         provider: "claude/haiku",

@@ -4,7 +4,6 @@ import type { FileHandle } from "node:fs/promises";
 import { ensurePrivateDirectory } from "./private-files.js";
 import { join } from "node:path";
 import { uptime } from "node:os";
-import { ownerEndpoint } from "./owner-endpoint.js";
 import { getHostName } from "./host-name.js";
 
 export interface PidLockInfo {
@@ -405,7 +404,9 @@ export function startPidLockHeartbeat(
 
 export async function updatePidLock(
   paseoHome: string,
-  patch: { listen: string; serverId: string } | { listen: null; serverId: null },
+  patch:
+    | { listen: string; serverId: string; ownerEndpoint?: string }
+    | { listen: null; serverId: null; ownerEndpoint?: undefined },
   options?: { ownerPid?: number },
 ): Promise<void> {
   const pidPath = getPidFilePath(paseoHome);
@@ -423,10 +424,12 @@ export async function updatePidLock(
       );
     }
 
+    const { ownerEndpoint: _previousOwnerEndpoint, ...baseLock } = existingLock;
     const updatedLock: PidLockInfo = {
-      ...existingLock,
-      ...patch,
-      ownerEndpoint: patch.listen ? ownerEndpoint(paseoHome) : undefined,
+      ...baseLock,
+      listen: patch.listen,
+      serverId: patch.serverId,
+      ...(patch.listen && patch.ownerEndpoint ? { ownerEndpoint: patch.ownerEndpoint } : {}),
     };
     await fd.truncate(0);
     await fd.writeFile(JSON.stringify(updatedLock));

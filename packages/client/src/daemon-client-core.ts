@@ -300,7 +300,11 @@ function compatibleBearerPassword(password: string | null): string | null {
   return password && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(password) ? password : null;
 }
 
-type HelloAuth = { kind: "password"; password: string } | undefined;
+type HelloAuth =
+  | { kind: "password"; password: string }
+  // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
+  | { kind: "localCredential"; token: string }
+  | undefined;
 
 export interface DaemonHelloRejection {
   readonly reason: string;
@@ -499,8 +503,12 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   protocols?: string[];
 } {
   const password = normalizePassword(config.password);
+  // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
+  const legacyLocalCredential = normalizePassword(config.legacyLocalCredential);
   let helloAuth: HelloAuth;
   if (password) helloAuth = { kind: "password", password };
+  else if (legacyLocalCredential)
+    helloAuth = { kind: "localCredential", token: legacyLocalCredential };
   const headers: Record<string, string> = {};
   const compatibleBearer = compatibleBearerPassword(password);
   // COMPAT(headerAuth): added in v0.9.1, remove after 2027-03-24.
@@ -646,6 +654,9 @@ export interface DaemonClientConfig {
   hostLink?: boolean;
   runtimeGeneration?: number | null;
   password?: string;
+  // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
+  // Client-only upgrade auth for already-running pre-IPC password-protected daemons.
+  legacyLocalCredential?: string;
   authHeader?: string;
   suppressSendErrors?: boolean;
   transportFactory?: DaemonTransportFactory;

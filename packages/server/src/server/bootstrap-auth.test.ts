@@ -1,13 +1,12 @@
 import { connect } from "node:net";
 import { WebSocket } from "ws";
 import { hash } from "bcryptjs";
-import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { DaemonAuthenticationError, DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { ownerEndpoint } from "./owner-endpoint.js";
 import { formatHelloRejectedFrame } from "./websocket-server.js";
 
 const originalEnv = { ...process.env };
@@ -90,9 +89,10 @@ describe("daemon bearer auth", () => {
       await expect(stat(join(daemonHandle.paseoHome, "local-credential"))).rejects.toMatchObject({
         code: "ENOENT",
       });
+      expect(daemonHandle.ownerEndpoint).toBeTruthy();
       if (process.platform !== "win32") {
-        expect((await stat(join(daemonHandle.paseoHome, "owner.sock"))).mode & 0o777).toBe(0o600);
-        expect((await stat(daemonHandle.paseoHome)).mode & 0o777).toBe(0o700);
+        expect((await stat(daemonHandle.ownerEndpoint!)).mode & 0o777).toBe(0o600);
+        expect((await stat(dirname(daemonHandle.ownerEndpoint!))).mode & 0o777).toBe(0o700);
       }
     } finally {
       await daemonHandle.close();
@@ -238,7 +238,7 @@ describe("daemon bearer auth", () => {
       clientType: "browser",
       webSocketFactory: () =>
         new WebSocket("ws://localhost/ws", {
-          createConnection: () => connect(ownerEndpoint(daemonHandle.paseoHome)),
+          createConnection: () => connect(daemonHandle.ownerEndpoint!),
         }),
       reconnect: { enabled: false },
     });
@@ -595,6 +595,91 @@ describe("daemon bearer auth", () => {
       ws.close();
     } finally {
       await daemonHandle.close();
+    }
+  });
+
+  test("degrades gracefully when local owner IPC fails to start while a network listener is configured", async () => {
+    const warnings: unknown[] = [];
+    const logger = {
+      level: "info",
+      trace: () => {},
+      debug: () => {},
+      info: () => {},
+      warn: (...args: unknown[]) => warnings.push(args),
+      error: () => {},
+      fatal: () => {},
+      child() {
+        return this;
+      },
+    } as unknown as Parameters<typeof createTestPaseoDaemon>[0]["logger"];
+
+    const daemonHandle = await createTestPaseoDaemon({
+      auth: { password: CORRECT_PASSWORD_HASH },
+      logger,
+      startOwnerListener: async () => {
+        throw new Error("Simulated owner IPC failure");
+      },
+    });
+    try {
+      expect(daemonHandle.ownerEndpoint).toBeUndefined();
+      expect(daemonHandle.daemon.getOwnerEndpoint()).toBeUndefined();
+      expect(warnings.some((entry) => JSON.stringify(entry).includes("owner IPC"))).toBe(true);
+
+      const ok = await fetch(`http://127.0.0.1:${daemonHandle.port}/api/status`, {
+        headers: { Authorization: "Bearer correct-password" },
+      });
+      expect(ok.status).toBe(200);
+    } finally {
+      await daemonHandle.close();
+    }
+  });
+
+  test("stop() sends WebSocket close frames to owner IPC sessions before tearing down the socket and survives ENOENT", async () => {
+    const daemonHandle = await createTestPaseoDaemon({
+      auth: { password: CORRECT_PASSWORD_HASH },
+    });
+    let closed = false;
+    try {
+      const ws = new WebSocket("ws://localhost/ws", {
+        createConnection: () => connect(daemonHandle.ownerEndpoint!),
+      });
+      await new Promise<void>((resolve, reject) => {
+        ws.once("open", () => resolve());
+        ws.once("error", reject);
+      });
+      const admitted = new Promise<void>((resolve, reject) => {
+        ws.once("message", () => resolve());
+        ws.once("close", (code, reason) =>
+          reject(new Error(`closed before admission (${code}: ${reason.toString()})`)),
+        );
+      });
+      ws.send(
+        JSON.stringify({
+          type: "hello",
+          clientId: "owner-graceful-stop",
+          clientType: "cli",
+          protocolVersion: 1,
+        }),
+      );
+      await admitted;
+
+      const closeFrame = new Promise<{ code: number; reason: string }>((resolve) => {
+        ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+      });
+
+      // Remove the Unix socket file ahead of stop() to verify ENOENT resilience too.
+      if (process.platform !== "win32" && daemonHandle.ownerEndpoint) {
+        await rm(daemonHandle.ownerEndpoint, { force: true });
+      }
+
+      await daemonHandle.close();
+      closed = true;
+
+      const observed = await closeFrame;
+      // Clean WebSocket close frame from wsServer.close() (1005: no status code), never abrupt 1006 destroy.
+      expect(observed.code).toBe(1005);
+    } finally {
+      if (!closed) await daemonHandle.close();
     }
   });
 });

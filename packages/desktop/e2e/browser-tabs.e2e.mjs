@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 import { Agent as IpcAgent } from "undici";
-import { ownerEndpoint } from "@getpaseo/server/daemon-files";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -428,7 +427,8 @@ async function callBrowserTool(client, name, args = {}) {
 }
 
 function ownerRequest(paseoHome) {
-  return { dispatcher: new IpcAgent({ socketPath: ownerEndpoint(paseoHome) }) };
+  const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+  return { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
 }
 
 async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {

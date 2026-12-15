@@ -453,7 +453,7 @@ describe("daemon E2E (real OMP)", () => {
       try {
         const parent = await createAgent(harness, "follow-up-parent");
         const child = await createAgent(harness, "follow-up-child");
-        const requestInit = ownerRequest(harness.daemon.paseoHome);
+        const requestInit = ownerRequest(harness.daemon.ownerEndpoint!);
         await mcp.connect(
           new StreamableHTTPClientTransport(
             new URL(

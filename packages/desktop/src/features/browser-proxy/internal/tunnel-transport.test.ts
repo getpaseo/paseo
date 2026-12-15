@@ -23,7 +23,6 @@ import {
 } from "../../../../../server/src/server/test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "../../../../../server/src/server/auth.js";
 import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daemon-keypair.js";
-import { ownerEndpoint } from "../../../../../server/src/server/owner-endpoint.js";
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
 import {
   openTunnelWireConnection,
@@ -318,7 +317,7 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
     const port = await httpTarget("local origin ok");
     const pair = await routedPair({ originPassword: "origin-secret" });
     const wire = await open(
-      { via: ownerEndpoint(pair.a.paseoHome), serverId: pair.serverId },
+      { via: pair.a.ownerEndpoint!, serverId: pair.serverId },
       await pair.mintTicket(),
     );
     expect(await httpGetThroughWire(wire, port)).toMatch(/local origin ok$/);

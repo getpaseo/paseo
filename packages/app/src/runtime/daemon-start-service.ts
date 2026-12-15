@@ -34,7 +34,10 @@ export async function upsertDesktopDaemonConnection(
   const connection = connectionFromListen(listenAddress);
   if (existing) {
     if (!daemon.ownerEndpoint || !connection) return { ok: true };
-    if (existing.connections.some((c) => c.id === connection.id)) return { ok: true };
+    const alreadyPreferred =
+      existing.preferredConnectionId === connection.id &&
+      existing.connections.some((c) => c.id === connection.id);
+    if (alreadyPreferred) return { ok: true };
   }
   if (!listenAddress) {
     return { ok: false, error: "Desktop daemon did not return a listen address." };
@@ -49,6 +52,7 @@ export async function upsertDesktopDaemonConnection(
     listenAddress,
     serverId,
     hostname: daemon.hostname,
+    ...(daemon.ownerEndpoint ? { prefer: true } : {}),
   });
   return { ok: true };
 }

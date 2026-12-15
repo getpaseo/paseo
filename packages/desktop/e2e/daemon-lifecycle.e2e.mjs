@@ -9,7 +9,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { _electron as electron, expect } from "playwright/test";
 import { savePersistedConfig } from "@getpaseo/server/configuration";
 import {
-  ownerEndpoint,
   startDaemonInstance,
   stopDaemonInstance,
   readDaemonInstance,
@@ -135,7 +134,8 @@ try {
   assert.equal(owned.pid, captured.pid);
   assert.equal(owned.ownedByDesktop, true);
   assert.equal(owned.listen, `127.0.0.1:${port}`);
-  assert.equal(owned.ownerEndpoint, ownerEndpoint(home));
+  assert.ok(captured.ownerEndpoint);
+  assert.equal(owned.ownerEndpoint, captured.ownerEndpoint);
   assert.equal(
     JSON.parse(await readFile(path.join(home, "config.json"), "utf8")).features.webUi.enabled,
     true,

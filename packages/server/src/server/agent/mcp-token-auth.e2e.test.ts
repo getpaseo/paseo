@@ -93,7 +93,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(unknownAuth.status).toBe(401);
     }
 
-    const ownerInit = ownerRequest(passwordless.paseoHome);
+    const ownerInit = ownerRequest(passwordless.ownerEndpoint!);
     const legacy = await fetch(`http://127.0.0.1:${passwordless.port}/mcp/agents`, {
       method: "POST",
       ...ownerInit,
@@ -104,7 +104,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     expect(legacy.status).toBe(404);
 
     // Authenticated owner caller observes 404 when mcpEnabled=false.
-    const disabledInit = ownerRequest(disabledMcp.paseoHome);
+    const disabledInit = ownerRequest(disabledMcp.ownerEndpoint!);
     const disabledAuth = await fetch(`http://127.0.0.1:${disabledMcp.port}/_internal/mcp/agents`, {
       method: "POST",
       ...disabledInit,
@@ -378,7 +378,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     daemons.push(daemon);
 
     const mcpUrl = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
-    const localRequest = ownerRequest(daemon.paseoHome);
+    const localRequest = ownerRequest(daemon.ownerEndpoint!);
 
     // Local IPC authenticates as owner.
     const localClient = await connectMcpClient(mcpUrl, localRequest);

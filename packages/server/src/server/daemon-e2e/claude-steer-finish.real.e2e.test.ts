@@ -20,14 +20,14 @@ const CallToolResultSchema = z.object({
 
 async function callAgentTool(
   port: number,
-  paseoHome: string,
+  ownerEndpoint: string,
   callerAgentId: string,
   name: string,
   args: Record<string, unknown>,
 ) {
   const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
-  const requestInit = ownerRequest(paseoHome);
+  const requestInit = ownerRequest(ownerEndpoint);
   const mcp = new Client({ name: "claude-steer-finish-test", version: "1.0.0" });
   try {
     await mcp.connect(
@@ -91,14 +91,20 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
       title: "Finish caller",
       modeId: "full-access",
     });
-    const created = await callAgentTool(daemon.port, daemon.paseoHome, caller.id, "create_agent", {
-      relationship: { kind: "subagent" },
-      workspace: { kind: "current" },
-      provider: "claude/haiku",
-      title: "Claude child",
-      settings: { modeId: "bypassPermissions" },
-      initialPrompt: "Reply with exactly FIRST_DONE. Use no tools.",
-    });
+    const created = await callAgentTool(
+      daemon.port,
+      daemon.ownerEndpoint!,
+      caller.id,
+      "create_agent",
+      {
+        relationship: { kind: "subagent" },
+        workspace: { kind: "current" },
+        provider: "claude/haiku",
+        title: "Claude child",
+        settings: { modeId: "bypassPermissions" },
+        initialPrompt: "Reply with exactly FIRST_DONE. Use no tools.",
+      },
+    );
     const childId = CallToolResultSchema.parse(created).structuredContent.agentId;
     await vi.waitFor(
       () => {
@@ -110,7 +116,7 @@ test("notifies the parent after a Claude steer runs in its own turn", async ({ s
 
     const steer = await callAgentTool(
       daemon.port,
-      daemon.paseoHome,
+      daemon.ownerEndpoint!,
       caller.id,
       "send_agent_prompt",
       {

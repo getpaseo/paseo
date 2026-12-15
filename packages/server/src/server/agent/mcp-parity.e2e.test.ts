@@ -287,7 +287,7 @@ beforeAll(async () => {
     agentClients: createRecordingAgentClients(),
     agentProfiles: [seededAgentProfile],
   });
-  const localRequest = ownerRequest(daemonHandle.paseoHome);
+  const localRequest = ownerRequest(daemonHandle.ownerEndpoint!);
   topLevelClient = await createMcpClient(
     `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`,
     localRequest,
@@ -377,7 +377,7 @@ describe("Suite A: Core Fixes", () => {
             port: daemon.port,
             agentId: caller.id,
           }),
-          ownerRequest(daemon.paseoHome),
+          ownerRequest(daemon.ownerEndpoint!),
         );
         const created = await callToolStructured(mcp, "create_agent", {
           relationship: { kind: relationship },
@@ -497,7 +497,7 @@ describe("Suite A: Core Fixes", () => {
         });
         mcp = await createMcpClient(
           buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: parent.id }),
-          ownerRequest(daemon.paseoHome),
+          ownerRequest(daemon.ownerEndpoint!),
         );
         const created = await callToolStructured(mcp, "create_agent", {
           relationship: { kind: "subagent" },
@@ -1228,7 +1228,7 @@ describe("Suite E: Workspace Tools", () => {
       const agentId = str(child.agentId);
       const workerClient = await createMcpClient(
         `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${agentId}`,
-        ownerRequest(daemonHandle.paseoHome),
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
       let terminalId: string;
       try {
@@ -1281,7 +1281,7 @@ describe("Suite E: Workspace Tools", () => {
       });
       scoped = await createMcpClient(
         `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(parent.agentId)}`,
-        ownerRequest(daemonHandle.paseoHome),
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
       const inherited = await callToolStructured(scoped, "create_workspace", {
         isolation: "local",
@@ -1386,7 +1386,7 @@ describe("Suite E: Workspace Tools", () => {
       });
       scoped = await createMcpClient(
         `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${str(child.agentId)}`,
-        ownerRequest(daemonHandle.paseoHome),
+        ownerRequest(daemonHandle.ownerEndpoint!),
       );
 
       // Omit workspaceId to update caller's workspace; clear body with null and update issues.
@@ -1472,7 +1472,7 @@ describe("Suite E: Workspace Tools", () => {
     expect(background(callerId)).toBe(true);
     const scoped = await createMcpClient(
       `http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents?callerAgentId=${callerId}`,
-      ownerRequest(daemonHandle.paseoHome),
+      ownerRequest(daemonHandle.ownerEndpoint!),
     );
     const ownedWorkspaces: string[] = [];
     try {
@@ -1533,7 +1533,7 @@ describe("Suite E: Workspace Tools", () => {
       });
       mcp = await createMcpClient(
         buildExpectedAgentMcpUrl({ host: "127.0.0.1", port: daemon.port, agentId: caller.id }),
-        ownerRequest(daemon.paseoHome),
+        ownerRequest(daemon.ownerEndpoint!),
       );
       const created = await callToolStructured(mcp, "create_agent", {
         relationship: { kind: "subagent" },

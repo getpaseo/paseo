@@ -348,7 +348,7 @@ test(
 
       // Connect as live caller agent in wks_alpha (different directory from wks_outside)
       mcp = new Client({ name: "phase2-e2e", version: "1.0.0" });
-      const localRequest = ownerRequest(localDaemon.paseoHome);
+      const localRequest = ownerRequest(localDaemon.ownerEndpoint!);
       await mcp.connect(
         new StreamableHTTPClientTransport(
           new URL(

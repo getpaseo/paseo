@@ -152,7 +152,7 @@ async function setup(
       let requestInit: RequestInit;
       if (agentId) {
         url = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${agentId}`;
-        const localRequest = ownerRequest(daemon.paseoHome);
+        const localRequest = ownerRequest(daemon.ownerEndpoint!);
         requestInit = localRequest;
       } else {
         if (server?.type !== "http") throw new Error("Expected HTTP server");

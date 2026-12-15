@@ -8,7 +8,10 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { existsSync } from "node:fs";
-import { ownerRequest } from "../../../../server/src/server/test-utils/owner-request";
+import {
+  ownerRequest,
+  readOwnerEndpointFromHome,
+} from "../../../../server/src/server/test-utils/owner-request";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -77,8 +80,6 @@ async function waitForServer(
   published: boolean,
 ): Promise<void> {
   const deadline = Date.now() + 90_000;
-  // Published fixtures predate owner IPC and expose passwordless TCP.
-  const request = published ? {} : ownerRequest(identity.paseoHome);
   let lastError: unknown = null;
 
   while (Date.now() < deadline) {
@@ -88,6 +89,15 @@ async function waitForServer(
       );
     }
     try {
+      // Published fixtures predate owner IPC and expose passwordless TCP.
+      let request: RequestInit = {};
+      if (!published) {
+        const endpoint = readOwnerEndpointFromHome(identity.paseoHome);
+        if (!endpoint) {
+          throw new Error("Waiting for ownerEndpoint in paseo.pid");
+        }
+        request = ownerRequest(endpoint);
+      }
       const serverId = await readServerId(port, request);
       if (serverId === identity.serverId) {
         if (published) await checkWebSocketUpgrade(port);

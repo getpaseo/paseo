@@ -1,7 +1,7 @@
 import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
-import { isOwnerSocket } from "./owner-listener.js";
+import { isOwnerSocket } from "./owner-ipc.js";
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;

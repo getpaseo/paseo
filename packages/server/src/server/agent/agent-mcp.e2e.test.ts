@@ -147,7 +147,7 @@ async function startOfflineDaemon(logger = pino({ level: "silent" })): Promise<O
     if (target?.type !== "tcp") {
       throw new Error("Offline MCP daemon did not expose a TCP listen target");
     }
-    const localRequest = ownerRequest(paseoHome);
+    const localRequest = ownerRequest(daemon.getOwnerEndpoint()!);
     return {
       mcpUrl: `http://${target.host}:${target.port}/_internal/mcp/agents`,
       localRequest,
@@ -355,7 +355,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     let agentId: string | null = null;
@@ -445,7 +445,7 @@ describe("agent MCP end-to-end (offline)", () => {
     await daemon.start();
 
     const mcpUrl = `http://127.0.0.1:${port}/_internal/mcp/agents`;
-    const localRequest = ownerRequest(paseoHome);
+    const localRequest = ownerRequest(daemon.getOwnerEndpoint()!);
 
     let agentId: string | null = null;
     let client: McpClient | null = null;
@@ -518,7 +518,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     const disabledPaseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-home-disabled-"));
@@ -542,7 +542,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const disabledClient = await createMcpClient(
       `http://127.0.0.1:${disabledPort}/_internal/mcp/agents`,
-      ownerRequest(disabledPaseoHome),
+      ownerRequest(disabledDaemon.getOwnerEndpoint()!),
     );
 
     let agentId: string | null = null;
@@ -613,7 +613,7 @@ describe("agent MCP end-to-end (offline)", () => {
     const daemon = await createTestPaseoDaemon();
     const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-agent-cwd-tools-"));
     const mcpUrl = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
-    const client = await createMcpClient(mcpUrl, ownerRequest(daemon.paseoHome));
+    const client = await createMcpClient(mcpUrl, ownerRequest(daemon.ownerEndpoint!));
     const settingsClient = new DaemonClient({
       url: `ws://127.0.0.1:${daemon.port}/ws`,
       appVersion: "0.18.2",
@@ -691,7 +691,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     let agentId: string | null = null;
@@ -929,7 +929,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     let agentId: string | null = null;
@@ -1109,7 +1109,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     try {
@@ -1156,7 +1156,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
     const client = await createMcpClient(
       `http://127.0.0.1:${port}/_internal/mcp/agents`,
-      ownerRequest(paseoHome),
+      ownerRequest(daemon.getOwnerEndpoint()!),
     );
 
     let agentId: string | null = null;
@@ -1576,7 +1576,7 @@ describe("voice-only speak MCP delivery", () => {
         expect(claudeLaunches.at(-1)?.mcpServers?.paseo).toBeUndefined();
 
         // When mcp.enabled=false, authenticated non-voice /_internal/mcp/agents requests still get 404.
-        const localRequest = ownerRequest(paseoHome);
+        const localRequest = ownerRequest(daemon.getOwnerEndpoint()!);
         if (!mcpEnabled) {
           const nonVoiceRes = await fetch(
             `http://127.0.0.1:${port}/_internal/mcp/agents?callerAgentId=${claudeAgent.id}`,

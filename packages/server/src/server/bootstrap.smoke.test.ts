@@ -617,7 +617,7 @@ describe("paseo daemon bootstrap", () => {
       expect(beforeCors.headers.get("access-control-allow-origin")).toBe(
         "https://before.example.test",
       );
-      const localRequest = ownerRequest(paseoHome);
+      const localRequest = ownerRequest(daemon.getOwnerEndpoint()!);
       const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
         method: "POST",
         ...localRequest,
@@ -1005,10 +1005,13 @@ describe("paseo daemon bootstrap", () => {
 
   test("removes the owner socket on shutdown", async () => {
     const daemon = await createTestPaseoDaemon();
+    const endpoint = daemon.ownerEndpoint!;
     await daemon.daemon.stop();
-    await expect(access(path.join(daemon.paseoHome, "owner.sock"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    if (process.platform !== "win32") {
+      await expect(access(endpoint)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    }
     await daemon.close();
   });
 

@@ -1,5 +1,4 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { ownerEndpoint } from "@getpaseo/server/daemon-control";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,7 +185,7 @@ describe("daemon-manager commands", () => {
       hostname: hostname(),
       uid: process.getuid?.() ?? 0,
       listen: "0.0.0.0:6799",
-      ownerEndpoint: ownerEndpoint(mocks.paseoHome),
+      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
     };
     writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(instance));
     mocks.runExternalCliJsonCommand.mockResolvedValue({ ...instance, localDaemon: "running" });
@@ -291,7 +290,7 @@ describe("desktop stops and terminals", () => {
       hostname: "host",
       uid: 501,
       listen: "127.0.0.1:6799",
-      ownerEndpoint: ownerEndpoint("/tmp/paseo-home"),
+      ownerEndpoint: "/run/user/1000/paseo/owner-0123456789abcdef.sock",
     };
     const stopInstance = (async (
       _home: string,
@@ -343,7 +342,14 @@ describe("desktop stops and terminals", () => {
 
     expect(harness.stops).toEqual([{ keepTerminals: true }]);
     expect(calls).toEqual([
-      ["daemon", "stop", "--host", ownerEndpoint(harness.input.home), "--keep-terminals", "--json"],
+      [
+        "daemon",
+        "stop",
+        "--host",
+        "/run/user/1000/paseo/owner-0123456789abcdef.sock",
+        "--keep-terminals",
+        "--json",
+      ],
     ]);
   });
 
@@ -367,7 +373,7 @@ describe("desktop stops and terminals", () => {
       "daemon",
       "stop",
       "--host",
-      ownerEndpoint(harness.input.home),
+      "/run/user/1000/paseo/owner-0123456789abcdef.sock",
       "--json",
     ]);
     expect(harness.logged).toContain(
