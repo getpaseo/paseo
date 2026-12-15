@@ -1227,6 +1227,7 @@ export const DeleteAgentRequestMessageSchema = z.object({
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
+  tabClose: z.boolean().optional(),
   requestId: z.string(),
 });
 

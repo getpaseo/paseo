@@ -417,6 +417,13 @@ These are two distinct concepts that used to be conflated:
 
 Closing a tab on a **root agent** still archives — the tab is the agent's home, so closing it means "I'm done with this agent." A confirm dialog protects against archiving a running agent by accident.
 
+Set `PASEO_KEEP_CODEX_THREADS_ON_TAB_CLOSE=1` in the daemon environment to keep
+threads from the built-in Codex provider available in Codex and Import session.
+Closing one or more tabs still archives the agents in Paseo and releases their
+runtimes. An explicit archive still archives the native thread. The default
+behavior is unchanged. Use matching app and daemon builds for single-tab closes.
+Previously archived threads can be restored from Show archived.
+
 Closing a tab on a **subagent** (any agent with `parentAgentId`) is **layout-only**. The app clears the current client's open-tab label before removing the tab. Another client's open tab remains protected. The agent stays unarchived and stays in its parent's track, so a later parent archive cascades to it when no client still has it open. The user can re-open the tab from the track at any time. Single and bulk tab close apply the same policy.
 
 The asymmetry is intentional: a subagent's persistent relationship lives in the parent's track. Same-workspace subagents are not auto-opened as tabs; the user opens one from that track when needed. A cross-workspace subagent is also auto-opened as a tab in its own workspace so opening that workspace does not appear empty. It remains in the parent's track until it is actually detached.

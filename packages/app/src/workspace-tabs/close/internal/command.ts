@@ -718,7 +718,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (closePolicy.kind === "archive-on-close") {
       const batchId = `batch-${entryId}`;
       const archivePromise = trackArchivePromise(
-        archiveAgent(ports.queryClient, { serverId, agentId }),
+        archiveAgent(ports.queryClient, { serverId, agentId, tabClose: true }),
         () => {
           closedTabs.removeEntry(workspaceKey, entryId);
           dismissActiveBatchToast(workspaceKey, batchId);
@@ -965,7 +965,9 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
           archivedAgentIds.add(agentId);
           archivedAgentPromises.set(
             agentId,
-            trackArchivePromise(archiveAgent(ports.queryClient, { serverId, agentId })),
+            trackArchivePromise(
+              archiveAgent(ports.queryClient, { serverId, agentId, tabClose: true }),
+            ),
           );
         }
       },

@@ -4193,11 +4193,12 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(agentId: string, tabClose = false): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
       agentId,
+      ...(tabClose ? { tabClose } : {}),
       requestId,
     });
     const result = await this.sendRequest({

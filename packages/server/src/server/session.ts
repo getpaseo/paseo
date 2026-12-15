@@ -3744,7 +3744,7 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.tabClose);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -4338,10 +4338,14 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    tabClose = false,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
+    const { archivedAt } = await this.archiveAgentForClose(agentId, tabClose);
 
     this.emit({
       type: "agent_archived",
@@ -4355,6 +4359,7 @@ export class Session {
 
   private async archiveAgentForClose(
     agentId: string,
+    tabClose = false,
   ): Promise<{ agentId: string; archivedAt: string }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
@@ -4363,6 +4368,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      { tabClose },
     );
 
     if (archivedRecord && this.agentUpdates.hasSubscription()) {
@@ -4428,7 +4434,7 @@ export class Session {
 
   private async handleCloseItemsRequest(msg: CloseItemsRequest): Promise<void> {
     const archiveResults = await Promise.allSettled(
-      msg.agentIds.map((agentId) => this.archiveAgentForClose(agentId)),
+      msg.agentIds.map((agentId) => this.archiveAgentForClose(agentId, true)),
     );
     const agents = [];
     for (let i = 0; i < archiveResults.length; i += 1) {

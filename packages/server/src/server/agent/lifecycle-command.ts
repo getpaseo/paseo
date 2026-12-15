@@ -16,7 +16,7 @@ export interface LifecycleAgentManager {
   cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
   archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; tabClose?: boolean },
   ): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
@@ -124,13 +124,12 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options?: { actorAgentId?: string },
+  options?: { actorAgentId?: string; tabClose?: boolean },
 ): Promise<ArchiveAgentResult> {
-  const { archivedAt } = options?.actorAgentId
-    ? await dependencies.agentManager.archiveAgentForClient(agentId, {
-        actorAgentId: options.actorAgentId,
-      })
-    : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const { archivedAt } =
+    options?.actorAgentId || options?.tabClose
+      ? await dependencies.agentManager.archiveAgentForClient(agentId, options)
+      : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);
   return { agentId, archivedAt, record };
 }

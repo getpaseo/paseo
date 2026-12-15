@@ -12189,6 +12189,38 @@ test("startup purge cleanup removes only confirmed purged IDs and never wipes a 
   expect((await storage.get(agent.id))?.archivedQueueIds).toEqual(["m-new-failed"]);
 });
 
+test.each([
+  { enabled: true, tabClose: true, unloaded: false, expected: 0 },
+  { enabled: true, tabClose: true, unloaded: true, expected: 0 },
+  { enabled: false, tabClose: true, unloaded: false, expected: 1 },
+  { enabled: true, tabClose: false, unloaded: false, expected: 1 },
+])(
+  "Codex native archive on tab close (enabled=$enabled, tabClose=$tabClose, unloaded=$unloaded)",
+  async ({ enabled, tabClose, unloaded, expected }) => {
+    vi.stubEnv("PASEO_KEEP_CODEX_THREADS_ON_TAB_CLOSE", enabled ? "1" : undefined);
+    onTestFinished(() => vi.unstubAllEnvs());
+    const workdir = mkdtempSync(join(tmpdir(), "agent-codex-tab-close-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new NativeArchiveRecordingClient();
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      if (unloaded) {
+        await manager.closeAgent(agent.id);
+      }
+
+      await manager.archiveAgentForClient(agent.id, { tabClose });
+      expect((await storage.get(agent.id))?.archivedAt).toBeTruthy();
+      expect(client.archivedHandles).toHaveLength(expected);
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("native archive and restore release the loaded session writer", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-native-archive-writer-"));
   class WriterClient extends NativeArchiveRecordingClient {

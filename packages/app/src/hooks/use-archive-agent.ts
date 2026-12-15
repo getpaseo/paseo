@@ -17,6 +17,9 @@ const EMPTY_PENDING_ARCHIVE_AGENT_IDS = new Set<string>();
 export interface ArchiveAgentInput {
   serverId: string;
   agentId: string;
+
+  /** Distinguish closing a tab from explicitly archiving a conversation. */
+  tabClose?: boolean;
 }
 
 export type ArchiveAgentPendingState = Record<string, true>;
@@ -478,6 +481,10 @@ export async function archiveAgent(
       if (!client) {
         throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
       }
+      if (variables.tabClose) {
+        return await client.archiveAgent(variables.agentId, true);
+      }
+
       return await client.archiveAgent(variables.agentId);
     },
     onMutate: (variables) => {

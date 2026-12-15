@@ -4004,7 +4004,7 @@ export class AgentManager {
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: { actorAgentId?: string; tabClose?: boolean },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
       const preClosure = this.capturePreClosureActiveState(agentId);
@@ -4043,6 +4043,7 @@ export class AgentManager {
     agentId: string,
     requestedArchivedAt?: string,
     options?: {
+      tabClose?: boolean;
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
@@ -4068,7 +4069,7 @@ export class AgentManager {
           const archived = await this.archiveSnapshotUnlocked(
             agentId,
             requestedArchivedAt ?? new Date().toISOString(),
-            { actorAgentId: options?.actorAgentId, preClosure },
+            { ...options, preClosure },
           );
           if (!archived.archivedAt) {
             throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
@@ -4115,7 +4116,12 @@ export class AgentManager {
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
-    await this.syncNativeArchiveState(stored.provider, stored.persistence, "archive");
+    await this.syncNativeArchiveState(
+      stored.provider,
+      stored.persistence,
+      "archive",
+      options?.tabClose,
+    );
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
@@ -4840,6 +4846,7 @@ export class AgentManager {
     agentId: string,
     archivedAt: string,
     options?: {
+      tabClose?: boolean;
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
@@ -4869,7 +4876,12 @@ export class AgentManager {
       updatedAt: archivedAt,
     });
 
-    await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    await this.syncNativeArchiveState(
+      record.provider,
+      record.persistence,
+      "archive",
+      options?.tabClose,
+    );
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
@@ -9608,8 +9620,20 @@ export class AgentManager {
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     state: "archive" | "restore",
+    tabClose = false,
   ): Promise<void> {
     if (!persistence) return;
+
+    // Keep the native thread discoverable by Import session after a local tab close.
+    if (
+      tabClose &&
+      state === "archive" &&
+      provider === "codex" &&
+      process.env.PASEO_KEEP_CODEX_THREADS_ON_TAB_CLOSE === "1"
+    ) {
+      return;
+    }
+
     const client = this.clients.get(provider);
     const sync =
       state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;

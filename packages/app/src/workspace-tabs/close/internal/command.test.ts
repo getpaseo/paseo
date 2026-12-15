@@ -31,8 +31,8 @@ function createFakeDaemon() {
       requests.push(["killTerminal", terminalId]);
       return { terminalId, success: daemon.killSucceeds, requestId: "kill" };
     },
-    async archiveAgent(agentId: string) {
-      requests.push(["archiveAgent", agentId]);
+    async archiveAgent(agentId: string, tabClose = false) {
+      requests.push(["archiveAgent", agentId, tabClose]);
       if (daemon.archivePromiseFactory) {
         await daemon.archivePromiseFactory([agentId]);
       }
@@ -410,7 +410,7 @@ describe("closing an agent tab", () => {
 
     expect(openTabIds()).not.toContain(tabId);
     expect(dialog.prompts).toEqual([]);
-    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a1"]]));
+    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a1", true]]));
   });
 
   it("asks before archiving a running agent", async () => {
@@ -423,7 +423,7 @@ describe("closing an agent tab", () => {
 
     expect(openTabIds()).not.toContain(tabId);
     expect(dialog.prompts).toHaveLength(1);
-    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a1"]]));
+    await vi.waitFor(() => expect(daemon.requests).toEqual([["archiveAgent", "a1", true]]));
   });
 
   it("keeps a running agent and its tab when cancelled", async () => {
