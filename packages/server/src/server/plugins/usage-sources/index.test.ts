@@ -1281,7 +1281,7 @@ test("#3589: host listings discover configured providers with distinct config di
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => providers,
+    providerEnvironments: async () => providers,
   });
   registry.register({
     id: "claude",
@@ -1344,7 +1344,7 @@ test("#3589: configured provider discovery dispatches ONLY to sources whose prov
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
+    providerEnvironments: async () => [
       { provider: "claude", label: "Claude (work)", env: { CLAUDE_CONFIG_DIR: "/claude-work" } },
       { provider: "codex", label: "Codex (work)", env: { CODEX_HOME: "/codex-work" } },
     ],
@@ -1414,7 +1414,7 @@ test("#3589: configured provider discovery strips secret, arbitrary, and undecla
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
+    providerEnvironments: async () => [
       {
         provider: "claude",
         label: "Claude (mixed)",
@@ -1519,7 +1519,7 @@ test("#3589: a failed provider login is named after its provider; one the host a
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
+    providerEnvironments: async () => [
       { provider: "claude", label: "Claude (home)", env: { CLAUDE_CONFIG_DIR: "/default" } },
       { provider: "claude", label: "Claude (a)", env: { CLAUDE_CONFIG_DIR: "/a" } },
       { provider: "claude", label: "Claude (b)", env: { CLAUDE_CONFIG_DIR: "/b" } },
@@ -1562,7 +1562,7 @@ test("#3589: a provider's failed discovery keeps only that provider's last login
     {
       hasAgent: () => false,
       usageSession: () => null,
-      providerEnvironments: () => providers,
+      providerEnvironments: async () => providers,
     },
   );
   registry.register({
@@ -1606,7 +1606,7 @@ test("#3589: renaming a provider preserves cached usage and recovery history whi
   const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
     hasAgent: () => false,
     usageSession: () => null,
-    providerEnvironments: () => [
+    providerEnvironments: async () => [
       { provider: "claude", label, env: { CLAUDE_CONFIG_DIR: "/work" } },
     ],
   });
@@ -3477,7 +3477,7 @@ test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs
 
   const first = registry.listReports();
   const second = registry.listReports();
-  expect(discoverCount).toBe(1);
+  await expect.poll(() => discoverCount).toBe(1);
   releasePending();
   await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
 

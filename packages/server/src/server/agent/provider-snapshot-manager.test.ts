@@ -4444,6 +4444,17 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
 });
 
 test("listProviderEnvironments resolves registration.command asynchronously for plugin providers without override.command", async () => {
+  const probeDir = mkdtempSync(join(tmpdir(), "paseo-usage-no-probe-"));
+  const probeMarker = join(probeDir, "probed.marker");
+  const unprobedCli = join(probeDir, isPlatform("win32") ? "plugin-cli.cmd" : "plugin-cli");
+  writeFileSync(
+    unprobedCli,
+    isPlatform("win32")
+      ? `@echo off\r\necho invoked>"${probeMarker}"\r\nexit /b 1\r\n`
+      : `#!/bin/sh\ntouch "${probeMarker}"\nexit 1\n`,
+  );
+  chmodSync(unprobedCli, 0o755);
+
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
     providerOverrides: {
@@ -4460,7 +4471,7 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
       {
         id: "resolved-plugin",
         label: "Resolved Plugin",
-        command: [process.execPath, "acp"],
+        command: [unprobedCli, "acp"],
         async connect() {
           throw new Error("must not connect");
         },
@@ -4487,7 +4498,7 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
         provider: "resolved-plugin",
         label: "Resolved Plugin",
         configuredEnvKeys: ["HOME"],
-        launch: { command: expect.any(String), args: ["acp"] },
+        launch: { command: unprobedCli, args: ["acp"] },
       },
       {
         provider: "missing-plugin",
@@ -4497,8 +4508,10 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
       },
     ]);
     expect(envs[0]!.launch!.command).not.toBe("resolved-plugin");
+    expect(existsSync(probeMarker)).toBe(false);
   } finally {
     await manager.shutdown();
     manager.destroy();
+    rmSync(probeDir, { recursive: true, force: true });
   }
 });

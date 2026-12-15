@@ -63,7 +63,7 @@ export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
   /** Enabled providers configured with usage-locator env vars for scoped host discovery. */
-  providerEnvironments?(): Promise<ProviderUsageEnvironment[]> | ProviderUsageEnvironment[];
+  providerEnvironments?(): Promise<ProviderUsageEnvironment[]>;
   resolveLaunch?(
     provider: string,
   ): Promise<import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined>;
@@ -583,32 +583,12 @@ export class UsageSourceRegistry {
     return perSource.flat();
   }
 
-  private listHostReports(
+  private async listHostReports(
     options: ListUsageReportsOptions,
     checkProvider: ((provider: string) => Promise<boolean>) | undefined,
   ): Promise<UsageReportEntry[]> {
     const sources = [...this.sources.values()];
-    const resolved = this.resolveHostScopes(sources);
-    if (resolved instanceof Promise) {
-      return resolved.then((hostScopes) =>
-        this.runHostReports(sources, hostScopes, options, checkProvider),
-      );
-    }
-    return this.runHostReports(sources, resolved, options, checkProvider);
-  }
-
-  private async runHostReports(
-    sources: UsageSource[],
-    {
-      activeScopeKeys,
-      scopesBySource,
-    }: {
-      activeScopeKeys: Set<string>;
-      scopesBySource: Map<string, Map<string, DiscoverOptions>>;
-    },
-    options: ListUsageReportsOptions,
-    checkProvider: ((provider: string) => Promise<boolean>) | undefined,
-  ): Promise<UsageReportEntry[]> {
+    const { activeScopeKeys, scopesBySource } = await this.resolveHostScopes(sources);
     const previousScopes = new Map(this.defaultsByScope);
     const activeAgents: Array<{
       agentId: string;
@@ -935,29 +915,10 @@ export class UsageSourceRegistry {
     if (removed) this.mergeKnown();
   }
 
-  private resolveHostScopes(sources: readonly UsageSource[]):
-    | {
-        activeScopeKeys: Set<string>;
-        scopesBySource: Map<string, Map<string, DiscoverOptions>>;
-      }
-    | Promise<{
-        activeScopeKeys: Set<string>;
-        scopesBySource: Map<string, Map<string, DiscoverOptions>>;
-      }> {
-    const raw = this.agents.providerEnvironments?.();
-    if (raw && typeof (raw as PromiseLike<ProviderUsageEnvironment[]>).then === "function") {
-      return Promise.resolve(raw).then((envs) => this.buildHostScopes(sources, envs));
-    }
-    return this.buildHostScopes(sources, (raw as ProviderUsageEnvironment[] | undefined) ?? []);
-  }
-
-  private buildHostScopes(
-    sources: readonly UsageSource[],
-    providerEnvironments: readonly ProviderUsageEnvironment[],
-  ): {
+  private async resolveHostScopes(sources: readonly UsageSource[]): Promise<{
     activeScopeKeys: Set<string>;
     scopesBySource: Map<string, Map<string, DiscoverOptions>>;
-  } {
+  }> {
     // A configured provider's own locator env can name a login the daemon's default env doesn't,
     // so discover it before any of its agents run. The host's global logins come first in each
     // account's fallback order. Configured-provider scopes are dispatched ONLY to sources whose
@@ -974,6 +935,7 @@ export class UsageSourceRegistry {
       );
     }
 
+    const providerEnvironments = (await this.agents.providerEnvironments?.()) ?? [];
     for (const providerEnv of providerEnvironments) {
       for (const source of sources) {
         const isOwner = source.provider === providerEnv.provider;

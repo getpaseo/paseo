@@ -860,7 +860,7 @@ export default function contribute(server) {
               OMP_AUTH_BROKER_TOKEN: "global-secret-token",
             },
           }),
-          providerEnvironments: () => [
+          providerEnvironments: async () => [
             {
               provider: "omp",
               label: "OMP (Broker)",
