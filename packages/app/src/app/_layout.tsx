@@ -302,7 +302,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const store = getHostRuntimeStore();
-    return bindNetworkChangeEvents(() => store.handleNetworkChange());
+    return bindNetworkChangeEvents((kind) => store.handleNetworkChange(kind));
   }, []);
 
   const [isWaitingForHost, setIsWaitingForHost] = useState(true);

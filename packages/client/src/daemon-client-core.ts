@@ -1463,6 +1463,10 @@ const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
 // a wake. The outside event is the evidence that the path may be gone: a socket that silently
 // died while the app was suspended stays OPEN and accepts sends, so only inbound frames prove it.
 const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
+// Window of each check after the device switched networks (came back online, or changed the
+// network type). The old path is very likely gone, so the check is shorter; a slow but healthy
+// socket that misses both windows costs one reconnect, and the new socket runs the normal cadence.
+const NETWORK_SWITCH_LIVENESS_TIMEOUT_MS = 2_500;
 // A liveness timer that fires this much later than scheduled (wall clock) spanned a
 // suspension (sleep, Doze, a frozen tab) or a blocked JS thread, so its silence is no evidence
 // either way. A heartbeat tick that fires this late means the device just woke up.
@@ -2210,7 +2214,12 @@ export class DaemonClientCore {
     );
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  /**
+   * Connect if needed. `verify` checks a connected socket at once (two short windows, then an
+   * immediate reconnect). `networkSwitch` marks a verify caused by a real network switch, which
+   * uses shorter windows; a cycle already running keeps its own windows.
+   */
+  ensureConnected(options?: { verify?: boolean; networkSwitch?: boolean }): void {
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -2218,7 +2227,13 @@ export class DaemonClientCore {
       this.shouldReconnect = true;
     }
     if (this.connectionState.status === "connected") {
-      if (options?.verify) this.verifyConnectionOnForeground();
+      if (options?.verify) {
+        this.verifyConnectionOnForeground(
+          options.networkSwitch
+            ? NETWORK_SWITCH_LIVENESS_TIMEOUT_MS
+            : FOREGROUND_LIVENESS_TIMEOUT_MS,
+        );
+      }
       return;
     }
     if (options?.verify) this.reconnectAttempt = 0;
@@ -3194,7 +3209,7 @@ export class DaemonClientCore {
    * dropped without a miss. Latency measurements wait for the next pong, so replacing the
    * probe they joined does not fail them.
    */
-  private verifyConnectionOnForeground(): void {
+  private verifyConnectionOnForeground(windowMs = FOREGROUND_LIVENESS_TIMEOUT_MS): void {
     // A cycle already running keeps its deadline and its window count.
     if (this.pingProbe?.role === "foreground" && !this.pingProbe.followUp) return;
     if (this.pingProbe?.role === "heartbeat" || this.pingProbe?.followUp) {
@@ -3204,7 +3219,7 @@ export class DaemonClientCore {
     // for this check; a latency probe never reads this flag for itself.
     if (this.pingProbe) this.pingProbe.receivedActivity = false;
     this.consecutiveLivenessFailures = 0;
-    this.tickLivenessHeartbeat("foreground");
+    this.tickLivenessHeartbeat("foreground", { windowMs });
   }
 
   private tickLivenessHeartbeat(

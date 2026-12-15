@@ -35,7 +35,11 @@ class FakeEventTarget {
 describe("createNetworkTransitionFilter", () => {
   test("reports coming back online and switching networks, not going offline", () => {
     let changes = 0;
-    const onState = createNetworkTransitionFilter(() => (changes += 1));
+    const kinds: Array<string | undefined> = [];
+    const onState = createNetworkTransitionFilter((kind) => {
+      changes += 1;
+      kinds.push(kind);
+    });
 
     onState({ isConnected: true, type: "WIFI" }); // baseline
     expect(changes).toBe(0);
@@ -47,6 +51,7 @@ describe("createNetworkTransitionFilter", () => {
     expect(changes).toBe(1);
     onState({ isConnected: true, type: "WIFI" }); // switched while online
     expect(changes).toBe(2);
+    expect(kinds).toEqual(["switch", "switch"]);
   });
 
   test("an unknown connectivity state is never a change", () => {
@@ -62,9 +67,14 @@ describe("browser sources", () => {
   test("the window's online event is a change", () => {
     const win = new FakeEventTarget();
     let changes = 0;
-    const unbind = bindNetworkChangeSources([browserOnlineSource(win)], () => (changes += 1));
+    const kinds: Array<string | undefined> = [];
+    const unbind = bindNetworkChangeSources([browserOnlineSource(win)], (kind) => {
+      changes += 1;
+      kinds.push(kind);
+    });
     win.emit("online");
     expect(changes).toBe(1);
+    expect(kinds).toEqual(["switch"]);
     unbind();
     win.emit("online");
     expect(changes).toBe(1);
@@ -75,16 +85,18 @@ describe("browser sources", () => {
     const connection = new FakeEventTarget();
     connection.type = "wifi";
     connection.effectiveType = "4g";
-    let changes = 0;
-    const unbind = bindNetworkChangeSources(
-      [browserConnectionSource(connection)],
-      () => (changes += 1),
+    const kinds: Array<string | undefined> = [];
+    const unbind = bindNetworkChangeSources([browserConnectionSource(connection)], (kind) =>
+      kinds.push(kind),
     );
     connection.emit("change"); // nothing moved
-    expect(changes).toBe(0);
+    expect(kinds).toEqual([]);
     connection.type = "cellular";
     connection.emit("change");
-    expect(changes).toBe(1);
+    // A bandwidth estimate change alone never gets the short network-switch windows.
+    connection.effectiveType = "3g";
+    connection.emit("change");
+    expect(kinds).toEqual(["switch", "check"]);
     unbind();
     expect(connection.listenerCount()).toBe(0);
   });

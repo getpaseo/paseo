@@ -1,6 +1,7 @@
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
+import type { NetworkChangeKind } from "@/runtime/network-change/model";
 import { createHostLogger } from "./host-logger";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { OwnedSubscription } from "@getpaseo/client";
@@ -977,7 +978,7 @@ export class HostRuntimeController {
     await this.runProbeCycleNow();
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  ensureConnected(options?: { verify?: boolean; networkSwitch?: boolean }): void {
     if (options?.verify) {
       this.resetInactiveOnlineProbeBackoff();
     }
@@ -987,9 +988,9 @@ export class HostRuntimeController {
   // The device changed networks or woke up. A live socket is verified right away; an offline
   // host forgets its probe backoff and probes every connection now, since a route that failed
   // on the old network (LAN, VPN, relay) may work on the new one.
-  handleNetworkChange(): void {
+  handleNetworkChange(kind: NetworkChangeKind = "check"): void {
     const wasOnline = isHostRuntimeConnected(this.snapshot);
-    this.ensureConnected({ verify: true });
+    this.ensureConnected({ verify: true, networkSwitch: kind === "switch" });
     if (!this.started || wasOnline) return;
     const now = performance.now();
     for (const connection of this.host.connections) {
@@ -3208,9 +3209,9 @@ export class HostRuntimeStore {
     }
   }
 
-  handleNetworkChange(): void {
+  handleNetworkChange(kind: NetworkChangeKind = "check"): void {
     for (const controller of this.controllers.values()) {
-      controller.handleNetworkChange();
+      controller.handleNetworkChange(kind);
     }
   }
 

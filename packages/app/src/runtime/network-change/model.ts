@@ -2,7 +2,13 @@
 // A socket that died across a network switch or a sleep still reads OPEN, so waiting for the
 // heartbeat to notice costs the user several seconds of "Reconnecting".
 
-export type NetworkChangeListener = () => void;
+/**
+ * "switch": the device came back online or moved to another network type, so the old socket is
+ * very likely gone and hosts check it with short windows. "check" (the default): something may
+ * have changed (a wake, a bandwidth estimate); hosts run the normal check.
+ */
+export type NetworkChangeKind = "switch" | "check";
+export type NetworkChangeListener = (kind?: NetworkChangeKind) => void;
 export type Unsubscribe = () => void;
 
 /** One platform signal (browser online, connection type change, desktop resume, OS network). */
@@ -34,7 +40,7 @@ export function createNetworkTransitionFilter(onChange: NetworkChangeListener) {
     const before = previous;
     previous = next;
     if (!before || next.isConnected !== true) return;
-    if (before.isConnected !== true || before.type !== next.type) onChange();
+    if (before.isConnected !== true || before.type !== next.type) onChange("switch");
   };
 }
 
@@ -54,7 +60,7 @@ export interface BrowserConnectionTarget {
 export function browserOnlineSource(target: BrowserNetworkTarget | undefined): NetworkChangeSource {
   return (onChange) => {
     if (!target) return () => {};
-    const listener = () => onChange();
+    const listener = () => onChange("switch");
     target.addEventListener("online", listener);
     return () => target.removeEventListener("online", listener);
   };
@@ -70,12 +76,17 @@ export function browserConnectionSource(
 ): NetworkChangeSource {
   return (onChange) => {
     if (!connection) return () => {};
-    let last = `${connection.type ?? ""}/${connection.effectiveType ?? ""}`;
+    let lastType = connection.type ?? "";
+    let lastEstimate = connection.effectiveType ?? "";
     const listener = () => {
-      const next = `${connection.type ?? ""}/${connection.effectiveType ?? ""}`;
-      if (next === last) return;
-      last = next;
-      onChange();
+      const type = connection.type ?? "";
+      const estimate = connection.effectiveType ?? "";
+      if (type === lastType && estimate === lastEstimate) return;
+      const switched = type !== lastType;
+      lastType = type;
+      lastEstimate = estimate;
+      // Only a new network type is a switch; an estimate change alone gets the normal check.
+      onChange(switched ? "switch" : "check");
     };
     connection.addEventListener("change", listener);
     return () => connection.removeEventListener("change", listener);

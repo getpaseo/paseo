@@ -125,7 +125,10 @@ class FakeDaemonClient {
     return {};
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  public lastEnsureConnectedOptions: { verify?: boolean; networkSwitch?: boolean } | undefined;
+
+  ensureConnected(options?: { verify?: boolean; networkSwitch?: boolean }): void {
+    this.lastEnsureConnectedOptions = options;
     this.ensureConnectedCalls += 1;
     if (options?.verify) this.connectionVerifications += 1;
     if (this.state.status !== "connected") {
@@ -1529,7 +1532,12 @@ describe("HostRuntimeController", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(activeClient.connectionVerifications).toBe(1);
+    expect(activeClient.lastEnsureConnectedOptions).toEqual({ verify: true, networkSwitch: false });
     expect(probes).toBe(probesBefore);
+
+    // A real switch asks the client for its shorter windows.
+    controller.handleNetworkChange("switch");
+    expect(activeClient.lastEnsureConnectedOptions).toEqual({ verify: true, networkSwitch: true });
     await controller.stop();
   });
 
