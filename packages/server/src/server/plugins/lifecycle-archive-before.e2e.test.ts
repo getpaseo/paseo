@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
+import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -134,6 +135,61 @@ test("plugin warnings block a non-forced archive, show in inspect, and force ski
   // Inspect and the blocked archive each called `before`; the forced archive did not.
   expect(await hookCalls(client, "preview-guard", "workspace.archive.before")).toEqual([
     workspaceId,
+    workspaceId,
+  ]);
+}, 60_000);
+
+test("plugin workspace.archive.before warning blocks non-forced project.remove.request, and force skips the hook", async () => {
+  const { client } = await startDaemon();
+  await client.installDirectoryPlugin(
+    writePlugin({
+      id: "project-guard",
+      name: "Project Guard",
+      source: guardPluginSource(`
+    return {
+      warnings: [{ code: "preview.live", message: "Preview for " + workspace.id + " is active." }],
+    };`),
+    }),
+  );
+
+  const projectDir = makeTempDir("paseo-archive-before-project-");
+  const created = await client.createWorkspace({
+    source: { kind: "directory", path: projectDir },
+  });
+  expect(created.error).toBeNull();
+  const workspaceId = created.workspace!.id;
+  const projectId = created.workspace!.projectId!;
+
+  await expect(client.removeProject(projectId)).rejects.toSatisfy((error: unknown) => {
+    expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+    const blockedError = error as ProjectRemoveBlockedError;
+    expect(blockedError.blocked).toEqual([
+      {
+        workspaceId,
+        warnings: [
+          {
+            code: "preview.live",
+            message: `Preview for ${workspaceId} is active.`,
+            plugin: { id: "project-guard", name: "Project Guard" },
+          },
+        ],
+      },
+    ]);
+    return true;
+  });
+
+  expect((await client.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(true);
+  expect(await activeWorkspaceIds(client)).toContain(workspaceId);
+  expect(await hookCalls(client, "project-guard", "workspace.archive.before")).toEqual([
+    workspaceId,
+  ]);
+
+  const removed = await client.removeProject(projectId, { force: true });
+  expect(removed.removedWorkspaceIds).toContain(workspaceId);
+  expect((await client.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(false);
+  expect(await activeWorkspaceIds(client)).not.toContain(workspaceId);
+  // Forced removal skipped workspace.archive.before.
+  expect(await hookCalls(client, "project-guard", "workspace.archive.before")).toEqual([
     workspaceId,
   ]);
 }, 60_000);

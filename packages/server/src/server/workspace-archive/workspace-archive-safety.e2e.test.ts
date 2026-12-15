@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
+import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 
 import {
@@ -429,3 +430,223 @@ test("a client without workspace_archive_warnings never loses a non-empty projec
     await projectless.close();
   }
 }, 30_000);
+
+test("project.remove.request disposes clean Paseo worktrees cleanly with zero stranded dirs", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "project-clean-dispose",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    expect(existsSync(worktreePath)).toBe(true);
+
+    const removed = await capable.removeProject(projectId);
+    expect(removed.removedWorkspaceIds).toContain(workspaceId);
+    expect(existsSync(worktreePath)).toBe(false);
+    expect(existsSync(repoDir)).toBe(true);
+
+    const projects = await capable.listProjects();
+    expect(projects.projects.some((project) => project.projectId === projectId)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("project.remove.request blocks on dirty worktree without mutating anything, and force disposes it", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "project-dirty-block",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    const dirtyFile = path.join(worktreePath, "unsaved.txt");
+    writeFileSync(dirtyFile, "keep me\n");
+
+    const terminal = await capable.createTerminal(worktreePath, "proj-keep-term", undefined, {
+      workspaceId,
+    });
+    expect(terminal.terminal?.id).toBeTruthy();
+
+    await expect(capable.removeProject(projectId)).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+      const blockedError = error as ProjectRemoveBlockedError;
+      expect(blockedError.projectId).toBe(projectId);
+      expect(blockedError.removedWorkspaceIds).toEqual([]);
+      expect(blockedError.blocked).toEqual([
+        {
+          workspaceId,
+          warnings: [
+            {
+              code: "worktree.uncommitted_changes",
+              params: { files: 1, additions: 1, deletions: 0 },
+              message: "1 file has uncommitted changes that will be deleted.",
+            },
+          ],
+        },
+      ]);
+      return true;
+    });
+
+    // Nothing was mutated: project, workspace, terminal, and file all remain intact.
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      true,
+    );
+    expect(await activeWorkspaceIds(capable)).toContain(workspaceId);
+    const terminals = await capable.listTerminals(worktreePath, undefined, { workspaceId });
+    expect(terminals.terminals.some((t) => t.id === terminal.terminal!.id)).toBe(true);
+    expect(readFileSync(dirtyFile, "utf8")).toBe("keep me\n");
+
+    // Forced removal disposes the dirty worktree and removes the project.
+    const forced = await capable.removeProject(projectId, { force: true });
+    expect(forced.removedWorkspaceIds).toContain(workspaceId);
+    expect(existsSync(worktreePath)).toBe(false);
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      false,
+    );
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("project.remove.request inspects two workspaces sharing one dirty worktree as a set and blocks", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "project-shared-dirty",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const wsA = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    const second = await capable.createWorkspace({
+      source: { kind: "directory", path: worktreePath, projectId },
+    });
+    const wsB = second.workspace!.id;
+    expect(second.workspace!.projectId).toBe(projectId);
+    writeFileSync(path.join(worktreePath, "shared.txt"), "unsaved\n");
+
+    await expect(capable.removeProject(projectId)).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+      const blockedError = error as ProjectRemoveBlockedError;
+      expect(blockedError.blocked.map((entry) => entry.workspaceId).sort()).toEqual(
+        [wsA, wsB].sort(),
+      );
+      for (const entry of blockedError.blocked) {
+        expect(entry.warnings).toEqual([
+          {
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 1, deletions: 0 },
+            message: "1 file has uncommitted changes that will be deleted.",
+          },
+        ]);
+      }
+      return true;
+    });
+
+    // Neither workspace nor the project was mutated.
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      true,
+    );
+    const active = await activeWorkspaceIds(capable);
+    expect(active).toContain(wsA);
+    expect(active).toContain(wsB);
+    expect(existsSync(path.join(worktreePath, "shared.txt"))).toBe(true);
+
+    // Forced removal disposes the shared worktree cleanly.
+    await capable.removeProject(projectId, { force: true });
+    expect(existsSync(worktreePath)).toBe(false);
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("project.remove.request from a legacy client without workspace_archive_warnings keeps legacy behavior", async () => {
+  const repoDir = createGitRepo();
+  const created = await ctx.client.createPaseoWorktree({
+    cwd: repoDir,
+    worktreeSlug: "project-legacy-remove",
+    action: "branch-off",
+    refName: "main",
+  });
+  const projectId = created.workspace!.projectId!;
+  const workspaceId = created.workspace!.id;
+  const worktreePath = created.workspace!.workspaceDirectory;
+  writeFileSync(path.join(worktreePath, "legacy.txt"), "untouched\n");
+
+  const removed = await ctx.client.removeProject(projectId);
+  expect(removed.removedWorkspaceIds).toContain(workspaceId);
+  expect((await ctx.client.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+    false,
+  );
+  // Legacy behavior: records archived, worktree directory left untouched on disk.
+  expect(existsSync(worktreePath)).toBe(true);
+  expect(readFileSync(path.join(worktreePath, "legacy.txt"), "utf8")).toBe("untouched\n");
+}, 30_000);
+
+test("CLI project delete exits 1 with PROJECT_REMOVE_BLOCKED and succeeds with --force", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "cli-project-dirty",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+    writeFileSync(path.join(worktreePath, "dirty-project.txt"), "keep\n");
+
+    const blocked = await runCli(["project", "delete", projectId, "--json"], repoDir);
+    expect(blocked.exitCode).toBe(1);
+    const blockedJson = JSON.parse(blocked.stderr);
+    expect(blockedJson.error.code).toBe("PROJECT_REMOVE_BLOCKED");
+    expect(blockedJson.error.message).toContain(
+      "Nothing was changed. Re-run with --force to remove anyway.",
+    );
+    expect(blockedJson.error.details).toEqual({
+      projectId,
+      blocked: [
+        {
+          workspaceId,
+          warnings: [
+            {
+              code: "worktree.uncommitted_changes",
+              params: { files: 1, additions: 1, deletions: 0 },
+              message: "1 file has uncommitted changes that will be deleted.",
+            },
+          ],
+        },
+      ],
+    });
+    expect(existsSync(worktreePath)).toBe(true);
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      true,
+    );
+
+    const forced = await runCli(["project", "delete", projectId, "--force", "--json"], repoDir);
+    expect(forced.exitCode).toBe(0);
+    expect(existsSync(worktreePath)).toBe(false);
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      false,
+    );
+  } finally {
+    await capable.close();
+  }
+}, 60_000);

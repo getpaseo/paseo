@@ -1507,6 +1507,11 @@ export const ptBR: TranslationResources = {
           'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, e fechará os terminais. Os arquivos no disco não serão alterados.',
         removeMessageWithRunningAgents:
           'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e interromperá {{runningAgents}} (arquivando {{agents}} e fechando os terminais). Os arquivos no disco não serão alterados.',
+        removeMessageDisposingWorktrees:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}}, fechará os terminais e removerá os worktrees do Paseo. A pasta do seu projeto não será alterada.',
+        removeMessageDisposingWorktreesWithAgents:
+          'Remover "{{projectName}}"?\n\nIsso arquivará {{workspaces}} e {{agents}}, fechará os terminais e removerá os worktrees do Paseo. A pasta do seu projeto não será alterada.',
+        removeMessageWithWarnings: 'Remover "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} workspace",
         workspaceCount_other: "{{count}} workspaces",
         agentCount_one: "{{count}} agente",

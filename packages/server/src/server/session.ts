@@ -38,6 +38,7 @@ import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
   AgentCreateRequest,
+  WorkspaceArchiveWarning,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
 import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
@@ -4716,62 +4717,105 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "project.remove.request" }>,
   ): Promise<void> {
     const { projectId, requestId } = request;
-    this.sessionLogger.info({ projectId, requestId }, "session: project.remove.request");
+    const force = request.force === true;
+    this.sessionLogger.info({ projectId, requestId, force }, "session: project.remove.request");
 
+    const removedWorkspaceIds: string[] = [];
     try {
       const project = await this.projectRegistry.get(projectId);
       const resolvedProjectId = project?.projectId ?? projectId;
       const projectWorkspaces = (await this.workspaceRegistry.listActive()).filter(
         (workspace) => workspace.projectId === resolvedProjectId,
       );
-      const activeWorkspaceIds = projectWorkspaces
-        .filter((workspace) => !workspace.archivedAt)
-        .map((workspace) => workspace.workspaceId);
+      const activeWorkspaces = projectWorkspaces.filter((workspace) => !workspace.archivedAt);
 
-      const removedWorkspaceIds: string[] = [];
+      // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+      // Clients without workspace_archive_warnings keep the legacy flow (records archived, directories untouched).
+      if (!this.supports(CLIENT_CAPS.workspaceArchiveWarnings)) {
+        await this.removeProjectLegacy({
+          projectId,
+          resolvedProjectId,
+          projectWorkspaces,
+          activeWorkspaceIds: activeWorkspaces.map((workspace) => workspace.workspaceId),
+          removedWorkspaceIds,
+          requestId,
+        });
+        return;
+      }
+
+      const orderedActiveWorkspaces = orderWorkspacesDeepestPathFirst(activeWorkspaces);
+      const activeWorkspaceIds = orderedActiveWorkspaces.map((workspace) => workspace.workspaceId);
+      const workspaceArchive = this.createWorkspaceArchive();
+
+      if (!force && activeWorkspaceIds.length > 0) {
+        const inspectEntries = await workspaceArchive.inspect(activeWorkspaceIds);
+        const blocked = inspectEntries
+          .filter((entry) => entry.warnings.length > 0)
+          .map((entry) => ({ workspaceId: entry.workspaceId, warnings: entry.warnings }));
+        if (blocked.length > 0) {
+          this.emit({
+            type: "project.remove.response",
+            payload: {
+              requestId,
+              projectId,
+              accepted: false,
+              removedWorkspaceIds: [],
+              error: formatArchiveWarningsSummary(blocked.flatMap((entry) => entry.warnings)),
+              blocked,
+            },
+          });
+          return;
+        }
+      }
+
+      let midFlightBlocked: Array<{
+        workspaceId: string;
+        warnings: WorkspaceArchiveWarning[];
+      }> | null = null;
+
       this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
       try {
         if (activeWorkspaceIds.length > 0) {
           await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
         }
-        for (const workspaceId of activeWorkspaceIds) {
-          const archivedAt = new Date().toISOString();
-          await archiveWorkspaceContents(
-            {
-              agentManager: this.agentManager,
-              agentStorage: this.agentStorage,
-              killTerminalsForWorkspace: (id) =>
-                this.terminalController.killTerminalsForWorkspace(id),
-              sessionLogger: this.sessionLogger,
-            },
-            workspaceId,
-            archivedAt,
-          );
-          await this.archiveWorkspaceRecord(workspaceId, archivedAt);
-          removedWorkspaceIds.push(workspaceId);
-        }
-
-        await this.projectRegistry.remove(resolvedProjectId);
-        await removeProjectCustomIcon({
-          paseoHome: this.paseoHome,
-          projectId: resolvedProjectId,
-        }).catch((error) => {
-          this.sessionLogger.warn(
-            { err: error, projectId: resolvedProjectId },
-            "Failed to clean up removed project icon",
-          );
+        midFlightBlocked = await this.archiveProjectWorkspaces({
+          workspaceArchive,
+          workspaces: orderedActiveWorkspaces,
+          force,
+          requestId,
+          removedWorkspaceIds,
         });
 
-        const updateIds =
-          removedWorkspaceIds.length > 0
-            ? removedWorkspaceIds
-            : [projectWorkspaces[0]?.workspaceId ?? projectId];
-        await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
+        if (!midFlightBlocked) {
+          await this.finalizeRemovedProject({
+            projectId,
+            resolvedProjectId,
+            projectWorkspaces,
+            removedWorkspaceIds,
+          });
+        }
       } finally {
         this.clearWorkspaceArchiving(activeWorkspaceIds);
         if (activeWorkspaceIds.length > 0) {
           await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
         }
+      }
+
+      if (midFlightBlocked) {
+        this.emit({
+          type: "project.remove.response",
+          payload: {
+            requestId,
+            projectId,
+            accepted: false,
+            removedWorkspaceIds,
+            error: formatArchiveWarningsSummary(
+              midFlightBlocked.flatMap((entry) => entry.warnings),
+            ),
+            blocked: midFlightBlocked,
+          },
+        });
+        return;
       }
 
       this.emit({
@@ -4804,11 +4848,139 @@ export class Session {
           requestId,
           projectId,
           accepted: false,
-          removedWorkspaceIds: [],
+          removedWorkspaceIds,
           error: getErrorMessageOr(error, "Failed to remove project"),
         },
       });
     }
+  }
+
+  private async archiveProjectWorkspaces(input: {
+    workspaceArchive: WorkspaceArchive;
+    workspaces: readonly PersistedWorkspaceRecord[];
+    force: boolean;
+    requestId: string;
+    removedWorkspaceIds: string[];
+  }): Promise<Array<{ workspaceId: string; warnings: WorkspaceArchiveWarning[] }> | null> {
+    const { workspaceArchive, workspaces, force, requestId, removedWorkspaceIds } = input;
+    for (const workspace of workspaces) {
+      const outcome = await this.workspaceArchiveOperations.archive(
+        workspace.workspaceId,
+        (signal) =>
+          workspaceArchive.archive({
+            scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+            force,
+            requestId: `${requestId}:${workspace.workspaceId}`,
+            signal,
+          }),
+        force,
+      );
+      if (outcome.kind === "blocked") {
+        return [{ workspaceId: workspace.workspaceId, warnings: outcome.warnings }];
+      }
+      if (outcome.kind === "canceled") {
+        throw new Error("Workspace archive was undone");
+      }
+      if (outcome.result.archivedWorkspaceIds.includes(workspace.workspaceId)) {
+        removedWorkspaceIds.push(workspace.workspaceId);
+        continue;
+      }
+      const latest = await this.workspaceRegistry.get(workspace.workspaceId);
+      if (latest && !latest.archivedAt) {
+        throw new Error(`Failed to archive workspace ${workspace.workspaceId}`);
+      }
+    }
+    return null;
+  }
+
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
+  private async removeProjectLegacy(input: {
+    projectId: string;
+    resolvedProjectId: string;
+    projectWorkspaces: readonly PersistedWorkspaceRecord[];
+    activeWorkspaceIds: string[];
+    removedWorkspaceIds: string[];
+    requestId: string;
+  }): Promise<void> {
+    const {
+      projectId,
+      resolvedProjectId,
+      projectWorkspaces,
+      activeWorkspaceIds,
+      removedWorkspaceIds,
+      requestId,
+    } = input;
+
+    this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
+    try {
+      if (activeWorkspaceIds.length > 0) {
+        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+      }
+      for (const workspaceId of activeWorkspaceIds) {
+        const archivedAt = new Date().toISOString();
+        await archiveWorkspaceContents(
+          {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            killTerminalsForWorkspace: (id) =>
+              this.terminalController.killTerminalsForWorkspace(id),
+            sessionLogger: this.sessionLogger,
+          },
+          workspaceId,
+          archivedAt,
+        );
+        await this.archiveWorkspaceRecord(workspaceId, archivedAt);
+        removedWorkspaceIds.push(workspaceId);
+      }
+
+      await this.finalizeRemovedProject({
+        projectId,
+        resolvedProjectId,
+        projectWorkspaces,
+        removedWorkspaceIds,
+      });
+    } finally {
+      this.clearWorkspaceArchiving(activeWorkspaceIds);
+      if (activeWorkspaceIds.length > 0) {
+        await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
+      }
+    }
+
+    this.emit({
+      type: "project.remove.response",
+      payload: {
+        requestId,
+        projectId,
+        accepted: true,
+        removedWorkspaceIds,
+        error: null,
+      },
+    });
+  }
+
+  private async finalizeRemovedProject(input: {
+    projectId: string;
+    resolvedProjectId: string;
+    projectWorkspaces: readonly PersistedWorkspaceRecord[];
+    removedWorkspaceIds: readonly string[];
+  }): Promise<void> {
+    const { projectId, resolvedProjectId, projectWorkspaces, removedWorkspaceIds } = input;
+    await this.projectRegistry.remove(resolvedProjectId);
+    await removeProjectCustomIcon({
+      paseoHome: this.paseoHome,
+      projectId: resolvedProjectId,
+    }).catch((error) => {
+      this.sessionLogger.warn(
+        { err: error, projectId: resolvedProjectId },
+        "Failed to clean up removed project icon",
+      );
+    });
+
+    const updateIds =
+      removedWorkspaceIds.length > 0
+        ? removedWorkspaceIds
+        : [projectWorkspaces[0]?.workspaceId ?? projectId];
+    await this.emitWorkspaceUpdatesForWorkspaceIds(updateIds, { removedProjectId: projectId });
   }
 
   private async handleWorkspaceTitleSetRequest(
@@ -11712,4 +11884,20 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+function pathSegmentDepth(directoryPath: string): number {
+  const normalized = resolve(directoryPath).replace(/[\\/]+$/g, "");
+  return normalized.split(/[\\/]+/).filter(Boolean).length;
+}
+
+/** Archive deeper paths first so nested workspaces archive before any enclosing backing. */
+function orderWorkspacesDeepestPathFirst<T extends { cwd: string }>(workspaces: readonly T[]): T[] {
+  return [...workspaces].sort((left, right) => {
+    const depthDiff = pathSegmentDepth(right.cwd) - pathSegmentDepth(left.cwd);
+    if (depthDiff !== 0) {
+      return depthDiff;
+    }
+    return resolve(right.cwd).length - resolve(left.cwd).length;
+  });
 }

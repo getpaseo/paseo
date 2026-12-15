@@ -24,6 +24,7 @@ import type {
   McpServerConfigureAuthPatch,
   McpServerCredential,
   McpServerStatus,
+  ProjectRemoveBlockedWorkspace,
 } from "@getpaseo/protocol/messages";
 import type { DaemonClientsSnapshot, HelloClientInfo } from "@getpaseo/protocol/daemon-clients";
 import type { PluginListingDetail, PluginListingIndex } from "@getpaseo/protocol/plugin-registry";
@@ -1406,6 +1407,32 @@ export class DaemonRpcError extends Error {
     this.code = params.code;
     this.serverId = params.serverId;
     this.userMessage = params.error;
+  }
+}
+
+export interface RemoveProjectOptions {
+  force?: boolean;
+  requestId?: string;
+}
+
+export class ProjectRemoveBlockedError extends Error {
+  readonly projectId: string;
+  readonly blocked: ProjectRemoveBlockedWorkspace[];
+  readonly removedWorkspaceIds: string[];
+
+  constructor(
+    message: string,
+    input: {
+      projectId: string;
+      blocked: ProjectRemoveBlockedWorkspace[];
+      removedWorkspaceIds: string[];
+    },
+  ) {
+    super(message);
+    this.name = "ProjectRemoveBlockedError";
+    this.projectId = input.projectId;
+    this.blocked = input.blocked;
+    this.removedWorkspaceIds = input.removedWorkspaceIds;
   }
 }
 
@@ -4261,16 +4288,31 @@ export class DaemonClientCore {
 
   async removeProject(
     projectId: string,
-    requestId?: string,
+    optionsOrRequestId?: string | RemoveProjectOptions,
   ): Promise<{ removedWorkspaceIds: string[] }> {
+    const options: RemoveProjectOptions =
+      typeof optionsOrRequestId === "string"
+        ? { requestId: optionsOrRequestId }
+        : (optionsOrRequestId ?? {});
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"project.remove.response">({
-      requestId,
+      requestId: options.requestId,
       message: {
         type: "project.remove.request",
         projectId,
+        ...(options.force === true ? { force: true } : {}),
       },
+      // Project removal archives each active workspace and may run teardown/manager disposal,
+      // each bounded on the daemon; wait for the terminal response or transport disconnect.
+      timeout: 0,
     });
     if (!payload.accepted) {
+      if (payload.blocked && payload.blocked.length > 0) {
+        throw new ProjectRemoveBlockedError(payload.error ?? "Project removal blocked", {
+          projectId: payload.projectId,
+          blocked: payload.blocked,
+          removedWorkspaceIds: payload.removedWorkspaceIds,
+        });
+      }
       throw new Error(payload.error ?? "removeProject rejected");
     }
     return { removedWorkspaceIds: payload.removedWorkspaceIds };

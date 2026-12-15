@@ -1511,6 +1511,11 @@ export const fr: TranslationResources = {
           "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, et fermera les terminaux. Les fichiers sur le disque ne seront pas modifiés.",
         removeMessageWithRunningAgents:
           "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et arrêtera {{runningAgents}} (en archivant {{agents}} et en fermant les terminaux). Les fichiers sur le disque ne seront pas modifiés.",
+        removeMessageDisposingWorktrees:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Retirer « {{projectName}} » ?\n\nCela archivera {{workspaces}} et {{agents}}, fermera les terminaux et supprimera les worktrees Paseo. Votre dossier de projet ne sera pas modifié.",
+        removeMessageWithWarnings: "Retirer « {{projectName}} » ?\n\n{{warnings}}",
         workspaceCount_one: "{{count}} espace de travail",
         workspaceCount_other: "{{count}} espaces de travail",
         agentCount_one: "{{count}} agent",

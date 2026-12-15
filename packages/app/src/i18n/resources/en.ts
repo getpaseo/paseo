@@ -1492,6 +1492,11 @@ export const en = {
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, and close terminals. Files on disk will not be changed.',
         removeMessageWithRunningAgents:
           'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and stop {{runningAgents}} (archiving {{agents}} and closing terminals). Files on disk will not be changed.',
+        removeMessageDisposingWorktrees:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageDisposingWorktreesWithAgents:
+          'Remove "{{projectName}}"?\n\nThis will archive {{workspaces}} and {{agents}}, close terminals, and remove Paseo worktrees. Your project folder will not be changed.',
+        removeMessageWithWarnings: 'Remove "{{projectName}}"?\n\n{{warnings}}',
         workspaceCount_one: "{{count}} workspace",
         workspaceCount_other: "{{count}} workspaces",
         agentCount_one: "{{count}} agent",

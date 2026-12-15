@@ -1274,6 +1274,8 @@ export const ProjectIconSetRequestSchema = z.object({
 export const ProjectRemoveRequestSchema = z.object({
   type: z.literal("project.remove.request"),
   projectId: z.string(),
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+  force: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -2667,12 +2669,26 @@ export const ProjectIconSetResponseSchema = z.object({
   }),
 });
 
+export const WorkspaceArchiveWarningSchema = z.object({
+  message: z.string(),
+  code: z.string().optional(),
+  params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  plugin: z.object({ id: z.string(), name: z.string() }).optional(),
+});
+
+export const ProjectRemoveBlockedWorkspaceSchema = z.object({
+  workspaceId: z.string(),
+  warnings: z.array(WorkspaceArchiveWarningSchema),
+});
+
 export const ProjectRemoveResponsePayloadSchema = z.object({
   requestId: z.string(),
   projectId: z.string(),
   accepted: z.boolean(),
   removedWorkspaceIds: z.array(z.string()).default([]),
   error: z.string().nullable(),
+  // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
+  blocked: z.array(ProjectRemoveBlockedWorkspaceSchema).optional(),
 });
 
 export const ProjectRemoveResponseSchema = z.object({
@@ -2842,13 +2858,6 @@ export const WorkspaceArchiveListResponseSchema = z.object({
     // The list was cut at `limit`.
     hasMore: z.boolean(),
   }),
-});
-
-export const WorkspaceArchiveWarningSchema = z.object({
-  message: z.string(),
-  code: z.string().optional(),
-  params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  plugin: z.object({ id: z.string(), name: z.string() }).optional(),
 });
 
 export const WorkspaceArchiveInspectResponseSchema = z.object({
@@ -8964,6 +8973,7 @@ export type WorkspaceRecoveryRestoreResponse = z.infer<
 >;
 export type ArchivedWorkspacePayload = z.infer<typeof ArchivedWorkspacePayloadSchema>;
 export type WorkspaceArchiveWarning = z.infer<typeof WorkspaceArchiveWarningSchema>;
+export type ProjectRemoveBlockedWorkspace = z.infer<typeof ProjectRemoveBlockedWorkspaceSchema>;
 export type WorkspaceArchiveListResponse = z.infer<typeof WorkspaceArchiveListResponseSchema>;
 export type WorkspaceArchiveUndoResponse = z.infer<typeof WorkspaceArchiveUndoResponseSchema>;
 export type WorkspaceArchiveInspectResponse = z.infer<typeof WorkspaceArchiveInspectResponseSchema>;

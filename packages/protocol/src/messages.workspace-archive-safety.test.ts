@@ -123,4 +123,60 @@ describe("workspace archive safety protocol", () => {
     });
     expect(hello.capabilities?.[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(true);
   });
+
+  test("parses optional force on project.remove.request and blocked on project.remove.response", () => {
+    const legacyRequest = SessionInboundMessageSchema.parse({
+      type: "project.remove.request",
+      projectId: "prj_1",
+      requestId: "rem-1",
+    });
+    expect(legacyRequest).toEqual({
+      type: "project.remove.request",
+      projectId: "prj_1",
+      requestId: "rem-1",
+    });
+
+    const forcedRequest = SessionInboundMessageSchema.parse({
+      type: "project.remove.request",
+      projectId: "prj_1",
+      force: true,
+      requestId: "rem-2",
+    });
+    expect(forcedRequest).toEqual({
+      type: "project.remove.request",
+      projectId: "prj_1",
+      force: true,
+      requestId: "rem-2",
+    });
+
+    const blockedResponse = {
+      type: "project.remove.response" as const,
+      payload: {
+        requestId: "rem-1",
+        projectId: "prj_1",
+        accepted: false,
+        removedWorkspaceIds: [],
+        error: "1 file has uncommitted changes that will be deleted.",
+        blocked: [
+          {
+            workspaceId: "wks_1",
+            warnings: [
+              {
+                code: "worktree.uncommitted_changes",
+                params: { files: 1, additions: 2, deletions: 0 },
+                message: "1 file has uncommitted changes that will be deleted.",
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(blockedResponse)).toEqual(blockedResponse);
+    expect(
+      WSOutboundMessageSchema.safeParse({ type: "session", message: blockedResponse }).success,
+    ).toBe(true);
+    expect(validateWSOutboundMessage({ type: "session", message: blockedResponse }).success).toBe(
+      true,
+    );
+  });
 });

@@ -4442,6 +4442,304 @@ test("project.remove.request removes an already-empty project", async () => {
   ]);
 });
 
+test("project.remove.request leaves the project intact when archiving a workspace fails partway", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-remove-partial-fail",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsShallow = createPersistedWorkspaceRecord({
+    workspaceId: "ws-shallow",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsDeep = createPersistedWorkspaceRecord({
+    workspaceId: "ws-deep",
+    projectId: project.projectId,
+    cwd: path.join(REPO_CWD, "packages", "nested"),
+    kind: "directory",
+    displayName: "nested",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [wsShallow.workspaceId, wsShallow],
+    [wsDeep.workspaceId, wsDeep],
+  ]);
+  const archiveOrder: string[] = [];
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    archiveOrder.push(workspaceId);
+    if (workspaceId === wsShallow.workspaceId) {
+      throw new Error("disk error archiving shallow workspace");
+    }
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-partial-fail",
+  });
+
+  // Deeper workspace archives first; when the second workspace fails, the project stays in
+  // projectRegistry so the already-archived deeper workspace remains restorable.
+  expect(archiveOrder).toEqual([wsDeep.workspaceId, wsShallow.workspaceId]);
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(wsDeep.workspaceId)?.archivedAt).toBeTruthy();
+  expect(workspaces.get(wsShallow.workspaceId)?.archivedAt).toBeNull();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-partial-fail",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [wsDeep.workspaceId],
+    error: expect.stringContaining(wsShallow.workspaceId),
+  });
+});
+
+test("project.remove.request blocks on running agent with nothing mutated, and force proceeds", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  let running = true;
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      listAgents: () =>
+        running
+          ? [
+              {
+                id: "agent-running-1",
+                workspaceId: "ws-running-agent",
+                lifecycle: "running",
+                activeTurnId: "turn-1",
+              },
+            ]
+          : [],
+      archiveAgent: async () => {
+        running = false;
+        return { archivedAt: new Date().toISOString() };
+      },
+    },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-running-agent",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-running-agent",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [workspace.workspaceId, workspace],
+  ]);
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-running-blocked",
+  });
+
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(workspace.workspaceId)?.archivedAt).toBeNull();
+  expect(running).toBe(true);
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-running-blocked",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [],
+    error: "1 agent is still running and will be stopped.",
+    blocked: [
+      {
+        workspaceId: workspace.workspaceId,
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ],
+  });
+
+  emitted.length = 0;
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    force: true,
+    requestId: "req-remove-running-forced",
+  });
+
+  expect(projects.has(project.projectId)).toBe(false);
+  expect(workspaces.get(workspace.workspaceId)?.archivedAt).toBeTruthy();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-running-forced",
+    projectId: project.projectId,
+    accepted: true,
+    removedWorkspaceIds: [workspace.workspaceId],
+    error: null,
+  });
+});
+
+test("project.remove.request leaves the project intact when a workspace becomes blocked mid-flight", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  let runningOnSecond = false;
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      listAgents: () =>
+        runningOnSecond
+          ? [
+              {
+                id: "agent-midflight",
+                workspaceId: "ws-mid-shallow",
+                lifecycle: "running",
+                activeTurnId: "turn-mid",
+              },
+            ]
+          : [],
+    },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+  const project = createPersistedProjectRecord({
+    projectId: "proj-midflight-block",
+    rootPath: REPO_CWD,
+    kind: "git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsShallow = createPersistedWorkspaceRecord({
+    workspaceId: "ws-mid-shallow",
+    projectId: project.projectId,
+    cwd: REPO_CWD,
+    kind: "local_checkout",
+    displayName: "main",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const wsDeep = createPersistedWorkspaceRecord({
+    workspaceId: "ws-mid-deep",
+    projectId: project.projectId,
+    cwd: path.join(REPO_CWD, "sub"),
+    kind: "directory",
+    displayName: "sub",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+  const workspaces = new Map<string, PersistedWorkspaceRecord>([
+    [wsShallow.workspaceId, wsShallow],
+    [wsDeep.workspaceId, wsDeep],
+  ]);
+
+  session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+  session.projectRegistry.list = async () => Array.from(projects.values());
+  session.projectRegistry.remove = async (projectId: string) => {
+    projects.delete(projectId);
+  };
+  session.workspaceRegistry.get = async (workspaceId: string) =>
+    workspaces.get(workspaceId) ?? null;
+  session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+    Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+  session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+    const existing = workspaces.get(workspaceId);
+    if (!existing) return;
+    workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+    // An agent starts on the remaining workspace after inspect succeeded.
+    if (workspaceId === wsDeep.workspaceId) {
+      runningOnSecond = true;
+    }
+  };
+  session.listAgentPayloads = async () => [];
+  session.buildWorkspaceDescriptorMap = async () => new Map();
+
+  await session.handleMessage({
+    type: "project.remove.request",
+    projectId: project.projectId,
+    requestId: "req-remove-midflight-block",
+  });
+
+  expect(projects.has(project.projectId)).toBe(true);
+  expect(workspaces.get(wsDeep.workspaceId)?.archivedAt).toBeTruthy();
+  expect(workspaces.get(wsShallow.workspaceId)?.archivedAt).toBeNull();
+  expect(findByType(emitted, "project.remove.response")?.payload).toEqual({
+    requestId: "req-remove-midflight-block",
+    projectId: project.projectId,
+    accepted: false,
+    removedWorkspaceIds: [wsDeep.workspaceId],
+    error: "1 agent is still running and will be stopped.",
+    blocked: [
+      {
+        workspaceId: wsShallow.workspaceId,
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ],
+  });
+});
+
 test("create paseo worktree response preserves an explicit non-Git project", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const createdAt = "2026-05-12T12:00:00.000Z";
