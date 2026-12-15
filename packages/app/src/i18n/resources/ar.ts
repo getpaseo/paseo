@@ -232,6 +232,9 @@ export const ar: TranslationResources = {
       removeBrowserElement: "إزالة مرفق عنصر المتصفح",
       openReview: "فتح مرفق المراجعة",
       removeReview: "إزالة مرفق المراجعة",
+      kindImage_one: "الصور: {{count}}",
+      kindImage_other: "الصور: {{count}}",
+      untitledImage: "صورة",
     },
     errors: {
       removePluginCommandAttachments: "أزل المرفقات لتشغيل الأمر /{{command}}.",

@@ -230,6 +230,9 @@ export const en = {
       removeBrowserElement: "Remove browser element attachment",
       openReview: "Open review attachment",
       removeReview: "Remove review attachment",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",

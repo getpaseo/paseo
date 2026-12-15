@@ -7,6 +7,7 @@ import type { AttachmentMetadata } from "@/attachments/types";
 import { useDaemonUploadedImage } from "@/attachments/use-daemon-uploaded-image";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
+import { CompactMessageAttachments } from "@/components/message-attachments";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import {
   AttachmentFrame,
@@ -447,6 +448,114 @@ function UserMessageImagePill({
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
+interface UserMessageAttachmentsProps {
+  images: UserMessageImageAttachment[];
+  attachments: AgentAttachment[];
+  hasText: boolean;
+  client?: DaemonClient | null;
+  serverId: string;
+  onOpenImage: (metadata: AttachmentMetadata) => void;
+}
+
+/** What a user message carries: one summary line on a phone, a pill for each on a wide screen. */
+function UserMessageAttachments(props: UserMessageAttachmentsProps) {
+  const isCompact = useIsCompactFormFactor();
+  if (props.images.length === 0 && props.attachments.length === 0) {
+    return null;
+  }
+  if (isCompact) {
+    return <CompactUserMessageAttachments {...props} />;
+  }
+  return <UserMessageAttachmentPills {...props} />;
+}
+
+function CompactUserMessageAttachments({
+  images,
+  attachments,
+  hasText,
+  client,
+  serverId,
+}: UserMessageAttachmentsProps) {
+  const style = useAttachmentPreviewStyle(hasText);
+  return (
+    <View style={style}>
+      <CompactMessageAttachments
+        images={images}
+        attachments={attachments}
+        client={client}
+        serverId={serverId}
+      />
+    </View>
+  );
+}
+
+function UserMessageAttachmentPills({
+  images,
+  attachments,
+  hasText,
+  client,
+  serverId,
+  onOpenImage,
+}: UserMessageAttachmentsProps) {
+  const { t } = useTranslation();
+  const hasImages = images.length > 0;
+  const hasAttachments = attachments.length > 0;
+  const imagePreviewContainerStyle = useMemo(
+    () => [
+      userMessageStylesheet.imagePreviewContainer,
+      hasText || hasAttachments ? userMessageStylesheet.imagePreviewSpacing : undefined,
+    ],
+    [hasAttachments, hasText],
+  );
+  const attachmentPreviewContainerStyle = useAttachmentPreviewStyle(hasText);
+  return (
+    <>
+      {hasImages ? (
+        <View style={imagePreviewContainerStyle}>
+          {images.map((image) => (
+            <UserMessageImagePill
+              key={image.id}
+              image={image}
+              client={client}
+              serverId={serverId}
+              onOpen={onOpenImage}
+              accessibilityLabel={t("composer.attachments.openImage")}
+            />
+          ))}
+        </View>
+      ) : null}
+      {hasAttachments ? (
+        <View style={attachmentPreviewContainerStyle}>
+          {attachments.map((attachment, index) => {
+            const content = getAgentAttachmentPillContent(attachment, t);
+            return (
+              <AttachmentFrame
+                key={`${attachment.type}:${"number" in attachment ? attachment.number : index}`}
+              >
+                <AttachmentLabel
+                  icon={content.icon}
+                  title={content.title}
+                  subtitle={content.subtitle}
+                />
+              </AttachmentFrame>
+            );
+          })}
+        </View>
+      ) : null}
+    </>
+  );
+}
+
+function useAttachmentPreviewStyle(hasText: boolean) {
+  return useMemo(
+    () => [
+      userMessageStylesheet.attachmentPreviewContainer,
+      hasText ? userMessageStylesheet.imagePreviewSpacing : undefined,
+    ],
+    [hasText],
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -475,8 +584,6 @@ export const UserMessage = memo(function UserMessage({
   );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
-  const hasImages = images.length > 0;
-  const hasAttachments = attachments.length > 0;
   const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
@@ -505,20 +612,6 @@ export const UserMessage = memo(function UserMessage({
     ],
     [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
-  const imagePreviewContainerStyle = useMemo(
-    () => [
-      userMessageStylesheet.imagePreviewContainer,
-      hasText || hasAttachments ? userMessageStylesheet.imagePreviewSpacing : undefined,
-    ],
-    [hasAttachments, hasText],
-  );
-  const attachmentPreviewContainerStyle = useMemo(
-    () => [
-      userMessageStylesheet.attachmentPreviewContainer,
-      hasText ? userMessageStylesheet.imagePreviewSpacing : undefined,
-    ],
-    [hasText],
-  );
   const trailingRowStyle = useMemo(
     () => [
       userMessageStylesheet.trailingRow,
@@ -539,38 +632,14 @@ export const UserMessage = memo(function UserMessage({
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
-            {hasImages ? (
-              <View style={imagePreviewContainerStyle}>
-                {images.map((image) => (
-                  <UserMessageImagePill
-                    key={image.id}
-                    image={image}
-                    client={client}
-                    serverId={serverId}
-                    onOpen={setLightboxMetadata}
-                    accessibilityLabel={t("composer.attachments.openImage")}
-                  />
-                ))}
-              </View>
-            ) : null}
-            {hasAttachments ? (
-              <View style={attachmentPreviewContainerStyle}>
-                {attachments.map((attachment, index) => {
-                  const content = getAgentAttachmentPillContent(attachment, t);
-                  return (
-                    <AttachmentFrame
-                      key={`${attachment.type}:${"number" in attachment ? attachment.number : index}`}
-                    >
-                      <AttachmentLabel
-                        icon={content.icon}
-                        title={content.title}
-                        subtitle={content.subtitle}
-                      />
-                    </AttachmentFrame>
-                  );
-                })}
-              </View>
-            ) : null}
+            <UserMessageAttachments
+              images={images}
+              attachments={attachments}
+              hasText={hasText}
+              client={client}
+              serverId={serverId}
+              onOpenImage={setLightboxMetadata}
+            />
             {hasText ? (
               <AppearanceText
                 selectable

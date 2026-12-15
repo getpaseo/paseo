@@ -233,6 +233,9 @@ export const ru: TranslationResources = {
       removeBrowserElement: "Удалить вложение с элементом браузера",
       openReview: "Открыть вложение проверки",
       removeReview: "Удалить вложение проверки",
+      kindImage_one: "Изображений: {{count}}",
+      kindImage_other: "Изображений: {{count}}",
+      untitledImage: "Изображение",
     },
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",

@@ -11,9 +11,6 @@ import type { Theme } from "@/styles/theme";
 // height so mixed attachment trays line up.
 const ATTACHMENT_CONTENT_HEIGHT = 48;
 
-/** The remove button overhangs the pill's top and left edges by this much. */
-export const ATTACHMENT_REMOVE_OVERHANG = 8;
-
 interface AttachmentPillProps {
   onOpen: () => void;
   onRemove: () => void;
@@ -139,13 +136,18 @@ export function AttachmentThumbnailPlaceholder() {
 
 /** Square image preview pill body. */
 export function AttachmentThumbnail({ metadata }: { metadata: AttachmentMetadata }) {
-  const preview = useAttachmentPreviewUrl(metadata);
-  const uri = preview.status === "ready" ? preview.url : null;
-  const source = useMemo(() => (uri ? { uri } : null), [uri]);
+  const source = useAttachmentImageSource(metadata);
   if (!source) {
     return <AttachmentThumbnailPlaceholder />;
   }
   return <Image source={source} style={styles.thumbnail} />;
+}
+
+/** The image source of a stored attachment, null until its preview URL resolves. */
+export function useAttachmentImageSource(metadata: AttachmentMetadata): { uri: string } | null {
+  const preview = useAttachmentPreviewUrl(metadata);
+  const uri = preview.status === "ready" ? preview.url : null;
+  return useMemo(() => (uri ? { uri } : null), [uri]);
 }
 
 const ThemedX = withUnistyles(X);
@@ -198,8 +200,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   closeButton: {
     position: "absolute",
-    top: -ATTACHMENT_REMOVE_OVERHANG,
-    left: -ATTACHMENT_REMOVE_OVERHANG,
+    top: -8,
+    left: -8,
     width: 24,
     height: 24,
     borderRadius: 12,

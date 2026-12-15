@@ -246,6 +246,19 @@ interface WorkspaceAttachmentPillProps extends Omit<
   attachment: WorkspaceComposerAttachment;
 }
 
+/** What a workspace attachment shows and says, in the terms every view of it shares. */
+function describeWorkspaceAttachment(
+  attachment: WorkspaceComposerAttachment,
+  t: ReturnType<typeof useTranslation>["t"],
+) {
+  return {
+    content: getWorkspaceAttachmentPillContent(attachment, t),
+    openLabel: getOpenAccessibilityLabel(attachment, t),
+    removeLabel: getRemoveAccessibilityLabel(attachment, t),
+    testID: getPillTestID(attachment),
+  };
+}
+
 function WorkspaceAttachmentPill({
   attachment,
   index,
@@ -254,7 +267,7 @@ function WorkspaceAttachmentPill({
   onRemove,
 }: WorkspaceAttachmentPillProps) {
   const { t } = useTranslation();
-  const content = getWorkspaceAttachmentPillContent(attachment, t);
+  const { content, openLabel, removeLabel, testID } = describeWorkspaceAttachment(attachment, t);
   const handleOpen = useCallback(() => {
     onOpen(attachment);
   }, [onOpen, attachment]);
@@ -263,11 +276,11 @@ function WorkspaceAttachmentPill({
   }, [onRemove, index]);
   return (
     <AttachmentPill
-      testID={getPillTestID(attachment)}
+      testID={testID}
       onOpen={handleOpen}
       onRemove={handleRemove}
-      openAccessibilityLabel={getOpenAccessibilityLabel(attachment, t)}
-      removeAccessibilityLabel={getRemoveAccessibilityLabel(attachment, t)}
+      openAccessibilityLabel={openLabel}
+      removeAccessibilityLabel={removeLabel}
       disabled={disabled}
     >
       <AttachmentLabel icon={content.icon} title={content.title} subtitle={content.subtitle} />
@@ -277,6 +290,7 @@ function WorkspaceAttachmentPill({
 
 export const composerWorkspaceAttachment = {
   is: isWorkspaceAttachment,
+  describe: describeWorkspaceAttachment,
   renderPill,
   toSubmitAttachment: workspaceAttachmentToSubmitAttachment,
   userAttachmentsOnly,
