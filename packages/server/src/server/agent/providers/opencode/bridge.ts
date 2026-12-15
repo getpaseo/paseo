@@ -140,6 +140,17 @@ export class OpenCodeBridge {
     };
   }
 
+  isPaseoPlugin(specifier: string): boolean {
+    return specifier === this.pluginUrl;
+  }
+
+  isPaseoV2Plugin(specifier: string): boolean {
+    return (
+      this.v2PluginUrl !== null &&
+      (specifier === this.v2PluginUrl || specifier === fileURLToPath(this.v2PluginUrl))
+    );
+  }
+
   /** Whether the session's bound MCP servers expose tools the v2 plugin must run. */
   hasMcpTools(sessionId: string): boolean {
     return (this.sessions.get(sessionId)?.mcp?.tools.length ?? 0) > 0;

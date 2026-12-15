@@ -77,6 +77,15 @@ export interface V2RuntimeAcquireOptions {
 
 // The runtime owns a credential for each subprocess; sessions only receive its authenticated client.
 export class V2Runtime {
+  private pluginUrl?: string;
+
+  isPaseoPlugin(specifier: string): boolean {
+    return (
+      this.pluginUrl !== undefined &&
+      (specifier === this.pluginUrl || specifier === fileURLToPath(this.pluginUrl))
+    );
+  }
+
   private current: Promise<Generation> | null = null;
   private generations = new Set<Generation>();
   private starts = new Set<Promise<Generation>>();
@@ -244,6 +253,7 @@ export class V2Runtime {
     const plugin = bridge
       ? await bridge.materializeV2Plugin()
       : await materializeOpenCodeV2Plugin(resolvePaseoHome());
+    this.pluginUrl = plugin;
     const globalConfig = openCodeConfigDirectory({ ...globalThis.process.env, ...configured });
     const managed = await hasManagedBridge(globalConfig);
     if (managed && bridge)
