@@ -26,9 +26,9 @@ The base version code comes from the package version:
 major * 1_000_000 + minor * 1_000 + patch
 ```
 
-Prerelease metadata is ignored, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
+Prerelease metadata is ignored for Android, so `0.1.102-beta.1` and `0.1.102` both produce `1102`. iOS reserves 1,000 build slots per app version (`versionCode * 1_000 + slot`), where beta `N` uses slot `N` and stable uses slot `999` (for example, `0.2.6-beta.2` uses build `2006002` and stable `0.2.6` uses `2006999`). Do not re-enable EAS remote version counters or Android `autoIncrement`; F-Droid and other source-based builders need the native build number to be visible in the repo.
 
-The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release. Minor `999` is reserved for iOS Nightly builds.
+The formula reserves three digits each for minor and patch. If either reaches `1000`, change the formula before cutting that release. Minor `999` is reserved for iOS Nightly builds (`0.999.0`).
 
 Nightly mobile builds (`X.Y.Z-nightly.YYYYMMDD.N`, with `1 <= N <= 99`) use `getNightlyNativeBuildNumber`, which produces `YYYYMMDDNN` (for example `2026121501`) for both Android `versionCode` and iOS `CFBundleVersion`. That keeps Nightly builds monotonic across same-day runs without colliding with Stable version codes.
 

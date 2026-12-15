@@ -351,8 +351,8 @@ which build is newest, what to delete); the workflow only moves files.
 - **One rolling release.** Every Nightly lives on the GitHub prerelease `0.0.0-nightly`. No `v*`
   tag is pushed, so the tag-triggered release workflows and `Release Mobile` never start.
   Web and desktop Nightly exports declare the Nightly version with no native build numbers.
-  Mobile Nightlies derive monotonic `YYYYMMDDNN` native build numbers via
-  `getNightlyNativeBuildNumber` in `packages/app/native-release-version.js`.
+  Mobile Nightlies derive their native build numbers from the Nightly version; see
+  [Version codes](android.md#version-codes).
   Desktop builds from before Nightly ignore `0.0.0-nightly` because electron-updater skips
   prerelease channels other than `alpha` and `beta`. Current desktop builds read the `nightly*.yml`
   manifests on that release through a generic feed.
@@ -626,7 +626,7 @@ iOS and Android store builds are not in `.github/workflows`. They are triggered 
 - **iOS (TestFlight + App Store)** — EAS builds with profile `production`, uploads once through a `testflight` job, distributes the build to the `Paseo Beta` external group with Beta App Review submission, and a Fastlane lane uploads the store screenshots and submits that same build for App Store review. When an earlier iOS version is already in Apple's review or release queue (`WAITING_FOR_REVIEW`, `IN_REVIEW`, `PENDING_APPLE_RELEASE`, `PENDING_DEVELOPER_RELEASE`, `PROCESSING_FOR_DISTRIBUTION`, `WAITING_FOR_EXPORT_COMPLIANCE`, or `ACCEPTED`), `submit_review` leaves it untouched, logs `IOS_REVIEW_SKIPPED` with the in-review version and the waiting TestFlight build, and exits `0` so `Release Mobile` stays green.
 - **Android APK (GitHub Release asset)** — separate, via `.github/workflows/android-apk-release.yml`. This is the only Android-related workflow that lives in this repo.
 
-EAS uses the local app version source. `packages/app/app.config.js` derives the native version from the package version. For Stable and Beta builds, Android `versionCode` is `major * 1_000_000 + minor * 1_000 + patch` and iOS reserves 1,000 build slots per app version: beta `N` uses slot `N`, and stable uses slot `999`. For example, `0.2.6-beta.2` appears in App Store Connect as version `0.2.6` build `2006002`; stable uses build `2006999`. Minor `999` is reserved for iOS Nightly builds (`0.999.0`), which use `YYYYMMDDNN` build numbers from `getNightlyNativeBuildNumber`. Rebuilding the same tag produces the same native build number; if a store has already accepted a binary and you need a different binary, cut the next beta or patch instead of relying on EAS remote auto-increment.
+EAS uses the local app version source: `packages/app/app.config.js` derives native version codes and build numbers from the package version (see [Version codes](android.md#version-codes)). Rebuilding the same tag produces the same native build number; if a store has already accepted a binary and you need a different binary, cut the next beta or patch instead of relying on EAS remote auto-increment.
 
 Stable tags run `Release Mobile`. `Nightly iOS` (`nightly-ios.yml`) runs only on `workflow_dispatch` from `nightly.yml` and never submits to App Store review. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired. Both `Release Mobile` and `Nightly iOS` distribute to the persistent `Paseo Beta` external group and submit for Beta App Review, so TestFlight testers receive both Nightlies and stable releases. Testers, the group, and required TestFlight test information are managed once in App Store Connect.
 
