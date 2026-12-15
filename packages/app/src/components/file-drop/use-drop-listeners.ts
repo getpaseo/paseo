@@ -10,7 +10,8 @@ import {
   resolveRasterImageMimeType,
 } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import type { DroppedItem, DroppedPathItem, FileDropSink } from "./types";
+import { droppedItemsFromDataTransfer } from "./data-transfer";
+import type { DroppedPathItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -253,18 +254,18 @@ export function useDropListeners({
           }
         }
 
-        const files = Array.from(e.dataTransfer?.files ?? []);
-        const genericItems: DroppedItem[] = files.map((file) => ({
-          kind: "web-file",
-          file,
-        }));
+        const genericItems = droppedItemsFromDataTransfer(e.dataTransfer);
 
         if (sink.onGenericFiles && genericItems.length > 0) {
           sink.onGenericFiles(genericItems);
         }
 
         const onFiles = sink.onFiles;
-        const imageFiles = onFiles ? files.filter(isRasterImageFile) : [];
+        const imageFiles = onFiles
+          ? genericItems.flatMap((item) =>
+              item.kind === "web-file" && isRasterImageFile(item.file) ? [item.file] : [],
+            )
+          : [];
 
         if (!onFiles || imageFiles.length === 0) return;
 

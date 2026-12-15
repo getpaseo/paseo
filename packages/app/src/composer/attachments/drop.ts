@@ -8,7 +8,9 @@ import {
   selectedFileFromWebFile,
   type SelectedFile,
 } from "@/attachments/selected-file";
+import { getClientFilePath } from "@/components/file-drop/client-file-path";
 import type { DroppedItem } from "@/components/file-drop/types";
+import type { DesktopHostBridge } from "@/desktop/host";
 
 interface DroppedAttachmentsRuntime {
   readDesktopFileBytes(path: string): Promise<Uint8Array>;
@@ -36,6 +38,9 @@ export function droppedItemsToSelectedFiles(
   const files: SelectedFile[] = [];
 
   for (const item of items) {
+    if (item.kind === "web-folder") {
+      continue;
+    }
     if (item.kind === "web-file") {
       if (isRasterImageFile(item.file)) {
         continue;
@@ -56,4 +61,32 @@ export function droppedItemsToSelectedFiles(
   }
 
   return files;
+}
+
+function formatFolderPath(path: string): string {
+  return /\s/.test(path) ? `"${path}"` : path;
+}
+
+/**
+ * A folder can't be uploaded, so the composer names it by its path instead. Only a host on
+ * the client's own machine can open that path; anywhere else the folder is refused.
+ */
+export function resolveDroppedFolders(
+  items: DroppedItem[],
+  input: { hostIsLocal: boolean; bridge: DesktopHostBridge | null },
+): { text: string; refused: number } {
+  const paths: string[] = [];
+  let refused = 0;
+  for (const item of items) {
+    if (item.kind !== "web-folder") {
+      continue;
+    }
+    const path = input.hostIsLocal ? getClientFilePath(item.file, input.bridge) : null;
+    if (path) {
+      paths.push(formatFolderPath(path));
+    } else {
+      refused += 1;
+    }
+  }
+  return { text: paths.join(" "), refused };
 }

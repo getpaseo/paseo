@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { droppedItemsToSelectedFiles } from "./drop";
+import type { DesktopHostBridge } from "@/desktop/host";
+import { droppedItemsToSelectedFiles, resolveDroppedFolders } from "./drop";
 
 describe("composer dropped attachments", () => {
   it("turns non-image browser files into selected files and leaves raster images for image handling", async () => {
@@ -56,5 +57,59 @@ describe("composer dropped attachments", () => {
     expect(await files[0]?.readBytes()).toEqual(new Uint8Array([1, 2, 3]));
     expect(await files[1]?.readBytes()).toEqual(new Uint8Array([4, 5]));
     expect(readPaths).toEqual([windowsPath, posixPath]);
+  });
+
+  it("never uploads a dropped folder", () => {
+    const notes = new File(["hi"], "notes.txt", { type: "text/plain" });
+    const folder = new File([], "project");
+
+    const files = droppedItemsToSelectedFiles([
+      { kind: "web-folder", file: folder },
+      { kind: "web-file", file: notes },
+    ]);
+
+    expect(files.map(({ fileName }) => fileName)).toEqual(["notes.txt"]);
+  });
+});
+
+describe("composer dropped folders", () => {
+  const electron: DesktopHostBridge = {
+    webUtils: { getPathForFile: (file) => `C:\\Users\\me\\${file.name}` },
+  };
+  const notes = new File(["hi"], "notes.txt", { type: "text/plain" });
+
+  it("names folders by path when the host runs on the client's machine", () => {
+    expect(
+      resolveDroppedFolders(
+        [
+          { kind: "web-folder", file: new File([], "VMAP") },
+          { kind: "web-file", file: notes },
+          { kind: "web-folder", file: new File([], "My Maps") },
+        ],
+        { hostIsLocal: true, bridge: electron },
+      ),
+    ).toEqual({ text: 'C:\\Users\\me\\VMAP "C:\\Users\\me\\My Maps"', refused: 0 });
+  });
+
+  it("refuses folders a remote host or a plain browser cannot reach", () => {
+    const folder = { kind: "web-folder", file: new File([], "VMAP") } as const;
+
+    expect(resolveDroppedFolders([folder], { hostIsLocal: false, bridge: electron })).toEqual({
+      text: "",
+      refused: 1,
+    });
+    expect(resolveDroppedFolders([folder], { hostIsLocal: true, bridge: null })).toEqual({
+      text: "",
+      refused: 1,
+    });
+  });
+
+  it("leaves drops without folders alone", () => {
+    expect(
+      resolveDroppedFolders([{ kind: "web-file", file: notes }], {
+        hostIsLocal: true,
+        bridge: electron,
+      }),
+    ).toEqual({ text: "", refused: 0 });
   });
 });
