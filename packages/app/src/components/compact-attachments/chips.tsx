@@ -1,36 +1,54 @@
-import { View } from "react-native";
+import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { isWeb } from "@/constants/platform";
 import { AttachmentChip } from "./chip";
 import type { AttachmentEntry } from "./types";
 
 /**
- * Attachments as chips side by side. Measuring, the row wraps instead of shrinking the chips, so
- * its height says whether they would all fit on one line.
+ * Attachments as chips side by side. With `natural`, the row is as wide as its chips want to be
+ * whatever room it has, which is how its owner learns whether they fit. Without it the chips
+ * shrink to the room, cutting their names. `hidden` keeps the row laid out and measured while
+ * something else is shown in its place.
  */
 export function AttachmentChips({
   entries,
   disabled,
   onOpen,
-  measuring = false,
+  natural = false,
+  hidden = false,
+  onLayout,
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
   onOpen: (entry: AttachmentEntry) => void;
-  measuring?: boolean;
+  natural?: boolean;
+  hidden?: boolean;
+  onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   return (
-    <View style={measuring ? styles.measuring : styles.row}>
+    <View
+      style={rowStyle(natural, hidden)}
+      onLayout={onLayout}
+      pointerEvents={hidden ? "none" : "auto"}
+      aria-hidden={hidden}
+      importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
+    >
       {entries.map((entry) => (
         <AttachmentChip
           key={entry.key}
           entry={entry}
           disabled={disabled}
           onOpen={onOpen}
-          measuring={measuring}
+          hidden={hidden}
         />
       ))}
     </View>
   );
+}
+
+function rowStyle(natural: boolean, hidden: boolean) {
+  if (hidden) return natural ? styles.naturalHidden : styles.shrinkingHidden;
+  return natural ? styles.natural : styles.shrinking;
 }
 
 const styles = StyleSheet.create((theme) => {
@@ -39,8 +57,12 @@ const styles = StyleSheet.create((theme) => {
     alignItems: "flex-start",
     gap: theme.spacing[2],
   } as const;
+  // Not shown, and on the web not even to a query for visible text.
+  const concealed = { opacity: 0, ...(isWeb ? { visibility: "hidden" as const } : {}) };
   return {
-    row: { ...row, flexShrink: 1, minWidth: 0 },
-    measuring: { ...row, flexWrap: "wrap" },
+    natural: { ...row, flexShrink: 0 },
+    shrinking: { ...row, flexShrink: 1, minWidth: 0 },
+    naturalHidden: { ...row, flexShrink: 0, ...concealed },
+    shrinkingHidden: { ...row, flexShrink: 1, minWidth: 0, ...concealed },
   };
 });

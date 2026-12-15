@@ -14,19 +14,16 @@ export function AttachmentSummary({
   entries,
   countLabel,
   kindsLabel,
-  fill,
   onPress,
 }: {
   entries: readonly AttachmentEntry[];
   countLabel: string;
   kindsLabel: string;
-  /** Fill the room the row has, as in the composer, rather than hug the content. */
-  fill: boolean;
   onPress: () => void;
 }) {
   return (
     <PressHighlight
-      style={fill ? styles.fill : styles.hug}
+      style={styles.fill}
       highlightStyle={styles.pressed}
       onPress={onPress}
       accessibilityRole="button"
@@ -77,7 +74,6 @@ const styles = StyleSheet.create((theme) => {
   } as const;
   return {
     fill: { ...row, flex: 1, minWidth: 0 },
-    hug: { ...row, flexShrink: 1, minWidth: 0 },
     pressed: { backgroundColor: theme.colors.surface2 },
     cluster: { flexDirection: "row", flexShrink: 0 },
     tile,

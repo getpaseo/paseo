@@ -87,32 +87,41 @@ function openAttachmentEntry(
 function AttachmentLine({
   availableWidth,
   lineRef,
+  onLayout,
+  clips = false,
   children,
 }: {
   availableWidth: number | undefined;
   lineRef?: React.RefObject<View | null>;
+  onLayout?: (event: LayoutChangeEvent) => void;
+  /** Cut off whatever the chips do not leave room for. */
+  clips?: boolean;
   children: ReactNode;
 }) {
-  const style = useMemo(
-    () =>
-      availableWidth === undefined ? styles.line : [styles.lineHugs, { maxWidth: availableWidth }],
-    [availableWidth],
-  );
+  const style = useMemo(() => {
+    const frame = availableWidth === undefined ? styles.line : styles.lineHugs;
+    const room = availableWidth === undefined ? undefined : { maxWidth: availableWidth };
+    return [frame, room, clips ? styles.clipped : undefined];
+  }, [availableWidth, clips]);
   return (
-    <View ref={lineRef} style={style} testID="attachment-line">
+    <View ref={lineRef} style={style} onLayout={onLayout} testID="attachment-line">
       {children}
     </View>
   );
 }
 
+/** Half a pixel: layout rounds widths to the pixel grid, so equal widths can differ by that much. */
+const FIT_TOLERANCE = 0.5;
+
 /**
- * Several attachments: chips if they fit the line, the summary if they would wrap. A copy of the
- * chips, wrapping and unseen, is laid out at the line's full width. Its height says which: one
- * chip tall means every chip fits on one line, equal widths included.
+ * Several attachments: chips if they fit the line, the summary if they would not. The chips are
+ * always laid out at their natural width, one row, and that width is compared with the room the
+ * line has. They fit when it is no greater, so chips that exactly fill the line stay chips.
  *
- * The line shows nothing until that first measurement, so a set that does not fit never flashes
- * as chips. It exists only while there are several attachments, so the list's open state ends
- * with them rather than reopening when more arrive.
+ * Until both are measured, one frame, the line shows nothing, so a set that does not fit never
+ * paints as chips. While the summary is shown the chips stay laid out, unseen, so the line learns
+ * when they fit again. The component exists only while there are several attachments, so the
+ * list's open state ends with them rather than reopening when more arrive.
  */
 function SeveralAttachments({
   entries,
@@ -129,16 +138,22 @@ function SeveralAttachments({
 }) {
   const { t } = useTranslation();
   const lineRef = useRef<View>(null);
-  const [wraps, setWraps] = useState<boolean | null>(null);
+  const [chipsWidth, setChipsWidth] = useState<number | null>(null);
+  const [lineWidth, setLineWidth] = useState<number | null>(null);
   const [isListOpen, setIsListOpen] = useState(false);
+  const room = availableWidth ?? lineWidth;
+  const fits = chipsWidth === null || room === null ? null : chipsWidth <= room + FIT_TOLERANCE;
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
     () => describeKinds(entries, (count) => t("composer.attachments.kindImage", { count })),
     [entries, t],
   );
 
-  const handleMeasured = useCallback((event: LayoutChangeEvent) => {
-    setWraps(event.nativeEvent.layout.height > CHIP_HEIGHT * 1.5);
+  const handleChipsLayout = useCallback((event: LayoutChangeEvent) => {
+    setChipsWidth(event.nativeEvent.layout.width);
+  }, []);
+  const handleLineLayout = useCallback((event: LayoutChangeEvent) => {
+    setLineWidth(event.nativeEvent.layout.width);
   }, []);
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
@@ -154,35 +169,28 @@ function SeveralAttachments({
     (entry: AttachmentEntry) => openAttachmentEntry(entry, onViewImage),
     [onViewImage],
   );
-  const probeStyle = useMemo(
-    () => [
-      styles.probe,
-      availableWidth === undefined ? styles.probeFills : { width: availableWidth },
-    ],
-    [availableWidth],
-  );
 
   return (
-    <AttachmentLine availableWidth={availableWidth} lineRef={lineRef}>
-      <View
-        style={probeStyle}
-        onLayout={handleMeasured}
-        pointerEvents="none"
-        aria-hidden
-        importantForAccessibility="no-hide-descendants"
-      >
-        <AttachmentChips entries={entries} disabled onOpen={openChip} measuring />
-      </View>
-      {wraps === false ? (
-        <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
-      ) : null}
-      {wraps === true ? (
-        <>
+    <AttachmentLine
+      availableWidth={availableWidth}
+      lineRef={lineRef}
+      onLayout={handleLineLayout}
+      clips={fits !== true}
+    >
+      <AttachmentChips
+        entries={entries}
+        disabled={disabled}
+        onOpen={openChip}
+        onLayout={handleChipsLayout}
+        natural
+        hidden={fits !== true}
+      />
+      {fits === false ? (
+        <View style={styles.summarySlot}>
           <AttachmentSummary
             entries={entries}
             countLabel={countLabel}
             kindsLabel={kindsLabel}
-            fill={availableWidth === undefined}
             onPress={openList}
           />
           <AttachmentListHost
@@ -195,7 +203,7 @@ function SeveralAttachments({
             anchorRef={lineRef}
             placement={listPlacement}
           />
-        </>
+        </View>
       ) : null}
     </AttachmentLine>
   );
@@ -209,7 +217,14 @@ const styles = StyleSheet.create(() => {
   return {
     line: { ...line, alignSelf: "stretch" },
     lineHugs: { ...line, alignSelf: "flex-start" },
-    probe: { position: "absolute", top: 0, opacity: 0 },
-    probeFills: { left: 0, right: 0 },
+    clipped: { overflow: "hidden" },
+    summarySlot: {
+      position: "absolute",
+      top: 0,
+      bottom: 0,
+      left: 0,
+      right: 0,
+      flexDirection: "row",
+    },
   };
 });

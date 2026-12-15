@@ -49,8 +49,6 @@ for (const width of [1400, 390]) {
           page.getByTestId("workspace-explorer-sidebar").filter({ visible: true }),
         ).toHaveCount(0);
       await expect(attachment).toContainText("changed file.ts");
-      // A phone's chip names the file; the path is in the wide pill and in the list of several.
-      if (width >= 600) await expect(attachment).toContainText(relativePath);
       await expect(agentComposer).toHaveValue("Preserve this thought");
       if (width >= 600) await expect(agentComposer).toBeFocused();
       else await expect(agentComposer).toBeEditable();

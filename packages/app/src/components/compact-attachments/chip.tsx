@@ -18,25 +18,25 @@ export function AttachmentChip({
   entry,
   disabled,
   onOpen,
-  measuring = false,
+  hidden = false,
 }: {
   entry: AttachmentEntry;
   disabled: boolean;
   onOpen: (entry: AttachmentEntry) => void;
-  /** Drawn only to be measured: not an attachment the screen has, so nothing names or finds it. */
-  measuring?: boolean;
+  /** Kept only so the row can be measured: nothing names it, finds it or lets it be pressed. */
+  hidden?: boolean;
 }) {
   const { onRemove } = entry;
   const handleOpen = useCallback(() => onOpen(entry), [onOpen, entry]);
   return (
-    <View style={styles.chip} testID={measuring ? undefined : entry.testID}>
+    <View style={styles.chip} testID={hidden ? undefined : entry.testID}>
       <PressHighlight
         style={onRemove ? styles.body : styles.bodyReadOnly}
         highlightStyle={styles.pressed}
         disabled={disabled || entry.open === null}
         onPress={handleOpen}
         accessibilityRole="button"
-        accessibilityLabel={measuring ? undefined : entry.openLabel}
+        accessibilityLabel={hidden ? undefined : entry.openLabel}
       >
         <AttachmentLeadView lead={entry.lead} size={CHIP_LEAD_SIZE} radius={3} />
         <Text style={styles.title} numberOfLines={1} ellipsizeMode="middle">
@@ -52,7 +52,7 @@ export function AttachmentChip({
           onPress={onRemove}
           hitSlop={8}
           accessibilityRole="button"
-          accessibilityLabel={measuring ? undefined : entry.removeLabel}
+          accessibilityLabel={hidden ? undefined : entry.removeLabel}
         >
           <ThemedX size={12} uniProps={mutedIconMapping} />
         </PressHighlight>

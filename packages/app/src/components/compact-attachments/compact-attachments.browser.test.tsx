@@ -1,11 +1,17 @@
 import React, { act } from "react";
+import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
+import { PortalHost, PortalProvider } from "@gorhom/portal";
 import { createRoot, type Root } from "react-dom/client";
-import { View } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { Dimensions, View } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ComposerInputPresentation } from "@/composer/input/presentation";
 import { i18n } from "@/i18n/i18next";
+import { KeyboardRoot } from "@/keyboard";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -24,10 +30,34 @@ afterEach(() => {
   container = null;
 });
 
+const SAFE_AREA = {
+  frame: { x: 0, y: 0, width: 1024, height: 768 },
+  insets: { top: 0, right: 0, bottom: 0, left: 0 },
+};
+
 function mount(node: React.ReactNode) {
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
-  act(() => root?.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
+  act(() => root?.render(wrap(node)));
+}
+
+function wrap(node: React.ReactNode) {
+  return (
+    <SafeAreaProvider initialMetrics={SAFE_AREA}>
+      <ViewportProvider>
+        <CoreRegistriesProvider>
+          <KeyboardRoot>
+            <PortalProvider>
+              <BottomSheetModalProvider>
+                {node}
+                <PortalHost name="modal" />
+              </BottomSheetModalProvider>
+            </PortalProvider>
+          </KeyboardRoot>
+        </CoreRegistriesProvider>
+      </ViewportProvider>
+    </SafeAreaProvider>
+  );
 }
 
 function find(testId: string): HTMLElement {
@@ -168,20 +198,8 @@ it("does not reopen the list when attachments grow again after dropping to one",
   press(find("attachment-summary"));
   expect(find("attachment-list")).toBeTruthy();
 
-  act(() =>
-    root?.render(
-      <CoreRegistriesProvider>
-        {inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 1)} />)}
-      </CoreRegistriesProvider>,
-    ),
-  );
-  act(() =>
-    root?.render(
-      <CoreRegistriesProvider>
-        {inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />)}
-      </CoreRegistriesProvider>,
-    ),
-  );
+  render(inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 1)} />));
+  render(inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />));
 
   expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
 });
@@ -203,7 +221,7 @@ it("tells same-named files apart in the list by their detail", async () => {
 const pair = [fileEntry("a-report.csv", noop), fileEntry("b-notes.csv", noop)];
 
 function render(node: React.ReactNode) {
-  act(() => root?.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
+  act(() => root?.render(wrap(node)));
 }
 
 it("keeps individual chips while their widths and gap fit the row, down to exact equality", async () => {
@@ -219,6 +237,8 @@ it("keeps individual chips while their widths and gap fit the row, down to exact
     .toBeGreaterThan(0);
   expect(isCollapsed()).toBe(false);
   expect(find("entry-a-report.csv")).toBeTruthy();
+  // The chips are the only copy of each name, so a query for the text finds one element.
+  expect(document.body.textContent?.split("a-report.csv").length).toBe(2);
 
   render(inRow(natural - 1, <CompactAttachments entries={pair} />));
   await expect.poll(isCollapsed).toBe(true);
@@ -245,4 +265,21 @@ it("cuts a single long name to the row instead of wrapping", () => {
   render(inRow(120, <CompactAttachments entries={[long]} />));
   expect(find(`entry-${long.title}`).getBoundingClientRect().width).toBeLessThanOrEqual(120);
   expect(find(`entry-${long.title}`).getBoundingClientRect().height).toBeLessThanOrEqual(28);
+});
+
+it("opens the list as a popover anchored to the summary on a wide screen", async () => {
+  await page.viewport(1000, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+  mount(inRow(NARROW, <CompactAttachments entries={pair} />));
+  await collapsed();
+
+  const summary = find("attachment-summary").getBoundingClientRect();
+  press(find("attachment-summary"));
+  // Below the summary, rather than a sheet at the foot of the screen.
+  await expect
+    .poll(() => find("attachment-list").getBoundingClientRect().top)
+    .toBeGreaterThanOrEqual(summary.bottom);
+  const list = find("attachment-list").getBoundingClientRect();
+  expect(list.width).toBeGreaterThan(0);
+  expect(list.bottom).toBeLessThan(window.innerHeight - 100);
 });
