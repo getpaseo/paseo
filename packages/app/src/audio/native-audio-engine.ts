@@ -127,7 +127,10 @@ export function createNativeAudioEngine(
         }
         return;
       }
-      if (event.data !== "blocked") {
+      // iOS stops the recorder when an interruption begins and sends "ended" only if capture may
+      // resume. App capture waits for that; a plugin recording ends at "began" so it never hangs.
+      const endsCapture = event.data === "blocked" || (event.data === "began" && !claimsForApp);
+      if (!endsCapture) {
         return;
       }
       const wasCaptureActive = refs.captureActive;

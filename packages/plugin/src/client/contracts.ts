@@ -337,7 +337,8 @@ interface PluginClientContextAliases {
  * - `permissionDenied`, `insecureContext`, `unsupported`, `noMicrophone`, `startFailed`: it
  *   could not start.
  * - `busy`: dictation, voice mode, or another plugin is recording.
- * - `interrupted`: dictation or voice mode started, or the system took the microphone.
+ * - `interrupted`: dictation or voice mode started, the system interrupted or paused the
+ *   microphone, or the app went to the background on iOS or Android. It does not resume.
  * - `stopped`: the plugin was unloaded.
  */
 export type PluginRecordAudioFailure =

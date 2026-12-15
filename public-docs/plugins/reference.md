@@ -360,18 +360,23 @@ their size varies by platform. The promise resolves when `signal` aborts. It rej
 recording cannot start or ends any other way; read `error.reason`
 (`PluginRecordAudioFailure` in `@getpaseo/plugin/client`):
 
-| `reason`                                                                            | When                                                                |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `permissionDenied`, `noMicrophone`, `insecureContext`, `unsupported`, `startFailed` | Recording could not start.                                          |
-| `busy`                                                                              | Composer dictation, voice mode, or another plugin is recording.     |
-| `interrupted`                                                                       | Dictation or voice mode started, or the system took the microphone. |
-| `stopped`                                                                           | The plugin unloaded.                                                |
+| `reason`                                                                            | When                                                                                                                                |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `permissionDenied`, `noMicrophone`, `insecureContext`, `unsupported`, `startFailed` | Recording could not start.                                                                                                          |
+| `busy`                                                                              | Composer dictation, voice mode, or another plugin is recording.                                                                     |
+| `interrupted`                                                                       | Dictation or voice mode started, the system interrupted or paused the microphone, or the app went to the background (iOS, Android). |
+| `stopped`                                                                           | The plugin unloaded.                                                                                                                |
 
 A client records one thing at a time, so the app's own dictation and voice mode come first: they
 stop a plugin recording when they start, and a plugin cannot start while they run. If `onPcm`
 throws, recording stops and the promise rejects with that error. Recording runs on the device
-running the plugin client, not on the daemon, and does not promise to keep recording while the
-app is suspended.
+running the plugin client, not on the daemon.
+
+On iOS and Android a recording ends with `interrupted` as soon as the app goes to the background
+(the user switches apps or locks the screen) or the system interrupts or pauses the microphone (a phone call, Siri, another app recording).
+It does not resume by itself; start a new recording when the user comes back. Briefly leaving the
+app without backgrounding it, such as opening the app switcher or a system sheet, keeps
+recording. In a browser or Electron, a recording keeps going while the window is hidden.
 
 ### External links and workspace browsers
 

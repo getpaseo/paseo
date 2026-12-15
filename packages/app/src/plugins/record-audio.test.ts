@@ -65,8 +65,12 @@ function fakeTwoWayAudio({ permissionGranted = true }: { permissionGranted?: boo
       }
     },
     interrupt() {
+      this.audioEvent("blocked");
+    },
+    /** An `onAudioInterruption` event: iOS "began"/"ended"/"blocked", Android "capture_paused"... */
+    audioEvent(data: string) {
       for (const listener of listeners.get("onAudioInterruption") ?? []) {
-        listener({ data: "blocked" });
+        listener({ data });
       }
     },
   };
@@ -85,8 +89,16 @@ function setup(options?: { permissionGranted?: boolean }) {
       createNativeAudioEngine(nativeDeps, callbacks, engineOptions),
     owners,
   };
+  const appStateListeners = new Set<(state: string) => void>();
+  deps.onAppStateChange = (listener) => {
+    appStateListeners.add(listener);
+    return () => appStateListeners.delete(listener);
+  };
   const lifetime = new AbortController();
   const recordAudio = createRecordAudio(lifetime.signal, deps);
+  function setAppState(state: string) {
+    for (const listener of appStateListeners) listener(state);
+  }
   const chunks: number[][] = [];
   const onPcm = (pcm: Uint8Array) => chunks.push([...pcm]);
   function appEngine(callbacks: Partial<AudioEngineCallbacks> = {}) {
@@ -96,7 +108,7 @@ function setup(options?: { permissionGranted?: boolean }) {
       { captureMode: "dictation" },
     );
   }
-  return { fake, recordAudio, lifetime, chunks, onPcm, appEngine };
+  return { fake, recordAudio, lifetime, chunks, onPcm, appEngine, setAppState, appStateListeners };
 }
 
 async function untilRecording(fake: ReturnType<typeof fakeTwoWayAudio>) {
@@ -223,6 +235,85 @@ test("a system interruption ends the recording", async () => {
 
   await expect(recording).rejects.toMatchObject({ reason: "interrupted" });
   expect(h.fake.hasEngine()).toBe(false);
+});
+
+// Android pauses the native recorder in the activity's onPause with no JS event, and iOS
+// suspends the app; either way the plugin would wait on a recording that went silent.
+test("backgrounding the app ends the recording", async () => {
+  const h = setup();
+  const recording = h.recordAudio(h.onPcm, new AbortController().signal);
+  await untilRecording(h.fake);
+
+  h.setAppState("background");
+
+  await expect(recording).rejects.toMatchObject({ reason: "interrupted" });
+  expect(h.fake.isRecording()).toBe(false);
+  expect(h.fake.hasEngine()).toBe(false);
+  expect(h.appStateListeners.size).toBe(0);
+});
+
+// "inactive" is the iOS app switcher or a system sheet; capture keeps running.
+test("an inactive app keeps recording", async () => {
+  const h = setup();
+  const controller = new AbortController();
+  const recording = h.recordAudio(h.onPcm, controller.signal);
+  await untilRecording(h.fake);
+
+  h.setAppState("inactive");
+  h.setAppState("active");
+  h.fake.speak([1]);
+
+  expect(h.chunks).toEqual([[1]]);
+  controller.abort();
+  await expect(recording).resolves.toBeUndefined();
+  expect(h.appStateListeners.size).toBe(0);
+});
+
+// iOS stops the recorder when an interruption begins (a call, Siri) and only reports "ended"
+// if it may resume, which can never come.
+test("an iOS interruption that begins ends the recording", async () => {
+  const h = setup();
+  const recording = h.recordAudio(h.onPcm, new AbortController().signal);
+  await untilRecording(h.fake);
+
+  h.fake.audioEvent("began");
+
+  await expect(recording).rejects.toMatchObject({ reason: "interrupted" });
+  expect(h.fake.hasEngine()).toBe(false);
+});
+
+// Android silences the recorder while another app holds the microphone.
+test("Android pausing capture ends the recording", async () => {
+  const h = setup();
+  const recording = h.recordAudio(h.onPcm, new AbortController().signal);
+  await untilRecording(h.fake);
+
+  h.fake.audioEvent("capture_paused");
+
+  await expect(recording).rejects.toMatchObject({ reason: "interrupted" });
+  expect(h.fake.isRecording()).toBe(false);
+  expect(h.fake.hasEngine()).toBe(false);
+});
+
+// Paseo's own dictation keeps its behavior: it shows a paused state and waits.
+test("dictation is not ended by an interruption that begins or a capture pause", async () => {
+  const h = setup();
+  const interruptions: string[] = [];
+  const availability: boolean[] = [];
+  const dictation = h.appEngine({
+    onInterruption: () => interruptions.push("interrupted"),
+    onCaptureAvailabilityChange: (available) => availability.push(available),
+  });
+  await dictation.startCapture();
+
+  h.fake.audioEvent("began");
+  h.fake.audioEvent("capture_paused");
+  h.fake.audioEvent("capture_resumed");
+
+  expect(interruptions).toEqual([]);
+  expect(availability).toEqual([false, true]);
+  await dictation.stopCapture();
+  await dictation.destroy();
 });
 
 test("an onPcm error stops the recording and rejects with that error", async () => {

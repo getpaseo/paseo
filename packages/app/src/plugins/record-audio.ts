@@ -1,7 +1,9 @@
 import type { PluginRecordAudioFailure } from "@getpaseo/plugin/client";
+import { AppState } from "react-native";
 import { AudioCaptureStartError, createAudioEngine, type AudioEngine } from "@/audio";
 import type { AudioEngineCallbacks, AudioEngineOptions } from "@/audio/audio-engine-types";
 import { microphoneOwners, type MicrophoneOwners } from "@/audio/microphone-owners";
+import { isNative } from "@/constants/platform";
 
 export class RecordAudioError extends Error {
   constructor(
@@ -17,11 +19,21 @@ export class RecordAudioError extends Error {
 export interface RecordAudioDeps {
   createEngine(callbacks: AudioEngineCallbacks, options: AudioEngineOptions): AudioEngine;
   owners: MicrophoneOwners;
+  /** Subscribes to app state changes; returns the unsubscribe. Unset where capture survives backgrounding. */
+  onAppStateChange?(listener: (state: string) => void): () => void;
 }
 
 const defaultDeps: RecordAudioDeps = {
   createEngine: createAudioEngine,
   owners: microphoneOwners,
+  // Android pauses the native recorder in the background without telling JS and iOS suspends
+  // the app, so a recording there would go silent. A browser tab keeps recording.
+  onAppStateChange: isNative
+    ? (listener) => {
+        const subscription = AppState.addEventListener("change", listener);
+        return () => subscription.remove();
+      }
+    : undefined,
 };
 
 function isAbortSignal(value: unknown): value is AbortSignal {
@@ -36,8 +48,8 @@ function isAbortSignal(value: unknown): value is AbortSignal {
 /**
  * Plugin microphone recording: 16 kHz mono PCM16 chunks to `onPcm` until `signal` aborts.
  * Resolves when the caller's signal stops it; rejects with a `RecordAudioError` when it cannot
- * start or ends any other way (app capture took the microphone, the OS interrupted it, the
- * plugin unloaded, or `onPcm` threw).
+ * start or ends any other way (app capture took the microphone, the OS interrupted or paused it,
+ * the app went to the background on iOS or Android, the plugin unloaded, or `onPcm` threw).
  */
 export function createRecordAudio(lifetime: AbortSignal, deps: RecordAudioDeps = defaultDeps) {
   return (onPcm: (pcm: Uint8Array) => void, signal: AbortSignal): Promise<void> => {
@@ -94,6 +106,7 @@ function record(
   async function teardown(failure: unknown): Promise<void> {
     signal.removeEventListener("abort", onSignalAbort);
     lifetime.removeEventListener("abort", onLifetimeAbort);
+    stopWatchingAppState();
     const current = engine;
     engine = null;
     try {
@@ -120,6 +133,17 @@ function record(
     void end(new RecordAudioError("stopped", "The plugin was unloaded"));
   signal.addEventListener("abort", onSignalAbort, { once: true });
   lifetime.addEventListener("abort", onLifetimeAbort, { once: true });
+  // "inactive" (app switcher, system sheets) keeps capturing; "background" stops it.
+  const stopWatchingAppState =
+    deps.onAppStateChange?.((state) => {
+      if (state !== "background") return;
+      void end(
+        new RecordAudioError(
+          "interrupted",
+          "Recording stopped because the app went to the background",
+        ),
+      );
+    }) ?? (() => undefined);
 
   engine = deps.createEngine(
     {
@@ -134,6 +158,11 @@ function record(
       onVolumeLevel() {},
       onInterruption() {
         void end(new RecordAudioError("interrupted", "The system interrupted the recording"));
+      },
+      onCaptureAvailabilityChange(available) {
+        // Android silences the recorder while another app holds the microphone.
+        if (available) return;
+        void end(new RecordAudioError("interrupted", "The system paused the microphone"));
       },
     },
     { captureMode: "dictation", microphoneOwner: "plugin" },
