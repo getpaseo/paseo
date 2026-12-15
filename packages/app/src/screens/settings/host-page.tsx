@@ -775,6 +775,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 }
 
 function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation("workspaceSettings");
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -782,27 +783,21 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
     (next: boolean) => {
       void patchConfig({ autoArchiveAfterMerge: next }).catch((error) => {
         console.error("[HostPage] Failed to update auto-archive after merge", error);
-        Alert.alert(
-          "Unable to update workspaces",
-          error instanceof Error ? error.message : String(error),
-        );
+        Alert.alert(t("updateError"), error instanceof Error ? error.message : String(error));
       });
     },
-    [patchConfig],
+    [patchConfig, t],
   );
 
   if (!isConnected) return null;
 
   return (
     <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
-      <SettingsRow
-        label="Archive merged PR workspaces"
-        hint="Automatically archive clean Paseo workspaces after their pull request is merged"
-      >
+      <SettingsRow label={t("title")} hint={t("description")}>
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel={t("title")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </SettingsRow>
@@ -811,6 +806,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
 }
 
 function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation("terminalSettings");
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -818,27 +814,21 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
     (next: boolean) => {
       void patchConfig({ enableTerminalAgentHooks: next }).catch((error) => {
         console.error("[HostPage] Failed to update terminal agent hooks", error);
-        Alert.alert(
-          "Unable to update terminal agent hooks",
-          error instanceof Error ? error.message : String(error),
-        );
+        Alert.alert(t("updateError"), error instanceof Error ? error.message : String(error));
       });
     },
-    [patchConfig],
+    [patchConfig, t],
   );
 
   if (!isConnected) return null;
 
   return (
     <SettingsCard testID="host-page-terminal-agent-hooks-card">
-      <SettingsRow
-        label="Enable terminal agent hooks"
-        hint="Get notifications and status from terminal agents. This installs hooks in your agent config files."
-      >
+      <SettingsRow label={t("title")} hint={t("description")}>
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Enable terminal agent hooks"
+          accessibilityLabel={t("title")}
           testID="host-page-terminal-agent-hooks-switch"
         />
       </SettingsRow>
@@ -1291,6 +1281,7 @@ function TerminalProfilesSection({ serverId }: { serverId: string }) {
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
+  const { t } = useTranslation("terminalSettings");
   const host = useHostProfile(serverId);
 
   if (!host) {
@@ -1299,7 +1290,7 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <SettingsSection title="Terminal agents">
+      <SettingsSection title={t("sectionTitle")}>
         <EnableTerminalAgentHooksCard serverId={serverId} />
       </SettingsSection>
       <TerminalProfilesSection serverId={serverId} />

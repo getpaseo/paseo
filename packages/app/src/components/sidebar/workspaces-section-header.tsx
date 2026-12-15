@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -17,12 +18,13 @@ import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sec
  * `SidebarSectionHeader`.
  */
 export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek: boolean }) {
+  const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const collapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedWorkspaces);
   const toggle = useSidebarCollapsedSectionsStore((state) => state.toggleWorkspacesCollapsed);
   return (
     <SidebarSectionHeader
-      title="Workspaces"
+      title={t("settings.hostSections.workspaces")}
       collapsed={collapsed}
       onToggle={toggle}
       ruled={ruled}
@@ -35,6 +37,7 @@ export function WorkspacesSectionHeader({ ruled, peek }: { ruled: boolean; peek:
 }
 
 function DisplayMenuAction() {
+  const { t } = useTranslation();
   return (
     <Tooltip delayDuration={300}>
       <TooltipTrigger asChild>
@@ -43,7 +46,7 @@ function DisplayMenuAction() {
         </View>
       </TooltipTrigger>
       <TooltipContent side="bottom" align="center" offset={8}>
-        <Text style={styles.tooltipText}>Display preferences</Text>
+        <Text style={styles.tooltipText}>{t("sidebar.display.trigger")}</Text>
       </TooltipContent>
     </Tooltip>
   );
