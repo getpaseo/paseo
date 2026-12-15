@@ -17,6 +17,7 @@ export const PROVIDER_CAPABILITIES = [
   "prompt.image",
   "prompt.output_schema",
   "prompt.steer",
+  "session.background_work",
   "session.can_stop_runtime",
   "session.archive",
   "session.configure",
@@ -609,6 +610,18 @@ export interface ProviderUsage {
 }
 
 /**
+ * One piece of live background work owned by a provider session (background shell, monitor,
+ * out-of-turn activity, etc.).
+ */
+export interface ProviderBackgroundWorkItem {
+  id: string;
+  /** Provider-neutral kind (for example `"shell"` or `"monitor"`). Unknown values show as other work. */
+  kind: string;
+  description: string | null;
+  command?: string;
+}
+
+/**
  * One row of provider-owned detail about a session or a turn. Format `value` for
  * reading: Paseo shows it as given.
  */
@@ -798,6 +811,16 @@ export type ProviderEvent =
       error?: ProviderError;
       /** Shown on the turn's footer. Read when `state` is `"completed"`. */
       metrics?: readonly ProviderMetric[];
+    }
+  | {
+      type: "session.background_work";
+      sessionId: string;
+      /**
+       * Replaces the live background work reported by the session. Pass an empty list when work
+       * finishes, or `null` to clear the provider's inventory. Publish only when
+       * `session.background_work` was negotiated: a Paseo that does not offer it rejects this event.
+       */
+      items: readonly ProviderBackgroundWorkItem[] | null;
     }
   | { type: "session.usage"; sessionId: string; turnId?: string; usage: ProviderUsage }
   | {
@@ -1320,6 +1343,14 @@ const usageSchema = z
     contextWindowUsedTokens: z.number().optional(),
   })
   .strip();
+const backgroundWorkItemSchema = z
+  .object({
+    id: idSchema,
+    kind: z.string().min(1),
+    description: z.string().nullable(),
+    command: z.string().optional(),
+  })
+  .strip();
 const metricSchema = z
   .object({
     label: z.string(),
@@ -1651,6 +1682,13 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       state: z.enum(["started", "completed", "failed", "canceled"]),
       error: providerErrorSchema.optional(),
       metrics: z.array(metricSchema).optional(),
+    })
+    .strip(),
+  z
+    .object({
+      type: z.literal("session.background_work"),
+      sessionId: idSchema,
+      items: z.array(backgroundWorkItemSchema).nullable(),
     })
     .strip(),
   z

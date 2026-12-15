@@ -95,6 +95,24 @@ export interface AcpOptions {
     /** Predicate deciding whether an open tool call keeps the turn open. Defaults to all running tools. */
     keepsTurnOpen?: (toolCall: AcpToolCallSnapshot) => boolean;
   };
+  /**
+   * Report live ACP updates arriving between prompts as provider background work and hold
+   * runtime cleanup while that out-of-turn activity is in progress.
+   */
+  reportOutOfTurnActivity?: {
+    /** Description shown for the background work item. Defaults to the provider label. */
+    description?: string;
+    /** Predicate deciding whether an open tool call counts as out-of-turn activity. Defaults to all running tools. */
+    countsAsActivity?: (toolCall: AcpToolCallSnapshot) => boolean;
+    /** Delay after `usage_update` closes an out-of-turn reply before clearing. Defaults to 500ms. */
+    settleDelayMs?: number;
+    /** Quiet limit after an out-of-turn assistant reply if no `usage_update` arrives. Defaults to 30_000ms. */
+    replyQuietMs?: number;
+    /** Quiet limit after out-of-turn reasoning or tool completion with no follow-up. Defaults to 90_000ms. */
+    quietLimitMs?: number;
+    /** Upper bound while an out-of-turn tool stays open without further updates. Defaults to 300_000ms. */
+    toolTimeoutMs?: number;
+  };
   /** An unattended mode that approves ACP allow-once requests in the specified native mode. */
   autoAcceptMode?: {
     mode: Omit<ProviderMode, "isUnattended">;

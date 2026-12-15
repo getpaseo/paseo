@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { PluginSessionHistory } from "./plugin-session-history.js";
+import type { AgentBackgroundWorkInput } from "./background-work/index.js";
 import { resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
@@ -1516,6 +1517,7 @@ class PluginAgentSession implements AgentSession {
   private readonly committedOptions: Record<string, JsonValue>;
   /** While `applyOptions` waits on the plugin, its `session.config` answers that call. */
   private applyingOptions = false;
+  private backgroundWork: AgentBackgroundWorkInput[] | null = null;
   private currentTurnId: string | null = null;
   private closed = false;
   private closePromise: Promise<void> | null = null;
@@ -1647,6 +1649,13 @@ class PluginAgentSession implements AgentSession {
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
     this.listeners.add(callback);
+    if (this.backgroundWork !== null) {
+      callback({
+        type: "background_work",
+        provider: this.provider,
+        items: this.backgroundWork.map((item) => ({ ...item })),
+      });
+    }
     return () => this.listeners.delete(callback);
   }
 
@@ -1868,7 +1877,7 @@ class PluginAgentSession implements AgentSession {
   private accept(event: ProviderEvent, live: boolean): void {
     const translated = this.translate(event);
     for (const next of translated) {
-      this.history.push(next);
+      if (next.type !== "background_work") this.history.push(next);
       if (live) this.emit(next);
     }
   }
@@ -1877,6 +1886,8 @@ class PluginAgentSession implements AgentSession {
     switch (event.type) {
       case "session.turn":
         return [this.translateTurn(event)];
+      case "session.background_work":
+        return [this.translateBackgroundWork(event)];
       case "session.usage":
         return [
           {
@@ -1905,12 +1916,32 @@ class PluginAgentSession implements AgentSession {
       case "session.notice":
         return this.translateNotice(event);
       case "session.runtime_failed":
-        return [this.translateFailure(event.error)];
+        return [this.translateFailure(event.error), ...this.clearBackgroundWork()];
       case "session.closed":
-        return event.error ? [this.translateFailure(event.error)] : [];
+        return [
+          ...(event.error ? [this.translateFailure(event.error)] : []),
+          ...this.clearBackgroundWork(),
+        ];
       default:
         return [];
     }
+  }
+
+  private translateBackgroundWork(
+    event: Extract<ProviderEvent, { type: "session.background_work" }>,
+  ): AgentStreamEvent {
+    this.backgroundWork = event.items ? event.items.map((item) => ({ ...item })) : null;
+    return {
+      type: "background_work",
+      provider: this.provider,
+      items: this.backgroundWork ? this.backgroundWork.map((item) => ({ ...item })) : null,
+    };
+  }
+
+  private clearBackgroundWork(): AgentStreamEvent[] {
+    if (this.backgroundWork === null) return [];
+    this.backgroundWork = null;
+    return [{ type: "background_work", provider: this.provider, items: null }];
   }
 
   private translateTurn(event: Extract<ProviderEvent, { type: "session.turn" }>): AgentStreamEvent {
@@ -2175,6 +2206,7 @@ class PluginAgentSession implements AgentSession {
     this.pendingPermissions.clear();
     this.permissionResponses.clear();
     this.currentTurnId = null;
+    for (const event of this.clearBackgroundWork()) this.emit(event);
   }
 
   private assertReplayComplete(): void {

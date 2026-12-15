@@ -143,6 +143,9 @@ export async function createAcpProviderConnection(
   if (options.acpOptions?.deferTurnOnRunningTools) {
     supportedCapabilities.push("prompt.steer");
   }
+  if (options.acpOptions?.reportOutOfTurnActivity) {
+    supportedCapabilities.push("session.background_work", "session.can_stop_runtime");
+  }
   const capabilities = negotiateProviderCapabilities(request.capabilities, supportedCapabilities);
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, AcpBoundarySession>();
@@ -370,6 +373,17 @@ async function dispatch(
       const session = requireSession(state, input.sessionId);
       await mutateSession(session, () => session.runtime.configure(input.changes));
       state.emit({ type: "request.completed", requestId: input.requestId });
+      return;
+    }
+    case "session.can_stop_runtime": {
+      const session = requireSession(state, input.sessionId);
+      const canStop = await session.runtime.canStopRuntime();
+      state.emit({
+        type: "session.can_stop_runtime",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        canStop,
+      });
       return;
     }
     case "session.close": {
@@ -618,6 +632,19 @@ const EXTRA_SESSION_SCAN_BUDGET_MS = 2_000;
 // its Auto Accept toggle as this setting on agents that later moved to a bundled ACP provider.
 const LEGACY_AUTO_ACCEPT_SETTING = "auto_accept";
 const DEFAULT_DEFERRED_QUIET_LIMIT_MS = 120_000;
+const DEFAULT_OUT_OF_TURN_REPLY_QUIET_MS = 30_000;
+const DEFAULT_OUT_OF_TURN_QUIET_LIMIT_MS = 90_000;
+const DEFAULT_OUT_OF_TURN_TOOL_TIMEOUT_MS = 300_000;
+const OUT_OF_TURN_ACTIVITY_ID = "acp:out-of-turn";
+
+interface OutOfTurnActivityState {
+  active: boolean;
+  reported: boolean;
+  replyOpen: boolean;
+  settled: boolean;
+  tools: Set<string>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 interface AcpToolCallPresentation {
   source: AcpToolCallSnapshot;
@@ -710,6 +737,15 @@ class AcpRuntime {
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
   private lastUsage: ProviderUsage = {};
+  private reportBackgroundWork = false;
+  private readonly outOfTurnActivity: OutOfTurnActivityState = {
+    active: false,
+    reported: false,
+    replyOpen: false,
+    settled: false,
+    tools: new Set(),
+    timer: null,
+  };
 
   static async start(options: StartRuntimeOptions): Promise<AcpRuntime> {
     options.signal?.throwIfAborted();
@@ -909,6 +945,7 @@ class AcpRuntime {
         this.configOptions.length > 0 ||
         this.transformers.some((transformer) => transformer.configure !== undefined),
     );
+    this.reportBackgroundWork = sessionCapabilities.includes("session.background_work");
     this.emit({
       type: "session.opened",
       requestId: input.requestId,
@@ -1074,6 +1111,7 @@ class AcpRuntime {
     }
     const prompt = toAcpPrompt(input.prompt);
     this.replayWindow = null;
+    this.clearOutOfTurnActivity("empty");
     const turnId = `acp:${input.prompt.clientMessageId}`;
     this.fallbackChunkIds.clear();
     this.emit({
@@ -1194,6 +1232,7 @@ class AcpRuntime {
     }
     if (!active) {
       await this.call(this.connection.cancel({ sessionId: this.nativeSessionId }));
+      this.clearOutOfTurnActivity("empty");
       return { retired: false };
     }
     const interrupting = this.interruptActivePrompt(active).finally(() => {
@@ -1371,6 +1410,14 @@ class AcpRuntime {
     await this.notificationLane;
   }
 
+  async canStopRuntime(): Promise<boolean> {
+    await this.drainNotifications();
+    if (this.closing || this.activeRetirement !== null || this.pendingRetirement !== null) {
+      return false;
+    }
+    return !this.hasPendingWork();
+  }
+
   respondToPermission(
     permissionId: string,
     response: Extract<ProviderInput, { type: "session.permission" }>["response"],
@@ -1428,6 +1475,7 @@ class AcpRuntime {
       permissionId,
     });
     if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    if (this.outOfTurnActivity.active) this.scheduleOutOfTurnClear();
   }
 
   private resolveElicitation(
@@ -1443,6 +1491,7 @@ class AcpRuntime {
       permissionId,
     });
     if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+    if (this.outOfTurnActivity.active) this.scheduleOutOfTurnClear();
   }
 
   async configure(
@@ -1819,6 +1868,7 @@ class AcpRuntime {
         turnId: this.activePrompt?.turnId,
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      if (this.outOfTurnActivity.active) this.scheduleOutOfTurnClear();
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
@@ -1880,6 +1930,7 @@ class AcpRuntime {
         turnId,
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      if (this.outOfTurnActivity.active) this.scheduleOutOfTurnClear();
       this.emit({
         type: "session.permission",
         sessionId: this.options.boundarySessionId,
@@ -1976,6 +2027,7 @@ class AcpRuntime {
         },
       });
       this.noteDeferredChunk(update.sessionUpdate, wireSeq);
+      this.noteOutOfTurnChunk(update.sessionUpdate);
       return;
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
@@ -2046,6 +2098,7 @@ class AcpRuntime {
           })),
         },
       });
+      this.noteOutOfTurnPlan();
       return;
     }
     if (update.sessionUpdate === "available_commands_update") {
@@ -2095,6 +2148,7 @@ class AcpRuntime {
         usage: this.lastUsage,
       });
       this.noteDeferredUsageUpdate(wireSeq);
+      this.noteOutOfTurnUsageUpdate();
       return;
     }
     if (update.sessionUpdate === "compaction_update") {
@@ -2110,6 +2164,7 @@ class AcpRuntime {
         },
       });
       if (this.activePrompt?.deferred) this.scheduleDeferredSettle();
+      this.noteOutOfTurnCompaction(update.status !== "completed");
     }
   }
 
@@ -2214,6 +2269,7 @@ class AcpRuntime {
     const isOpenQualifying =
       this.liveOpenToolIds.has(snapshot.id) && this.toolKeepsTurnOpen(snapshot);
     this.noteDeferredToolTransition(wasOpenQualifying, isOpenQualifying, isOpen, snapshot, wireSeq);
+    this.noteOutOfTurnTool(snapshot, isOpen);
   }
 
   private includesToolCall(snapshot: AcpToolCallSnapshot): boolean {
@@ -2322,7 +2378,13 @@ class AcpRuntime {
   }
 
   private hasPendingWork(): boolean {
-    return this.activePrompt !== null || this.configTransaction || this.permissions.size > 0;
+    return (
+      this.activePrompt !== null ||
+      this.configTransaction ||
+      this.permissions.size > 0 ||
+      this.pendingCompactions.size > 0 ||
+      this.outOfTurnActivity.active
+    );
   }
 
   private cancelPendingPermissions(): boolean {
@@ -2339,6 +2401,7 @@ class AcpRuntime {
   }
 
   private settlePendingWork(failureMessage?: string): void {
+    this.clearOutOfTurnActivity("clear");
     this.cancelPendingPermissions();
     if (this.activePrompt?.deferred) {
       this.finishDeferredTurn(
@@ -2607,6 +2670,166 @@ class AcpRuntime {
       return;
     }
     this.finishDeferredTurn(active, { type: "complete", terminalizeTools: true });
+  }
+
+  private canTrackOutOfTurnActivity(): boolean {
+    return (
+      this.options.options.acpOptions?.reportOutOfTurnActivity !== undefined &&
+      this.replayWindow === null &&
+      this.activePrompt === null &&
+      !this.closing &&
+      !this.processFailed
+    );
+  }
+
+  private toolCountsAsOutOfTurnActivity(snapshot: AcpToolCallSnapshot): boolean {
+    const config = this.options.options.acpOptions?.reportOutOfTurnActivity;
+    if (!config) return false;
+    return config.countsAsActivity ? config.countsAsActivity(snapshot) : true;
+  }
+
+  private activateOutOfTurnActivity(): void {
+    const config = this.options.options.acpOptions?.reportOutOfTurnActivity;
+    if (!config) return;
+    if (this.outOfTurnActivity.active) return;
+    this.outOfTurnActivity.active = true;
+    if (this.reportBackgroundWork && !this.outOfTurnActivity.reported) {
+      this.outOfTurnActivity.reported = true;
+      this.emit({
+        type: "session.background_work",
+        sessionId: this.options.boundarySessionId,
+        items: [
+          {
+            id: OUT_OF_TURN_ACTIVITY_ID,
+            kind: "other",
+            description: config.description ?? this.options.options.label,
+          },
+        ],
+      });
+    }
+  }
+
+  private clearOutOfTurnActivity(mode: "empty" | "clear" = "empty"): void {
+    const state = this.outOfTurnActivity;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    const wasReported = state.reported;
+    state.active = false;
+    state.reported = false;
+    state.replyOpen = false;
+    state.settled = false;
+    state.tools.clear();
+    if (wasReported && this.reportBackgroundWork) {
+      this.emit({
+        type: "session.background_work",
+        sessionId: this.options.boundarySessionId,
+        items: mode === "clear" ? null : [],
+      });
+    }
+  }
+
+  private noteOutOfTurnChunk(kind: "agent_message_chunk" | "agent_thought_chunk"): void {
+    if (!this.canTrackOutOfTurnActivity()) return;
+    this.activateOutOfTurnActivity();
+    this.outOfTurnActivity.settled = false;
+    this.outOfTurnActivity.replyOpen = kind === "agent_message_chunk";
+    this.scheduleOutOfTurnClear();
+  }
+
+  private noteOutOfTurnTool(snapshot: AcpToolCallSnapshot, isOpen: boolean): void {
+    if (!this.canTrackOutOfTurnActivity()) return;
+    const state = this.outOfTurnActivity;
+    if (!this.toolCountsAsOutOfTurnActivity(snapshot)) {
+      if (state.tools.delete(snapshot.id) && state.active) {
+        this.scheduleOutOfTurnClear();
+      }
+      return;
+    }
+    if (isOpen) {
+      this.activateOutOfTurnActivity();
+      state.tools.add(snapshot.id);
+      state.replyOpen = false;
+      state.settled = false;
+      this.scheduleOutOfTurnClear();
+      return;
+    }
+    const tracked = state.tools.delete(snapshot.id);
+    if (!state.active && !tracked) return;
+    state.replyOpen = false;
+    state.settled = false;
+    this.scheduleOutOfTurnClear();
+  }
+
+  private noteOutOfTurnPlan(): void {
+    if (!this.canTrackOutOfTurnActivity() || !this.outOfTurnActivity.active) return;
+    this.outOfTurnActivity.replyOpen = false;
+    this.outOfTurnActivity.settled = false;
+    this.scheduleOutOfTurnClear();
+  }
+
+  private noteOutOfTurnUsageUpdate(): void {
+    if (!this.canTrackOutOfTurnActivity()) return;
+    const state = this.outOfTurnActivity;
+    if (!state.active || !state.replyOpen || state.tools.size > 0) return;
+    state.settled = true;
+    this.scheduleOutOfTurnClear();
+  }
+
+  private noteOutOfTurnCompaction(loading: boolean): void {
+    if (!this.canTrackOutOfTurnActivity()) return;
+    if (loading) {
+      this.activateOutOfTurnActivity();
+      this.outOfTurnActivity.settled = false;
+    }
+    if (this.outOfTurnActivity.active) {
+      this.scheduleOutOfTurnClear();
+    }
+  }
+
+  private scheduleOutOfTurnClear(): void {
+    const state = this.outOfTurnActivity;
+    const config = this.options.options.acpOptions?.reportOutOfTurnActivity;
+    if (!state.active || !config) return;
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    if (this.permissions.size > 0 || this.pendingCompactions.size > 0) return;
+    let delayMs: number;
+    if (state.tools.size > 0) {
+      delayMs = config.toolTimeoutMs ?? DEFAULT_OUT_OF_TURN_TOOL_TIMEOUT_MS;
+    } else if (state.settled) {
+      delayMs = config.settleDelayMs ?? DEFAULT_DEFERRED_SETTLE_DELAY_MS;
+    } else if (state.replyOpen) {
+      delayMs = config.replyQuietMs ?? DEFAULT_OUT_OF_TURN_REPLY_QUIET_MS;
+    } else {
+      delayMs = config.quietLimitMs ?? DEFAULT_OUT_OF_TURN_QUIET_LIMIT_MS;
+    }
+    const timer = setTimeout(() => {
+      if (state.timer !== timer) return;
+      state.timer = null;
+      void this.tryClearOutOfTurnActivity();
+    }, delayMs);
+    timer.unref?.();
+    state.timer = timer;
+  }
+
+  private async tryClearOutOfTurnActivity(): Promise<void> {
+    await this.drainNotifications();
+    const state = this.outOfTurnActivity;
+    if (
+      this.closing ||
+      this.processFailed ||
+      !state.active ||
+      state.timer !== null ||
+      this.permissions.size > 0 ||
+      this.pendingCompactions.size > 0
+    ) {
+      return;
+    }
+    this.clearOutOfTurnActivity("empty");
   }
 
   private recordTurnUsage(
