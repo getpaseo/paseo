@@ -879,7 +879,7 @@ throw new AuthenticationError("Team policy forbids API keys. Contact your admini
 
 凭据类型 ID 用于命名有文档约定的格式及其目标后端/权限范围，例如 `example.user-api-key.v1`。只向消费方提供必要的材料：API 密钥、签名值、访问 token、账号 ID、后端 URL 或请求头映射。将刷新 token、厂商登录会话、OAuth 校验器和存储位置保留在认证来源内部。双方 worker 都会使用各自本地的 schema 校验凭据。类型 ID 或 schema 不匹配属于编程错误。schema 和保存回调永远不会跨 worker 序列化。
 
-仅当发起方通过本地回环地址直连 daemon 主机且未传入 `--no-open`（`isLocalClient: false`）时，`flow.isLocalClient` 才为 `true`；远程、中继和移动端客户端始终为 `false`。请根据客户端位置与流程按需发布 `open_url`、`show_code` 和 `copy_command` 操作。对仅登录来源调用 `server.authentication.acquire()` 会返回 `{ status: "unavailable", message: ... }`。
+仅当发起方直连 daemon 主机的回环网络接口且未传入 `--no-open`（`isLocalClient: false`）时，`flow.isLocalClient` 才为 `true`；通过中继、移动端、路由转发或非回环地址建立的连接始终为 `false`。请注意 SSH 端口转发或本机反向代理同样会从回环地址抵达 daemon，因此请将 `isLocalClient` 视为交互提示，而非用户浏览器一定位于 daemon 本机的绝对保证。请根据客户端位置与流程按需发布 `open_url`、`show_code` 和 `copy_command` 操作。对仅登录来源调用 `server.authentication.acquire()` 会返回 `{ status: "unavailable", message: ... }`。
 
 每个服务端插件都拥有相同的获取接口，包括不包含 Provider 的插件：
 

@@ -133,7 +133,6 @@ export class PluginService {
   private readonly tunnelManager: TunnelManager | null;
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
-  private readonly authenticationProviderListeners = new Set<(providers: string[]) => void>();
   private readonly providerListeners = new Set<() => void>();
   private lifecycle = Promise.resolve();
   private globalStartsBlocked = true;
@@ -181,13 +180,8 @@ export class PluginService {
           });
         },
       });
-    this.runtime.authentication?.subscribe((sourceId) => {
+    this.runtime.authentication?.subscribe(() => {
       this.usageSources.invalidateCache();
-      const providers = [...this.providers.values()]
-        .filter((provider) => provider.authentication?.sourceId === sourceId)
-        .map((provider) => provider.id);
-      if (providers.length)
-        for (const listener of this.authenticationProviderListeners) listener(providers);
     });
     this.managedSources = dependencies.managedSources ?? null;
     this.builtinPlugins = dependencies.builtinPlugins ?? new BuiltinPluginLoader(undefined, []);
@@ -303,11 +297,6 @@ export class PluginService {
   ) => {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
-
-  subscribeAuthenticationProviders(listener: (providers: string[]) => void): () => void {
-    this.authenticationProviderListeners.add(listener);
-    return () => this.authenticationProviderListeners.delete(listener);
-  }
 
   get authentication(): PluginRuntime["authentication"] | undefined {
     return this.runtime.authentication;

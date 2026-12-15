@@ -22,7 +22,8 @@ function sourceDetail(source: AuthSource): string {
       via = status.envKey ? `env_override (${status.envKey})` : "env_override";
     }
     const base = [status.accountLabel, via].filter(Boolean).join(" · ");
-    return `${base}${status.expiresAt ? `${base ? " " : ""}(expires ${status.expiresAt})` : ""}`;
+    if (!status.expiresAt) return base;
+    return [base, `(expires ${status.expiresAt})`].filter(Boolean).join(" ");
   }
   if (status.status === "sign_in_required") return status.reason;
   return status.message;

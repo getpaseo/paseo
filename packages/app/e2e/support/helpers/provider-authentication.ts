@@ -268,8 +268,52 @@ export async function expectProviderReady(journey: AuthenticationJourney) {
 }
 
 export async function openLoginOnlyProviderAccount(page: Page) {
+  await leaveProviderDetail(page);
   await openProviderDetail(page, "Linked login-only fixture");
   await expect(page.getByText("Test login-only source", { exact: true })).toBeVisible();
+}
+
+export async function copyCommand(
+  journey: AuthenticationJourney,
+  label: string,
+  expectedCommand: string,
+) {
+  await expect(journey.page.getByText(label, { exact: true })).toBeVisible();
+  await expect(journey.page.getByText(expectedCommand)).toBeVisible();
+  await journey.page.bringToFront();
+  await journey.page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(journey.page.url()).origin,
+  });
+  await journey.page.getByRole("button", { name: "Copy command", exact: true }).click();
+  await expect(journey.page.getByText("Copied", { exact: true })).toBeVisible();
+  expect(await journey.page.evaluate(() => navigator.clipboard.readText())).toBe(expectedCommand);
+}
+
+export async function expectSignedOut(journey: AuthenticationJourney) {
+  await expect(journey.page.getByText("Signed out", { exact: true })).toBeVisible();
+}
+
+export async function expectUnknownActionSkipped(journey: AuthenticationJourney, title: string) {
+  await expect(journey.page.getByText(title)).toHaveCount(0);
+}
+
+export async function expectLoginOnlyConnected(journey: AuthenticationJourney, name: string) {
+  await expect(journey.page.getByText(`Connected · ${name}`, { exact: true })).toBeVisible();
+}
+
+export async function expectEnvOverride(journey: AuthenticationJourney, envKey: string) {
+  await expect(journey.page.getByText(`Connected via ${envKey}`, { exact: true })).toBeVisible();
+  await expect(journey.page.getByText("Environment override", { exact: true })).toBeVisible();
+  await expect(
+    journey.page.getByText(`Clear ${envKey} in the host environment to manage sign-in here`, {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    journey.page.getByRole("button", { name: /^(Sign in|Disconnect|Revoke)/ }),
+  ).toHaveCount(0);
+  await expect(journey.page.getByRole("button", { name: /^Sign-in method \(/ })).toHaveCount(0);
+  await expect(journey.page.getByText("Sign-in complete", { exact: true })).toHaveCount(0);
 }
 
 export async function injectUnknownAuthActionOnAttempt(page: Page) {

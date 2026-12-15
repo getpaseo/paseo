@@ -1182,11 +1182,13 @@ sessions, OAuth verifiers, and storage locators inside the source. Both workers 
 credential with their local schema. Type ID and schema mismatches are programming errors.
 Schemas and save callbacks are never serialized across workers.
 
-`flow.isLocalClient` is `true` only when the initiating client connected directly over loopback to the
-daemon host and did not pass `--no-open` (`isLocalClient: false`); remote, relay, and mobile
-clients always see `false`. Publish `open_url`, `show_code`, and `copy_command` actions as
-appropriate for the client locality and flow. Calls to `server.authentication.acquire()` against a
-login-only source return `{ status: "unavailable", message: ... }`.
+`flow.isLocalClient` is `true` only when the client connected directly to the daemon's loopback
+interface without `--no-open` (`isLocalClient: false`); relay, mobile, routed, and non-loopback
+connections always see `false`. Keep in mind that SSH port-forwarding or local reverse proxies
+arrive over loopback on the daemon host, so treat `isLocalClient` as a UX hint rather than proof
+the user's browser runs on the daemon machine. Publish `open_url`, `show_code`, and `copy_command`
+actions as appropriate for the client locality and flow. Calls to `server.authentication.acquire()`
+against a login-only source return `{ status: "unavailable", message: ... }`.
 
 ```ts
 import { z } from "zod";

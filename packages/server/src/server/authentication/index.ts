@@ -276,6 +276,17 @@ export class AuthenticationService {
     if (!source) return;
     this.notify(id);
     this.refreshStatus(id);
+    this.notifySiblings(source);
+  }
+  private notifyChangedForSource(source: Source): void {
+    const id = source.metadata.id;
+    if (this.sources.get(id) === source) {
+      this.changed(id);
+      return;
+    }
+    this.notifySiblings(source);
+  }
+  private notifySiblings(source: Source): void {
     if (!source.credentialBindingKey) return;
     for (const sibling of this.sources.values()) {
       if (sibling !== source && this.sharesBinding(source, sibling)) {
@@ -445,7 +456,7 @@ export class AuthenticationService {
           this.forgetRetired(source);
           if (!active(attempt)) {
             this.retain(attempt);
-            this.changed(sourceId);
+            this.notifyChangedForSource(source);
             return undefined;
           }
           const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
@@ -458,7 +469,7 @@ export class AuthenticationService {
               state: "failed",
               error: "Authentication completed without saving",
             });
-          this.changed(sourceId);
+          this.notifyChangedForSource(source);
           return undefined;
         },
         () => {
@@ -471,7 +482,7 @@ export class AuthenticationService {
               error: "Authentication failed; check source status and retry",
             });
           else this.retain(attempt);
-          this.changed(sourceId);
+          this.notifyChangedForSource(source);
           return undefined;
         },
       );
@@ -618,7 +629,7 @@ export class AuthenticationService {
         state: "failed",
         error: "Authentication save timed out; result unknown. Check source status",
       });
-      this.changed(attempt.snapshot.sourceId);
+      this.notifyChangedForSource(attempt.source);
     }, this.options.finalizationMs ?? 30_000);
   }
   saved({ pluginId, id }: { pluginId: string; id: string }): void {
@@ -683,7 +694,7 @@ export class AuthenticationService {
     } finally {
       source.mutating = false;
       this.forgetRetired(source);
-      this.changed(sourceId);
+      this.notifyChangedForSource(source);
     }
   }
   private forgetRetired(source: Source): void {

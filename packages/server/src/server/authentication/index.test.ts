@@ -668,3 +668,83 @@ test("credentialBindingKey serializes mutations across siblings and notifies all
     host.close();
   }
 });
+
+test("retired source completing an admitted save still refreshes and notifies active siblings", async () => {
+  const host = new AuthenticationService({ now: Date.now });
+  let sharedAccount: string | undefined;
+  let saveStarted!: () => void;
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+
+  const regA = host.registerSource({
+    id: "retiring-a",
+    label: "Retiring A",
+    credentialBindingKey: "shared:retiring",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return sharedAccount
+        ? { status: "connected", accountLabel: sharedAccount }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_m, flow) {
+      await flow.commit(async () => {
+        saveStarted();
+        await saveGate;
+        sharedAccount = "RetiredSaveUser";
+      });
+    },
+    async disconnect() {},
+  });
+  const regB = host.registerSource({
+    id: "active-b",
+    label: "Active B",
+    credentialBindingKey: "shared:retiring",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return sharedAccount
+        ? { status: "connected", accountLabel: sharedAccount }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_m, flow) {
+      await flow.commit(async () => {});
+    },
+    async disconnect() {},
+  });
+
+  try {
+    await expect
+      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"))
+      .toBe(true);
+    const notified: string[] = [];
+    host.subscribe((sourceId) => {
+      notified.push(sourceId);
+    });
+
+    const started = new Promise<void>((resolve) => {
+      saveStarted = resolve;
+    });
+    const attemptA = host.start({ owner: "owner-a", sourceId: "retiring-a", methodId: "save" });
+    await started;
+
+    // Retire source A while its admitted commit is still in flight.
+    regA.unregister();
+    expect(host.list().map((s) => s.id)).toEqual(["active-b"]);
+    expect(host.get({ owner: "owner-a", id: attemptA.id }).state).toBe("failed");
+
+    notified.length = 0;
+    releaseSave();
+    await expect
+      .poll(() => host.list().find((s) => s.id === "active-b")?.status)
+      .toEqual({
+        status: "connected",
+        accountLabel: "RetiredSaveUser",
+      });
+    expect(notified).toContain("active-b");
+
+    regB.unregister();
+  } finally {
+    host.close();
+  }
+});
