@@ -143,6 +143,9 @@ function harness() {
     update(attempt: AuthAttempt) {
       attemptObserver?.snapshot({ requestId: "update", subscriptionId: "attempts", attempt });
     },
+    attemptError(error: unknown) {
+      attemptObserver?.error?.(error);
+    },
     sources(items: AuthSource[]) {
       sourceObserver?.snapshot({ requestId: "update", subscriptionId: "sources", sources: items });
     },
@@ -491,4 +494,24 @@ test("reobserving restores the attempt method without replacing an explicit newe
   ]);
   expect(returned.getState().methodId).toBe("browser");
   returned.close();
+});
+
+test("reconnect error after ready clears stale active attempt and unlocks start", async () => {
+  const h = harness();
+  const model = await started(h);
+  h.attemptReady.resolve({ requestId: "ready", subscriptionId: "attempts", attempt: waiting });
+  await flush();
+  expect(model.getState().attempt?.state).toBe("waiting");
+
+  h.online(false);
+  h.online(true);
+  h.attemptError(new Error("Authentication attempt is unavailable"));
+
+  expect(model.getState().attempt).toBeNull();
+  expect(model.getState().recovering).toBe(false);
+  expect(model.getState().notice?.message).toContain("Unable to recover this sign-in");
+
+  await model.start();
+  expect(h.starts).toBe(2);
+  model.close();
 });

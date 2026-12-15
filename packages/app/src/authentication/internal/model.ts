@@ -109,6 +109,13 @@ export function openAuthentication(
       recovering: true,
       submittedPrompt: state.attemptId === id ? state.submittedPrompt : null,
     });
+    const handleRecoveryFailure = () => {
+      if (epoch !== generation || closed) return;
+      publish({ attempt: null, recovering: false });
+      notice(
+        "Unable to recover this sign-in. The host may have restarted or its result expired. Check the account status before starting again.",
+      );
+    };
     const observation = ports.client.authentication.observeAttempt(id);
     const unsubscribe = observation.subscribe({
       snapshot: ({ attempt }) => {
@@ -118,6 +125,7 @@ export function openAuthentication(
         if (epoch === generation && message.type === "authentication.attempt.update")
           applyAttempt(message.payload.attempt);
       },
+      error: handleRecoveryFailure,
     });
     releaseAttempt = () => {
       unsubscribe();
@@ -128,13 +136,7 @@ export function openAuthentication(
         if (epoch === generation && !state.attempt) applyAttempt(attempt);
         return undefined;
       })
-      .catch(() => {
-        if (epoch !== generation || closed) return;
-        publish({ recovering: false });
-        notice(
-          "Unable to recover this sign-in. The host may have restarted or its result expired. Check the account status before starting again.",
-        );
-      });
+      .catch(handleRecoveryFailure);
   };
   const sourceObservation = ports.client.authentication.observeSources();
   let sourceRevision = 0;
