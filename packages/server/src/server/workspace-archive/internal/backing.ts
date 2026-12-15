@@ -458,6 +458,8 @@ export async function resolveBackingDescriptorByPath(
 
 // Active workspaces on the same backing keep it alive. A worktree manager can place
 // a checkout anywhere, so also protect nested workspaces when either checkout is manager-owned.
+// A Paseo-owned directory also stays while any active workspace lives inside it: deleting it
+// would delete that workspace's files.
 export async function isBackingUnreferenced(
   activeWorkspaces: readonly ActiveWorkspaceRef[],
   target: BackingDescriptor,
@@ -475,7 +477,9 @@ export async function isBackingUnreferenced(
       return false;
     }
     if (
-      (target.worktreeManagerPluginId || descriptor.worktreeManagerPluginId) &&
+      (target.isPaseoOwnedDirectory ||
+        target.worktreeManagerPluginId ||
+        descriptor.worktreeManagerPluginId) &&
       (isRealpathInsideRoot(targetPath, descriptor.path) ||
         isRealpathInsideRoot(targetPath, workspace.cwd))
     ) {

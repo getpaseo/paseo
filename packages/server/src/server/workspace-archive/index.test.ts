@@ -571,6 +571,36 @@ describe("WorkspaceArchive safety engine", () => {
       expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
     });
 
+    test("keeps a managed directory that another active workspace lives inside", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      const nestedDir = path.join(managedDir, "app");
+      mkdirSync(nestedDir);
+      writeFileSync(path.join(nestedDir, "index.ts"), "export {};\n");
+      const nested: ActiveWorkspaceRef = {
+        workspaceId: "wks_bbbbbbbbbbbbbbbb",
+        cwd: nestedDir,
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: null,
+      };
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace, nested] });
+      const archive = createWorkspaceArchive(deps);
+
+      // Nothing is lost, so there is nothing to warn about, and a forced archive keeps it too.
+      expect(await archive.inspect([workspace.workspaceId])).toEqual([
+        { workspaceId: workspace.workspaceId, warnings: [], error: null },
+      ]);
+      const result = await archive.archive({
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+        requestId: "req-nested-active",
+        force: true,
+      });
+
+      expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+      expect(readFileSync(path.join(nestedDir, "index.ts"), "utf8")).toBe("export {};\n");
+    });
+
     test.each([
       {
         name: "a file",
