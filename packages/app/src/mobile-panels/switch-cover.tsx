@@ -1,7 +1,22 @@
-import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import {
+  BackHandler,
+  Keyboard,
+  StyleSheet as RNStyleSheet,
+  View,
+  type StyleProp,
+  type TextStyle,
+} from "react-native";
 // This non-editable, non-focusable label needs the native text prop on the UI thread.
 // oxlint-disable-next-line no-restricted-imports
-import { BackHandler, Keyboard, TextInput } from "react-native";
+import { TextInput } from "react-native";
 import Animated, {
   createAnimatedComponent,
   useSharedValue,
@@ -12,7 +27,7 @@ import Animated, {
 import { runOnUISync, scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useNavigationContainerRef } from "expo-router";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingState } from "@/components/ui/loading-state";
 import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation";
 import {
@@ -178,7 +193,22 @@ export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
 }
 // A read-only native text field lets the UI thread paint the label before the
 // first exposed pixel, without committing the workspace tree.
-const Title = createAnimatedComponent(TextInput);
+const AnimatedTitle = createAnimatedComponent(TextInput);
+function TitleField({
+  textStyle,
+  ...props
+}: ComponentProps<typeof AnimatedTitle> & { textStyle?: StyleProp<TextStyle> }) {
+  return <AnimatedTitle {...props} style={textStyle} />;
+}
+const ThemedTitle = withUnistyles(TitleField, (theme) => ({
+  textStyle: {
+    paddingHorizontal: 0,
+    paddingVertical: theme.spacing[4],
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+}));
 function SwitchDeck({
   controller: { title },
   children,
@@ -207,49 +237,50 @@ function SwitchDeck({
     text: title.value ?? "",
     accessibilityLabel: title.value ?? "",
   }));
+  // Keep Animated.View hosts on plain RN styles; Unistyles-generated styles on
+  // Reanimated nodes can crash when both mutate the same Fabric node on theme change.
   return (
     <>
-      <Animated.View style={styles.deck} animatedProps={deckProps} collapsable={false}>
+      <Animated.View style={rnStyles.deck} animatedProps={deckProps} collapsable={false}>
         {children}
       </Animated.View>
       <Animated.View
         animatedProps={coverProps}
-        style={[styles.cover, coverStyle]}
+        style={[rnStyles.cover, coverStyle]}
         collapsable={false}
       >
-        <Title
-          editable={false}
-          focusable={false}
-          pointerEvents="none"
-          underlineColorAndroid="transparent"
-          animatedProps={label}
-          accessibilityRole="header"
-          accessibilityLiveRegion="polite"
-          style={[styles.title, { top }]}
-        />
-        <LoadingState />
+        <View style={styles.coverSurface}>
+          <View style={[styles.titleSlot, { top }]}>
+            <ThemedTitle
+              editable={false}
+              focusable={false}
+              pointerEvents="none"
+              underlineColorAndroid="transparent"
+              animatedProps={label}
+              accessibilityRole="header"
+              accessibilityLiveRegion="polite"
+            />
+          </View>
+          <LoadingState />
+        </View>
       </Animated.View>
     </>
   );
 }
-const styles = StyleSheet.create((theme) => ({
+const rnStyles = RNStyleSheet.create({
   deck: { flex: 1 },
   cover: {
-    position: "absolute",
-    top: 0,
-    bottom: 0,
-    left: 0,
-    right: 0,
+    ...RNStyleSheet.absoluteFill,
+  },
+});
+const styles = StyleSheet.create((theme) => ({
+  coverSurface: {
+    flex: 1,
     backgroundColor: theme.colors.surface0,
   },
-  title: {
+  titleSlot: {
     position: "absolute",
     left: theme.spacing[16],
     right: theme.spacing[4],
-    paddingHorizontal: 0,
-    paddingVertical: theme.spacing[4],
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.semibold,
-    color: theme.colors.foreground,
   },
 }));

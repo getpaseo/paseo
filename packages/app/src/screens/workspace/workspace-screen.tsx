@@ -37,7 +37,7 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "expo-router/react-navigation";
-import { BackHandler, Text, View } from "react-native";
+import { BackHandler, Text, View, type ViewProps } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -3562,7 +3562,7 @@ function WorkspaceScreenContent({
   const handleWorkspaceLayout = useWorkspaceSwitchLayout(normalizedServerId, normalizedWorkspaceId);
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
-      <View style={containerStyle} onLayout={handleWorkspaceLayout}>
+      <View style={containerStyle}>
         <WorkspaceToastChromeSlot active={isRouteFocused} focusMode={desktopFocusModeEnabled} />
         <WorkspaceDocumentTitleEffectSlot
           tab={activeTabDescriptor}
@@ -3620,6 +3620,7 @@ function WorkspaceScreenContent({
       overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
+      onLayout={handleWorkspaceLayout}
     >
       <WorkspaceMarkdownLinks
         workspace={workspaceDescriptor}
@@ -3644,6 +3645,7 @@ function PostUnarchiveOverlayShell({
   overlay,
   workspaceKey,
   sheetPaneHost,
+  onLayout,
   children,
 }: {
   isHoldingHandoff: boolean;
@@ -3651,11 +3653,12 @@ function PostUnarchiveOverlayShell({
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  onLayout?: ViewProps["onLayout"];
   children: ReactNode;
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postUnarchiveOverlayHost}>
+    <View style={styles.postUnarchiveOverlayHost} onLayout={onLayout}>
       {showContent ? (
         <View
           style={

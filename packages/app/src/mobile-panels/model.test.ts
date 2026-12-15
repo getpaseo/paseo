@@ -444,16 +444,21 @@ describe("mobile workspace switch", () => {
     expect(controller.getSnapshot()).toBeNull();
     expect(events.at(-1)).toBe("release bravo");
   });
-  it("drops a removed workspace or superseded panel revision", () => {
-    for (const missing of [true, false]) {
-      const { begin, controller, remove, events } = scenario();
-      begin("alpha");
-      if (missing) remove();
-      else controller.select({ target: "agent-list", revision: 6 });
-      controller.settle({ target: "agent", revision: 5 });
-      expect(controller.getSnapshot()).toBeNull();
-      expect(events).toEqual(["prepare alpha", "release alpha"]);
-    }
+  it("drops a workspace that disappears before settlement", () => {
+    const { begin, controller, remove, events } = scenario();
+    begin("alpha");
+    remove();
+    controller.settle({ target: "agent", revision: 5 });
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events).toEqual(["prepare alpha", "release alpha"]);
+  });
+  it("drops a switch when a newer panel selection supersedes it", () => {
+    const { begin, controller, events } = scenario();
+    begin("alpha");
+    controller.select({ target: "agent-list", revision: 6 });
+    controller.settle({ target: "agent", revision: 5 });
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events).toEqual(["prepare alpha", "release alpha"]);
   });
   it("clears the title and history demand on rejected navigation", () => {
     const { begin, controller, events } = scenario();
