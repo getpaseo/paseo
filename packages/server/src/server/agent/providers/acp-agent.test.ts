@@ -1333,6 +1333,89 @@ describe("ACP search tool details", () => {
   });
 });
 
+describe("ACP edit tool details", () => {
+  // Frames captured from `copilot --acp` for one apply_patch call that adds two files:
+  // no `locations`, `rawInput` is the patch text, and the real paths are only in the diff items.
+  function completedApplyPatchDetail(diffs: Array<Record<string, unknown>>): unknown {
+    const internals = asInternals<ACPSessionInternals>(createSession());
+    internals.translateSessionUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "custom_call_1",
+      title: "apply_patch",
+      kind: "edit",
+      status: "pending",
+      rawInput: "*** Begin Patch\n*** Add File: a.txt\n+hello\n*** End Patch\n",
+    } as SessionUpdate);
+    const events = internals.translateSessionUpdate({
+      sessionUpdate: "tool_call_update",
+      toolCallId: "custom_call_1",
+      status: "completed",
+      content: diffs.map((diff) => ({ type: "diff", ...diff })),
+    } as SessionUpdate);
+    const last = events.at(-1);
+    if (last?.type !== "timeline" || last.item.type !== "tool_call") {
+      throw new Error("Expected a tool call timeline item");
+    }
+    return last.item.detail;
+  }
+
+  test("names the edited file from its diff when the agent sends no locations", () => {
+    const detail = completedApplyPatchDetail([
+      { path: "/tmp/paseo-acp-test/a.txt", oldText: "", newText: "hello\n" },
+    ]);
+    expect(detail).toEqual({
+      type: "edit",
+      filePath: "/tmp/paseo-acp-test/a.txt",
+      oldString: "",
+      newString: "hello\n",
+      unifiedDiff: undefined,
+    });
+  });
+
+  test("keeps every file of a multi-file patch with its own diff", () => {
+    const detail = completedApplyPatchDetail([
+      { path: "/tmp/paseo-acp-test/a.txt", oldText: "", newText: "hello\n" },
+      { path: "/tmp/paseo-acp-test/src/b.txt", oldText: "one\ntwo\n", newText: "one\nthree\n" },
+      { path: "/elsewhere/c.txt", oldText: "", newText: "far\n" },
+    ]);
+    expect(detail).toEqual({
+      type: "edit",
+      filePath: "/tmp/paseo-acp-test/a.txt",
+      unifiedDiff: [
+        "diff --git a/a.txt b/a.txt",
+        "--- /dev/null",
+        "+++ b/a.txt",
+        "@@ -0,0 +1,1 @@",
+        "+hello",
+        "",
+        "diff --git a/src/b.txt b/src/b.txt",
+        "--- a/src/b.txt",
+        "+++ b/src/b.txt",
+        "@@ -1,2 +1,2 @@",
+        " one",
+        "-two",
+        "+three",
+        "",
+        "diff --git a/elsewhere/c.txt b/elsewhere/c.txt",
+        "--- /dev/null",
+        "+++ b/elsewhere/c.txt",
+        "@@ -0,0 +1,1 @@",
+        "+far",
+      ].join("\n"),
+    });
+  });
+
+  test("names Windows-style paths outside the session cwd without drive or backslashes", () => {
+    const detail = completedApplyPatchDetail([
+      { path: "C:\\repo\\a.txt", oldText: "", newText: "a\n" },
+      { path: "C:\\repo\\src\\b.txt", oldText: "", newText: "b\n" },
+    ]);
+    expect(detail).toMatchObject({
+      unifiedDiff: expect.stringContaining("diff --git a/repo/src/b.txt b/repo/src/b.txt"),
+    });
+  });
+});
+
 describe("ACPAgentSession Zed parity", () => {
   test("applies valid stored mode/model values, routes current_mode_update, and skips invalid Cursor-style stored values with warnings", async () => {
     const validSession = createSessionWithConfig({ modeId: "plan", model: "sonnet" });

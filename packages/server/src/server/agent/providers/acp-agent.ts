@@ -11,6 +11,7 @@ import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:chi
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
+import { structuredPatch } from "diff";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -3290,7 +3291,13 @@ export class ACPAgentSession implements AgentSession, ACPClient {
           mcpServerNames: this.mcpServerNames(),
         }),
     );
-    const request = mapPermissionRequest(this.provider, requestId, params, toolSnapshot);
+    const request = mapPermissionRequest(
+      this.provider,
+      requestId,
+      params,
+      toolSnapshot,
+      this.config.cwd,
+    );
 
     const promise = new Promise<RequestPermissionResponse>((resolve, reject) => {
       this.pendingPermissions.set(requestId, {
@@ -3973,7 +3980,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (update.status === "completed" || update.status === "failed") {
       this.cancelPendingPermissions((pending) => pending.toolCallId === toolCallId);
     }
-    return [this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries))];
+    return [
+      this.wrapTimeline(mapToolSnapshotToTimeline(snapshot, this.terminalEntries, this.config.cwd)),
+    ];
   }
 
   private createMessageTimelineItem(
@@ -4262,7 +4271,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private synthesizeCanceledToolCalls(): void {
     for (const snapshot of this.toolCalls.values()) {
-      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries);
+      const mapped = mapToolSnapshotToTimeline(snapshot, this.terminalEntries, this.config.cwd);
       if (mapped.status === "running") {
         this.pushEvent(
           this.wrapTimeline({
@@ -4624,9 +4633,10 @@ function mapPlanToTimeline(plan: Plan): AgentTimelineItem {
 function mapToolSnapshotToTimeline(
   snapshot: ACPToolSnapshot,
   terminals: Map<string, TerminalEntry>,
+  cwd: string,
 ): ToolCallTimelineItem {
   const status = mapToolStatus(snapshot.status);
-  const detail = mapToolDetail(snapshot, terminals);
+  const detail = mapToolDetail(snapshot, terminals, cwd);
   const base = {
     type: "tool_call" as const,
     callId: snapshot.toolCallId,
@@ -4674,9 +4684,10 @@ function mapToolStatus(status: ToolCallStatus | null | undefined): ToolCallTimel
 
 interface MapToolDetailContext {
   snapshot: ACPToolSnapshot;
+  cwd: string;
   firstLocation: string | undefined;
   textContent: string | undefined;
-  diffContent: ReturnType<typeof extractDiffContent>;
+  diffContents: ACPDiffContent[];
   terminalContent: ReturnType<typeof extractTerminalContent>;
   rawInput: ReturnType<typeof readRecord>;
   rawOutput: ReturnType<typeof readRecord>;
@@ -4685,12 +4696,14 @@ interface MapToolDetailContext {
 function mapToolDetail(
   snapshot: ACPToolSnapshot,
   terminals: Map<string, TerminalEntry>,
+  cwd: string,
 ): ToolCallDetail {
   const context: MapToolDetailContext = {
     snapshot,
+    cwd,
     firstLocation: snapshot.locations?.[0]?.path,
     textContent: extractToolText(snapshot.content),
-    diffContent: extractDiffContent(snapshot.content),
+    diffContents: extractDiffContents(snapshot.content),
     terminalContent: extractTerminalContent(snapshot.content, terminals),
     rawInput: readRecord(snapshot.rawInput),
     rawOutput: readRecord(snapshot.rawOutput),
@@ -4739,10 +4752,19 @@ function buildReadToolDetail(context: MapToolDetailContext): ToolCallDetail {
 }
 
 function buildEditToolDetail(context: MapToolDetailContext): ToolCallDetail {
-  const { snapshot, firstLocation, textContent, diffContent, rawInput } = context;
+  const { snapshot, cwd, firstLocation, textContent, diffContents, rawInput } = context;
+  const filePath =
+    firstLocation ??
+    readString(rawInput, ["path", "filePath", "file"]) ??
+    diffContents[0]?.path ??
+    snapshot.title;
+  if (diffContents.length > 1) {
+    return { type: "edit", filePath, unifiedDiff: diffContentsToUnifiedDiff(diffContents, cwd) };
+  }
+  const diffContent = diffContents[0];
   return {
     type: "edit",
-    filePath: firstLocation ?? readString(rawInput, ["path", "filePath", "file"]) ?? snapshot.title,
+    filePath,
     oldString: diffContent?.oldText ?? readString(rawInput, ["oldText", "oldString"]),
     newString:
       snapshot.kind === "delete"
@@ -4887,13 +4909,54 @@ function extractToolText(content: ToolCallContent[] | null | undefined): string 
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-function extractDiffContent(
-  content: ToolCallContent[] | null | undefined,
-): { oldText?: string | null; newText: string } | null {
-  const diff = content?.find(
-    (item): item is Extract<ToolCallContent, { type: "diff" }> => item.type === "diff",
-  );
-  return diff ? { oldText: diff.oldText ?? undefined, newText: diff.newText } : null;
+interface ACPDiffContent {
+  path: string;
+  oldText?: string | null;
+  newText: string;
+}
+
+function extractDiffContents(content: ToolCallContent[] | null | undefined): ACPDiffContent[] {
+  const diffs: ACPDiffContent[] = [];
+  for (const item of content ?? []) {
+    if (item.type === "diff") {
+      diffs.push({ path: item.path, oldText: item.oldText ?? undefined, newText: item.newText });
+    }
+  }
+  return diffs;
+}
+
+/** Path shown in a git-style diff header: relative to cwd when inside it, else root-stripped. */
+function diffDisplayName(cwd: string, filePath: string): string {
+  // The agent reports paths in its own flavor, which may differ from this host's.
+  const flavor = /^[A-Za-z]:[\\/]|^\\\\/.test(filePath) ? path.win32 : path.posix;
+  const relativePath = flavor.relative(cwd, filePath);
+  const inside = !relativePath.startsWith("..") && !flavor.isAbsolute(relativePath);
+  const name = inside ? relativePath : filePath.replace(/^([A-Za-z]:)?[\\/]+/, "");
+  return name.replaceAll("\\", "/");
+}
+
+/** One patch that touched several files, as the git-style diff the timeline renders per file. */
+function diffContentsToUnifiedDiff(diffs: ACPDiffContent[], cwd: string): string {
+  const files: string[] = [];
+  for (const { path: filePath, oldText, newText } of diffs) {
+    const name = diffDisplayName(cwd, filePath);
+    const lines = [
+      `diff --git a/${name} b/${name}`,
+      oldText ? `--- a/${name}` : "--- /dev/null",
+      `+++ b/${name}`,
+    ];
+    for (const hunk of structuredPatch(name, name, oldText ?? "", newText, "", "", {
+      context: 3,
+    }).hunks) {
+      // An empty side starts one line earlier, as in git: "@@ -0,0 +1,3 @@".
+      const oldStart = hunk.oldLines === 0 ? hunk.oldStart - 1 : hunk.oldStart;
+      const newStart = hunk.newLines === 0 ? hunk.newStart - 1 : hunk.newStart;
+      lines.push(`@@ -${oldStart},${hunk.oldLines} +${newStart},${hunk.newLines} @@`);
+      lines.push(...hunk.lines);
+    }
+    files.push(lines.join("\n"));
+  }
+  return files.join("\n\n");
 }
 
 function extractTerminalContent(
@@ -4928,6 +4991,7 @@ function mapPermissionRequest(
   requestId: string,
   params: RequestPermissionRequest,
   snapshot: ACPToolSnapshot,
+  cwd: string,
 ): AgentPermissionRequest {
   const kind: AgentPermissionRequestKind = snapshot.kind === "switch_mode" ? "mode" : "tool";
   const chooserText = isACPChooserRequest(params.options)
@@ -4947,7 +5011,7 @@ function mapPermissionRequest(
           text: chooserText,
           icon: "wrench",
         }
-      : mapToolDetail(snapshot, new Map()),
+      : mapToolDetail(snapshot, new Map(), cwd),
     actions: params.options.map((option) => ({
       id: option.optionId,
       label: option.name,
