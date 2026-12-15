@@ -1,4 +1,4 @@
-import React, { act, useState, type PropsWithChildren } from "react";
+import React, { act, Profiler, useCallback, useState, type PropsWithChildren } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { PortalProvider } from "@gorhom/portal";
@@ -11,8 +11,11 @@ import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { LoadingState } from "@/components/ui/loading-state";
 import { CoreActionsProvider } from "@/core-actions";
-import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
-import { SidebarWorkspaceSwitchProvider } from "@/components/sidebar/sidebar-workspace-switch-context";
+import {
+  SidebarModelProvider,
+  SidebarWorkspaceList,
+  SidebarWorkspaceSwitchProvider,
+} from "@/components/sidebar/workspaces";
 import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
@@ -43,16 +46,13 @@ import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-stor
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-view-store";
-import { seedRuntimeWorkspaces } from "@/test/seed-session";
+import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
-import { acceptWorkspaceRowPress } from "../../../modules/paseo-press-feedback/src/accept";
-
-let SidebarWorkspaceList: typeof import("@/components/sidebar-workspace-list").SidebarWorkspaceList;
+import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
 
 beforeAll(async () => {
   await page.viewport(390, 844);
-  ({ SidebarWorkspaceList } = await import("@/components/sidebar-workspace-list"));
 });
 
 beforeEach(() => {
@@ -177,24 +177,7 @@ function seedHosts(
 }
 
 function SidebarListHarness() {
-  const model = useSidebarListModel();
-  return (
-    <SidebarWorkspaceList
-      workspaceGroups={model.workspaceGroups}
-      projectIconTargets={model.projectIconTargets}
-      pinnedGroups={model.pinnedGroups}
-      projects={model.projects}
-      unownedWorkspaces={model.unownedWorkspaces}
-      hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
-      hasActiveProjectFilter={model.resolvedProjectFilters.length > 0}
-      entriesStore={model.entriesStore}
-      workspaceEntriesByKey={model.workspaceEntriesByKey}
-      collapsedProjectKeys={model.collapsedProjectKeys}
-      onToggleProjectCollapsed={model.toggleProjectCollapsed}
-      shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
-      groupMode={model.groupMode}
-    />
-  );
+  return <SidebarWorkspaceList />;
 }
 
 const GESTURE_ROOT_STYLE = { flex: 1, height: "100%" as const };
@@ -884,6 +867,22 @@ describe("persistent centered spinner host continuity", () => {
   });
 });
 
+const NOOP_SWITCH_COMMAND: WorkspaceSwitchCommand = { openWorkspace: () => {} };
+
+function CompactSidebarViewport({ children }: PropsWithChildren) {
+  return (
+    <SafeAreaInsetsContext.Provider value={ZERO_INSETS}>
+      <ViewportProvider>
+        <CompactViewportContext.Provider value>
+          <WindowChromeProvider>
+            <PortalProvider>{children}</PortalProvider>
+          </WindowChromeProvider>
+        </CompactViewportContext.Provider>
+      </ViewportProvider>
+    </SafeAreaInsetsContext.Provider>
+  );
+}
+
 describe("shared workspace row parity across grouping modes", () => {
   it("includes service summary in row accessibility label across project, status, and none", async () => {
     const hosts: HostFixture[] = [
@@ -960,5 +959,224 @@ describe("shared workspace row parity across grouping modes", () => {
 
     expect(opened).toEqual([]);
     expect(useSidebarSelectionStore.getState().selectedKeys.has(`${SERVER_A}:ws-2`)).toBe(true);
+  });
+
+  it("walks visibleKeys across pinned and regular rows for Shift range selection in all grouping modes", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({
+            id: "ws-pin",
+            name: "Pinned",
+            status: "running",
+            pinnedAt: "2026-12-10T03:00:00.000Z",
+          }),
+          makeWorkspace({
+            id: "ws-mid",
+            name: "Middle",
+            status: "needs_input",
+            createdAt: new Date("2026-12-10T02:00:00.000Z"),
+          }),
+          makeWorkspace({
+            id: "ws-end",
+            name: "End",
+            status: "done",
+            createdAt: new Date("2026-12-10T01:00:00.000Z"),
+          }),
+        ],
+      },
+    ];
+
+    for (const groupMode of ["project", "status", "none"] as const) {
+      await mountSidebarWithCommand({
+        compact: false,
+        hosts,
+        groupMode,
+        pinnedKeys: [`${SERVER_A}:ws-pin`],
+        command: { openWorkspace: () => {} },
+        readyTestId: `sidebar-workspace-row-${SERVER_A}:ws-end`,
+      });
+
+      act(() => {
+        useSidebarSelectionStore.getState().enter(`${SERVER_A}:ws-pin`);
+        useSidebarSelectionStore.getState().pressWorkspace(`${SERVER_A}:ws-end`, { range: true });
+      });
+
+      expect([...useSidebarSelectionStore.getState().selectedKeys].sort()).toEqual([
+        `${SERVER_A}:ws-end`,
+        `${SERVER_A}:ws-mid`,
+        `${SERVER_A}:ws-pin`,
+      ]);
+      act(() => useSidebarSelectionStore.getState().exit());
+    }
+  });
+
+  it("retains DOM and commits zero times on status/pin churn while active=false, then refreshes on reopen", async () => {
+    const hosts: HostFixture[] = [
+      {
+        serverId: SERVER_A,
+        label: "Host A",
+        workspaces: [
+          makeWorkspace({ id: "ws-1", name: "Performance", status: "done" }),
+          makeWorkspace({ id: "ws-2", name: "Product", status: "done" }),
+        ],
+      },
+    ];
+    await page.viewport(390, 844);
+    seedHosts(hosts, { groupMode: "status" });
+
+    let commits = 0;
+    let setActive!: (active: boolean) => void;
+
+    function StatefulHarness() {
+      const [active, updateActive] = useState(true);
+      setActive = updateActive;
+      const handleRender = useCallback(() => {
+        commits += 1;
+      }, []);
+      return (
+        <CompactSidebarViewport>
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            <SidebarWorkspaceSwitchProvider value={NOOP_SWITCH_COMMAND}>
+              <View style={COMPACT_BOX}>
+                <Profiler id="sidebar-list" onRender={handleRender}>
+                  <SidebarWorkspaceList />
+                </Profiler>
+              </View>
+            </SidebarWorkspaceSwitchProvider>
+          </SidebarModelProvider>
+        </CompactSidebarViewport>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    container.style.width = "390px";
+    container.style.height = "700px";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <GestureHandlerRootView style={GESTURE_ROOT_STYLE}>
+          <QueryClientProvider client={queryClient}>
+            <I18nextProvider i18n={i18n}>
+              <CoreActionsProvider>
+                <ToastProvider>
+                  <StatefulHarness />
+                </ToastProvider>
+              </CoreActionsProvider>
+            </I18nextProvider>
+          </QueryClientProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+    mounted.push({ root, container });
+
+    await expect
+      .poll(() => container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`))
+      .not.toBeNull();
+
+    // Hide sidebar (compact drawer closed): retained DOM stays intact.
+    act(() => setActive(false));
+    expect(
+      container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+    ).not.toBeNull();
+
+    commits = 0;
+
+    // Status + pin + new workspace churn while hidden -> ZERO list commits!
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_A,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              name: "Performance",
+              status: "running",
+              pinnedAt: "2026-12-10T05:00:00.000Z",
+            }),
+          ],
+          ["ws-3", makeWorkspace({ id: "ws-3", name: "Fresh", status: "needs_input" })],
+        ]),
+      );
+    });
+    expect(commits).toBe(0);
+    // Retained view still holds last committed DOM while closed.
+    expect(
+      container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+    ).not.toBeNull();
+
+    // Reopen sidebar -> immediately reflects fresh pinned ws-1 + ws-3 and removed ws-2!
+    act(() => setActive(true));
+    await expect
+      .poll(() => container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-3"]`))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-pinned-section"]')).not.toBeNull();
+    expect(
+      container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
+    ).toBeNull();
+  });
+
+  it("resets Show more expansion and scroll position on project <-> grouped transitions, preserving across status <-> none", async () => {
+    const pinnedWorkspaces = Array.from({ length: 22 }, (_, index) =>
+      makeWorkspace({
+        id: `ws-pin-${index + 1}`,
+        name: `Pinned ${index + 1}`,
+        pinnedAt: `2026-12-10T00:${String(22 - index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const pinnedKeys = pinnedWorkspaces.map((w) => `${SERVER_A}:${w.id}`);
+    const container = await mountSidebarWithCommand({
+      compact: false,
+      hosts: [{ serverId: SERVER_A, label: "Host A", workspaces: pinnedWorkspaces }],
+      groupMode: "project",
+      pinnedKeys,
+      command: NOOP_SWITCH_COMMAND,
+      readyTestId: "sidebar-pinned-show-more",
+    });
+
+    const scrollEl = () =>
+      container.querySelector<HTMLElement>(
+        '[data-testid^="sidebar-"][data-testid$="-list-scroll"]',
+      )!;
+    const showMoreButton = () =>
+      container.querySelector<HTMLElement>('[data-testid="sidebar-pinned-show-more"]')!;
+    const lastPinnedRow = () =>
+      container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:ws-pin-22"]`,
+      );
+
+    expect(lastPinnedRow()).toBeNull();
+
+    // Expand pinned in project mode and scroll down.
+    act(() => showMoreButton().click());
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    scrollEl().scrollTop = 120;
+    expect(scrollEl().scrollTop).toBeGreaterThan(0);
+
+    // Switch project -> status: collapses Show more and resets scroll to 0.
+    act(() => useSidebarViewStore.getState().setGroupMode("status"));
+    await expect.poll(() => lastPinnedRow()).toBeNull();
+    await expect.poll(() => scrollEl().scrollTop).toBe(0);
+
+    // Expand pinned in status mode, scroll down, then switch status -> none: preserves both.
+    act(() => showMoreButton().click());
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    scrollEl().scrollTop = 100;
+    const scrollBeforeNone = scrollEl().scrollTop;
+    expect(scrollBeforeNone).toBeGreaterThan(0);
+
+    act(() => useSidebarViewStore.getState().setGroupMode("none"));
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    expect(scrollEl().scrollTop).toBe(scrollBeforeNone);
+
+    // Switch none -> project: collapses Show more and resets scroll to 0 again.
+    act(() => useSidebarViewStore.getState().setGroupMode("project"));
+    await expect.poll(() => lastPinnedRow()).toBeNull();
+    await expect.poll(() => scrollEl().scrollTop).toBe(0);
   });
 });
