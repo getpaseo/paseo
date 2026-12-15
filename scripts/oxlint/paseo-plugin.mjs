@@ -68,6 +68,29 @@ function extractNamedExpression(node) {
   return null;
 }
 
+function isNamespaceImport(definition) {
+  return (
+    definition?.type === "ImportBinding" && definition.node.type === "ImportNamespaceSpecifier"
+  );
+}
+
+function isForbiddenWorkspaceNamespace(node, sourceCode, seen = new Set()) {
+  if (!node || seen.has(node)) return false;
+  seen.add(node);
+  if (node.type === "AwaitExpression") {
+    return isForbiddenWorkspaceNamespace(node.argument, sourceCode, seen);
+  }
+  if (node.type !== "Identifier") return false;
+  const definition = findDefinition(node, sourceCode);
+  if (isNamespaceImport(definition)) return true;
+  return (
+    definition?.type === "Variable" &&
+    definition.parent.kind === "const" &&
+    definition.node.id.type === "Identifier" &&
+    isForbiddenWorkspaceNamespace(definition.node.init, sourceCode, seen)
+  );
+}
+
 const noActiveWorkspaceBelowDeck = {
   create(context) {
     return {
@@ -91,6 +114,30 @@ const noActiveWorkspaceBelowDeck = {
             FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS.has(propertyName(specifier.local))
           ) {
             context.report({ node: specifier, message: NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE });
+          }
+        }
+      },
+      MemberExpression(node) {
+        if (node.computed && node.property.type !== "Literal") return;
+        const name = propertyName(node.property);
+        if (typeof name !== "string" || !FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS.has(name)) return;
+        if (isForbiddenWorkspaceNamespace(node.object, context.sourceCode)) {
+          context.report({ node: node.property, message: NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE });
+        }
+      },
+      VariableDeclarator(node) {
+        if (
+          node.id.type !== "ObjectPattern" ||
+          !isForbiddenWorkspaceNamespace(node.init, context.sourceCode)
+        ) {
+          return;
+        }
+        for (const property of node.id.properties) {
+          if (
+            property.type === "Property" &&
+            FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS.has(propertyName(property.key))
+          ) {
+            context.report({ node: property, message: NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE });
           }
         }
       },

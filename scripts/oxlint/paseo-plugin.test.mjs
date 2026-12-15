@@ -309,6 +309,10 @@ for (const source of [
   'import { useLocalSearchParams } from "expo-router"; export { useLocalSearchParams };',
   'import { usePathname } from "expo-router"; export { usePathname };',
   'export { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";',
+  'import * as Router from "expo-router"; export function read() { return Router.useLocalSearchParams(); }',
+  'import * as Router from "expo-router"; const r = Router; export function read() { return r["usePathname"](); }',
+  'import * as Active from "@/stores/navigation-active-workspace-store"; const { useActiveWorkspaceRef } = Active; export { useActiveWorkspaceRef };',
+  'import * as Archive from "@/hooks/use-active-workspace-archive"; export const read = Archive.useActiveWorkspaceArchive;',
 ]) {
   test(`active workspace / route import below deck is reported: ${source}`, () => {
     const result = lint(source, "paseo/no-active-workspace-below-deck");
@@ -335,8 +339,11 @@ for (const source of [
 test("WorkspaceRef usage, type-only imports, and non-workspace key templates are allowed below deck", () => {
   const result = lint(
     'import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";\n' +
+      'import * as Router from "expo-router";\n' +
       'import { useWorkspaceRef } from "@/workspace/context";\n' +
       "export type Selection = ActiveWorkspaceSelection;\n" +
+      "export const Link = Router.Link;\n" +
+      "export function shadowed(Router: { usePathname(): string }) { return Router.usePathname(); }\n" +
       "export function keys(serverId: string, agentId: string, tabId: string) {\n" +
       "  const ref = useWorkspaceRef();\n" +
       "  return [`${ref.key}:${tabId}`, `${serverId}:${agentId}`];\n" +

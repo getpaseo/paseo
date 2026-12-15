@@ -117,8 +117,80 @@ function useProviderSubagentDescriptor(
   };
 }
 
-function resolveWorkspaceKey(serverId: string, workspaceId: string): string | null {
-  return parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
+function useProviderSubagentTimelineState(input: {
+  client: ReturnType<typeof useHostRuntimeClient>;
+  isConnected: boolean;
+  supported: boolean;
+  serverId: string;
+  parentAgentId: string;
+  subagentId: string;
+  timeline: ReturnType<typeof useProviderSubagentStore.getState>["timelines"] extends Map<
+    string,
+    infer V
+  >
+    ? V | null
+    : never;
+}) {
+  const { client, isConnected, supported, serverId, parentAgentId, subagentId, timeline } = input;
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+
+  useEffect(() => {
+    if (!client || !isConnected || !supported) return;
+    void refreshProviderSubagents(client, serverId, parentAgentId).catch(() => undefined);
+  }, [client, isConnected, serverId, supported, parentAgentId]);
+
+  useEffect(() => {
+    if (!client || !isConnected || !supported) return;
+    return observeProviderSubagentTimeline({
+      client,
+      serverId,
+      parentAgentId,
+      subagentId,
+      limit: TIMELINE_FETCH_PAGE_SIZE,
+      reportError: (error) => {
+        console.error("[ProviderSubagentTimeline] Failed to refresh child history", {
+          error,
+          serverId,
+          parentAgentId,
+          subagentId,
+        });
+      },
+    });
+  }, [client, isConnected, supported, serverId, parentAgentId, subagentId]);
+
+  const loadOlder = useCallback(async (): Promise<boolean> => {
+    if (!client || !supported || isLoadingOlder || !timeline?.hasOlder || !timeline.epoch) {
+      return false;
+    }
+    setIsLoadingOlder(true);
+    try {
+      return await loadOlderProviderSubagentTimeline({
+        client,
+        serverId,
+        parentAgentId,
+        subagentId,
+        limit: TIMELINE_FETCH_PAGE_SIZE,
+      });
+    } catch {
+      return false;
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  }, [client, isLoadingOlder, parentAgentId, serverId, subagentId, supported, timeline]);
+
+  const firstTimelineSeq = timeline?.cursor?.startSeq ?? null;
+  const progressKey =
+    timeline?.epoch && firstTimelineSeq !== null ? `${timeline.epoch}:${firstTimelineSeq}` : null;
+
+  return useMemo(
+    () => ({
+      hasOlder: timeline?.hasOlder === true,
+      isLoadingOlder,
+      progressKey,
+      onLoadOlder: loadOlder,
+    }),
+    [isLoadingOlder, loadOlder, progressKey, timeline?.hasOlder],
+  );
 }
 
 function ProviderSubagentPanel() {
@@ -144,7 +216,6 @@ function ProviderSubagentPanel() {
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove after 2027-03-14.
   const supported = serverInfo?.features?.projectedSubagentTimeline === true;
-  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const isCompact = useIsCompactFormFactor();
   const childRows = useSubagentsForParent({
     serverId,
@@ -152,68 +223,25 @@ function ProviderSubagentPanel() {
     providerParentSubagentId: target.subagentId,
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
-  const sheetTabFor = useSubagentSheetTab(resolveWorkspaceKey(serverId, workspaceId), tabId);
+  const sheetTabFor = useSubagentSheetTab(
+    parseWorkspaceRef({ serverId, workspaceId })?.key ?? null,
+    tabId,
+  );
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
       openTab({ kind: "provider_subagent", parentAgentId, subagentId });
     },
     [openTab],
   );
-
-  useEffect(() => {
-    if (!client || !isConnected || !supported) return;
-    void refreshProviderSubagents(client, serverId, target.parentAgentId).catch(() => undefined);
-  }, [client, isConnected, serverId, supported, target.parentAgentId]);
-
-  useEffect(() => {
-    if (!client || !isConnected || !supported) return;
-    return observeProviderSubagentTimeline({
-      client,
-      serverId,
-      parentAgentId: target.parentAgentId,
-      subagentId: target.subagentId,
-      limit: TIMELINE_FETCH_PAGE_SIZE,
-      reportError: (error) => {
-        console.error("[ProviderSubagentTimeline] Failed to refresh child history", {
-          error,
-          serverId,
-          parentAgentId: target.parentAgentId,
-          subagentId: target.subagentId,
-        });
-      },
-    });
-  }, [client, isConnected, supported, serverId, target.parentAgentId, target.subagentId]);
-
-  const loadOlder = useCallback(async (): Promise<boolean> => {
-    if (!client || !supported || isLoadingOlder || !timeline?.hasOlder || !timeline.epoch) {
-      return false;
-    }
-    setIsLoadingOlder(true);
-    try {
-      return await loadOlderProviderSubagentTimeline({
-        client,
-        serverId,
-        parentAgentId: target.parentAgentId,
-        subagentId: target.subagentId,
-        limit: TIMELINE_FETCH_PAGE_SIZE,
-      });
-    } catch {
-      return false;
-    } finally {
-      setIsLoadingOlder(false);
-    }
-  }, [
+  const historyPagination = useProviderSubagentTimelineState({
     client,
-    isLoadingOlder,
-    serverId,
+    isConnected,
     supported,
-    target.parentAgentId,
-    target.subagentId,
+    serverId,
+    parentAgentId: target.parentAgentId,
+    subagentId: target.subagentId,
     timeline,
-  ]);
-  const firstTimelineSeq = timeline?.cursor?.startSeq ?? null;
-  const progressKey =
-    timeline?.epoch && firstTimelineSeq !== null ? `${timeline.epoch}:${firstTimelineSeq}` : null;
+  });
   const subtitle = descriptor?.subtitle?.trim();
 
   const streamContext = useMemo<AgentScreenAgent>(
@@ -227,15 +255,6 @@ function ProviderSubagentPanel() {
       projectPlacement: parent?.projectPlacement,
     }),
     [descriptor, parent, serverId, streamId],
-  );
-  const historyPagination = useMemo(
-    () => ({
-      hasOlder: timeline?.hasOlder === true,
-      isLoadingOlder,
-      progressKey,
-      onLoadOlder: loadOlder,
-    }),
-    [isLoadingOlder, loadOlder, progressKey, timeline?.hasOlder],
   );
   const turnPresentation = useMemo<TurnPresentation>(
     () => ({
