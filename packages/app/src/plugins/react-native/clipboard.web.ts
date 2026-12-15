@@ -1,12 +1,8 @@
 export async function copyText(text: string): Promise<void> {
-  let writeError: unknown;
   if (typeof navigator.clipboard?.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return;
-    } catch (error) {
-      writeError = error;
-    }
+    // A denied write is a real failure; only a missing API falls back.
+    await navigator.clipboard.writeText(text);
+    return;
   }
 
   // Plain HTTP hosts do not expose the Clipboard API. A user click can still
@@ -32,7 +28,7 @@ export async function copyText(text: string): Promise<void> {
     field.select();
     // A false return means the command did not copy the text.
     if (!document.execCommand?.("copy")) {
-      throw writeError ?? new Error("Clipboard copy is unavailable in this browser");
+      throw new Error("Clipboard copy is unavailable in this browser");
     }
   } finally {
     field.remove();
