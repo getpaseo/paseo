@@ -1,5 +1,5 @@
 import { execCommand } from "@getpaseo/plugin/server";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 
@@ -778,29 +778,42 @@ export function buildStudioTimestamps(params: {
 }
 
 /**
- * Plugins only depend on @getpaseo/plugin, so the daemon's FFmpeg discovery is imported from the
- * host by path. PASEO_FFMPEG and PATH resolution match every other video tool.
+ * Resolves FFmpeg from PASEO_FFMPEG, FFMPEG_PATH, or PATH without importing @getpaseo/server
+ * across package boundaries (builtin plugins are copied into dist/server/builtin-plugins).
  */
 async function loadFfmpegBinaries(): Promise<{ ffmpegPath: string }> {
-  const candidates = [
-    new URL("../../../packages/server/src/server/video-tools/binaries.js", import.meta.url).href,
-    "../../../../packages/server/dist/server/video-tools/binaries.js",
-  ];
-  let lastError: unknown;
-  for (const candidate of candidates) {
+  const envCandidate = process.env.PASEO_FFMPEG?.trim() || process.env.FFMPEG_PATH?.trim();
+  if (envCandidate) {
     try {
-      const module = (await import(candidate)) as {
-        resolveVideoBinaries?: () => Promise<{ ffmpegPath: string }>;
-        resolveFfmpegBinaries?: () => Promise<{ ffmpegPath: string }>;
-      };
-      if (module.resolveVideoBinaries) return module.resolveVideoBinaries();
-      if (module.resolveFfmpegBinaries) return module.resolveFfmpegBinaries();
-    } catch (error) {
-      lastError = error;
+      await access(envCandidate);
+      return { ffmpegPath: envCandidate };
+    } catch {
+      throw new Error(
+        `PASEO_FFMPEG/FFMPEG_PATH points to ${envCandidate}, which does not exist. Fix or unset it.`,
+      );
+    }
+  }
+  const locator = process.platform === "win32" ? "where" : "which";
+  try {
+    const result = await execCommand(locator, ["ffmpeg"]);
+    const first = result.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    if (first) return { ffmpegPath: first };
+  } catch {
+    // Fall through to common system paths.
+  }
+  for (const fallback of ["/usr/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]) {
+    try {
+      await access(fallback);
+      return { ffmpegPath: fallback };
+    } catch {
+      continue;
     }
   }
   throw new Error(
-    `Could not load FFmpeg discovery from the Paseo daemon to join narration chunks: ${errorMessage(lastError)}`,
+    "No ffmpeg executable found on PATH to join narration chunks. Install FFmpeg or set PASEO_FFMPEG.",
   );
 }
 

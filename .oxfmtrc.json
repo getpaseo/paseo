@@ -16,6 +16,8 @@
     "**/*.gen.ts",
     "**/*.gen.tsx",
     "**/*.icon/**",
-    "packages/react-native-enriched-markdown/**"
+    "packages/react-native-enriched-markdown/**",
+    "skills/huashu-art-motion/**",
+    "skills/video-talkcraft/**"
   ]
 }
