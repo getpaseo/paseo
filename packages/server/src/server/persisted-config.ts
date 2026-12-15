@@ -96,6 +96,49 @@ const DaemonAuthSchema = z
   })
   .strict();
 
+/** Saved Breezeblue TTS credentials. BREEZE_API_KEY overrides the saved key at runtime. */
+const DaemonBreezeblueConfigSchema = z
+  .object({
+    apiKey: z.string().trim().min(1).optional(),
+    defaultVoiceId: z.string().trim().min(1).optional(),
+    defaultModelId: z.string().trim().min(1).optional(),
+    baseUrl: z.string().trim().min(1).optional(),
+  })
+  .strict();
+
+function nullishToUndefined<T extends z.ZodType>(schema: T) {
+  return z.preprocess((value) => (value === null ? undefined : value), schema);
+}
+
+export const DEFAULT_BREEZEBLUE_BASE_URL = "https://api.breeze.blue";
+export const DEFAULT_BREEZEBLUE_MODEL_ID = "breeze-tts-2-multilingual";
+
+export interface BreezeblueConfig {
+  apiKey?: string;
+  defaultVoiceId?: string;
+  defaultModelId?: string;
+  baseUrl: string;
+}
+
+/** Accepts `{}` so callers without a config file read as unconfigured. */
+export interface BreezeblueConfigSources {
+  daemon?: PersistedConfig["daemon"];
+}
+
+export function resolveBreezeblueConfig(
+  persisted: BreezeblueConfigSources,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): BreezeblueConfig {
+  const saved = persisted.daemon?.breezeblue;
+  const apiKey = env.BREEZE_API_KEY?.trim() || saved?.apiKey;
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(saved?.defaultVoiceId ? { defaultVoiceId: saved.defaultVoiceId } : {}),
+    ...(saved?.defaultModelId ? { defaultModelId: saved.defaultModelId } : {}),
+    baseUrl: saved?.baseUrl ?? DEFAULT_BREEZEBLUE_BASE_URL,
+  };
+}
+
 const SpeechProviderIdSchema = z
   .string()
   .trim()
@@ -428,6 +471,12 @@ export const PersistedConfigSchema = z
             "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           ),
         auth: DaemonAuthSchema.optional(),
+        // Clients clear a Breezeblue field by sending null, so a saved object may hold nulls.
+        breezeblue: nullishToUndefined(DaemonBreezeblueConfigSchema.partial())
+          .describe(
+            "Breezeblue TTS credentials used by the video_tts_breezeblue tool and the Studio Breezeblue TTS agent.",
+          )
+          .optional(),
         mcpServer: DaemonMcpServerConfigSchema.optional().describe(
           "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
         ),

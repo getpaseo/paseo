@@ -182,6 +182,16 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       scope: "agent",
       permission: "workspace.write",
     });
+    expect(catalog.getTool("video_tts_breezeblue")).toMatchObject({
+      group: "video",
+      scope: "agent",
+      permission: "workspace.write",
+    });
+    expect(catalog.getTool("video_tts_list_voices")).toMatchObject({
+      group: "video",
+      scope: "agent",
+      permission: "workspace.read",
+    });
     expect(catalog.getTool("speak")).toMatchObject({
       group: "voice",
       scope: "agent",
@@ -219,6 +229,8 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
     expect(catalog.getTool("subscribe_change_request")).toBeUndefined();
     expect(catalog.getTool("browser_list_tabs")).toBeUndefined();
     expect(catalog.getTool("video_check_scene")).toBeUndefined();
+    expect(catalog.getTool("video_tts_breezeblue")).toBeUndefined();
+    expect(catalog.getTool("video_tts_list_voices")).toBeUndefined();
     expect(catalog.getTool("create_schedule")).toBeDefined();
     expect(catalog.getTool("create_heartbeat")).toBeDefined();
     expect(catalog.getTool("demo_plugin_tool")).toBeDefined();

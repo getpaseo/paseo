@@ -58,6 +58,8 @@ export const BUILTIN_TOOL_METADATA = {
   video_extract_keyframes: { group: "video", scope: "agent", permission: "workspace.write" },
   video_render_scene: { group: "video", scope: "agent", permission: "workspace.write" },
   video_assemble: { group: "video", scope: "agent", permission: "workspace.write" },
+  video_tts_breezeblue: { group: "video", scope: "agent", permission: "workspace.write" },
+  video_tts_list_voices: { group: "video", scope: "agent", permission: "workspace.read" },
 
   // Orchestration (hosts, workspaces, agents, prompts, permissions, providers, scripts, terminals)
   list_hosts: { group: "orchestration", scope: "both", permission: "daemon.read" },

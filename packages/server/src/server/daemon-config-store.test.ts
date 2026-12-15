@@ -2320,3 +2320,154 @@ test("rejects disabling plugins while an enabled required plugin is configured",
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });
+
+describe("DaemonConfigStore Breezeblue TTS credentials", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function createBreezeblueStore(initialPersisted?: unknown, env: NodeJS.ProcessEnv = {}) {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-breezeblue-"));
+    tempDirs.push(paseoHome);
+    if (initialPersisted) {
+      writeFileSync(
+        path.join(paseoHome, "config.json"),
+        `${JSON.stringify(initialPersisted, null, 2)}\n`,
+      );
+    }
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
+      breezeblueEnv: env,
+      reloadSource: {
+        resolve: (next) => ({ mutable: reloadableConfig(next), overrideControlledPaths: [] }),
+      },
+    });
+    const readDisk = () =>
+      JSON.parse(readFileSync(path.join(paseoHome, "config.json"), "utf8")) as {
+        daemon?: { breezeblue?: Record<string, string> };
+      };
+    return { paseoHome, store, persisted, readDisk };
+  }
+
+  test("starts unconfigured with the default base URL and no key", () => {
+    const { store } = createBreezeblueStore();
+    expect(store.get().breezeblue).toEqual({
+      hasApiKey: false,
+      baseUrl: "https://api.breeze.blue",
+    });
+    expect(store.getBreezeblueConfig()).toEqual({ baseUrl: "https://api.breeze.blue" });
+  });
+
+  test("saves credentials, persists the key, and never exposes it to clients", async () => {
+    const { store, readDisk } = createBreezeblueStore();
+    const config = await store.patch({
+      breezeblue: {
+        apiKey: "  bb-secret  ",
+        defaultVoiceId: "voice-1",
+        defaultModelId: "breeze-tts-2",
+        baseUrl: "https://proxy.example",
+      },
+    });
+
+    expect(config.breezeblue).toEqual({
+      hasApiKey: true,
+      defaultVoiceId: "voice-1",
+      defaultModelId: "breeze-tts-2",
+      baseUrl: "https://proxy.example",
+    });
+    expect(JSON.stringify(config)).not.toContain("bb-secret");
+    expect(readDisk().daemon?.breezeblue).toEqual({
+      apiKey: "bb-secret",
+      defaultVoiceId: "voice-1",
+      defaultModelId: "breeze-tts-2",
+      baseUrl: "https://proxy.example",
+    });
+    expect(store.getBreezeblueConfig()).toEqual({
+      apiKey: "bb-secret",
+      defaultVoiceId: "voice-1",
+      defaultModelId: "breeze-tts-2",
+      baseUrl: "https://proxy.example",
+    });
+  });
+
+  test("a patch that omits the key keeps the saved one and updates only the given fields", async () => {
+    const { store, readDisk } = createBreezeblueStore({
+      version: 1,
+      daemon: { breezeblue: { apiKey: "saved-key", defaultVoiceId: "voice-1" } },
+    });
+    const config = await store.patch({ breezeblue: { defaultVoiceId: "voice-2" } });
+
+    expect(config.breezeblue).toEqual({
+      hasApiKey: true,
+      defaultVoiceId: "voice-2",
+      baseUrl: "https://api.breeze.blue",
+    });
+    expect(readDisk().daemon?.breezeblue).toEqual({
+      apiKey: "saved-key",
+      defaultVoiceId: "voice-2",
+    });
+  });
+
+  test("null or an empty string clears each saved field", async () => {
+    const { store, readDisk } = createBreezeblueStore({
+      version: 1,
+      daemon: {
+        breezeblue: {
+          apiKey: "saved-key",
+          defaultVoiceId: "voice-1",
+          defaultModelId: "breeze-tts-2",
+          baseUrl: "https://proxy.example",
+        },
+      },
+    });
+
+    await store.patch({ breezeblue: { apiKey: "", defaultVoiceId: null } });
+    expect(store.get().breezeblue).toEqual({
+      hasApiKey: false,
+      defaultModelId: "breeze-tts-2",
+      baseUrl: "https://proxy.example",
+    });
+
+    const config = await store.patch({
+      breezeblue: { defaultModelId: null, baseUrl: null },
+    });
+    expect(config.breezeblue).toEqual({ hasApiKey: false, baseUrl: "https://api.breeze.blue" });
+    expect(readDisk().daemon?.breezeblue).toBeUndefined();
+  });
+
+  test("BREEZE_API_KEY satisfies hasApiKey and is used for synthesis over the saved key", async () => {
+    const { store } = createBreezeblueStore(
+      { version: 1, daemon: { breezeblue: { defaultVoiceId: "voice-1" } } },
+      { BREEZE_API_KEY: " env-key " },
+    );
+    expect(store.get().breezeblue).toEqual({
+      hasApiKey: true,
+      defaultVoiceId: "voice-1",
+      baseUrl: "https://api.breeze.blue",
+    });
+    expect(store.getBreezeblueConfig().apiKey).toBe("env-key");
+  });
+
+  test("reload picks up hand-edited credentials without a restart", async () => {
+    const { paseoHome, store, persisted } = createBreezeblueStore();
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      `${JSON.stringify(
+        { ...persisted, daemon: { ...persisted.daemon, breezeblue: { apiKey: "hand-key" } } },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const result = await store.reload();
+
+    expect(result.restartRequiredPaths).not.toContain("daemon.breezeblue");
+    expect(store.get().breezeblue).toEqual({
+      hasApiKey: true,
+      baseUrl: "https://api.breeze.blue",
+    });
+    expect(store.getBreezeblueConfig().apiKey).toBe("hand-key");
+  });
+});

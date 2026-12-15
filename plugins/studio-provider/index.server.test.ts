@@ -8,8 +8,9 @@ import {
   type ProviderRegistration,
   type ProviderSessionConfig,
 } from "@getpaseo/plugin/server/provider";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
@@ -21,7 +22,14 @@ import {
   parseScriptOutput,
   writeHttpFiles,
 } from "./server/adapters.js";
+import { readBreezeblueCredentials } from "./server/adapters.js";
 import { createStudioProvider, readStudioAgents } from "./server/provider.js";
+
+const BRIEF_WAV = Buffer.from([
+  0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74, 0x20,
+  0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00,
+  0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61,
+]);
 
 const roots: string[] = [];
 const servers: Server[] = [];
@@ -187,6 +195,7 @@ describe("studio-provider registration", () => {
     expect(catalog.models.map((model) => model.id)).toEqual([
       "studio:script-runner",
       "studio:http-agent",
+      "studio:breezeblue-tts",
     ]);
     expect(catalog.defaultModel).toBe("studio:script-runner");
   });
@@ -203,7 +212,12 @@ describe("studio-provider registration", () => {
       },
     ]);
     const agents = await readStudioAgents({ home: root, env: {} });
-    expect(agents.map((agent) => agent.id)).toEqual(["script-runner", "http-agent", "narrator"]);
+    expect(agents.map((agent) => agent.id)).toEqual([
+      "script-runner",
+      "http-agent",
+      "breezeblue-tts",
+      "narrator",
+    ]);
   });
 
   test("rejects a malformed agents file", async () => {
@@ -451,5 +465,156 @@ describe("studio-provider interrupts, config, and helpers", () => {
 
   test("rejects malformed HTTP JSON", () => {
     expect(() => parseHttpResponseBody({ status: "weird" })).toThrow("invalid JSON");
+  });
+});
+
+describe("studio-provider breezeblue-tts", () => {
+  test("reads daemon.breezeblue from config.json with the BREEZE_API_KEY override", async () => {
+    const root = await createRoot("studio-breeze-config-");
+    await writeFile(
+      join(root, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          breezeblue: {
+            apiKey: "saved-key",
+            defaultVoiceId: "voice-1",
+            baseUrl: "https://proxy.example",
+          },
+        },
+      }),
+    );
+    await expect(readBreezeblueCredentials(root, {})).resolves.toEqual({
+      apiKey: "saved-key",
+      defaultVoiceId: "voice-1",
+      baseUrl: "https://proxy.example",
+    });
+    await expect(
+      readBreezeblueCredentials(root, { BREEZE_API_KEY: "env-key" }),
+    ).resolves.toMatchObject({ apiKey: "env-key" });
+    const empty = await createRoot("studio-breeze-empty-");
+    await expect(readBreezeblueCredentials(empty, {})).resolves.toEqual({
+      baseUrl: "https://api.breeze.blue",
+    });
+  });
+
+  test("synthesizes the message to outPath inside cwd and returns audio and caption artifacts", async () => {
+    const root = await createRoot("studio-breeze-");
+    await writeFile(
+      join(root, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { breezeblue: { apiKey: "saved-key", defaultVoiceId: "voice-1" } },
+      }),
+    );
+    const received: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      received.push({
+        url: request.url ?? "",
+        headers: request.headers as Record<string, string>,
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      });
+      response.setHeader("content-type", "application/json");
+      response.end(
+        JSON.stringify({
+          audio_base64: BRIEF_WAV.toString("base64"),
+          content_type: "audio/wav",
+          word_timestamps: [
+            { index: 0, word: "Hello", start: 0, end: 0.4 },
+            { index: 1, word: "world.", start: 0.4, end: 0.9 },
+          ],
+        }),
+      );
+    });
+    const port = await trackServer(server);
+    await writeFile(
+      join(root, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          breezeblue: {
+            apiKey: "saved-key",
+            defaultVoiceId: "voice-1",
+            baseUrl: `http://127.0.0.1:${port}`,
+          },
+        },
+      }),
+    );
+
+    const provider = createStudioProvider({ home: root, env: { PASEO_HOME: root } });
+    const harness = await StudioHarness.connect(provider, root);
+    await harness.open({ model: "studio:breezeblue-tts" });
+    await harness.prompt("Hello world.", "studio-session", "tts-task");
+    const completed = await harness.next(
+      (event) =>
+        event.type === "session.turn" && (event.state === "completed" || event.state === "failed"),
+    );
+    expect(completed).toMatchObject({ state: "completed" });
+
+    expect(received).toHaveLength(1);
+    expect(received[0]?.url).toBe("/v1/text-to-speech/voice-1/with-timestamps?output_format=mp3");
+    expect(received[0]?.headers["xi-api-key"]).toBe("saved-key");
+    expect(received[0]?.body).toEqual({
+      text: "Hello world.",
+      model_id: "breeze-tts-2-multilingual",
+    });
+
+    const files = (await readdir(join(root, "audio"))).sort();
+    expect(files).toHaveLength(3);
+    const audioFile = files.find((name) => name.endsWith(".mp3"));
+    expect(audioFile).toBeDefined();
+    const base = join(root, "audio", (audioFile as string).slice(0, -".mp3".length));
+    expect([...readFileSync(`${base}.mp3`)]).toEqual([...BRIEF_WAV]);
+    const timestamps = JSON.parse(readFileSync(`${base}.timestamps.json`, "utf8"));
+    expect(timestamps).toMatchObject({
+      sr: 44_100,
+      total: 0.9,
+      sentences: [expect.objectContaining({ text: "Hello world.", start: 0, end: 0.9, ok: true })],
+    });
+    expect(JSON.parse(readFileSync(`${base}.timing.json`, "utf8"))).toEqual({
+      total: 0.9,
+      sentences: [{ text: "Hello world.", start: 0, end: 0.9 }],
+    });
+    expect(JSON.stringify(harness.events)).not.toContain("saved-key");
+  });
+
+  test("fails the turn with a settings pointer when no API key is configured", async () => {
+    const root = await createRoot("studio-breeze-keyless-");
+    const harness = await StudioHarness.create(root);
+    await harness.open({ model: "studio:breezeblue-tts" });
+    await harness.prompt("Hello world.");
+    const failed = await harness.next(
+      (event) => event.type === "session.turn" && event.state === "failed",
+    );
+    expect(failed).toMatchObject({
+      error: { message: expect.stringContaining("Settings → Tools → Breezeblue TTS") },
+    });
+  });
+
+  test("rejects an outPath that escapes the workspace", async () => {
+    const root = await createRoot("studio-breeze-escape-");
+    await writeFile(
+      join(root, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { breezeblue: { apiKey: "key", defaultVoiceId: "v" } },
+      }),
+    );
+    const harness = await StudioHarness.create(root);
+    await harness.open({
+      model: "studio:breezeblue-tts",
+      providerOptions: { outPath: "../escape.mp3" },
+    });
+    await harness.prompt("Hello world.");
+    const failed = await harness.next(
+      (event) => event.type === "session.turn" && event.state === "failed",
+    );
+    expect(failed).toMatchObject({
+      error: { message: expect.stringContaining("unsafe file path") },
+    });
   });
 });

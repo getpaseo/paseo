@@ -3545,6 +3545,40 @@ export const ko: TranslationResources = {
             title: "동영상",
             hint: "동영상 생성 및 편집",
           },
+          breezeblueTts: {
+            title: "Breezeblue 음성 합성",
+            status: {
+              configured: "설정됨",
+              notConfigured: "설정 안 됨",
+            },
+            apiKey: {
+              label: "API 키",
+              placeholder: "Breezeblue API 키를 붙여넣으세요",
+              savedPlaceholder: "API 키가 저장됨",
+              hint: "video_tts_breezeblue와 Studio Breezeblue TTS 에이전트에서 사용합니다.",
+              clear: "키 지우기",
+              clearConfirmTitle: "Breezeblue API 키를 지울까요?",
+              clearConfirmMessage: "새 키를 저장할 때까지 음성을 생성할 수 없습니다.",
+            },
+            defaultVoiceId: {
+              label: "기본 음성 ID",
+              placeholder: "예: video_tts_list_voices가 반환하는 voice_id",
+              hint: "요청에서 음성을 지정하지 않을 때 사용합니다.",
+            },
+            defaultModelId: {
+              label: "기본 모델 ID",
+              placeholder: "breeze-tts-2-multilingual",
+              hint: "비워 두면 breeze-tts-2-multilingual을 사용합니다.",
+            },
+            baseUrl: {
+              label: "기본 URL",
+              placeholder: "https://api.breeze.blue",
+              hint: "프록시나 자체 호스팅 게이트웨이를 쓸 때만 변경하세요.",
+            },
+            save: "저장",
+            saving: "저장 중...",
+            saveFailed: "Breezeblue 설정을 저장하지 못했습니다.",
+          },
         },
       },
       orchestration: {

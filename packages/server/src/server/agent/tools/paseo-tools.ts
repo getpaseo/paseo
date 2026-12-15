@@ -142,6 +142,11 @@ import {
   type VideoRenderPool,
 } from "../../video-tools/index.js";
 import {
+  resolveBreezeblueConfig,
+  type BreezeblueConfig,
+  type BreezeblueConfigSources,
+} from "../../persisted-config.js";
+import {
   PaseoToolInputError,
   type PaseoToolCatalog,
   type PaseoToolConfig,
@@ -223,6 +228,10 @@ export interface PaseoToolHostDependencies {
   browserToolsEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
   videoRenderPool?: VideoRenderPool | null;
+  /** Resolved Breezeblue TTS credentials for the video TTS tools. */
+  getBreezeblueConfig?: () => BreezeblueConfig;
+  /** Saved config.json used to resolve Breezeblue credentials when no owner is attached. */
+  persistedConfig?: BreezeblueConfigSources;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   paseoHome?: string;
   worktreesRoot?: string;
@@ -1635,6 +1644,8 @@ function createToolCatalog(
     registerTool,
     renderPool: options.videoRenderPool ?? createVideoRenderPool({ logger: childLogger }),
     resolveCallerAgent,
+    getBreezeblueConfig:
+      options.getBreezeblueConfig ?? (() => resolveBreezeblueConfig(options.persistedConfig ?? {})),
     logger: childLogger,
   });
 
