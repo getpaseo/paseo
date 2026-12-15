@@ -25,9 +25,9 @@ export function deriveWorkspaceAgentVisibility(input: {
   }
 
   const activeAgentIds = new Set<string>();
-  const autoOpenAgentIds = new Set<string>();
+  const autoOpenCandidates: Agent[] = [];
   const foreignAgentIds = new Set<string>();
-  for (const agent of agentsByCreation(sessionAgents)) {
+  for (const agent of sessionAgents?.values() ?? []) {
     const ownerId = normalizeWorkspaceOpaqueId(agent.workspaceId);
     if (ownerId !== workspaceId) {
       if (ownerId) {
@@ -39,7 +39,7 @@ export function deriveWorkspaceAgentVisibility(input: {
       // A background agent stays active so a tab opened by id isn't pruned, but never auto-opens.
       activeAgentIds.add(agent.id);
       if (shouldAutoOpenAgent({ agent, sessionAgents, agentDetails })) {
-        autoOpenAgentIds.add(agent.id);
+        autoOpenCandidates.push(agent);
       }
     }
   }
@@ -52,14 +52,12 @@ export function deriveWorkspaceAgentVisibility(input: {
       foreignAgentIds.add(agent.id);
     }
   }
-  return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
-}
-
-// Tabs open in the order their agents were created, so a workspace's first agent stays first.
-function agentsByCreation(agents: Map<string, Agent> | undefined): Agent[] {
-  return [...(agents?.values() ?? [])].sort(
+  // Only auto-open order determines tab placement. Active and foreign IDs are membership checks.
+  autoOpenCandidates.sort(
     (a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id),
   );
+  const autoOpenAgentIds = new Set(autoOpenCandidates.map((agent) => agent.id));
+  return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
 }
 
 function shouldAutoOpenAgent(input: {

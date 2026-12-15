@@ -102,6 +102,10 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 import { SidebarWorkspaceList } from "./sidebar-workspace-list";
+import {
+  resolveSidebarSelectedWorkspace,
+  resolveSidebarWorkspaceHighlightEnabled,
+} from "./sidebar/sidebar-selected-workspace";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
@@ -157,7 +161,14 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const pathname = usePathname();
   const activeWorkspace = useActiveWorkspaceSelection();
   const settingsSidebarWorkspace = useSettingsSidebarWorkspace();
-  const sidebarOriginWorkspace = activeWorkspace ?? settingsSidebarWorkspace;
+  const sidebarOriginWorkspace = resolveSidebarSelectedWorkspace({
+    routeWorkspace: activeWorkspace,
+    settingsSidebarWorkspace,
+  });
+  const selectionEnabled = resolveSidebarWorkspaceHighlightEnabled({
+    pathname,
+    settingsSidebarWorkspace,
+  });
   const closeSidebar = usePanelStore((state) => state.showMobileAgent);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
@@ -402,6 +413,9 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
           <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
             <SidebarWorkspaceBody
               active={active}
+              listActive={!isCompactLayout || active || isCompactSidebarOpen}
+              activeWorkspaceSelection={sidebarOriginWorkspace}
+              selectionEnabled={selectionEnabled}
               closeSidebar={closeSidebar}
               leading={listLeading}
               onAddProject={handleOpenProject}
@@ -430,6 +444,9 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     },
     [
       active,
+      isCompactSidebarOpen,
+      sidebarOriginWorkspace,
+      selectionEnabled,
       closeGestureRef,
       closeSidebar,
       desktopTopScrimHeight,
@@ -522,12 +539,23 @@ function SidebarSelectionHostConnector({
 
 function SidebarWorkspaceBody({
   active,
+  listActive,
+  activeWorkspaceSelection,
+  selectionEnabled,
   closeSidebar,
   leading,
   onAddProject,
   onImportSession,
   parentGestureRef,
-}: Pick<SidebarWorkspaceListProps, "onAddProject" | "onImportSession" | "parentGestureRef"> & {
+}: Pick<
+  SidebarWorkspaceListProps,
+  | "onAddProject"
+  | "onImportSession"
+  | "parentGestureRef"
+  | "activeWorkspaceSelection"
+  | "selectionEnabled"
+> & {
+  listActive: boolean;
   active: boolean;
   closeSidebar: () => void;
   leading: ReactNode;
@@ -598,7 +626,9 @@ function SidebarWorkspaceBody({
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
             onWorkspacePress={closeSidebar}
-            dragGestureHostActive={active}
+            active={listActive}
+            activeWorkspaceSelection={activeWorkspaceSelection}
+            selectionEnabled={selectionEnabled}
           />
         )}
         <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />

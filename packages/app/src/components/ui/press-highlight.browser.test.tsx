@@ -142,6 +142,30 @@ it("leaves the Android row surface alone while pressed and clips the ripple to i
   expect(highlights.calls).toEqual([]);
 });
 
+it("keeps Android rows unclipped through drag and release without a ripple", async () => {
+  const presses = recordPresses();
+  const { getByTestId, rerender } = render(
+    <AndroidPressHighlight
+      testID="row"
+      style={borderedRowStyle}
+      onPress={onPress}
+      onPressIn={presses.onPressIn}
+      onPressOut={presses.onPressOut}
+    />,
+  );
+  const row = getByTestId("row");
+  expect(getComputedStyle(row).overflow).toBe("visible");
+  expect(getComputedStyle(row).borderTopWidth).toBe("1px");
+  fireEvent.mouseDown(row, { button: 0 });
+  fireEvent.mouseUp(row, { button: 0 });
+  await waitFor(() => expect(presses.calls).toEqual(["in", "out"]));
+
+  rerender(<AndroidPressHighlight testID="row" style={rowStyle} />);
+  expect(getComputedStyle(row).overflow).toBe("visible");
+  expect(getComputedStyle(row).borderTopWidth).toBe("0px");
+  expect(getComputedStyle(row).borderRadius).toBe("8px");
+});
+
 it("keeps the caller's border and press handlers on the Android ripple row", async () => {
   const presses = recordPresses();
   const { getByTestId } = render(

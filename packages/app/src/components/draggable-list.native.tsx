@@ -15,6 +15,7 @@ import DraggableFlatList, {
 } from "react-native-draggable-flatlist";
 import type { GestureType } from "react-native-gesture-handler";
 import { withUnistyles } from "react-native-unistyles";
+import { useRetainedPanelActive } from "./retained-panel";
 import { useContentDrag } from "@/components/ui/content-drag";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { createDragHold } from "./drag-reorder/drag-hold";
@@ -117,11 +118,13 @@ export function DraggableList<T>({
   onRefresh,
   extraData,
   simultaneousGestureRef,
-  gestureHostPresented,
   waitFor,
   onDragBegin: onDragBeginProp,
   nestable = false,
 }: DraggableListProps<T>) {
+  // Reattach the native gesture when its retained host reappears without passing
+  // panel activity through the list's data and row renderers.
+  const gestureHostPresented = useRetainedPanelActive();
   const [isDragging, setIsDragging] = useState(false);
   // Inside a sheet the sheet would otherwise take the vertical move from an armed row.
   const contentDrag = useContentDrag();

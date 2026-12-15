@@ -41,7 +41,6 @@ import {
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
 const EMPTY_PLACEMENTS: SidebarWorkspacePlacement[] = [];
-const useIsomorphicLayoutEffect = typeof document !== "undefined" ? useLayoutEffect : useEffect;
 
 export interface SidebarEntriesStore {
   getSnapshot: () => ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -159,7 +158,7 @@ const SidebarDisplayModelContext = createContext<SidebarDisplayModel | null>(nul
 const SidebarListModelContext = createContext<SidebarListModel | null>(null);
 
 export function SidebarModelProvider({
-  active,
+  active = true,
   keyboardNavigationActive = false,
   children,
 }: {
@@ -168,7 +167,7 @@ export function SidebarModelProvider({
   children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const modelActive = active !== false || keyboardNavigationActive;
+  const modelActive = active || keyboardNavigationActive;
   const list = useSidebarWorkspacesList({ enabled: modelActive });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
@@ -356,9 +355,6 @@ export function SidebarModelProvider({
     entriesStoreRef.current = new SidebarEntriesStoreController(filteredWorkspaceEntriesByKey);
   }
   const entriesStore = entriesStoreRef.current;
-  useIsomorphicLayoutEffect(() => {
-    entriesStore.publish(filteredWorkspaceEntriesByKey);
-  }, [entriesStore, filteredWorkspaceEntriesByKey]);
 
   const displayValue = useMemo<SidebarDisplayModel>(
     () => ({
@@ -401,6 +397,14 @@ export function SidebarModelProvider({
       workspaceGroups,
     ],
   );
+  // Keyboard targets keep following the directory while the drawer is closed. Keep both
+  // the retained list and its keyed row subscriptions on the last presented snapshot.
+  const presentedList = useRef(listValue);
+  useLayoutEffect(() => {
+    if (!active) return;
+    presentedList.current = listValue;
+    entriesStore.publish(filteredWorkspaceEntriesByKey);
+  }, [active, entriesStore, filteredWorkspaceEntriesByKey, listValue]);
   const value = useMemo<SidebarModel>(
     () => ({
       shortcutModel,
@@ -411,7 +415,7 @@ export function SidebarModelProvider({
   return (
     <SidebarModelContext.Provider value={value}>
       <SidebarDisplayModelContext.Provider value={displayValue}>
-        <SidebarListModelContext.Provider value={listValue}>
+        <SidebarListModelContext.Provider value={active ? listValue : presentedList.current}>
           {children}
         </SidebarListModelContext.Provider>
       </SidebarDisplayModelContext.Provider>

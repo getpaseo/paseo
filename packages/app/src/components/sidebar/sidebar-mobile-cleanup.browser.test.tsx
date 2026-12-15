@@ -186,10 +186,17 @@ function seedSidebarSession(hosts: SidebarHostFixture[] = DEFAULT_HOSTS): void {
   });
 }
 
-function SidebarListHarness() {
+function SidebarListHarness({ active, selected }: { active: boolean; selected: string | null }) {
   const model = useSidebarListModel();
+  const activeWorkspaceSelection = React.useMemo(
+    () => (selected ? { serverId: SERVER_ID, workspaceId: selected } : null),
+    [selected],
+  );
   return (
     <SidebarWorkspaceList
+      active={active}
+      activeWorkspaceSelection={activeWorkspaceSelection}
+      selectionEnabled
       workspaceGroups={model.workspaceGroups}
       projectIconTargets={model.projectIconTargets}
       pinnedGroups={model.pinnedGroups}
@@ -276,11 +283,11 @@ afterEach(() => {
   });
 });
 
-async function mountSidebarList(
+async function renderSidebarList(
   compact: boolean,
   hosts: SidebarHostFixture[] = DEFAULT_HOSTS,
   readyTestId = `sidebar-project-row-${PROJECT_ID}`,
-): Promise<HTMLDivElement> {
+) {
   await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
   seedSidebarSession(hosts);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -289,23 +296,77 @@ async function mountSidebarList(
   container.style.height = "700px";
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      <Providers compact={compact} queryClient={queryClient}>
-        <View style={compact ? COMPACT_CONTAINER_STYLE : POINTER_CONTAINER_STYLE}>
-          <SidebarListHarness />
-        </View>
-      </Providers>,
-    );
-  });
+  async function present(active: boolean, selected: string | null) {
+    await act(async () => {
+      root.render(
+        <Providers compact={compact} queryClient={queryClient}>
+          <View style={compact ? COMPACT_CONTAINER_STYLE : POINTER_CONTAINER_STYLE}>
+            <SidebarListHarness active={active} selected={selected} />
+          </View>
+        </Providers>,
+      );
+    });
+  }
+  await present(true, null);
   mounted.push({ root, container });
   await expect.poll(() => container.querySelector(`[data-testid="${readyTestId}"]`)).not.toBeNull();
-  return container;
+  return { container, present };
+}
+
+async function mountSidebarList(...args: Parameters<typeof renderSidebarList>) {
+  return (await renderSidebarList(...args)).container;
 }
 
 function centerX(rect: DOMRect): number {
   return rect.left + rect.width / 2;
 }
+
+describe("retained mobile workspace list", () => {
+  it.each([
+    { groupMode: "project", pinned: false },
+    { groupMode: "status", pinned: false },
+    { groupMode: "none", pinned: false },
+    { groupMode: "status", pinned: true },
+  ] as const)(
+    "catches up selection and the collapsed peek on reopen ($groupMode, pinned=$pinned)",
+    async ({ groupMode, pinned }) => {
+      const workspaces = makeWorkspaces();
+      if (pinned) {
+        for (const workspace of workspaces) {
+          workspace.pinnedAt = "2026-03-05T00:00:00.000Z";
+        }
+      }
+      const { container, present } = await renderSidebarList(true, [
+        { serverId: SERVER_ID, label: "Local", workspaces },
+      ]);
+      await act(async () => {
+        useSidebarViewStore.setState({ groupMode });
+      });
+      const row = (id: string) => byTestId(container, `sidebar-workspace-row-${SERVER_ID}:${id}`);
+      await present(true, "ws-main");
+      const main = row("ws-main");
+      expect(main?.getAttribute("aria-selected")).toBe("true");
+      await present(false, "ws-feature");
+      expect(row("ws-main")).toBe(main);
+      expect(main?.getAttribute("aria-selected")).toBe("true");
+      await present(true, "ws-feature");
+      expect(row("ws-main")?.getAttribute("aria-selected")).toBe("false");
+      expect(row("ws-feature")?.getAttribute("aria-selected")).toBe("true");
+
+      await act(async () => {
+        useSidebarCollapsedSectionsStore.setState(
+          pinned ? { collapsedPinned: true } : { collapsedWorkspaces: true },
+        );
+      });
+      expect(row("ws-main")).toBeNull();
+      expect(row("ws-feature")?.getAttribute("aria-selected")).toBe("true");
+      await present(false, "ws-main");
+      await present(true, "ws-main");
+      expect(row("ws-feature")).toBeNull();
+      expect(row("ws-main")?.getAttribute("aria-selected")).toBe("true");
+    },
+  );
+});
 
 describe("mobile sidebar project row cleanup", () => {
   it("removes phone project kebab, moves section and project chevrons inline, and aligns right-rail controls on x=368 with zero overlap", async () => {

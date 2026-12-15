@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import { createInitialDrawDistanceExpansion, initialDrawDistance } from "./initial-draw-distance";
+
+it("reserves half a phone screen for an early fling and caps the first pass on tall screens", () => {
+  expect(initialDrawDistance(800)).toBe(400);
+  expect(initialDrawDistance(1400)).toBe(500);
+});
 
 function mountInitialBuffer() {
   let nextId = 0;

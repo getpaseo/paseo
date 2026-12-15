@@ -47,7 +47,7 @@ import {
 import { EndPinnedScrollView } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
-import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
+import { createInitialDrawDistanceExpansion, initialDrawDistance } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
   StreamRenderInput,
@@ -179,9 +179,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     strategy,
   } = props;
   const isActive = useRetainedPanelActive();
-  // Keep a screenful in reserve for a fling that starts before the full buffer mounts.
   const [drawDistance, setDrawDistance] = useState(() =>
-    Math.min(Dimensions.get("window").height, NATIVE_STREAM_DRAW_DISTANCE),
+    initialDrawDistance(Dimensions.get("window").height),
   );
   const [drawDistanceExpansion] = useState(() =>
     createInitialDrawDistanceExpansion(

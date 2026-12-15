@@ -1,6 +1,10 @@
 import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
+import {
+  Platform,
+  type GestureResponderEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Archive from "lucide-react-native/icons/archive";
 import CheckSquare from "lucide-react-native/icons/square-check-big";
@@ -489,7 +493,8 @@ export function SidebarWorkspaceContextMenu({
         {...triggerProps}
         {...checkboxSpaceKeyProps}
         accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
-        highlightStyle={highlightStyle}
+        // Android workspace rows already acknowledge accepted taps with PaseoPressFeedback.
+        highlightStyle={Platform.OS === "android" ? undefined : highlightStyle}
       >
         {children}
       </ContextMenuTrigger>

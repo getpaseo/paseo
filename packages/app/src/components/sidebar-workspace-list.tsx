@@ -28,15 +28,11 @@ import {
   type Ref,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { router, usePathname, type Href } from "expo-router";
+import { router, type Href } from "expo-router";
 import {
   navigateToWorkspace,
   type ActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import {
-  useSidebarSelectedWorkspace,
-  useSidebarWorkspaceHighlightEnabled,
-} from "@/components/sidebar/sidebar-selected-workspace";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -107,6 +103,7 @@ import {
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { activeWorkspaceSelectionKey } from "@/components/sidebar/sidebar-selected-workspace";
 import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
@@ -224,10 +221,6 @@ function isProjectSelectedByRoute(input: {
   );
 }
 
-function activeWorkspaceSelectionKey(selection: ActiveWorkspaceSelection | null): string {
-  return selection ? `${selection.serverId}:${selection.workspaceId}` : "";
-}
-
 function selectionForSelectedWorkspace(
   selected: boolean,
   workspace: SidebarWorkspaceEntry,
@@ -236,6 +229,9 @@ function selectionForSelectedWorkspace(
 }
 
 interface SidebarWorkspaceListProps {
+  active: boolean;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
+  selectionEnabled: boolean;
   workspaceGroups: SidebarWorkspaceGroup[];
   /** What `useProjectIcons` is asked for, straight from the projection. See `SidebarProjection`. */
   projectIconTargets: SidebarProjectIconTarget[];
@@ -259,7 +255,6 @@ interface SidebarWorkspaceListProps {
   onImportSession?: () => void;
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close) */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
   /** Scrolls ahead of the Pinned section. */
   leading?: ReactNode;
 }
@@ -1514,7 +1509,6 @@ function ProjectBlock({
   parentGestureRef,
   onWorkspaceReorder,
   useNestable,
-  dragGestureHostActive,
   manualSort,
   onWorktreeCreated,
   drag,
@@ -1543,7 +1537,6 @@ function ProjectBlock({
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   onWorkspaceReorder: (projectViewKey: string, workspaces: SidebarWorkspacePlacement[]) => void;
   useNestable: boolean;
-  dragGestureHostActive?: boolean;
   manualSort: boolean;
   onWorktreeCreated?: (workspaceId: string) => void;
   drag: () => void;
@@ -1704,7 +1697,6 @@ function ProjectBlock({
                 useDragHandle
                 nestable={useNestable}
                 simultaneousGestureRef={parentGestureRef}
-                gestureHostPresented={dragGestureHostActive}
                 containerStyle={styles.workspaceListContainer}
               />
             </>
@@ -1938,7 +1930,6 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.parentGestureRef === next.parentGestureRef &&
     previous.onWorkspaceReorder === next.onWorkspaceReorder &&
     previous.useNestable === next.useNestable &&
-    previous.dragGestureHostActive === next.dragGestureHostActive &&
     previous.manualSort === next.manualSort &&
     previous.onWorktreeCreated === next.onWorktreeCreated &&
     previous.drag === next.drag &&
@@ -1991,7 +1982,13 @@ function areProjectBlockSelectionsEqual(
 
 const MemoProjectBlock = memo(ProjectBlock, areProjectBlockPropsEqual);
 
-export function SidebarWorkspaceList({
+// Keep the mounted scroll view and rows in place until the drawer is requested again.
+// A settled close and the following route update can arrive in separate commits.
+export const SidebarWorkspaceList = memo(WorkspaceList, (_previous, next) => !next.active);
+
+function WorkspaceList({
+  activeWorkspaceSelection,
+  selectionEnabled,
   workspaceGroups,
   projectIconTargets,
   pinnedGroups,
@@ -2011,10 +2008,8 @@ export function SidebarWorkspaceList({
   onAddProject,
   onImportSession,
   parentGestureRef,
-  dragGestureHostActive,
   leading,
 }: SidebarWorkspaceListProps) {
-  const pathname = usePathname();
   const hosts = useHosts();
   const rowItems = useSidebarRowItems();
   const { toasts: toastsEnd } = useSidebarListBottomInsets();
@@ -2075,6 +2070,7 @@ export function SidebarWorkspaceList({
   const content =
     groupMode !== "project" ? (
       <SidebarGroupedModeList
+        activeWorkspaceSelection={activeWorkspaceSelection}
         workspaceGroups={workspaceGroups}
         pinnedGroups={pinnedGroups}
         workspaceEntriesByKey={workspaceEntriesByKey}
@@ -2087,7 +2083,6 @@ export function SidebarWorkspaceList({
         onPinnedWorkspaceReorder={handlePinnedWorkspaceReorder}
         sidebarFilterEmpty={sidebarFilterEmpty}
         parentGestureRef={parentGestureRef}
-        dragGestureHostActive={dragGestureHostActive}
         leading={leading}
       />
     ) : (
@@ -2105,8 +2100,8 @@ export function SidebarWorkspaceList({
         sidebarFilterEmpty={sidebarFilterEmpty}
         hasActiveProjectFilter={hasActiveProjectFilter}
         parentGestureRef={parentGestureRef}
-        dragGestureHostActive={dragGestureHostActive}
-        pathname={pathname}
+        activeWorkspaceSelection={activeWorkspaceSelection}
+        selectionEnabled={selectionEnabled}
         hostBadgeByServerId={hostBadgeByServerId}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         supportsPinningByServerId={supportsPinningByServerId}
@@ -2135,6 +2130,7 @@ export function SidebarWorkspaceList({
  * above it was status-only.
  */
 function SidebarGroupedModeList({
+  activeWorkspaceSelection,
   workspaceGroups,
   pinnedGroups,
   workspaceEntriesByKey,
@@ -2147,9 +2143,9 @@ function SidebarGroupedModeList({
   onPinnedWorkspaceReorder,
   sidebarFilterEmpty,
   parentGestureRef,
-  dragGestureHostActive,
   leading,
 }: {
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   workspaceGroups: SidebarWorkspaceGroup[];
   pinnedGroups: PinnedSidebarGroups;
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
@@ -2162,7 +2158,6 @@ function SidebarGroupedModeList({
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
   sidebarFilterEmpty: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
   leading?: ReactNode;
 }) {
   const showShortcutBadges = useShowShortcutBadges();
@@ -2177,6 +2172,7 @@ function SidebarGroupedModeList({
 
   return (
     <SidebarStatusWorkspaceList
+      activeWorkspaceSelection={activeWorkspaceSelection}
       groups={workspaceGroups}
       pinnedWorkspaces={pinnedWorkspaces}
       projectIconByProjectViewKey={projectIconByProjectViewKey}
@@ -2189,7 +2185,6 @@ function SidebarGroupedModeList({
       onPinnedWorkspaceReorder={onPinnedWorkspaceReorder}
       sidebarFilterEmpty={sidebarFilterEmpty}
       parentGestureRef={parentGestureRef}
-      dragGestureHostActive={dragGestureHostActive}
       leading={leading}
     />
   );
@@ -2234,8 +2229,8 @@ function ProjectModeList({
   sidebarFilterEmpty,
   hasActiveProjectFilter,
   parentGestureRef,
-  dragGestureHostActive,
-  pathname,
+  activeWorkspaceSelection,
+  selectionEnabled,
   hostBadgeByServerId,
   supportsMultiplicityByServerId,
   supportsPinningByServerId,
@@ -2244,6 +2239,7 @@ function ProjectModeList({
   leading,
 }: Omit<
   SidebarWorkspaceListProps,
+  | "active"
   | "workspaceGroups"
   | "workspaceEntriesByKey"
   | "projectIconTargets"
@@ -2256,7 +2252,6 @@ function ProjectModeList({
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty: boolean;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
-  pathname: string;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
@@ -2287,8 +2282,6 @@ function ProjectModeList({
   const getProjectOrder = useSidebarOrderStore((state) => state.getProjectOrder);
   const setProjectOrder = useSidebarOrderStore((state) => state.setProjectOrder);
 
-  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
-  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const { pinnedChats, unpinnedProjects, unpinnedUnownedWorkspaces } = pinnedGroups;
   const noProjectCollapsed = useSidebarCollapsedSectionsStore((state) =>
     state.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
@@ -2565,7 +2558,6 @@ function ProjectModeList({
           parentGestureRef={parentGestureRef}
           onWorkspaceReorder={handleWorkspaceReorder}
           useNestable={platformIsNative}
-          dragGestureHostActive={dragGestureHostActive}
           onWorktreeCreated={handleWorktreeCreated}
           drag={dragState.drag}
           isDragging={dragState.isDragging}
@@ -2587,7 +2579,6 @@ function ProjectModeList({
       handleWorktreeCreated,
       manualSort,
       parentGestureRef,
-      dragGestureHostActive,
       handleWorkspaceReorder,
       hostBadgeByServerId,
       supportsMultiplicityByServerId,
@@ -2723,7 +2714,6 @@ function ProjectModeList({
         useDragHandle
         nestable={platformIsNative}
         simultaneousGestureRef={parentGestureRef}
-        gestureHostPresented={dragGestureHostActive}
         containerStyle={styles.projectListContainer}
       />
     </>
@@ -2767,7 +2757,6 @@ function ProjectModeList({
                   useDragHandle
                   nestable={platformIsNative}
                   simultaneousGestureRef={parentGestureRef}
-                  gestureHostPresented={dragGestureHostActive}
                   containerStyle={styles.workspaceListContainer}
                 />
               )}

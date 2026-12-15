@@ -171,9 +171,10 @@ override a scroll away because they can arrive after the action that requested t
 
 ### Draw distance
 
-The native timeline starts with one window-height of draw distance, up to 2000 px. This keeps
-nearby rows ready for a fling during placement. Once the chat is placed, history is visible, and
-the sidebar has settled, the timeline schedules expansion to 2000 px through two frame callbacks.
+The native timeline starts with half a window of overscan, up to 500 px. This leaves room for
+an early fling while limiting how much offscreen Markdown must mount before the first paint.
+Once the chat is placed, history is visible, and the sidebar has settled, the timeline schedules
+expansion to 2000 px through two frame callbacks.
 The callbacks leave time for the reveal to paint. Verify the actual reveal on the device.
 A drag cancels a pending expansion and uses the existing buffer as the window moves. Expansion
 resumes when the gesture settles, including momentum. In an Android emulator capture, expanding

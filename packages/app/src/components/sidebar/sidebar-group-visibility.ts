@@ -46,7 +46,7 @@ export function createWorkspaceVisibilityPolicy<T extends { workspaceKey: string
   };
 }
 
-function isOpenWorkspace(
+export function isOpenWorkspace(
   item: SidebarGroupItem,
   selection: ActiveWorkspaceSelection | null,
 ): boolean {

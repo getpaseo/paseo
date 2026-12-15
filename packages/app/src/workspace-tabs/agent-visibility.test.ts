@@ -164,6 +164,46 @@ describe("workspace agent visibility", () => {
     expect([...result.autoOpenAgentIds]).toEqual([first.id, second.id, third.id]);
   });
 
+  it("orders only auto-open candidates even with thousands of other host agents", () => {
+    const local = { cwd: "/repo", workspaceId: WORKSPACE_ID };
+    const agents = new Map<string, Agent>();
+    let unrelatedDateReads = 0;
+    const unrelated = makeAgent({ id: "other", cwd: "/elsewhere", workspaceId: "ws-2" });
+    for (let index = 0; index < 17_000; index++) {
+      const id = `other-${index}`;
+      agents.set(id, {
+        ...unrelated,
+        id,
+        get createdAt() {
+          unrelatedDateReads++;
+          return unrelated.createdAt;
+        },
+      });
+    }
+    const later = new Date("2026-03-05T00:00:00Z");
+    for (const agent of [
+      makeAgent({ ...local, id: "a", createdAt: later }),
+      makeAgent({ ...local, id: "c", parentAgentId: "other-1" }),
+      makeAgent({ ...local, id: "b" }),
+      makeAgent({ ...local, id: "child", parentAgentId: "b" }),
+      makeAgent({ ...local, id: "archived", archivedAt: later }),
+      makeAgent({ ...local, id: "background", background: true }),
+    ]) {
+      agents.set(agent.id, agent);
+    }
+
+    const result = deriveWorkspaceAgentVisibility({
+      sessionAgents: agents,
+      workspaceId: WORKSPACE_ID,
+    });
+
+    expect([...result.autoOpenAgentIds]).toEqual(["b", "c", "a"]);
+    expect(result.activeAgentIds).toEqual(new Set(["a", "b", "c", "child", "background"]));
+    expect(result.foreignAgentIds.size).toBe(17_000);
+    expect(result.foreignAgentIds.has("other-1")).toBe(true);
+    expect(unrelatedDateReads).toBe(0);
+  });
+
   it("keeps a background agent active without auto-opening its tab", () => {
     const visible = makeAgent({ id: "visible", cwd: "/repo", workspaceId: WORKSPACE_ID });
     const classifier = makeAgent({

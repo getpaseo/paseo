@@ -53,17 +53,17 @@ export const PressHighlight = forwardRef<View, PressHighlightProps>(function Pre
   const hasRipple = highlightStyle != null;
   const rippleStyle = useCallback(
     (state: PressableStateCallbackType) => [
-      hasRipple && styles.rippleBorderReset,
+      styles.rippleBorderReset,
       typeof style === "function" ? style(state) : style,
-      hasRipple && styles.rippleClip,
+      styles.rippleClip,
     ],
-    [style, hasRipple],
+    [style],
   );
   return (
     <RipplePressable
       {...props}
       ref={ref}
-      pressableStyle={rippleStyle}
+      pressableStyle={hasRipple ? rippleStyle : style}
       uniProps={hasRipple ? rippleColorMapping : undefined}
       unstable_pressDelay={unstable_pressDelay}
     />

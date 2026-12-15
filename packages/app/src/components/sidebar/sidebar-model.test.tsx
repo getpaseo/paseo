@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
@@ -234,6 +234,55 @@ describe("sidebar model", () => {
       expect(result.current.workspaceEntriesByKey.get(chat.workspaceKey)).toBeDefined();
     }
   });
+
+  it.each(["project", "status"] as const)(
+    "keeps %s rows still while hidden but updates keyboard targets",
+    (mode) => {
+      act(() => {
+        seedTwoProjects();
+        useSidebarViewStore.getState().setGroupMode(mode);
+      });
+
+      const snapshots: ReturnType<typeof useSidebarListModel>[] = [];
+      let shortcuts: string[] = [];
+      function Reader() {
+        snapshots.push(useSidebarListModel());
+        shortcuts = useSidebarModel().shortcutModel.shortcutTargets.map(
+          (target) => target.workspaceId,
+        );
+        return null;
+      }
+      function sidebar(active: boolean) {
+        return (
+          <SidebarModelProvider active={active} keyboardNavigationActive>
+            <Reader />
+          </SidebarModelProvider>
+        );
+      }
+      const view = render(sidebar(true));
+      const shown = snapshots.at(-1)!;
+      const entries = shown.entriesStore.getSnapshot();
+      expect(entries.size).toBe(2);
+
+      view.rerender(sidebar(false));
+      act(() => {
+        seedSessionWorkspaces(SERVER_ID, new Map([["ws-1", makeWorkspace({ status: "running" })]]));
+      });
+
+      expect(shortcuts).toEqual(["ws-1"]);
+      expect(snapshots.at(-1)).toBe(shown);
+      expect(shown.entriesStore.getSnapshot()).toBe(entries);
+
+      view.rerender(sidebar(true));
+      const reopened = snapshots.at(-1)!;
+      expect(reopened.shortcutModel.shortcutTargets.map((target) => target.workspaceId)).toEqual(
+        shortcuts,
+      );
+      expect(reopened.entriesStore.getSnapshot().size).toBe(1);
+      expect(reopened.entriesStore.getEntry(`${SERVER_ID}:ws-1`)?.statusBucket).toBe("running");
+      view.unmount();
+    },
+  );
 
   it("does not wake on workspace or pin updates while inactive (closed mobile sidebar)", () => {
     act(() => {

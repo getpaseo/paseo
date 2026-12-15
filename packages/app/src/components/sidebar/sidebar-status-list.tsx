@@ -19,7 +19,8 @@ import { useTranslation } from "react-i18next";
 import { View, Text } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { useSidebarSelectedWorkspace } from "@/components/sidebar/sidebar-selected-workspace";
+import { activeWorkspaceSelectionKey } from "@/components/sidebar/sidebar-selected-workspace";
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import { type SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
@@ -77,6 +78,7 @@ import { SidebarGroupChevron, sidebarGroupStyles } from "@/components/sidebar/si
 import { projectIconForViewKey } from "@/projects/icons";
 import { WorkspacesSectionHeader } from "@/components/sidebar/workspaces-section-header";
 import {
+  isOpenWorkspace,
   selectCollapsedRow,
   selectSidebarGroupVisibility,
 } from "@/components/sidebar/sidebar-group-visibility";
@@ -132,6 +134,7 @@ function statusWorkspaceKeyExtractor(workspace: SidebarWorkspaceEntry): string {
 }
 
 interface StatusWorkspaceListProps {
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   groups: SidebarWorkspaceGroup[];
   pinnedWorkspaces: SidebarWorkspaceEntry[];
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
@@ -145,12 +148,12 @@ interface StatusWorkspaceListProps {
   /** Swaps the group list for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty?: boolean;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
   /** Scrolls ahead of the Pinned section. */
   leading?: ReactNode;
 }
 
 export function SidebarStatusWorkspaceList({
+  activeWorkspaceSelection,
   groups,
   pinnedWorkspaces,
   projectIconByProjectViewKey,
@@ -163,11 +166,9 @@ export function SidebarStatusWorkspaceList({
   onPinnedWorkspaceReorder,
   sidebarFilterEmpty = false,
   parentGestureRef,
-  dragGestureHostActive,
   leading,
 }: StatusWorkspaceListProps) {
   const { t } = useTranslation();
-  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const collapsedWorkspaceGroupKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedWorkspaceGroupKeys,
   );
@@ -280,6 +281,7 @@ export function SidebarStatusWorkspaceList({
       },
     ) => (
       <StatusWorkspaceRow
+        selected={isOpenWorkspace(workspace, activeWorkspaceSelection)}
         key={workspace.workspaceKey}
         workspace={workspace}
         {...buildStatusRowProjectPresentation({
@@ -298,6 +300,7 @@ export function SidebarStatusWorkspaceList({
       />
     ),
     [
+      activeWorkspaceSelection,
       hostBadgeByServerId,
       onToggleWorkspacePin,
       onWorkspacePress,
@@ -325,6 +328,7 @@ export function SidebarStatusWorkspaceList({
     <SidebarFilterEmptyState />
   ) : (
     <StatusGroupList
+      activeWorkspaceSelection={activeWorkspaceSelection}
       groups={groups}
       collapsedWorkspaceGroupKeys={collapsedWorkspaceGroupKeys}
       expandedGroupKeys={expandedGroupKeys}
@@ -362,6 +366,7 @@ export function SidebarStatusWorkspaceList({
                 <DraggableList
                   testID="sidebar-pinned-list"
                   data={visiblePinnedWorkspaces}
+                  extraData={activeWorkspaceSelectionKey(activeWorkspaceSelection)}
                   keyExtractor={statusWorkspaceKeyExtractor}
                   renderItem={renderPinnedWorkspace}
                   onDragEnd={onPinnedWorkspaceReorder}
@@ -369,7 +374,6 @@ export function SidebarStatusWorkspaceList({
                   useDragHandle
                   nestable={platformIsNative}
                   simultaneousGestureRef={parentGestureRef}
-                  gestureHostPresented={dragGestureHostActive}
                 />
               )}
               {canTogglePinnedWorkspaces ? (
@@ -407,6 +411,7 @@ export function SidebarStatusWorkspaceList({
 }
 
 function StatusGroupList({
+  activeWorkspaceSelection,
   groups,
   collapsedWorkspaceGroupKeys,
   expandedGroupKeys,
@@ -419,6 +424,7 @@ function StatusGroupList({
   supportsPinningByServerId,
   onToggleWorkspacePin,
 }: {
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   groups: SidebarWorkspaceGroup[];
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   expandedGroupKeys: ReadonlySet<string>;
@@ -435,6 +441,7 @@ function StatusGroupList({
     <>
       {groups.map((group) => (
         <StatusGroupRows
+          activeWorkspaceSelection={activeWorkspaceSelection}
           key={group.key}
           group={group}
           collapsed={collapsedWorkspaceGroupKeys.has(group.key)}
@@ -459,6 +466,7 @@ const STATUS_GROUP_VISIBILITY = {
 };
 
 function StatusGroupRows({
+  activeWorkspaceSelection,
   group,
   collapsed: collapsedByHeader,
   workspacesExpanded,
@@ -471,6 +479,7 @@ function StatusGroupRows({
   supportsPinningByServerId,
   onToggleWorkspacePin,
 }: {
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   group: SidebarWorkspaceGroup;
   collapsed: boolean;
   workspacesExpanded: boolean;
@@ -483,7 +492,6 @@ function StatusGroupRows({
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
 }) {
-  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   // A group with no header has nothing to collapse it with.
   const hasHeader = group.leading !== null;
   const collapsed = hasHeader && collapsedByHeader;
@@ -508,6 +516,7 @@ function StatusGroupRows({
   function renderWorkspaceRow(workspace: SidebarWorkspaceEntry) {
     return (
       <StatusWorkspaceRow
+        selected={isOpenWorkspace(workspace, activeWorkspaceSelection)}
         key={workspace.workspaceKey}
         workspace={workspace}
         {...buildStatusRowProjectPresentation({
@@ -656,6 +665,7 @@ function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
 }
 
 const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
+  selected,
   workspace,
   hostBadge,
   projectName,
@@ -669,6 +679,7 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   isDragging = false,
   dragHandleProps,
 }: {
+  selected: boolean;
   workspace: SidebarWorkspaceEntry;
   hostBadge: HostBadgeModel | null;
   projectName: string | null;
@@ -683,11 +694,6 @@ const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
   isDragging?: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
 }) {
-  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
-  const selected =
-    activeWorkspaceSelection?.serverId === workspace.serverId &&
-    activeWorkspaceSelection?.workspaceId === workspace.workspaceId;
-
   const handlePress = useCallback(() => {
     if (!workspace.serverId) return;
     navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
