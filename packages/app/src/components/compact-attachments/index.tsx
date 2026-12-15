@@ -210,16 +210,14 @@ function SeveralAttachments({
       onLayout={handleLineLayout}
       clips
     >
-      <View style={fits === false ? styles.measureOnly : undefined}>
-        <AttachmentChips
-          entries={entries}
-          disabled={disabled}
-          onOpen={onOpenChip}
-          onLayout={handleChipsLayout}
-          natural
-          hidden={fits !== true}
-        />
-      </View>
+      <AttachmentChips
+        entries={entries}
+        disabled={disabled}
+        onOpen={onOpenChip}
+        onLayout={handleChipsLayout}
+        natural
+        hidden={fits !== true}
+      />
       {fits === false ? (
         <View style={styles.summarySlot}>
           <AttachmentSummary
@@ -253,9 +251,6 @@ const styles = StyleSheet.create(() => {
     line: { ...line, alignSelf: "stretch" },
     lineHugs: { ...line, alignSelf: "flex-start" },
     clipped: { overflow: "hidden" },
-    // Takes no room in the line, so the line is as wide as the summary. A row, so the chips
-    // keep their natural width along it rather than being stretched to this box's none.
-    measureOnly: { width: 0, flexDirection: "row" },
     summarySlot: { flexShrink: 1, minWidth: 0, flexDirection: "row" },
   };
 });
