@@ -958,6 +958,30 @@ describe("deriveSidebarLoadingState", () => {
       }),
     ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
   });
+
+  it("reports initial-load while the host registry has not finished loading yet", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: false,
+        serverIds: [],
+        hydratedServerIds: [],
+        hasProjects: false,
+      }),
+    ).toEqual({ isLoading: true, isInitialLoad: true, isRevalidating: false });
+  });
+
+  it("clears initial-load once the host registry finishes with zero registered hosts", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: [],
+        hydratedServerIds: [],
+        hasProjects: false,
+      }),
+    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+  });
 });
 
 function workspacePlacement(input: {

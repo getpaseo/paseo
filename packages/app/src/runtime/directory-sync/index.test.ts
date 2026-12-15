@@ -357,6 +357,25 @@ describe("DirectorySync session readiness", () => {
     finishRead({ agents: new Map(), workspaces: new Map(), projects: new Map() });
     await restored;
     expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(true);
+    expect(
+      useSessionStore.getState().sessions["restoring-empty-cache"]?.hasWorkspaceDirectorySnapshot,
+    ).toBe(false);
+    directory.dispose();
+  });
+
+  it("marks a workspace directory snapshot available when an empty cache has a persisted workspace checkpoint", async () => {
+    const directory = createCachedDirectory("restoring-empty-checkpoint", async () => ({
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { workspaces: { generation: "gen-1", afterSeq: 0 } },
+    }));
+
+    await directory.restoreCachedDirectory();
+
+    const session = useSessionStore.getState().sessions["restoring-empty-checkpoint"];
+    expect(session?.hasRestoredCachedDirectory).toBe(true);
+    expect(session?.hasWorkspaceDirectorySnapshot).toBe(true);
     directory.dispose();
   });
 
