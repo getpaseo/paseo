@@ -430,7 +430,7 @@ describe("archiveWorkspacesWithUndo", () => {
     });
   });
 
-  it("notes a folder left behind by an older archive without taking a newer archive's Undo", async () => {
+  it("holds a folder left behind by an older archive until a newer archive's Undo is gone", async () => {
     const host = createClient();
     const toast = createToastHost();
     const committed: string[] = [];
@@ -441,23 +441,26 @@ describe("archiveWorkspacesWithUndo", () => {
       directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" },
     });
     await first;
-
-    expect({
+    const whileUndoIsUp = {
       toast: toast.shownTestID,
       variant: toast.shownVariant,
       message: toast.shownMessage,
+    };
+    toast.timeOut();
+
+    expect({
+      whileUndoIsUp,
+      afterUndoIsGone: { variant: toast.shownVariant, message: toast.shownMessage },
       committed,
-      undone: undoLatestWorkspaceArchive(),
-      undoB: host.undoRequested("b"),
     }).toEqual({
-      toast: "workspace-archived-toast",
-      variant: "warning",
-      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      whileUndoIsUp: { toast: "workspace-archived-toast", variant: "default", message: null },
+      afterUndoIsGone: {
+        variant: "warning",
+        message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      },
       committed: ["a"],
-      undone: true,
-      undoB: true,
     });
-    host.finishArchive("b", { canceled: true });
+    host.finishArchive("b");
     await second;
   });
 
