@@ -87,12 +87,14 @@ function handleUndoWindowSettled(toast: ToastApi, reason?: ToastDismissReason): 
   if (reason === "replaced") {
     // Another toast (such as an error) just replaced this Undo toast; wait until the host clears
     // instead of overwriting the replacing toast before it renders.
-    toast.whenIdle?.(() => {
-      if (!activeWindowByHost.has(toast)) {
-        flushDirectoryLeftBehindNotices(toast);
-      }
-    });
-    return;
+    if (toast.whenIdle) {
+      toast.whenIdle(() => {
+        if (!activeWindowByHost.has(toast)) {
+          flushDirectoryLeftBehindNotices(toast);
+        }
+      });
+      return;
+    }
   }
   flushDirectoryLeftBehindNotices(toast);
 }

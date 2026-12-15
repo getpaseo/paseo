@@ -10,6 +10,8 @@ import {
   type ToastApi,
   type ToastState,
 } from "@/components/toast-host";
+import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { ToastProvider, useToast } from "@/contexts/toast-context";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -468,6 +470,53 @@ describe("ToastViewport", () => {
     });
     expect(idleRan).toBe(true);
     expect(shownMessage()).toBe("Queued folder warning");
+  });
+
+  it("forwards whenIdle through SidebarToastRegion so queued warnings appear after a replacing error clears", () => {
+    vi.useFakeTimers();
+    let sidebarApi: ToastApi | null = null;
+    function CaptureSidebarToast() {
+      sidebarApi = useToast();
+      return null;
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        <SafeAreaProvider>
+          <ToastProvider>
+            <SidebarToastRegion active>
+              <SidebarToastStage>
+                <CaptureSidebarToast />
+              </SidebarToastStage>
+            </SidebarToastRegion>
+          </ToastProvider>
+        </SafeAreaProvider>,
+      );
+    });
+    const toast = sidebarApi!;
+    const showWarning = () => {
+      toast.show("Sidebar folder warning", { variant: "warning", durationMs: 5000 });
+    };
+    const handleUndoDismiss = (reason?: string) => {
+      if (reason === "replaced") {
+        toast.whenIdle?.(showWarning);
+      }
+    };
+
+    act(() => {
+      toast.show("Sidebar undo", { durationMs: 6000, onDismiss: handleUndoDismiss });
+    });
+    act(() => {
+      toast.error("Sidebar failure");
+    });
+    expect(shownMessage()).toBe("Sidebar failure");
+
+    act(() => {
+      vi.advanceTimersByTime(3200);
+    });
+    expect(shownMessage()).toBe("Sidebar folder warning");
   });
 });
 
