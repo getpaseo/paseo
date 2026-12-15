@@ -257,9 +257,11 @@ test("the Nightly workflow publishes only to the rolling release and dispatches 
   );
 });
 
-test("nightly-ios.yml is workflow_dispatch-only and never starts on any tag or branch push", () => {
+test("nightly-ios.yml is workflow_dispatch-only and distributes to the Paseo Beta TestFlight group", () => {
   const path = "packages/app/.eas/workflows/nightly-ios.yml";
-  assert.deepEqual(Object.keys(triggersOf(workflows.get(path))), ["workflow_dispatch"]);
+  const workflow = workflows.get(path);
+  assert.deepEqual(Object.keys(triggersOf(workflow)), ["workflow_dispatch"]);
+  assert.deepEqual(workflow.jobs.distribute_ios.params.external_groups, ["Paseo Beta"]);
   for (const tag of ["v0.21.4", "v0.21.4-beta.1", `v${NIGHTLY_VERSION}`, NIGHTLY_RELEASE_TAG]) {
     assert.ok(!startedWorkflows({ name: "push", tag }).includes(path), tag);
   }

@@ -2,7 +2,7 @@ name: Nightly iOS
 
 # Dispatched by .github/workflows/nightly.yml (or manually via eas workflow:run).
 # Builds pinned marketing version 0.999.0 with monotonic YYYYMMDDNN build numbers
-# under sh.paseo and distributes to the "Paseo Nightly" external TestFlight group.
+# under sh.paseo and distributes to the "Paseo Beta" external TestFlight group.
 # Never triggers on git push or tags, and never submits to App Store Review.
 
 on:
@@ -94,7 +94,7 @@ jobs:
       build_id: ${{ needs.build_ios.outputs.build_id }}
       profile: production
       external_groups:
-        - Paseo Nightly
+        - Paseo Beta
       submit_beta_review: true
       wait_processing_timeout_seconds: 1200
       changelog: ${{ inputs.changelog }}
