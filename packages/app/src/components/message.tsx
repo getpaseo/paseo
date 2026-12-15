@@ -300,6 +300,9 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     minWidth: 0,
     flexShrink: 1,
   },
+  bubbleFillsColumn: {
+    alignSelf: "stretch",
+  },
   text: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.content,
@@ -583,7 +586,11 @@ export const UserMessage = memo(function UserMessage({
     [lightboxMetadata],
   );
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
+  const isCompact = useIsCompactFormFactor();
   const hasText = message.trim().length > 0;
+  // A phone's attachment line cannot shrink to the message column on its own, so a bubble that
+  // carries one takes the column's width and the line fits inside it.
+  const hasAttachmentLine = isCompact && (images.length > 0 || attachments.length > 0);
   const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
@@ -612,6 +619,13 @@ export const UserMessage = memo(function UserMessage({
     ],
     [resolvedDisableOuterSpacing, isFirstInGroup, isLastInGroup],
   );
+  const bubbleStyle = useMemo(
+    () => [
+      userMessageStylesheet.bubble,
+      hasAttachmentLine ? userMessageStylesheet.bubbleFillsColumn : undefined,
+    ],
+    [hasAttachmentLine],
+  );
   const trailingRowStyle = useMemo(
     () => [
       userMessageStylesheet.trailingRow,
@@ -630,7 +644,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        <View style={userMessageStylesheet.bubble}>
+        <View style={bubbleStyle}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments
               images={images}

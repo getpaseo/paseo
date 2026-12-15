@@ -134,7 +134,9 @@ function useComposerAttachmentEntries({
         testID: "composer-pending-file-attachment",
       }),
     );
-    return [...drafts, ...uploading];
+    // A sent message lists its images before its other attachments, so a draft does too.
+    const isImage = (entry: AttachmentEntry) => entry.kind.type === "image";
+    return [...drafts.filter(isImage), ...drafts.filter((entry) => !isImage(entry)), ...uploading];
   }, [
     attachments,
     labels,
