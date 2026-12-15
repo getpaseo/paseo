@@ -3227,6 +3227,13 @@ export const es: TranslationResources = {
         title: "Esquema del chat",
         description: "Muestra un esquema para saltar entre instrucciones",
       },
+      subagentsPill: {
+        label: "Píldora de subagentes",
+        description: "Qué píldora muestra los subagentes de este agente encima del compositor.",
+        paseo: "Paseo",
+        unavailable:
+          "La píldora del plugin elegida no está disponible o está desactivada. Se muestra la de Paseo.",
+      },
       sidebar: {
         view: {
           title: "Vista de la barra lateral",

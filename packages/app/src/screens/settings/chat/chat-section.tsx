@@ -9,6 +9,7 @@ import {
 } from "@/components/settings";
 import { isNative } from "@/constants/platform";
 import { useAppSettings, type ChatDisplay } from "@/hooks/use-settings";
+import { SubagentsPillPicker } from "@/plugins";
 
 const CHAT_DISPLAYS: readonly ChatDisplay[] = ["full", "collapseToolCalls", "collapseTurns"];
 
@@ -63,6 +64,7 @@ export function ChatSection() {
               onValueChange={changeChatOutline}
             />
           )}
+          <SubagentsPillPicker />
         </SettingsCard>
       </SettingsSection>
     </View>

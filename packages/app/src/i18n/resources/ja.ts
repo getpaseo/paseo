@@ -3188,6 +3188,13 @@ export const ja: TranslationResources = {
         title: "チャットのアウトライン",
         description: "プロンプト間を移動するためのアウトラインを表示します",
       },
+      subagentsPill: {
+        label: "サブエージェントのピル",
+        description: "コンポーザーの上でこのエージェントのサブエージェントを表示するピル。",
+        paseo: "Paseo",
+        unavailable:
+          "選択したプラグインのピルは利用できないか無効です。Paseo のピルを表示しています。",
+      },
       sidebar: {
         view: {
           title: "サイドバーのビュー",

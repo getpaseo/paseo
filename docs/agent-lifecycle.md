@@ -498,7 +498,7 @@ turn.
 
 ## The subagents track
 
-The track is a pill at the foot of an agent's pane (`packages/app/src/subagents/track.tsx`): a count you can read at a glance, and a panel behind it — a popover on wide screens, a sheet on compact ones — holding the rows. It floats over the transcript rather than sitting in a band above the composer, so the timeline scrolls underneath it; `packages/app/src/panels/agent-tracks.tsx` owns that placement, and the pill frame is shared with the task list in `packages/app/src/composer/tracks.tsx`.
+The track is a pill at the foot of an agent's pane (`packages/app/src/subagents/track.tsx`): a count you can read at a glance, and a panel behind it — a popover on wide screens, a sheet on compact ones — holding the rows. It floats over the transcript rather than sitting in a band above the composer, so the timeline scrolls underneath it; `packages/app/src/panels/agent-tracks.tsx` owns that placement, and the pill frame is shared with the task list in `packages/app/src/composer/tracks.tsx`. A plugin can offer a replacement pill (`addComposerPillItem({ replaces: "subagents" })`). When the developer picks it in Settings → Chat, it renders in this slot instead (`PluginSubagentsPillSlot`, `packages/app/src/plugins/composer-pill-items/`), and Paseo's pill comes back whenever the pick is missing or throws.
 
 The rows combine two kinds of children:
 

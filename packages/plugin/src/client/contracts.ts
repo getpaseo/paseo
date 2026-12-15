@@ -130,7 +130,17 @@ export interface PluginComposerPillItemContribution<Text extends PluginText = st
   /** Default accessible label and compact sheet title for ComposerPill. */
   title: Text;
   Component: ComponentType<PluginComposerPillItemProps>;
+  /**
+   * Offer this item as a replacement for one of Paseo's own composer pills. An offering item is
+   * mounted only when the developer picks it in Settings (Subagents pill); it then renders in the
+   * built-in pill's place and the built-in pill doesn't. If the plugin is disabled or removed, or
+   * the item throws, Paseo's pill comes back.
+   */
+  replaces?: PluginReplaceablePill;
 }
+
+/** Paseo composer pills a plugin item can offer to replace. */
+export type PluginReplaceablePill = "subagents";
 
 export interface PluginSidebarItemProps extends PluginHostProps {
   /** This plugin's screen open on this item's host, with its params, else null. */

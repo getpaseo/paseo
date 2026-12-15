@@ -52,6 +52,7 @@ import {
   type Settings,
   type SidebarWorkspaceTrailing,
   type SettingsDeps,
+  type SubagentsPillChoice,
   type WorkspaceTitleSource,
 } from "./storage";
 
@@ -86,6 +87,7 @@ export type {
   AppSettings,
   AppSettingsUpdate,
   ChatDisplay,
+  SubagentsPillChoice,
   ContentWidthPreset,
   AppLanguage,
   OpenInSidePanePreferences,
