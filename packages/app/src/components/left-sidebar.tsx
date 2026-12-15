@@ -406,7 +406,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
               leading={listLeading}
               onAddProject={handleOpenProject}
               onImportSession={openImportSession}
-              onManageHosts={handleManageHosts}
               parentGestureRef={closeGestureRef}
             />
           </SidebarListTopScrimProvider>
@@ -528,12 +527,8 @@ function SidebarWorkspaceBody({
   leading,
   onAddProject,
   onImportSession,
-  onManageHosts,
   parentGestureRef,
-}: Pick<
-  SidebarWorkspaceListProps,
-  "onAddProject" | "onImportSession" | "onManageHosts" | "parentGestureRef"
-> & {
+}: Pick<SidebarWorkspaceListProps, "onAddProject" | "onImportSession" | "parentGestureRef"> & {
   active: boolean;
   closeSidebar: () => void;
   leading: ReactNode;
@@ -558,7 +553,6 @@ function SidebarWorkspaceBody({
             leading={leading}
             onAddProject={onAddProject}
             onImportSession={onImportSession}
-            onManageHosts={onManageHosts}
             parentGestureRef={parentGestureRef}
             onBeforeCreateNavigate={closeSidebar}
             dragGestureHostActive={active}

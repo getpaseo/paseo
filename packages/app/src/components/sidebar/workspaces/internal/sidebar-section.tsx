@@ -9,7 +9,6 @@ import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import {
   SidebarFilterEmptyState,
-  SidebarOfflineEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
@@ -44,7 +43,6 @@ export interface SidebarSectionCallbacks {
   onBeforeCreateNavigate?: () => void;
   onAddProject?: () => void;
   onImportSession?: () => void;
-  onManageHosts?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
 }
@@ -327,10 +325,7 @@ function SectionBlockView({
         return <SidebarFilterEmptyState />;
       }
       if (block.view === "loading") {
-        return <SidebarAgentListSkeleton />;
-      }
-      if (block.view === "hostOffline") {
-        return <SidebarOfflineEmptyState onManageHosts={callbacks.onManageHosts} />;
+        return <SidebarAgentListSkeleton inset={false} />;
       }
       return (
         <SidebarProjectEmptyState

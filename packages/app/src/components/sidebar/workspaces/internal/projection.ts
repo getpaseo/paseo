@@ -837,13 +837,7 @@ function buildProjectWorkspacesSection(args: {
   if (input.sidebarFilterEmpty) {
     body = [{ kind: "empty", view: "clearFilters" }];
   } else if (layout.showsProjectEmptyState) {
-    let emptyView: "addOrImport" | "hostOffline" | "loading" = "addOrImport";
-    if (input.isInitialLoad) {
-      emptyView = "loading";
-    } else if (input.isOfflineWithoutSnapshot) {
-      emptyView = "hostOffline";
-    }
-    body = [{ kind: "empty", view: emptyView }];
+    body = [{ kind: "empty", view: input.isInitialLoad ? "loading" : "addOrImport" }];
   } else {
     body = buildProjectModeBody({
       input,
@@ -904,8 +898,6 @@ function buildStatusWorkspacesSection(args: {
     body = [{ kind: "sections", items: statusSections, order: null }];
   } else if (input.isInitialLoad) {
     body = [{ kind: "empty", view: "loading" }];
-  } else if (input.isOfflineWithoutSnapshot) {
-    body = [{ kind: "empty", view: "hostOffline" }];
   } else {
     body = EMPTY_BLOCKS;
   }
@@ -955,8 +947,6 @@ function buildFlatWorkspacesSection(args: {
     body = [{ kind: "sections", items: [flatSection], order: null }];
   } else if (input.isInitialLoad) {
     body = [{ kind: "empty", view: "loading" }];
-  } else if (input.isOfflineWithoutSnapshot) {
-    body = [{ kind: "empty", view: "hostOffline" }];
   } else {
     body = EMPTY_BLOCKS;
   }

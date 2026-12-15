@@ -5,12 +5,7 @@ import {
   useWorkspaceDirectoryServerIds,
   useWorkspaceStructure,
 } from "@/stores/session-store-hooks";
-import {
-  getHostRuntimeStore,
-  useHostRegistryLoaded,
-  useHosts,
-  useUnreachableHostServerIds,
-} from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -64,7 +59,6 @@ export interface SidebarWorkspacesListResult {
   isLoading: boolean;
   isInitialLoad: boolean;
   isRevalidating: boolean;
-  isOfflineWithoutSnapshot: boolean;
   registeredHostIdsKey: string;
   allCachedDirectoriesSettled: boolean;
   refreshAll: () => void;
@@ -116,17 +110,6 @@ export function useSidebarWorkspacesList(options?: {
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
-  const unreachableServerIds = useUnreachableHostServerIds(serverIds);
-  const offlineUnhydratedServerIds = useMemo(() => {
-    const settledSet = new Set(settledCacheServerIds);
-    const directorySet = new Set(directoryServerIds);
-    return serverIds.filter(
-      (serverId) =>
-        settledSet.has(serverId) &&
-        !directorySet.has(serverId) &&
-        unreachableServerIds.has(serverId),
-    );
-  }, [directoryServerIds, serverIds, settledCacheServerIds, unreachableServerIds]);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
@@ -197,15 +180,13 @@ export function useSidebarWorkspacesList(options?: {
     (hostRegistryLoaded || serverIds.length > 0) &&
     settledCacheServerIds.length === serverIds.length;
 
-  const { isLoading, isInitialLoad, isRevalidating, isOfflineWithoutSnapshot } =
-    deriveSidebarLoadingState({
-      isActive,
-      hostRegistryLoaded,
-      serverIds,
-      hydratedServerIds: directoryServerIds,
-      offlineUnhydratedServerIds,
-      hasProjects: projects.length > 0 || unownedWorkspaces.length > 0,
-    });
+  const { isLoading, isInitialLoad, isRevalidating } = deriveSidebarLoadingState({
+    isActive,
+    hostRegistryLoaded,
+    serverIds,
+    hydratedServerIds: directoryServerIds,
+    hasProjects: projects.length > 0 || unownedWorkspaces.length > 0,
+  });
 
   // The sidebar model spreads this into the value every sidebar surface reads, so it changes only
   // when one of its fields does.
@@ -219,7 +200,6 @@ export function useSidebarWorkspacesList(options?: {
       isLoading,
       isInitialLoad,
       isRevalidating,
-      isOfflineWithoutSnapshot,
       registeredHostIdsKey,
       allCachedDirectoriesSettled,
       refreshAll,
@@ -233,7 +213,6 @@ export function useSidebarWorkspacesList(options?: {
       isLoading,
       isInitialLoad,
       isRevalidating,
-      isOfflineWithoutSnapshot,
       registeredHostIdsKey,
       allCachedDirectoriesSettled,
       refreshAll,

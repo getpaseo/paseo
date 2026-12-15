@@ -147,7 +147,6 @@ function baseInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
     hasActiveFilter: false,
     sidebarFilterEmpty: false,
     isInitialLoad: false,
-    isOfflineWithoutSnapshot: false,
     ...overrides,
   };
 }

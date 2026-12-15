@@ -922,14 +922,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
-        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
       isLoading: true,
       isInitialLoad: true,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -940,14 +938,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
-        offlineUnhydratedServerIds: [],
         hasProjects: true,
       }),
     ).toEqual({
       isLoading: true,
       isInitialLoad: false,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -958,14 +954,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: ["srv"],
-        offlineUnhydratedServerIds: [],
         hasProjects: true,
       }),
     ).toEqual({
       isLoading: false,
       isInitialLoad: false,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -976,14 +970,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
-        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
       isLoading: false,
       isInitialLoad: false,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -994,14 +986,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: false,
         serverIds: [],
         hydratedServerIds: [],
-        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
       isLoading: true,
       isInitialLoad: true,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -1012,14 +1002,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: [],
         hydratedServerIds: [],
-        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
       isLoading: false,
       isInitialLoad: false,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 
@@ -1030,66 +1018,12 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: ["srv-a", "srv-b"],
         hydratedServerIds: ["srv-a"],
-        offlineUnhydratedServerIds: [],
         hasProjects: true,
       }),
     ).toEqual({
       isLoading: true,
       isInitialLoad: false,
       isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
-    });
-
-    expect(
-      deriveSidebarLoadingState({
-        isActive: true,
-        hostRegistryLoaded: true,
-        serverIds: ["srv-a", "srv-b"],
-        hydratedServerIds: ["srv-a"],
-        offlineUnhydratedServerIds: ["srv-b"],
-        hasProjects: true,
-      }),
-    ).toEqual({
-      isLoading: false,
-      isInitialLoad: false,
-      isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
-    });
-  });
-
-  it("exits initial-load into offline recovery when all unhydrated hosts are offline without a snapshot", () => {
-    expect(
-      deriveSidebarLoadingState({
-        isActive: true,
-        hostRegistryLoaded: true,
-        serverIds: ["srv-a"],
-        hydratedServerIds: [],
-        offlineUnhydratedServerIds: ["srv-a"],
-        hasProjects: false,
-      }),
-    ).toEqual({
-      isLoading: false,
-      isInitialLoad: false,
-      isRevalidating: false,
-      isOfflineWithoutSnapshot: true,
-    });
-  });
-
-  it("shows normal empty state (not offline recovery or infinite skeleton) when Host A is hydrated empty and Host B is offline", () => {
-    expect(
-      deriveSidebarLoadingState({
-        isActive: true,
-        hostRegistryLoaded: true,
-        serverIds: ["srv-a", "srv-b"],
-        hydratedServerIds: ["srv-a"],
-        offlineUnhydratedServerIds: ["srv-b"],
-        hasProjects: false,
-      }),
-    ).toEqual({
-      isLoading: false,
-      isInitialLoad: false,
-      isRevalidating: false,
-      isOfflineWithoutSnapshot: false,
     });
   });
 });

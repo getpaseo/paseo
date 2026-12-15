@@ -1360,7 +1360,7 @@ describe("Cold-start compact sidebar loading states", () => {
     expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
   });
 
-  it("holds skeleton across persisted hostFilters on cold start, then shows offline recovery (not empty CTA) when the host is offline without a snapshot", async () => {
+  it("holds skeleton across persisted hostFilters on cold start while keeping Hosts reachable, then renders rows once hydrated", async () => {
     pointerControl.setPointerMode("touch");
     await page.viewport(390, 844);
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
@@ -1387,7 +1387,7 @@ describe("Cold-start compact sidebar loading states", () => {
       .not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
 
-    // Host loads offline with a cache miss: exits infinite skeleton and offers Retry, Hosts, and Clear filters.
+    // Host loads with a cache miss: keeps skeleton (never flashes empty CTA) and keeps the existing Hosts trigger mounted.
     act(() => {
       store.setHostsAndSync([
         {
@@ -1407,14 +1407,26 @@ describe("Cold-start compact sidebar loading states", () => {
     });
 
     await expect
-      .poll(() => container.querySelector('[data-testid="sidebar-offline-empty-state"]'))
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
       .not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-empty-retry-hosts"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-empty-open-hosts"]')).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="sidebar-empty-clear-host-filters"]'),
-    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Once the host reconnects and hydrates, skeleton transitions directly to real rows in-place.
+    act(() => {
+      seedSessionWorkspaces(
+        COLD_HOST_ID,
+        new Map([["ws-live", makeColdWorkspace({ id: "ws-live", name: "Reconnected WS" })]]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(COLD_HOST_ID, true);
+    });
+
+    await expect
+      .poll(() =>
+        container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-live"]`),
+      )
+      .not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
   });
 });

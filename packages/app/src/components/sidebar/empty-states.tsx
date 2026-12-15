@@ -2,8 +2,6 @@ import { type ComponentType, useCallback } from "react";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import FunnelX from "lucide-react-native/icons/funnel-x";
 import Import from "lucide-react-native/icons/import";
-import RefreshCw from "lucide-react-native/icons/refresh-cw";
-import Server from "lucide-react-native/icons/server";
 import { useTranslation } from "react-i18next";
 import { type PressableStateCallbackType, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -17,7 +15,6 @@ import {
 } from "@/components/sidebar/sidebar-metrics";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { density, densityIconBox } from "@/styles/density";
 
@@ -101,54 +98,6 @@ export function SidebarFilterEmptyState() {
         onPress={clearFilters}
         testID="sidebar-empty-clear-filters"
       />
-    </View>
-  );
-}
-
-export function SidebarOfflineEmptyState({ onManageHosts }: { onManageHosts?: () => void }) {
-  const { t } = useTranslation();
-  const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-  const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
-  const clearLabelFilter = useSidebarViewStore((state) => state.clearLabelFilter);
-  const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
-
-  const handleRetry = useCallback(() => {
-    const runtime = getHostRuntimeStore();
-    runtime.ensureConnectedAll({ verify: true });
-    void runtime.runProbeCycleNow(undefined, { clearRefusals: true });
-  }, []);
-
-  const handleClearFilters = useCallback(() => {
-    clearHostFilters();
-    clearLabelFilter();
-    clearProjectFilters();
-  }, [clearHostFilters, clearLabelFilter, clearProjectFilters]);
-
-  return (
-    <View style={styles.list} testID="sidebar-offline-empty-state">
-      <SidebarEmptyActionRow
-        icon={RefreshCw}
-        title={t("common.actions.retry")}
-        description={t("sidebar.project.toasts.hostDisconnected")}
-        onPress={handleRetry}
-        testID="sidebar-empty-retry-hosts"
-      />
-      <SidebarEmptyActionRow
-        icon={Server}
-        title={t("sidebar.actions.hosts")}
-        description={t("sidebar.host.switchTitle")}
-        onPress={onManageHosts}
-        testID="sidebar-empty-open-hosts"
-      />
-      {hasActiveHostFilter ? (
-        <SidebarEmptyActionRow
-          icon={FunnelX}
-          title={t("sidebar.filterEmpty.clear")}
-          description={t("sidebar.filterEmpty.title")}
-          onPress={handleClearFilters}
-          testID="sidebar-empty-clear-host-filters"
-        />
-      ) : null}
     </View>
   );
 }

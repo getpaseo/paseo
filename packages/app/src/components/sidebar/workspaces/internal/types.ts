@@ -85,7 +85,7 @@ export type Block =
       order: SectionOrder | null;
       testID?: string;
     }
-  | { kind: "empty"; view: "clearFilters" | "addOrImport" | "hostOffline" | "loading" }
+  | { kind: "empty"; view: "clearFilters" | "addOrImport" | "loading" }
   | { kind: "create"; target: Extract<CreateTarget, { kind: "inProject" }> };
 
 export interface SectionBodySpacing {
@@ -162,5 +162,4 @@ export type ProjectionInput = SidebarProjectionInput & {
   hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
   isInitialLoad: boolean;
-  isOfflineWithoutSnapshot: boolean;
 };

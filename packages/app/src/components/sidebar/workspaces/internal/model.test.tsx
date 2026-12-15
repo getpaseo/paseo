@@ -547,7 +547,6 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
     });
     expect(result.current.meta.isInitialLoad).toBe(true);
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
 
     // Step 3: SQLite replica cache commits cached pinned + unpinned workspaces.
     act(() => {
@@ -579,7 +578,6 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       `${SERVER_ID}:ws-pin`,
       `${SERVER_ID}:ws-2`,
     ]);
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
 
     // Step 4: Producer detaches once primed; subsequent hidden workspace churn causes 0 renders.
     const primedVisual = result.current.visual;
@@ -604,14 +602,18 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     expect(visualRenders).toBe(0);
     expect(result.current.visual).toBe(primedVisual);
 
-    // Step 5: Opening the sidebar acquires directory demand; closing releases it.
+    // Step 5: Opening the sidebar wakes the producer with fresh data; closing detaches again.
     active = true;
     rerender();
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(true);
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-pin`]);
 
     active = false;
     rerender();
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
   });
 
   it("detaches when loaded with zero hosts and re-primes automatically when the first host is paired while hidden", () => {
@@ -677,7 +679,6 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     expect(result.current.meta.isInitialLoad).toBe(false);
     expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-1`]);
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
 
     visualRenders = 0;
     act(() => {
@@ -943,14 +944,10 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
     );
 
-    // Even before local cache settles, hardware keyboard navigation demands directory data.
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(true);
-
-    // Local cache misses and settles: visual producer detaches, shortcut producer takes over demand.
+    // Local cache misses and settles: visual producer detaches, shortcut producer takes over.
     act(() => {
       useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
     });
-    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(true);
 
     // When live workspaces arrive, shortcut targets populate while visual snapshot stays detached!
     const detachedVisual = result.current.visual;
@@ -971,7 +968,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     expect(visualRenders).toBe(1);
   });
 
-  it("detaches hidden visual producer after an offline cache miss and surfaces offline recovery instead of empty CTA", () => {
+  it("detaches hidden visual producer after an offline cache miss while holding loading state (not empty CTA)", () => {
     const now = "2026-12-10T00:00:00.000Z";
     act(() => {
       setHostProfiles(
@@ -990,7 +987,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
         { loaded: true },
       );
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
-      // Local cache misses and settles; host has no connections so first connection settles offline.
+      // Local cache misses and settles with no snapshot yet.
       useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
     });
 
@@ -1012,12 +1009,12 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
     );
 
-    // Exits infinite skeleton and surfaces offline recovery (NOT addOrImport!).
-    expect(result.current.meta.isInitialLoad).toBe(false);
+    // Holds loading state (NOT addOrImport!) until live directory data confirms emptiness or rows.
+    expect(result.current.meta.isInitialLoad).toBe(true);
     const workspacesSection = result.current.visual.projection.sections.find(
       (s) => s.key === "section:workspaces",
     );
-    expect(workspacesSection?.body).toEqual([{ kind: "empty", view: "hostOffline" }]);
+    expect(workspacesSection?.body).toEqual([{ kind: "empty", view: "loading" }]);
 
     // Producer detached after local restore: hidden view-store/session changes cause 0 renders.
     visualRenders = 0;
@@ -1174,14 +1171,14 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       },
     );
 
-    // Filter to offline cache-miss Host B while open -> offline recovery (not empty CTA).
+    // Filter to unhydrated cache-miss Host B while open -> in-list loading skeleton (not empty CTA).
     act(() => {
       useSidebarViewStore.getState().toggleHostFilter(SERVER_ID_B);
     });
-    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.meta.isInitialLoad).toBe(true);
     expect(
       result.current.visual.projection.sections.find((s) => s.key === "section:workspaces")?.body,
-    ).toEqual([{ kind: "empty", view: "hostOffline" }]);
+    ).toEqual([{ kind: "empty", view: "loading" }]);
 
     // Closing the drawer detaches the visual producer cleanly (0 renders on subsequent store churn).
     active = false;
