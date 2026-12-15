@@ -8,6 +8,7 @@ export default function contribute(server: PluginServerContext) {
     label: "OpenCode Go",
     icon: "icon.svg",
     providers: ["opencode"],
+    locatorEnvKeys: ["OPENCODE_CONFIG_DIR", "OPENCODE_DB"],
     input: inputSchema,
     discover: (scope) => (scope.kind === "global" ? discover() : discoverSession(scope)),
     fetch: fetchUsage,
