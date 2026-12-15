@@ -14,10 +14,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   encodeStudioModelId,
+  readBreezeblueCredentials,
+  runBreezeblueTtsAgent,
   runHttpAgent,
   runScriptAgent,
   StudioAgentsFileSchema,
   TurnAbortedError,
+  type BreezeblueTtsDependencies,
   type StudioAgentDefinition,
   type StudioAgentSelection,
   type StudioJsonValue,
@@ -27,6 +30,7 @@ import {
 
 const MODE_ID = "execute";
 const DEFAULT_STUDIO_AGENT_ID = "script-runner";
+const BREEZEBLUE_TTS_AGENT_ID = "breezeblue-tts";
 const CAPABILITIES = ["prompt.message", "prompt.command"] as const;
 
 const STUDIO_MODES: ProviderMode[] = [
@@ -52,6 +56,13 @@ export const BUILTIN_STUDIO_AGENTS: readonly StudioAgentDefinition[] = [
     description: "Calls an HTTP JSON endpoint for TTS, image, or copywriting services.",
     adapter: "http-agent",
   },
+  {
+    id: BREEZEBLUE_TTS_AGENT_ID,
+    label: "Breezeblue TTS",
+    description:
+      "Narrates the message with Breezeblue text-to-speech into the workspace, with word timestamps for captions.",
+    adapter: "breezeblue-tts",
+  },
 ];
 
 interface StudioSession {
@@ -75,7 +86,9 @@ export interface StudioProviderOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export function createStudioProvider(options: StudioProviderOptions = {}): ProviderRegistration {
+export function createStudioProvider(
+  options: StudioProviderOptions & { breezeblue?: BreezeblueTtsDependencies } = {},
+): ProviderRegistration {
   return {
     id: "studio-provider",
     label: "Studio",
@@ -189,7 +202,7 @@ function createConnection(
         signal,
         emitStatus: (status) => emitStatus(sessionId, turnId, status),
       };
-      const result = await runAdapter(effectiveDefinition, context);
+      const result = await runAdapter(effectiveDefinition, context, options);
       if (signal.aborted) throw new TurnAbortedError();
       emitAssistant(sessionId, turnId, result.summary);
       session.controller = null;
@@ -391,10 +404,21 @@ function createConnection(
 async function runAdapter(
   definition: StudioAgentDefinition,
   context: StudioTaskContext,
+  options: StudioProviderOptions & { breezeblue?: BreezeblueTtsDependencies },
 ): Promise<{ summary: string; artifacts: string[] }> {
-  return definition.adapter === "http-agent"
-    ? runHttpAgent(definition, context)
-    : runScriptAgent(definition, context);
+  switch (definition.adapter) {
+    case "http-agent":
+      return runHttpAgent(definition, context);
+    case "breezeblue-tts": {
+      const credentials = await readBreezeblueCredentials(resolveHome(options), {
+        ...(options.env ?? process.env),
+        ...context.env,
+      });
+      return runBreezeblueTtsAgent(definition, context, credentials, options.breezeblue);
+    }
+    case "script-runner":
+      return runScriptAgent(definition, context);
+  }
 }
 
 function taskInputFromPrompt(prompt: ProviderPrompt): StudioTaskInput {

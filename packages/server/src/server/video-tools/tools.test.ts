@@ -111,6 +111,7 @@ function createTools(options: {
       registerTool: registry.registerTool,
       renderPool,
       resolveCallerAgent: () => options.callerAgent ?? null,
+      getBreezeblueConfig: () => ({ baseUrl: "https://api.breeze.blue" }),
       logger: silentLogger(),
     },
     { resolveBinaries: options.resolveBinaries ?? (async () => BINARIES) },
@@ -133,9 +134,11 @@ function silentLogger(): RegisterVideoToolsOptions["logger"] {
 }
 
 describe("video tool registration", () => {
-  test("registers exactly the four video tools", () => {
+  test("registers exactly the six video tools", () => {
     const registry = createTools({ callerAgent: CALLER });
     expect([...registry.tools.keys()]).toEqual([
+      "video_tts_list_voices",
+      "video_tts_breezeblue",
       "video_check_scene",
       "video_extract_keyframes",
       "video_render_scene",

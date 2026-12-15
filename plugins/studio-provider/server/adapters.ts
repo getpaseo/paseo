@@ -1,6 +1,6 @@
 import { execCommand } from "@getpaseo/plugin/server";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { z } from "zod";
 
 export type StudioJsonValue =
@@ -11,7 +11,7 @@ export type StudioJsonValue =
   | StudioJsonValue[]
   | { [key: string]: StudioJsonValue };
 
-export type StudioAdapterKind = "script-runner" | "http-agent";
+export type StudioAdapterKind = "script-runner" | "http-agent" | "breezeblue-tts";
 
 /** One selectable studio model: a built-in adapter or a definition from studio-agents.json. */
 export interface StudioAgentDefinition {
@@ -25,6 +25,9 @@ export interface StudioAgentDefinition {
   timeoutMs?: number;
   endpoint?: string;
   headers?: Record<string, string>;
+  /** breezeblue-tts only: voice and model used when the turn does not pass them. */
+  voiceId?: string;
+  modelId?: string;
 }
 
 const STUDIO_AGENT_MODEL_PREFIX = "studio:";
@@ -62,13 +65,15 @@ export const StudioAgentDefinitionSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
   description: z.string().min(1),
-  adapter: z.enum(["script-runner", "http-agent"]),
+  adapter: z.enum(["script-runner", "http-agent", "breezeblue-tts"]),
   command: z.string().min(1).optional(),
   args: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
   timeoutMs: z.number().int().positive().optional(),
   endpoint: z.string().url().optional(),
   headers: z.record(z.string(), z.string()).optional(),
+  voiceId: z.string().min(1).optional(),
+  modelId: z.string().min(1).optional(),
 });
 
 export const StudioAgentsFileSchema = z.object({
@@ -264,7 +269,7 @@ export async function writeHttpFiles(
   return written;
 }
 
-function resolveFilePath(root: string, requestedPath: string): string {
+export function resolveFilePath(root: string, requestedPath: string): string {
   const target = isAbsolute(requestedPath) ? resolve(requestedPath) : resolve(root, requestedPath);
   const relativePath = relative(root, target);
   if (!relativePath || relativePath.startsWith("..") || isAbsolute(relativePath)) {
@@ -275,4 +280,556 @@ function resolveFilePath(root: string, requestedPath: string): string {
 
 function toJsonValue(value: unknown): StudioJsonValue {
   return JSON.parse(JSON.stringify(value)) as StudioJsonValue;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Breezeblue TTS
+
+const BREEZEBLUE_DEFAULT_BASE_URL = "https://api.breeze.blue";
+const BREEZEBLUE_DEFAULT_MODEL_ID = "breeze-tts-2-multilingual";
+/** The API documents a 1000-character request limit; stay under it. */
+const BREEZEBLUE_CHUNK_LIMIT = 900;
+const BREEZEBLUE_TIMEOUT_MS = 120_000;
+
+export interface BreezeblueCredentials {
+  apiKey?: string;
+  defaultVoiceId?: string;
+  defaultModelId?: string;
+  baseUrl: string;
+}
+
+interface BreezeblueWord {
+  text: string;
+  start: number;
+  end: number;
+}
+
+interface BreezeblueSynthesis {
+  audio: Buffer;
+  durationSeconds: number;
+  words: BreezeblueWord[];
+}
+
+export interface BreezeblueTtsDependencies {
+  /** Replaces the global fetch. */
+  fetch?: typeof fetch;
+  /** Joins synthesized chunks; undefined skips joining (tests and single-chunk audio). */
+  resolveBinaries?: () => Promise<{ ffmpegPath: string }>;
+}
+
+const StudioBreezeblueOptionsSchema = z
+  .object({
+    text: z.string().trim().min(1).optional(),
+    voiceId: z.string().trim().min(1).optional(),
+    modelId: z.string().trim().min(1).optional(),
+    languageCode: z.string().trim().min(1).optional(),
+    instructions: z.string().trim().min(1).optional(),
+    outputFormat: z.enum(["mp3", "wav", "opus", "pcm", "ulaw"]).optional(),
+    outPath: z.string().trim().min(1).optional(),
+    withTimestamps: z.boolean().optional(),
+    speed: z.number().positive().optional(),
+  })
+  .passthrough();
+
+/**
+ * Reads `<PASEO_HOME>/config.json` `daemon.breezeblue` with the BREEZE_API_KEY override. The key
+ * is read here rather than passed through provider options so it never reaches the client.
+ */
+export async function readBreezeblueCredentials(
+  home: string,
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<BreezeblueCredentials> {
+  let daemon: unknown;
+  try {
+    const parsed = JSON.parse(await readFile(join(home, "config.json"), "utf8")) as {
+      daemon?: { breezeblue?: unknown };
+    };
+    daemon = parsed.daemon?.breezeblue;
+  } catch (error) {
+    if (!isMissingFileError(error)) throw error;
+  }
+  const saved = { ...(isPlainObject(daemon) ? daemon : {}) } as Record<string, unknown>;
+  const read = (key: string): string | undefined => {
+    const value = saved[key];
+    return typeof value === "string" && value.trim() ? value.trim() : undefined;
+  };
+  const apiKey = env.BREEZE_API_KEY?.trim() || read("apiKey");
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(read("defaultVoiceId") ? { defaultVoiceId: read("defaultVoiceId") } : {}),
+    ...(read("defaultModelId") ? { defaultModelId: read("defaultModelId") } : {}),
+    baseUrl: read("baseUrl") ?? BREEZEBLUE_DEFAULT_BASE_URL,
+  };
+}
+
+interface BreezeblueTurnSettings {
+  text: string;
+  voiceId: string;
+  modelId: string;
+  outputFormat: "mp3" | "wav" | "opus" | "pcm" | "ulaw";
+  withTimestamps: boolean;
+  languageCode?: string;
+  instructions?: string;
+  speed?: number;
+}
+
+export async function runBreezeblueTtsAgent(
+  definition: StudioAgentDefinition,
+  context: StudioTaskContext,
+  credentials: BreezeblueCredentials,
+  dependencies: BreezeblueTtsDependencies = {},
+): Promise<StudioTurnResult> {
+  const options = StudioBreezeblueOptionsSchema.parse(context.options);
+  assertBreezeblueTurnCanRun(options, context, credentials, definition);
+  const settings = resolveBreezeblueTurnSettings(options, context, credentials, definition);
+  const outPath = resolveFilePath(
+    context.cwd,
+    options.outPath ?? `audio/breezeblue-${Date.now()}.${settings.outputFormat}`,
+  );
+  await mkdir(dirname(outPath), { recursive: true });
+
+  const chunks = splitBreezeblueChunks(settings.text);
+  const workDir = `${outPath}.breezeblue-chunks`;
+  await rm(workDir, { recursive: true, force: true });
+  await mkdir(workDir, { recursive: true });
+  try {
+    const synthesized = await synthesizeBreezeblueChunks(
+      context,
+      settings,
+      credentials,
+      chunks,
+      workDir,
+      dependencies.fetch,
+    );
+    await writeBreezeblueAudio(outPath, settings, synthesized.files, dependencies);
+    const artifacts = [
+      outPath,
+      ...(await writeBreezeblueTrackFiles(
+        outPath,
+        settings,
+        synthesized.words,
+        synthesized.durationSeconds,
+      )),
+    ];
+    return {
+      summary: [
+        `Narrated ${settings.text.length} characters with Breezeblue voice ${settings.voiceId} (${synthesized.durationSeconds.toFixed(2)}s, ${chunks.length} request${chunks.length === 1 ? "" : "s"}).`,
+        `Audio: ${outPath}`,
+        ...artifacts.slice(1).map((artifact) => `Track: ${artifact}`),
+      ].join("\n"),
+      artifacts,
+    };
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+type StudioBreezeblueOptions = z.infer<typeof StudioBreezeblueOptionsSchema>;
+
+function assertBreezeblueTurnCanRun(
+  options: StudioBreezeblueOptions,
+  context: StudioTaskContext,
+  credentials: BreezeblueCredentials,
+  definition: StudioAgentDefinition,
+): void {
+  if (!credentials.apiKey) {
+    throw new Error(
+      "Breezeblue has no API key. Add one in Settings → Tools → Breezeblue TTS, or export BREEZE_API_KEY for the daemon.",
+    );
+  }
+  const text = options.text ?? (context.input.type === "message" ? context.input.text.trim() : "");
+  if (!text) {
+    throw new Error(
+      "Breezeblue TTS needs text. Send a message with the narration, or set options.text.",
+    );
+  }
+  if (!readVoiceId(options, credentials, definition)) {
+    throw new Error(
+      "Breezeblue TTS has no voice. Set Default Voice ID in Settings → Tools → Breezeblue TTS, or pass options.voiceId.",
+    );
+  }
+}
+
+function readVoiceId(
+  options: Pick<StudioBreezeblueOptions, "voiceId">,
+  credentials: BreezeblueCredentials,
+  definition: StudioAgentDefinition,
+): string | undefined {
+  return options.voiceId ?? definition.voiceId ?? credentials.defaultVoiceId;
+}
+
+function resolveBreezeblueTurnSettings(
+  options: StudioBreezeblueOptions,
+  context: StudioTaskContext,
+  credentials: BreezeblueCredentials,
+  definition: StudioAgentDefinition,
+): BreezeblueTurnSettings {
+  return {
+    text: options.text ?? (context.input.type === "message" ? context.input.text.trim() : ""),
+    voiceId: readVoiceId(options, credentials, definition) ?? "",
+    modelId:
+      options.modelId ??
+      definition.modelId ??
+      credentials.defaultModelId ??
+      BREEZEBLUE_DEFAULT_MODEL_ID,
+    outputFormat: options.outputFormat ?? "mp3",
+    withTimestamps: options.withTimestamps ?? true,
+    ...(options.languageCode ? { languageCode: options.languageCode } : {}),
+    ...(options.instructions ? { instructions: options.instructions } : {}),
+    ...(options.speed !== undefined ? { speed: options.speed } : {}),
+  };
+}
+
+async function synthesizeBreezeblueChunks(
+  context: StudioTaskContext,
+  settings: BreezeblueTurnSettings,
+  credentials: BreezeblueCredentials,
+  chunks: readonly string[],
+  workDir: string,
+  fetchImpl: typeof fetch | undefined,
+): Promise<{ files: string[]; words: BreezeblueWord[]; durationSeconds: number }> {
+  const files: string[] = [];
+  const words: BreezeblueWord[] = [];
+  let offsetSeconds = 0;
+  for (const [index, chunk] of chunks.entries()) {
+    if (context.signal.aborted) throw new TurnAbortedError();
+    context.emitStatus(
+      chunks.length === 1
+        ? "Synthesizing narration with Breezeblue"
+        : `Synthesizing narration with Breezeblue (${index + 1}/${chunks.length})`,
+    );
+    const chunkPath = join(
+      workDir,
+      `chunk-${String(index).padStart(3, "0")}.${settings.outputFormat}`,
+    );
+    const synthesis = await synthesizeBreezeblueChunk({
+      context,
+      credentials,
+      fetchImpl: fetchImpl ?? globalThis.fetch,
+      voiceId: settings.voiceId,
+      request: {
+        text: chunk,
+        modelId: settings.modelId,
+        outputFormat: settings.outputFormat,
+        withTimestamps: settings.withTimestamps,
+        ...(settings.languageCode ? { languageCode: settings.languageCode } : {}),
+        ...(settings.instructions ? { instructions: settings.instructions } : {}),
+        ...(settings.speed !== undefined ? { speed: settings.speed } : {}),
+      },
+    });
+    await writeFile(chunkPath, synthesis.audio);
+    for (const word of synthesis.words) {
+      words.push({
+        text: word.text,
+        start: roundSeconds(offsetSeconds + word.start),
+        end: roundSeconds(offsetSeconds + word.end),
+      });
+    }
+    offsetSeconds += synthesis.durationSeconds;
+    files.push(chunkPath);
+  }
+  return { files, words, durationSeconds: offsetSeconds };
+}
+
+async function writeBreezeblueAudio(
+  outPath: string,
+  settings: BreezeblueTurnSettings,
+  chunkPaths: readonly string[],
+  dependencies: BreezeblueTtsDependencies,
+): Promise<void> {
+  if (chunkPaths.length === 1) {
+    await writeFile(outPath, await readFile(chunkPaths[0] as string));
+    return;
+  }
+  const binaries = await (dependencies.resolveBinaries ?? loadFfmpegBinaries)();
+  const args = ["-y", "-hide_banner", "-loglevel", "error"];
+  for (const chunkPath of chunkPaths) args.push("-i", chunkPath);
+  args.push(
+    "-filter_complex",
+    `${chunkPaths.map((_path, index) => `[${index}:a]`).join("")}concat=n=${chunkPaths.length}:v=0:a=1[out]`,
+    "-map",
+    "[out]",
+    "-ar",
+    "44100",
+    ...breezeblueEncoderArgs(settings.outputFormat),
+    outPath,
+  );
+  try {
+    await execCommand(binaries.ffmpegPath, args, { timeout: 300_000 });
+  } catch (error) {
+    throw new Error(
+      `Could not join the Breezeblue audio chunks with FFmpeg: ${errorMessage(error)}`,
+      {
+        cause: error,
+      },
+    );
+  }
+}
+
+/** Writes video-talkcraft timestamps.json and timing.json next to the audio. */
+async function writeBreezeblueTrackFiles(
+  outPath: string,
+  settings: BreezeblueTurnSettings,
+  words: readonly BreezeblueWord[],
+  durationSeconds: number,
+): Promise<string[]> {
+  if (!settings.withTimestamps) return [];
+  const base = outPath.slice(0, outPath.length - extname(outPath).length);
+  const timestamps = buildStudioTimestamps({ words, totalSeconds: durationSeconds });
+  await writeFile(`${base}.timestamps.json`, `${JSON.stringify(timestamps, null, 2)}\n`);
+  await writeFile(
+    `${base}.timing.json`,
+    `${JSON.stringify(
+      {
+        total: timestamps.total,
+        sentences: timestamps.sentences.map((sentence) => ({
+          text: sentence.text,
+          start: sentence.start,
+          end: sentence.end,
+        })),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  return [`${base}.timestamps.json`, `${base}.timing.json`];
+}
+
+async function synthesizeBreezeblueChunk(params: {
+  context: StudioTaskContext;
+  credentials: BreezeblueCredentials;
+  fetchImpl: typeof fetch;
+  voiceId: string;
+  request: {
+    text: string;
+    modelId: string;
+    outputFormat: string;
+    withTimestamps: boolean;
+    languageCode?: string;
+    instructions?: string;
+    speed?: number;
+  };
+}): Promise<BreezeblueSynthesis> {
+  const { context, credentials, fetchImpl, voiceId, request } = params;
+  const body: Record<string, unknown> = { text: request.text, model_id: request.modelId };
+  if (request.languageCode) body.language_code = request.languageCode;
+  if (request.instructions) body.instructions = request.instructions;
+  if (request.speed !== undefined) body.voice_settings = { speed: request.speed };
+  const path = `/v1/text-to-speech/${encodeURIComponent(voiceId)}${request.withTimestamps ? "/with-timestamps" : ""}?output_format=${request.outputFormat}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BREEZEBLUE_TIMEOUT_MS);
+  timer.unref();
+  const onAbort = () => controller.abort();
+  context.signal.addEventListener("abort", onAbort, { once: true });
+  let response: Response;
+  try {
+    response = await fetchImpl(`${credentials.baseUrl.replace(/\/+$/, "")}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "xi-api-key": credentials.apiKey ?? "" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (context.signal.aborted) throw new TurnAbortedError();
+    throw new Error(`Could not reach Breezeblue: ${errorMessage(error)}`, { cause: error });
+  } finally {
+    clearTimeout(timer);
+    context.signal.removeEventListener("abort", onAbort);
+  }
+  if (!response.ok) {
+    throw new Error(
+      describeBreezeblueStatus(response.status, await response.text().catch(() => "")),
+    );
+  }
+  if (!request.withTimestamps) {
+    return { audio: Buffer.from(await response.arrayBuffer()), durationSeconds: 0, words: [] };
+  }
+  const parsed = (await response.json()) as {
+    audio_base64?: unknown;
+    word_timestamps?: Array<{ word?: unknown; start?: unknown; end?: unknown }>;
+  };
+  if (typeof parsed.audio_base64 !== "string") {
+    throw new Error("Breezeblue returned no audio for the request");
+  }
+  const words = (Array.isArray(parsed.word_timestamps) ? parsed.word_timestamps : []).flatMap(
+    (word): BreezeblueWord[] => {
+      const start = Number(word.start);
+      const end = Number(word.end);
+      if (typeof word.word !== "string" || !Number.isFinite(start) || !Number.isFinite(end)) {
+        return [];
+      }
+      return [{ text: word.word, start, end }];
+    },
+  );
+  return {
+    audio: Buffer.from(parsed.audio_base64, "base64"),
+    durationSeconds: words.reduce((max, word) => Math.max(max, word.end), 0),
+    words,
+  };
+}
+
+export function describeBreezeblueStatus(status: number, detail: string): string {
+  const suffix = detail ? ` ${detail.slice(0, 2_000)}` : "";
+  switch (status) {
+    case 401:
+    case 403:
+      return `Breezeblue rejected the API key (HTTP ${status}). Update it in Settings → Tools → Breezeblue TTS or BREEZE_API_KEY.${suffix}`;
+    case 422:
+      return `Breezeblue rejected the request as invalid (HTTP 422). Check the voice, model, and text.${suffix}`;
+    case 429:
+      return `Breezeblue is rate limiting this account (HTTP 429). Wait and retry.${suffix}`;
+    case 503:
+      return `Breezeblue is temporarily unavailable (HTTP 503). Retry shortly.${suffix}`;
+    default:
+      return `Breezeblue returned HTTP ${status}.${suffix}`;
+  }
+}
+
+/** Splits narration at sentence boundaries so each request stays under the API text limit. */
+export function splitBreezeblueChunks(text: string, limit = BREEZEBLUE_CHUNK_LIMIT): string[] {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= limit) return normalized ? [normalized] : [];
+  const sentences = normalized.match(/[^.!?。！？…]+[.!?。！？…]+["'”’)\]]*|\S+\s*$/g) ?? [
+    normalized,
+  ];
+  const chunks: string[] = [];
+  let current = "";
+  for (const sentence of sentences) {
+    const piece = sentence.trim();
+    if (!piece) continue;
+    if (piece.length > limit) {
+      if (current) chunks.push(current);
+      current = "";
+      chunks.push(...splitAtSpaces(piece, limit));
+      continue;
+    }
+    if ((current ? `${current} ${piece}` : piece).length <= limit) {
+      current = current ? `${current} ${piece}` : piece;
+    } else {
+      if (current) chunks.push(current);
+      current = piece;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+function splitAtSpaces(piece: string, limit: number): string[] {
+  const pieces: string[] = [];
+  let remaining = piece;
+  while (remaining.length > limit) {
+    const space = remaining.lastIndexOf(" ", limit);
+    const cut = space > 0 ? space : limit;
+    pieces.push(remaining.slice(0, cut).trim());
+    remaining = remaining.slice(cut).trim();
+  }
+  if (remaining) pieces.push(remaining);
+  return pieces;
+}
+
+interface StudioTimestamps {
+  sr: number;
+  total: number;
+  sentences: Array<{
+    i: number;
+    text: string;
+    start: number;
+    end: number;
+    match: 1;
+    ok: true;
+    words: BreezeblueWord[];
+  }>;
+  word_timestamps: BreezeblueWord[];
+}
+
+export function buildStudioTimestamps(params: {
+  words: readonly BreezeblueWord[];
+  totalSeconds: number;
+}): StudioTimestamps {
+  const sentences: StudioTimestamps["sentences"] = [];
+  let current: BreezeblueWord[] = [];
+  const close = () => {
+    if (current.length === 0) return;
+    const first = current[0] as BreezeblueWord;
+    const last = current[current.length - 1] as BreezeblueWord;
+    sentences.push({
+      i: sentences.length,
+      text: current.map((word) => word.text).join(" "),
+      start: first.start,
+      end: last.end,
+      match: 1,
+      ok: true,
+      words: current,
+    });
+    current = [];
+  };
+  for (const word of params.words) {
+    current.push(word);
+    if (/[.!?。！？…]["'”’)\]]*$/.test(word.text)) close();
+  }
+  close();
+  const lastEnd = params.words.reduce((max, word) => Math.max(max, word.end), 0);
+  return {
+    sr: 44_100,
+    total: roundSeconds(Math.max(params.totalSeconds, lastEnd)),
+    sentences,
+    word_timestamps: [...params.words],
+  };
+}
+
+/**
+ * Plugins only depend on @getpaseo/plugin, so the daemon's FFmpeg discovery is imported from the
+ * host by path. PASEO_FFMPEG and PATH resolution match every other video tool.
+ */
+async function loadFfmpegBinaries(): Promise<{ ffmpegPath: string }> {
+  const candidates = [
+    new URL("../../../packages/server/src/server/video-tools/binaries.js", import.meta.url).href,
+    "../../../../packages/server/dist/server/video-tools/binaries.js",
+  ];
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const module = (await import(candidate)) as {
+        resolveVideoBinaries?: () => Promise<{ ffmpegPath: string }>;
+        resolveFfmpegBinaries?: () => Promise<{ ffmpegPath: string }>;
+      };
+      if (module.resolveVideoBinaries) return module.resolveVideoBinaries();
+      if (module.resolveFfmpegBinaries) return module.resolveFfmpegBinaries();
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(
+    `Could not load FFmpeg discovery from the Paseo daemon to join narration chunks: ${errorMessage(lastError)}`,
+  );
+}
+
+function breezeblueEncoderArgs(format: string): string[] {
+  switch (format) {
+    case "wav":
+    case "pcm":
+      return ["-c:a", "pcm_s16le"];
+    case "opus":
+      return ["-c:a", "libopus", "-b:a", "96k"];
+    case "ulaw":
+      return ["-c:a", "pcm_mulaw"];
+    default:
+      return ["-c:a", "libmp3lame", "-b:a", "192k"];
+  }
+}
+
+function roundSeconds(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isMissingFileError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && Reflect.get(error, "code") === "ENOENT";
 }

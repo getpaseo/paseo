@@ -4,12 +4,15 @@ import type {
   PaseoToolExecutionContext,
   PaseoToolResult,
 } from "../agent/tools/types.js";
+import type { BreezeblueConfig } from "../persisted-config.js";
 
 export type VideoToolName =
   | "video_check_scene"
   | "video_extract_keyframes"
   | "video_render_scene"
-  | "video_assemble";
+  | "video_assemble"
+  | "video_tts_breezeblue"
+  | "video_tts_list_voices";
 
 export interface VideoBinaryPaths {
   ffmpegPath: string;
@@ -141,5 +144,7 @@ export interface RegisterVideoToolsOptions {
   ) => void;
   renderPool: VideoRenderPool;
   resolveCallerAgent: () => VideoCallerAgentContext | null;
+  /** Resolved Breezeblue credentials: saved config with the BREEZE_API_KEY override applied. */
+  getBreezeblueConfig: () => BreezeblueConfig;
   logger: Logger;
 }

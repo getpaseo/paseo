@@ -237,6 +237,25 @@ const MutableDaemonProviderConfigSchema = z
   })
   .passthrough();
 
+// The read side of the Breezeblue TTS credentials. The daemon never returns the API key itself.
+const MutableBreezeblueConfigSchema = z
+  .object({
+    hasApiKey: z.boolean(),
+    defaultVoiceId: z.string().optional(),
+    defaultModelId: z.string().optional(),
+    baseUrl: z.string().optional(),
+  })
+  .passthrough();
+
+const MutableBreezeblueConfigPatchSchema = z
+  .object({
+    apiKey: z.string().nullable().optional(),
+    defaultVoiceId: z.string().nullable().optional(),
+    defaultModelId: z.string().nullable().optional(),
+    baseUrl: z.string().nullable().optional(),
+  })
+  .passthrough();
+
 const MutableStructuredGenerationProviderSchema = z
   .object({
     provider: z.string().min(1),
@@ -361,6 +380,8 @@ export const MutableDaemonConfigSchema = z
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     // COMPAT(speechSettings): added in v0.12.0, optional because older daemons omit it.
     features: SpeechSettingsSchema.optional(),
+    // COMPAT(breezeblueTts): added while the video tools shipped, optional because older daemons omit it.
+    breezeblue: MutableBreezeblueConfigSchema.optional(),
     envOverrides: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();
@@ -391,6 +412,7 @@ export const MutableDaemonConfigPatchSchema = z
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),
+    breezeblue: MutableBreezeblueConfigPatchSchema.optional(),
   })
   .partial()
   .passthrough();

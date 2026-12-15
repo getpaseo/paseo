@@ -1857,6 +1857,7 @@ async function assemblePaseoDaemon({
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
     videoRenderPool,
+    getBreezeblueConfig: () => daemonConfigStore.getBreezeblueConfig(),
     paseoToolPolicy:
       runtime.paseoToolPolicy ??
       (runtime.callerAgentId ? agentManager.getPaseoToolPolicy(runtime.callerAgentId) : undefined),

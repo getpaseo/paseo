@@ -8,6 +8,8 @@ export {
   VideoCheckSceneInputSchema,
   VideoExtractKeyframesInputSchema,
   VideoRenderSceneInputSchema,
+  VideoTtsBreezeblueInputSchema,
+  VideoTtsListVoicesInputSchema,
   VideoWorkspacePathError,
   resolveCallerPath,
 } from "./tools.js";
@@ -17,6 +19,33 @@ export {
   VideoRenderTimeoutError,
 } from "./render-pool.js";
 export { VideoBinaryMissingError, resolveVideoBinaries } from "./binaries.js";
+export {
+  BREEZEBLUE_CHUNK_CHAR_LIMIT,
+  BreezeblueError,
+  BreezeblueMissingApiKeyError,
+  breezeblueClientFromConfig,
+  buildTalkcraftTiming,
+  buildTalkcraftTimestamps,
+  listBreezeblueModels,
+  listBreezeblueVoices,
+  splitBreezeblueText,
+  synthesizeBreezeblueSpeech,
+} from "./breezeblue.js";
+export type {
+  BreezeblueClient,
+  BreezeblueFfmpegDependencies,
+  BreezeblueListVoicesOptions,
+  BreezeblueModel,
+  BreezeblueOutputFormat,
+  BreezeblueSynthesisRequest,
+  BreezeblueSynthesisResult,
+  BreezeblueTalkcraftTimestamps,
+  BreezeblueTalkcraftTiming,
+  BreezeblueVoice,
+  BreezeblueVoiceList,
+  BreezeblueVoiceSettings,
+  BreezeblueWordTimestamp,
+} from "./breezeblue.js";
 export { VideoFfmpegError } from "./ffmpeg.js";
 export type {
   VideoAssembleAudioTrack,

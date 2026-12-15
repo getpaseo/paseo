@@ -1,8 +1,21 @@
 import { mkdir } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
-import { PaseoToolInputError, type PaseoToolResult } from "../agent/tools/types.js";
+import {
+  PaseoToolInputError,
+  type PaseoToolExecutionContext,
+  type PaseoToolResult,
+} from "../agent/tools/types.js";
 import { resolveVideoBinaries } from "./binaries.js";
+import {
+  breezeblueClientFromConfig,
+  listBreezeblueModels,
+  listBreezeblueVoices,
+  synthesizeBreezeblueSpeech,
+  type BreezeblueFfmpegDependencies,
+  type BreezeblueOutputFormat,
+  type BreezeblueVoice,
+} from "./breezeblue.js";
 import { assembleScenesToMp4, createFfmpegProbe, encodePngStreamToMp4 } from "./ffmpeg.js";
 import { checkVideoSceneStatic, isPathInside, PASEO_DURATION_META } from "./static-checker.js";
 import type {
@@ -89,10 +102,78 @@ export const VideoAssembleInputSchema = z.object({
   subtitlesPath: NonEmptyPathSchema.optional(),
 });
 
+const BREEZEBLUE_DEFAULT_MODEL_ID = "breeze-tts-2-multilingual";
+const BREEZEBLUE_OUTPUT_FORMATS = ["mp3", "wav", "opus", "pcm", "ulaw"] as const;
+
+const BreezeblueVoiceSettingsSchema = z
+  .object({
+    speed: z
+      .number()
+      .min(0.25)
+      .max(4)
+      .optional()
+      .describe("Speaking rate; 1 is the voice default."),
+    volume: z.number().min(0).max(4).optional().describe("Gain multiplier; 1 keeps the default."),
+    guidanceScale: z.number().min(0).max(10).optional(),
+    useSpeakerBoost: z.boolean().optional(),
+  })
+  .optional();
+
+export const VideoTtsBreezeblueInputSchema = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .describe(
+      "Narration to synthesize. Any length; text over 900 characters is split at sentence boundaries and joined automatically.",
+    ),
+  outPath: NonEmptyPathSchema.describe(
+    "Destination audio file, relative to the workspace. Use an .mp3 extension for the default format.",
+  ),
+  voiceId: NonEmptyPathSchema.optional().describe(
+    "Breezeblue voice_id. Defaults to the Default Voice ID in Settings → Tools → Breezeblue TTS. Call video_tts_list_voices when unsure.",
+  ),
+  modelId: NonEmptyPathSchema.optional().describe(
+    `Breezeblue model_id. Defaults to the configured default or ${BREEZEBLUE_DEFAULT_MODEL_ID}.`,
+  ),
+  languageCode: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Language code such as en or zh; omit to let the model detect it."),
+  instructions: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Delivery direction, such as tone, pace, or emotion."),
+  outputFormat: z.enum(BREEZEBLUE_OUTPUT_FORMATS).default("mp3"),
+  voiceSettings: BreezeblueVoiceSettingsSchema,
+  withTimestamps: z
+    .boolean()
+    .default(true)
+    .describe("Request word-level timestamps, needed for subtitles and caption timing."),
+  timestampsOutPath: NonEmptyPathSchema.optional().describe(
+    "Where to write video-talkcraft timestamps.json. Defaults next to outPath when withTimestamps is on.",
+  ),
+  timingOutPath: NonEmptyPathSchema.optional().describe(
+    "Where to write the sentence-level timing.json.",
+  ),
+});
+
+export const VideoTtsListVoicesInputSchema = z.object({
+  voiceType: z.enum(["default", "personal"]).optional(),
+  languageCode: z.string().trim().min(1).optional(),
+  search: z.string().trim().min(1).optional(),
+  includeModels: z.boolean().default(true).describe("Also list the available model_ids."),
+});
+
+export type VideoTtsBreezeblueInput = z.infer<typeof VideoTtsBreezeblueInputSchema>;
+export type VideoTtsListVoicesInput = z.infer<typeof VideoTtsListVoicesInputSchema>;
 export type VideoCheckSceneInput = z.infer<typeof VideoCheckSceneInputSchema>;
 export type VideoExtractKeyframesInput = z.infer<typeof VideoExtractKeyframesInputSchema>;
 export type VideoRenderSceneInput = z.infer<typeof VideoRenderSceneInputSchema>;
-export type VideoAssembleInput = z.infer<typeof VideoAssembleInputSchema>;
 
 export class VideoWorkspacePathError extends Error {
   constructor(
@@ -106,10 +187,12 @@ export class VideoWorkspacePathError extends Error {
   }
 }
 
-export interface VideoToolRegistrationDependencies {
+export interface VideoToolRegistrationDependencies extends BreezeblueFfmpegDependencies {
   /** Overrides binary discovery, for tests and hosts that ship their own Chromium and FFmpeg. */
   resolveBinaries?: () => Promise<VideoBinaryResolution>;
   encodePngStream?: typeof encodePngStreamToMp4;
+  /** Overrides the global fetch for Breezeblue requests. */
+  fetch?: typeof fetch;
 }
 
 export function registerVideoTools(
@@ -120,6 +203,8 @@ export function registerVideoTools(
   const encodePngStream = dependencies.encodePngStream ?? encodePngStreamToMp4;
   const binaries = memoizeBinaries(dependencies.resolveBinaries ?? resolveVideoBinaries);
   const { renderPool } = options;
+
+  registerBreezeblueTools({ options, registerTool, dependencies });
 
   registerTool(
     "video_check_scene",
@@ -307,6 +392,155 @@ export function registerVideoTools(
   );
 }
 
+async function runTtsListVoicesTool(
+  options: RegisterVideoToolsOptions,
+  dependencies: VideoToolRegistrationDependencies,
+  context: PaseoToolExecutionContext,
+  input: unknown,
+): Promise<PaseoToolResult> {
+  const parsed = VideoTtsListVoicesInputSchema.parse(input);
+  const client = breezeblueClientFromConfig(options.getBreezeblueConfig());
+  throwIfAborted(context.signal);
+  const voices = await listBreezeblueVoices(client, {
+    ...(parsed.voiceType ? { voiceType: parsed.voiceType } : {}),
+    ...(parsed.languageCode ? { languageCode: parsed.languageCode } : {}),
+    ...(parsed.search ? { search: parsed.search } : {}),
+    ...(context.signal ? { signal: context.signal } : {}),
+    ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
+  });
+  const models = parsed.includeModels ? await listBreezeblueModels(client, dependencies.fetch) : [];
+  const lines = [
+    `Found ${voices.voices.length} Breezeblue voice${voices.voices.length === 1 ? "" : "s"}${voices.hasMore ? " on this page (more pages available)" : ""}.`,
+    ...voices.voices.map((voice) => `- ${describeVoice(voice)}`),
+    ...(parsed.includeModels
+      ? [`Models: ${models.map((model) => model.modelId).join(", ") || "none reported"}.`]
+      : []),
+  ];
+  return {
+    content: [{ type: "text", text: lines.join("\n") }],
+    structuredContent: {
+      voices: voices.voices,
+      hasMore: voices.hasMore,
+      ...(voices.nextPageToken ? { nextPageToken: voices.nextPageToken } : {}),
+      ...(parsed.includeModels ? { models } : {}),
+    },
+  };
+}
+
+interface TtsOutputPaths {
+  baseOutPath: string;
+  withTimestamps: boolean;
+  timestampsOutPath?: string;
+  timingOutPath?: string;
+}
+
+async function resolveTtsOutputPaths(
+  parsed: VideoTtsBreezeblueInput,
+  caller: VideoCallerAgentContext,
+): Promise<TtsOutputPaths> {
+  const baseOutPath = await resolveAudioPath(parsed.outPath, parsed.outputFormat, caller);
+  if (!parsed.withTimestamps) {
+    return { baseOutPath, withTimestamps: false };
+  }
+  const stem = baseOutPath.slice(0, -extname(baseOutPath).length);
+  return {
+    baseOutPath,
+    withTimestamps: true,
+    timestampsOutPath: await resolveCallerPath(
+      parsed.timestampsOutPath ?? `${stem}.timestamps.json`,
+      caller,
+    ),
+    timingOutPath: await resolveCallerPath(parsed.timingOutPath ?? `${stem}.timing.json`, caller),
+  };
+}
+
+function describeVoice(voice: BreezeblueVoice): string {
+  const details = [voice.languageCode, voice.gender].filter(Boolean).join(", ");
+  return `${voice.voiceId}: ${voice.name ?? "Unnamed"}${details ? ` (${details})` : ""}`;
+}
+
+async function runTtsBreezeblueTool(
+  options: RegisterVideoToolsOptions,
+  dependencies: VideoToolRegistrationDependencies,
+  context: PaseoToolExecutionContext,
+  input: unknown,
+): Promise<PaseoToolResult> {
+  const parsed = VideoTtsBreezeblueInputSchema.parse(input);
+  const caller = requireCallerAgent(options);
+  const config = options.getBreezeblueConfig();
+  const client = breezeblueClientFromConfig(config);
+  const voiceId = parsed.voiceId ?? config.defaultVoiceId;
+  if (!voiceId) {
+    return failureResult(
+      "No voiceId was given and no default voice is configured. Call video_tts_list_voices to list voices, then pass voiceId or set Default Voice ID in Settings → Tools → Breezeblue TTS.",
+    );
+  }
+  const out = await resolveTtsOutputPaths(parsed, caller);
+  const { baseOutPath, withTimestamps, timestampsOutPath, timingOutPath } = out;
+  throwIfAborted(context.signal);
+  const modelId = parsed.modelId ?? config.defaultModelId ?? BREEZEBLUE_DEFAULT_MODEL_ID;
+  const result = await synthesizeBreezeblueSpeech(
+    client,
+    {
+      text: parsed.text,
+      voiceId,
+      modelId,
+      ...(parsed.languageCode ? { languageCode: parsed.languageCode } : {}),
+      ...(parsed.instructions ? { instructions: parsed.instructions } : {}),
+      outputFormat: parsed.outputFormat,
+      ...(parsed.voiceSettings ? { voiceSettings: parsed.voiceSettings } : {}),
+      withTimestamps,
+      outPath: baseOutPath,
+      ...(timestampsOutPath ? { timestampsOutPath } : {}),
+      ...(timingOutPath ? { timingOutPath } : {}),
+      ...(context.signal ? { signal: context.signal } : {}),
+    },
+    {
+      ...(dependencies.resolveBinaries ? { resolveBinaries: dependencies.resolveBinaries } : {}),
+      ...(dependencies.probeDurationMs ? { probeDurationMs: dependencies.probeDurationMs } : {}),
+      ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
+    },
+  );
+  const lines = [
+    `Wrote ${result.durationSeconds.toFixed(2)}s of speech to ${result.outPath} (${result.chunkCount} request${result.chunkCount === 1 ? "" : "s"}, ${result.wordCount} timed words).`,
+    ...(result.timestampsPath ? [`Timestamps: ${result.timestampsPath}`] : []),
+    ...(result.timingPath ? [`Timing: ${result.timingPath}`] : []),
+  ];
+  return {
+    content: [{ type: "text", text: lines.join("\n") }],
+    structuredContent: result,
+  };
+}
+
+function registerBreezeblueTools(params: {
+  options: RegisterVideoToolsOptions;
+  registerTool: RegisterVideoToolsOptions["registerTool"];
+  dependencies: VideoToolRegistrationDependencies;
+}): void {
+  const { options, registerTool, dependencies } = params;
+  registerTool(
+    "video_tts_list_voices",
+    {
+      title: "List Breezeblue voices",
+      description:
+        "List Breezeblue text-to-speech voices (and optionally models) available to the configured API key, so you can choose a voiceId for video_tts_breezeblue.",
+      inputSchema: VideoTtsListVoicesInputSchema.shape,
+    },
+    async (input, context) => runTtsListVoicesTool(options, dependencies, context, input),
+  );
+
+  registerTool(
+    "video_tts_breezeblue",
+    {
+      title: "Narrate with Breezeblue TTS",
+      description:
+        "Synthesize narration with Breezeblue text-to-speech into the workspace. Text over 900 characters is split at sentence boundaries, synthesized per chunk, joined with FFmpeg, and word timestamps are shifted to the joined audio. Writes video-talkcraft timestamps.json and timing.json when timestamps are on.",
+      inputSchema: VideoTtsBreezeblueInputSchema.shape,
+    },
+    async (input, context) => runTtsBreezeblueTool(options, dependencies, context, input),
+  );
+}
+
 interface RenderSceneToFileOptions {
   renderPool: VideoRenderPool;
   encodePngStream: typeof encodePngStreamToMp4;
@@ -400,6 +634,37 @@ export async function resolveCallerPath(
     throw new VideoWorkspacePathError(absolute, workspaceRoot);
   }
   return absolute;
+}
+
+async function resolveAudioPath(
+  requestedPath: string,
+  outputFormat: BreezeblueOutputFormat,
+  caller: VideoCallerAgentContext,
+): Promise<string> {
+  const outPath = await resolveCallerPath(
+    extname(requestedPath) ? requestedPath : `${requestedPath}.${outputFormat}`,
+    caller,
+  );
+  const declared = extname(outPath).slice(1).toLowerCase();
+  if (!(BREEZEBLUE_OUTPUT_FORMATS as readonly string[]).includes(declared)) {
+    throw new PaseoToolInputError(
+      `outPath must end in one of ${BREEZEBLUE_OUTPUT_FORMATS.map((format) => `.${format}`).join(", ")}`,
+    );
+  }
+  if (!isEquivalentAudioFormat(declared, outputFormat)) {
+    throw new PaseoToolInputError(
+      `outPath ends in .${declared} but outputFormat is ${outputFormat}. Make them match, or omit the extension.`,
+    );
+  }
+  return outPath;
+}
+
+function isEquivalentAudioFormat(extension: string, format: BreezeblueOutputFormat): boolean {
+  if (extension === format) return true;
+  return (
+    (extension === "pcm" && (format === "pcm" || format === "ulaw")) ||
+    (extension === "ogg" && format === "opus")
+  );
 }
 
 async function resolveMp4Path(

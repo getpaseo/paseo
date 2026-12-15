@@ -3514,6 +3514,40 @@ export const ptBR: TranslationResources = {
             title: "Vídeo",
             hint: "Gerar e editar vídeos",
           },
+          breezeblueTts: {
+            title: "Voz do Breezeblue",
+            status: {
+              configured: "Configurado",
+              notConfigured: "Não configurado",
+            },
+            apiKey: {
+              label: "Chave de API",
+              placeholder: "Cole sua chave de API do Breezeblue",
+              savedPlaceholder: "Chave de API salva",
+              hint: "Usada por video_tts_breezeblue e pelo agente de voz Breezeblue do Studio.",
+              clear: "Limpar chave",
+              clearConfirmTitle: "Limpar a chave de API do Breezeblue?",
+              clearConfirmMessage: "A geração de voz para até você salvar uma nova chave.",
+            },
+            defaultVoiceId: {
+              label: "ID de voz padrão",
+              placeholder: "ex.: um voice_id retornado por video_tts_list_voices",
+              hint: "Usado quando uma solicitação não indica uma voz.",
+            },
+            defaultModelId: {
+              label: "ID de modelo padrão",
+              placeholder: "breeze-tts-2-multilingual",
+              hint: "Deixe vazio para usar breeze-tts-2-multilingual.",
+            },
+            baseUrl: {
+              label: "URL base",
+              placeholder: "https://api.breeze.blue",
+              hint: "Altere apenas para um proxy ou gateway próprio.",
+            },
+            save: "Salvar",
+            saving: "Salvando...",
+            saveFailed: "Não foi possível salvar as configurações do Breezeblue.",
+          },
         },
       },
       orchestration: {

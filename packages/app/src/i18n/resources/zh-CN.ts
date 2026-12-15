@@ -3423,6 +3423,40 @@ export const zhCN: TranslationResources = {
             title: "视频",
             hint: "生成和编辑视频",
           },
+          breezeblueTts: {
+            title: "Breezeblue 语音合成",
+            status: {
+              configured: "已配置",
+              notConfigured: "未配置",
+            },
+            apiKey: {
+              label: "API 密钥",
+              placeholder: "粘贴 Breezeblue API 密钥",
+              savedPlaceholder: "API 密钥已保存",
+              hint: "供 video_tts_breezeblue 和 Studio 的 Breezeblue 语音合成智能体使用。",
+              clear: "清除密钥",
+              clearConfirmTitle: "清除 Breezeblue API 密钥？",
+              clearConfirmMessage: "在保存新密钥之前，语音生成将无法使用。",
+            },
+            defaultVoiceId: {
+              label: "默认音色 ID",
+              placeholder: "例如 video_tts_list_voices 返回的 voice_id",
+              hint: "请求未指定音色时使用。",
+            },
+            defaultModelId: {
+              label: "默认模型 ID",
+              placeholder: "breeze-tts-2-multilingual",
+              hint: "留空则使用 breeze-tts-2-multilingual。",
+            },
+            baseUrl: {
+              label: "基础 URL",
+              placeholder: "https://api.breeze.blue",
+              hint: "仅在使用代理或自建网关时修改。",
+            },
+            save: "保存",
+            saving: "正在保存...",
+            saveFailed: "无法保存 Breezeblue 设置。",
+          },
         },
       },
       orchestration: {

@@ -3,6 +3,9 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  resolveBreezeblueConfig,
+  type BreezeblueConfig,
+  type BreezeblueConfigSources,
   type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
@@ -62,6 +65,32 @@ interface SupportedMutableConfigPatch {
   pluginsEnabled?: boolean;
   plugins?: MutableDaemonConfig["plugins"];
   features?: SpeechSettingsPatch;
+  breezeblue?: {
+    apiKey?: string | null;
+    defaultVoiceId?: string | null;
+    defaultModelId?: string | null;
+    baseUrl?: string | null;
+  };
+}
+
+/** The read projection: `apiKey` never reaches clients, only whether one resolves. */
+function readBreezeblueMutable(
+  persisted: BreezeblueConfigSources,
+  env: Readonly<Record<string, string | undefined>>,
+): NonNullable<MutableDaemonConfig["breezeblue"]> {
+  const config = resolveBreezeblueConfig(persisted, env);
+  return {
+    hasApiKey: Boolean(config.apiKey),
+    ...(config.defaultVoiceId ? { defaultVoiceId: config.defaultVoiceId } : {}),
+    ...(config.defaultModelId ? { defaultModelId: config.defaultModelId } : {}),
+    ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+  };
+}
+
+/** An empty string or null clears a saved value; undefined leaves it untouched. */
+function pickClearedString(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
 }
 
 const SPEECH_PERSISTED_PATHS = ["features.dictation", "features.voiceMode"];
@@ -539,6 +568,29 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.providers !== undefined ? { providers: patch.providers } : {}),
     ...(patch.removeProviders !== undefined ? { removeProviders: patch.removeProviders } : {}),
     ...pickMetadataGenerationPatch(patch.metadataGeneration),
+    ...pickProfileAndRecoveryPatch(patch),
+    ...pickHostSettingsPatch(patch),
+    ...(patch.features !== undefined ? { features: patch.features } : {}),
+    ...(patch.breezeblue !== undefined ? { breezeblue: patch.breezeblue } : {}),
+  };
+}
+
+type SupportedPatchSection = SupportedMutableConfigPatch;
+
+function pickProfileAndRecoveryPatch(patch: MutableDaemonConfigPatch): SupportedPatchSection {
+  return {
+    ...(patch.appendSystemPrompt !== undefined
+      ? { appendSystemPrompt: patch.appendSystemPrompt }
+      : {}),
+    ...(patch.terminalProfiles !== undefined ? { terminalProfiles: patch.terminalProfiles } : {}),
+    ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
+    ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
+    ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
+  };
+}
+
+function pickHostSettingsPatch(patch: MutableDaemonConfigPatch): SupportedPatchSection {
+  return {
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
       : {}),
@@ -550,14 +602,6 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.idleRuntimeCleanup !== undefined
       ? { idleRuntimeCleanup: patch.idleRuntimeCleanup }
       : {}),
-    ...(patch.appendSystemPrompt !== undefined
-      ? { appendSystemPrompt: patch.appendSystemPrompt }
-      : {}),
-    ...(patch.terminalProfiles !== undefined ? { terminalProfiles: patch.terminalProfiles } : {}),
-    ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
-    ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
-    ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
-    ...(patch.features !== undefined ? { features: patch.features } : {}),
   };
 }
 
@@ -625,6 +669,7 @@ export class DaemonConfigStore {
   private readonly reloadSource: DaemonConfigReloadSource | undefined;
   private readonly startupPersisted: PersistedConfig;
   private readonly speechOwner: SpeechSettingsOwner | undefined;
+  private readonly breezeblueEnv: Readonly<Record<string, string | undefined>>;
   private passwordOwner?: DaemonPasswordReloadOwner;
   private listeners?: ReturnType<typeof createDaemonListeners>;
   private lastKnownPersisted: PersistedConfig;
@@ -638,6 +683,8 @@ export class DaemonConfigStore {
       reloadSource?: DaemonConfigReloadSource;
       startupPersisted?: PersistedConfig;
       speech?: SpeechSettingsOwner;
+      /** Environment consulted for BREEZE_API_KEY. Defaults to process.env. */
+      breezeblueEnv?: Readonly<Record<string, string | undefined>>;
     } = {},
   ) {
     this.paseoHome = paseoHome;
@@ -647,11 +694,18 @@ export class DaemonConfigStore {
     this.speechOwner = options.speech;
     this.startupPersisted = options.startupPersisted ?? loadPersistedConfig(paseoHome, this.logger);
     this.lastKnownPersisted = this.startupPersisted;
+    this.breezeblueEnv = options.breezeblueEnv ?? process.env;
     this.current = MutableDaemonConfigSchema.parse({
       ...foldConfigProfiles({ config: initial, providers: initial.providers, source: "stored" }),
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.startupPersisted),
+      breezeblue: readBreezeblueMutable(this.startupPersisted, this.breezeblueEnv),
     });
+  }
+
+  /** Saved and environment-resolved Breezeblue TTS credentials, including the API key. */
+  public getBreezeblueConfig(): BreezeblueConfig {
+    return resolveBreezeblueConfig(this.lastKnownPersisted, this.breezeblueEnv);
   }
 
   public get(): MutableDaemonConfig {
@@ -693,34 +747,12 @@ export class DaemonConfigStore {
   private async applySupportedPatch(
     parsedPatch: SupportedMutableConfigPatch,
   ): Promise<MutableDaemonConfig> {
-    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
-      throw new Error(
-        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
-      );
-    }
-    const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
-    const { features: speechPatch, ...configPatch } = patch;
-    const removedProviders = Array.from(new Set(removeProviders));
-    const merged = deepMerge(this.current, configPatch);
-    merged.providers = withNormalizedProvidersShownModels(merged.providers);
-    syncToolsConfigOnMerged(merged, this.current, patch);
-    if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
-    if (parsedPatch.skills?.selection !== undefined) {
-      merged.skills = { selection: parsedPatch.skills.selection };
-    }
-    if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
-    const next = MutableDaemonConfigSchema.parse(
-      normalizeMetadataGeneration(
-        omitMetadataGenerationProvidersFromConfig(
-          omitProvidersFromConfig(merged, removedProviders),
-          removedProviders,
-        ),
-      ),
-    );
-    assertPluginsDisableAllowed(next);
-
+    this.assertLaunchOverridesAllow(parsedPatch);
+    const patch = this.foldPatchProfiles(parsedPatch);
+    const merged = this.mergeSupportedPatch(patch);
+    const next = this.projectMergedConfig(merged, patch);
     const configChanged = !isEqualValue(this.current, next);
+    const removedProviders = Array.from(new Set(patch.removeProviders ?? []));
 
     // A replaced API key leaves the speech view unchanged, so a speech patch always persists.
     // Profiles held folded in memory may still be on disk with `featureValues`; saving them writes `options`.
@@ -730,7 +762,8 @@ export class DaemonConfigStore {
     if (
       !configChanged &&
       removedProviders.length === 0 &&
-      speechPatch === undefined &&
+      patch.features === undefined &&
+      patch.breezeblue === undefined &&
       !profilesStaleOnDisk
     ) {
       return this.current;
@@ -753,6 +786,58 @@ export class DaemonConfigStore {
     if (speechChanged) this.speechOwner?.apply(knownNext);
 
     return this.current;
+  }
+
+  private assertLaunchOverridesAllow(patch: SupportedMutableConfigPatch): void {
+    if (patch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
+      throw new Error(
+        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
+      );
+    }
+  }
+
+  /** Folds the patch over the last saved file so the read side matches what will be written. */
+  private mergeSupportedPatch(patch: SupportedMutableConfigPatch): MutableDaemonConfig {
+    const { features: speechPatch, breezeblue: breezebluePatch, ...configPatch } = patch;
+    const merged = deepMerge(this.current, configPatch);
+    merged.providers = withNormalizedProvidersShownModels(merged.providers);
+    syncToolsConfigOnMerged(merged, this.current, patch);
+    if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
+    if (breezebluePatch !== undefined) {
+      merged.breezeblue = readBreezeblueMutable(
+        {
+          daemon: {
+            breezeblue: mergeBreezebluePatch(
+              this.lastKnownPersisted.daemon?.breezeblue,
+              breezebluePatch,
+            ),
+          },
+        },
+        this.breezeblueEnv,
+      );
+    }
+    return merged;
+  }
+
+  private projectMergedConfig(
+    merged: MutableDaemonConfig,
+    patch: SupportedMutableConfigPatch,
+  ): MutableDaemonConfig {
+    const removedProviders = patch.removeProviders ?? [];
+    if (patch.skills?.selection !== undefined) {
+      merged.skills = { selection: patch.skills.selection };
+    }
+    if (patch.plugins !== undefined) merged.plugins = patch.plugins;
+    const next = MutableDaemonConfigSchema.parse(
+      normalizeMetadataGeneration(
+        omitMetadataGenerationProvidersFromConfig(
+          omitProvidersFromConfig(merged, removedProviders),
+          removedProviders,
+        ),
+      ),
+    );
+    assertPluginsDisableAllowed(next);
+    return next;
   }
 
   private readSpeech(
@@ -846,6 +931,7 @@ export class DaemonConfigStore {
       }),
       plugins: this.current.plugins,
       ...this.readSpeech(persisted),
+      breezeblue: readBreezeblueMutable(persisted, this.breezeblueEnv),
     });
     assertPluginsDisableAllowed(desired);
     const changedSinceLastApply = diffPaths(this.lastKnownPersisted, persisted);
@@ -1241,6 +1327,11 @@ function mergeMutableDaemonPatch(
   if (patch.appendSystemPrompt !== undefined) next.appendSystemPrompt = patch.appendSystemPrompt;
   if (patch.terminalProfiles !== undefined) next.terminalProfiles = patch.terminalProfiles;
   if (patch.agentProfiles !== undefined) next.agentProfiles = patch.agentProfiles;
+  if (patch.breezeblue !== undefined) {
+    const breezeblue = mergeBreezebluePatch(next.breezeblue, patch.breezeblue);
+    if (breezeblue) next.breezeblue = breezeblue;
+    else delete next.breezeblue;
+  }
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -1273,6 +1364,20 @@ function mergeMetadataGenerationPatch(
   }
 
   return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function mergeBreezebluePatch(
+  current: NonNullable<PersistedConfig["daemon"]>["breezeblue"] | undefined,
+  patch: NonNullable<SupportedMutableConfigPatch["breezeblue"]>,
+): NonNullable<PersistedConfig["daemon"]>["breezeblue"] {
+  const merged = { ...current };
+  for (const field of ["apiKey", "defaultVoiceId", "defaultModelId", "baseUrl"] as const) {
+    if (patch[field] === undefined) continue;
+    const value = pickClearedString(patch[field]);
+    if (value === undefined) delete merged[field];
+    else merged[field] = value;
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 function hasRestartRecoveryPatch(patch: SupportedMutableConfigPatch) {

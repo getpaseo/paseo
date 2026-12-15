@@ -65,6 +65,7 @@ import { useProviderIcon } from "@/components/provider-icons";
 import { HostAgentToolsRow } from "./agent-tools-row";
 import { RestartRecoveryRow } from "./restart-recovery-card";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
+import { BreezeblueTtsCard } from "./breezeblue-tts-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -282,6 +283,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
             <SettingsCard testID="host-page-inject-mcp-card">
               <HostAgentToolsRow serverId={serverId} />
             </SettingsCard>
+          </SettingsSection>
+          <SettingsSection title={t("settings.host.tools.breezeblueTts.title")}>
+            <BreezeblueTtsCard serverId={serverId} />
           </SettingsSection>
         </>
       ) : (
