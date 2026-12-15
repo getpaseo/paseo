@@ -694,14 +694,14 @@ function foldSourceRow(sql: WriteSql, record: ScopeRecord, row: AgentTimelineRow
     coverSourceSeq(sql, record, row.seq, fold.row);
     return;
   }
-  const steeredAssistant =
+  const continuingAssistant =
     fold.row.item.type === "assistant_message" && fold.row.item.messageId !== undefined
-      ? findSteeredAssistantRow(sql, record.id, fold.row)
+      ? findContinuingAssistantRow(sql, record.id, fold.row)
       : undefined;
-  if (steeredAssistant) {
-    const merged = mergeAssistantEntries(steeredAssistant, fold.row);
+  if (continuingAssistant) {
+    const merged = mergeAssistantEntries(continuingAssistant, fold.row);
     const updated: ProjectedTimelineRow = { ...merged, seq: merged.seqEnd };
-    // `steeredAssistant` has no text, so `updated` carries only the new chunk.
+    // `continuingAssistant` has no text, so `updated` carries only the new chunk.
     insertText(sql, record.id, updated.seqStart, row.seq, updated);
     saveRow(sql, record.id, updated);
     sql.run(
@@ -937,18 +937,19 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
 }
 
 /**
- * Finds an active assistant message immediately preceding a trailing run of `user_message` rows
- * recorded mid-stream (as a steer is), mirroring `assistantContinuationIndex` in
- * `TimelineProjection`.
+ * Finds an active assistant message immediately preceding a trailing run of `user_message`,
+ * `notification`, or `plugin` rows recorded mid-stream (a steer or a notice), mirroring
+ * `assistantContinuationIndex` in `TimelineProjection`.
  */
-function findSteeredAssistantRow(
+function findContinuingAssistantRow(
   sql: ReadSql,
   scopeId: number,
   entry: ProjectedTimelineRow,
 ): ProjectedTimelineRow | undefined {
+  if (entry.item.type !== "assistant_message") return undefined;
   const candidate = sql.get<{ seq_start: number; item_type: string; row: string }>(
     "SELECT seq_start, item_type, row " +
-      `FROM timeline_rows WHERE ${ACTIVE} AND item_type != 'user_message' ` +
+      `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('user_message', 'notification', 'plugin') ` +
       "ORDER BY seq_start DESC LIMIT 1",
     scopeId,
   );
@@ -960,7 +961,25 @@ function findSteeredAssistantRow(
   );
   if (!coverage || coverage.max_end + 1 !== entry.seqStart) return undefined;
   const previous = parseRow({ row: candidate.row });
-  return continuesAssistantMessage(previous, entry) ? previous : undefined;
+  if (!continuesAssistantMessage(previous, entry)) return undefined;
+  // A notice can interrupt a stream, but only the same provider message can join across it.
+  const skippedNonUserRow = sql.get<{ present: number }>(
+    "SELECT 1 AS present FROM timeline_rows " +
+      `WHERE ${ACTIVE} AND seq_start > ? AND seq_start < ? ` +
+      "AND item_type IN ('notification', 'plugin') LIMIT 1",
+    scopeId,
+    candidate.seq_start,
+    entry.seqStart,
+  );
+  if (
+    skippedNonUserRow &&
+    (previous.item.type !== "assistant_message" ||
+      previous.item.messageId === undefined ||
+      previous.item.messageId !== entry.item.messageId)
+  ) {
+    return undefined;
+  }
+  return previous;
 }
 
 function findIdentityRow(sql: ReadSql, scopeId: number, identity: string): RowRecord | undefined {
