@@ -1,5 +1,4 @@
 import { type ComponentType, useCallback } from "react";
-import { router } from "expo-router";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
 import FunnelX from "lucide-react-native/icons/funnel-x";
 import Import from "lucide-react-native/icons/import";
@@ -21,7 +20,6 @@ import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { density, densityIconBox } from "@/styles/density";
-import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
 function rowStyle({
   hovered = false,
@@ -107,7 +105,7 @@ export function SidebarFilterEmptyState() {
   );
 }
 
-export function SidebarOfflineEmptyState({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
+export function SidebarOfflineEmptyState({ onManageHosts }: { onManageHosts?: () => void }) {
   const { t } = useTranslation();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
@@ -119,11 +117,6 @@ export function SidebarOfflineEmptyState({ onBeforeNavigate }: { onBeforeNavigat
     runtime.ensureConnectedAll({ verify: true });
     void runtime.runProbeCycleNow(undefined, { clearRefusals: true });
   }, []);
-
-  const handleOpenHosts = useCallback(() => {
-    onBeforeNavigate?.();
-    router.push(buildSettingsSectionRoute("hosts"));
-  }, [onBeforeNavigate]);
 
   const handleClearFilters = useCallback(() => {
     clearHostFilters();
@@ -144,7 +137,7 @@ export function SidebarOfflineEmptyState({ onBeforeNavigate }: { onBeforeNavigat
         icon={Server}
         title={t("sidebar.actions.hosts")}
         description={t("sidebar.host.switchTitle")}
-        onPress={handleOpenHosts}
+        onPress={onManageHosts}
         testID="sidebar-empty-open-hosts"
       />
       {hasActiveHostFilter ? (

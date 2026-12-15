@@ -26,6 +26,7 @@ import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import {
+  formatRegisteredHostIdsKey,
   shouldShowSidebarHostLabels,
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
@@ -821,9 +822,7 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
 }
 
 function getRegisteredHostIdsKey(): string {
-  const hosts = getHostRuntimeStore().getHosts();
-  if (hosts.length === 0) return "";
-  return hosts.map((host) => host.serverId).join("\0");
+  return formatRegisteredHostIdsKey(getHostRuntimeStore().getHosts());
 }
 
 function subscribeRegisteredHostIdsKey(onStoreChange: () => void): () => void {

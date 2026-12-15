@@ -2370,6 +2370,78 @@ describe("HostRuntimeController", () => {
     });
   });
 
+  it("keeps hasExhaustedInitialProbes true across retry probes until the host comes online", async () => {
+    const host = makeHost({
+      connections: [
+        {
+          id: "direct:lan:6767",
+          type: "directTcp",
+          endpoint: "lan:6767",
+        },
+      ],
+    });
+    let attempt = 0;
+    let resolveSecondAttempt: (() => void) | null = null;
+    const secondAttemptStarted = new Promise<void>((resolve) => {
+      resolveSecondAttempt = resolve;
+    });
+    let finishSecondAttempt: ((result: "fail" | "connect") => void) | null = null;
+
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        getClientId: async () => "client-1",
+        connectToDaemon: async () => {
+          attempt += 1;
+          if (attempt === 1) {
+            throw new Error("ECONNREFUSED");
+          }
+          resolveSecondAttempt?.();
+          const outcome = await new Promise<"fail" | "connect">((resolve) => {
+            finishSecondAttempt = resolve;
+          });
+          if (outcome === "fail") {
+            throw new Error("ECONNREFUSED");
+          }
+          const client = new FakeDaemonClient();
+          await client.connect();
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: "lan",
+          };
+        },
+      },
+    });
+
+    expect(controller.getSnapshot().hasExhaustedInitialProbes).toBe(false);
+
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot()).toMatchObject({
+      connectionStatus: "connecting",
+      hasEverSettledConnection: false,
+      hasExhaustedInitialProbes: true,
+    });
+
+    const retryPromise = controller.runProbeCycleNow({ clearRefusals: true });
+    await secondAttemptStarted;
+    expect(controller.getSnapshot().probeByConnectionId.get("direct:lan:6767")?.status).toBe(
+      "pending",
+    );
+    expect(controller.getSnapshot().hasExhaustedInitialProbes).toBe(true);
+
+    finishSecondAttempt!("connect");
+    await retryPromise;
+    expect(controller.getSnapshot()).toMatchObject({
+      connectionStatus: "online",
+      hasEverSettledConnection: true,
+      hasExhaustedInitialProbes: false,
+    });
+
+    await controller.stop();
+  });
+
   it("preserves transport disconnect reasons on the runtime snapshot", async () => {
     const host = makeHost({
       connections: [

@@ -49,6 +49,11 @@ const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 const EMPTY_WORKSPACES: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECT_NAMES = new Map<string, string>();
 
+export function formatRegisteredHostIdsKey(hosts: readonly { serverId: string }[]): string {
+  if (hosts.length === 0) return "";
+  return hosts.map((host) => host.serverId).join("\0");
+}
+
 export interface SidebarWorkspacesListResult {
   workspaceSortSupported: boolean;
   workspacePlacements: SidebarWorkspacePlacement[];
@@ -187,7 +192,7 @@ export function useSidebarWorkspacesList(options?: {
     }
   }, [isActive, runtime, serverIds]);
 
-  const registeredHostIdsKey = allServerIds.join("\0");
+  const registeredHostIdsKey = formatRegisteredHostIdsKey(allHosts);
   const allCachedDirectoriesSettled =
     (hostRegistryLoaded || serverIds.length > 0) &&
     settledCacheServerIds.length === serverIds.length;

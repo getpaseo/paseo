@@ -919,8 +919,10 @@ describe("deriveSidebarLoadingState", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
+        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
@@ -935,8 +937,10 @@ describe("deriveSidebarLoadingState", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
+        offlineUnhydratedServerIds: [],
         hasProjects: true,
       }),
     ).toEqual({
@@ -951,8 +955,10 @@ describe("deriveSidebarLoadingState", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: true,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: ["srv"],
+        offlineUnhydratedServerIds: [],
         hasProjects: true,
       }),
     ).toEqual({
@@ -967,8 +973,10 @@ describe("deriveSidebarLoadingState", () => {
     expect(
       deriveSidebarLoadingState({
         isActive: false,
+        hostRegistryLoaded: true,
         serverIds: ["srv"],
         hydratedServerIds: [],
+        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
@@ -986,6 +994,7 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: false,
         serverIds: [],
         hydratedServerIds: [],
+        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({
@@ -1003,6 +1012,7 @@ describe("deriveSidebarLoadingState", () => {
         hostRegistryLoaded: true,
         serverIds: [],
         hydratedServerIds: [],
+        offlineUnhydratedServerIds: [],
         hasProjects: false,
       }),
     ).toEqual({

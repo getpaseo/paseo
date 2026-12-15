@@ -20,6 +20,7 @@ export interface SidebarWorkspaceListProps {
   onBeforeCreateNavigate?: () => void;
   onAddProject?: () => void;
   onImportSession?: () => void;
+  onManageHosts?: () => void;
   /** Gesture ref for coordinating with parent gestures (e.g., sidebar close). */
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
@@ -35,6 +36,7 @@ export function SidebarWorkspaceList({
   onBeforeCreateNavigate,
   onAddProject,
   onImportSession,
+  onManageHosts,
   parentGestureRef,
   dragGestureHostActive,
   leading,
@@ -81,6 +83,7 @@ export function SidebarWorkspaceList({
       onBeforeCreateNavigate,
       onAddProject,
       onImportSession,
+      onManageHosts,
       parentGestureRef,
       dragGestureHostActive,
     }),
@@ -89,6 +92,7 @@ export function SidebarWorkspaceList({
       onAddProject,
       onBeforeCreateNavigate,
       onImportSession,
+      onManageHosts,
       onReorderRows,
       onReorderSections,
       onToggleFold,

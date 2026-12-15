@@ -44,6 +44,7 @@ export interface SidebarSectionCallbacks {
   onBeforeCreateNavigate?: () => void;
   onAddProject?: () => void;
   onImportSession?: () => void;
+  onManageHosts?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
   dragGestureHostActive?: boolean;
 }
@@ -329,7 +330,7 @@ function SectionBlockView({
         return <SidebarAgentListSkeleton />;
       }
       if (block.view === "hostOffline") {
-        return <SidebarOfflineEmptyState onBeforeNavigate={callbacks.onBeforeCreateNavigate} />;
+        return <SidebarOfflineEmptyState onManageHosts={callbacks.onManageHosts} />;
       }
       return (
         <SidebarProjectEmptyState

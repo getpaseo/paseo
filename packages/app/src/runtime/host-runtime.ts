@@ -172,6 +172,8 @@ export interface HostRuntimeSnapshot {
   hasEverLoadedAgentDirectory: boolean;
   /** The first connection attempt ended, online or not; later reconnect attempts are retries. */
   hasEverSettledConnection: boolean;
+  /** True once a probe cycle finishes with every configured connection unavailable and no active connection. */
+  hasExhaustedInitialProbes?: boolean;
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
@@ -834,6 +836,7 @@ export class HostRuntimeController {
       agentDirectoryError: null,
       hasEverLoadedAgentDirectory: false,
       hasEverSettledConnection: false,
+      hasExhaustedInitialProbes: false,
       probeByConnectionId: new Map(),
       clientGeneration: 0,
     };
@@ -1246,6 +1249,8 @@ export class HostRuntimeController {
             ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
             helloRejection: probeHelloRejection,
           });
+        } else {
+          this.recordInitialProbesExhausted(probeByConnectionId);
         }
         return;
       }
@@ -1508,6 +1513,18 @@ export class HostRuntimeController {
     return probe?.status === "unavailable" || this.refusedConnectionIds.has(connectionId);
   }
 
+  private recordInitialProbesExhausted(
+    probeByConnectionId: ReadonlyMap<string, ConnectionProbeState>,
+  ): void {
+    if (this.host.connections.length === 0) return;
+    const allUnavailable = this.host.connections.every((connection) =>
+      this.isConnectionUnavailable(connection.id, probeByConnectionId.get(connection.id)),
+    );
+    if (allUnavailable) {
+      this.updateSnapshot({ hasExhaustedInitialProbes: true });
+    }
+  }
+
   private updateSnapshot(patch: HostRuntimeSnapshotPatch): void {
     const preservedPatch: HostRuntimeSnapshotPatch = { ...patch };
     if (
@@ -1520,6 +1537,9 @@ export class HostRuntimeController {
     }
     if (patch.connectionStatus !== undefined && isSettledConnectionStatus(patch.connectionStatus)) {
       preservedPatch.hasEverSettledConnection = true;
+    }
+    if (patch.connectionStatus === "online") {
+      preservedPatch.hasExhaustedInitialProbes = false;
     }
     let hasChanged = this.host.serverId !== this.snapshot.serverId;
     for (const key of Object.keys(preservedPatch) as (keyof HostRuntimeSnapshotPatch)[]) {
@@ -3473,7 +3493,8 @@ export function useUnreachableHostServerIds(serverIds: readonly string[]): Reado
         if (
           snapshot.connectionStatus === "offline" ||
           snapshot.connectionStatus === "error" ||
-          snapshot.hasEverSettledConnection
+          snapshot.hasEverSettledConnection ||
+          snapshot.hasExhaustedInitialProbes
         ) {
           return true;
         }

@@ -9,7 +9,11 @@ import {
 import { i18n as testI18n } from "@/i18n/i18next";
 import { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
-import { SidebarFilterEmptyState, SidebarProjectEmptyState } from "./empty-states";
+import {
+  SidebarFilterEmptyState,
+  SidebarOfflineEmptyState,
+  SidebarProjectEmptyState,
+} from "./empty-states";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -259,5 +263,31 @@ describe("SidebarFilterEmptyState", () => {
 
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual([]);
     expect(useSidebarViewStore.getState().projectFilters).toEqual([]);
+  });
+});
+
+describe("SidebarOfflineEmptyState", () => {
+  it("invokes onManageHosts when clicking Hosts and clears host filters when active", async () => {
+    const onManageHosts = vi.fn();
+    useSidebarViewStore.getState().toggleHostFilter("srv-offline");
+
+    const { container, rootEl } = await mountInSidebar(
+      "en",
+      DEFAULT_SIDEBAR_WIDTH,
+      <SidebarOfflineEmptyState onManageHosts={onManageHosts} />,
+      "sidebar-offline-empty-state",
+    );
+
+    expectRowsAlignedAndUnclipped(container, rootEl, 3);
+
+    act(() => {
+      getByRole(rootEl, "button", { name: "Hosts" }).click();
+    });
+    expect(onManageHosts).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      getByRole(rootEl, "button", { name: "Clear filters" }).click();
+    });
+    expect(useSidebarViewStore.getState().hostFilters).toEqual([]);
   });
 });

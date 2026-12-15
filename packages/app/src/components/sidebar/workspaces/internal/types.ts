@@ -161,6 +161,6 @@ export type ProjectionInput = SidebarProjectionInput & {
   capabilities: ReadonlyMap<string, HostSidebarCapabilities>;
   hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
-  isInitialLoad?: boolean;
-  isOfflineWithoutSnapshot?: boolean;
+  isInitialLoad: boolean;
+  isOfflineWithoutSnapshot: boolean;
 };
