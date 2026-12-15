@@ -22,7 +22,7 @@ nav: MCP 参考
 
 根据 Provider 的不同，Paseo 通过其原生工具接口或 MCP 提供工具，能力是相同的。修改工具设置后，请启动新的 Agent 或重新加载已有的 Agent。
 
-启动 Claude 时，Paseo 内置的 MCP 工具要求 Claude Code `2.1.326` 或更高版本。如果你固定使用旧版二进制文件，可以在 `~/.paseo/config.json` 中将 `agents.providers.claude.paseoTools.enabled` 设为 `false`。
+对于 Claude，Paseo 通过 Claude Agent SDK 在进程内提供内置工具，因此旧版 Claude Code 无需额外配置即可使用。由 Paseo 注入的外部 HTTP 或 stdio MCP 服务器（例如自定义或插件 MCP 服务器）要求 Claude Code `2.1.326` 或更高版本；在旧版二进制文件上，Paseo 会在会话中发出警告并跳过这些外部服务器，同时继续保留 Paseo 内置工具以及 Claude Code 自身的 `.mcp.json`。
 
 如果没有 `daemon.tools`，Paseo 会读取旧的 `daemon.mcp.injectIntoAgents` 和 `daemon.browserTools.enabled` 设置。
 
