@@ -283,10 +283,10 @@ index 2801b8a..568a6fc 100644
        super.dispatchGenericMotionEvent(ev)
 diff --git a/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
 new file mode 100644
-index 0000000..968d727
+index 0000000..2b9b418
 --- /dev/null
 +++ b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,320 @@
 +package com.swmansion.gesturehandler.core
 +
 +import android.app.Activity
@@ -481,13 +481,7 @@ index 0000000..968d727
 +
 +  @Test
 +  fun survivingNativeScrollKeepsItsTouchAndCancelsTheTextInside() {
-+    val scroller = NativeScroller(activity).apply { id = 3 }
-+    val track = FrameLayout(activity).apply { minimumWidth = WIDTH * 3 }
-+    track.addView(text, FrameLayout.LayoutParams(WIDTH, HEIGHT))
-+    scroller.addView(track)
-+    content.addView(scroller, FrameLayout.LayoutParams(WIDTH, HEIGHT))
-+    show()
-+    attach(NativeViewGestureHandler(), scroller)
++    val scroller = showTextInScroller()
 +
 +    touch(MotionEvent.ACTION_DOWN, 600f)
 +    touch(MotionEvent.ACTION_MOVE, 400f)
@@ -504,6 +498,45 @@ index 0000000..968d727
 +
 +    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), text.actions)
 +    assertEquals(0, text.longPresses)
++  }
++
++  // No native gesture is still in progress after the lift or a system CANCEL, so the text inside a
++  // scroller that never scrolled is cancelled through Android's dispatch too.
++  @Test
++  fun panTakingOverOnTheLiftCancelsTheTextInsideAScrollerOnce() {
++    showTextInScroller()
++    attach(ActivatesOnLift(), content)
++
++    touch(MotionEvent.ACTION_DOWN, 100f)
++    touch(MotionEvent.ACTION_UP, 100f)
++    waitPastLongPressTimeout()
++    startNextTouchElsewhere()
++
++    assertTextCancelledOnceWithoutLongPress()
++  }
++
++  @Test
++  fun systemCancelReachesTheTextInsideAScrollerOnce() {
++    showTextInScroller()
++    attachDrawerPan()
++
++    touch(MotionEvent.ACTION_DOWN, 100f)
++    touch(MotionEvent.ACTION_CANCEL, 100f)
++    waitPastLongPressTimeout()
++    startNextTouchElsewhere()
++
++    assertTextCancelledOnceWithoutLongPress()
++  }
++
++  private fun showTextInScroller(): NativeScroller {
++    val scroller = NativeScroller(activity).apply { id = 3 }
++    val track = FrameLayout(activity).apply { minimumWidth = WIDTH * 3 }
++    track.addView(text, FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    scroller.addView(track)
++    content.addView(scroller, FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    show()
++    attach(NativeViewGestureHandler(), scroller)
++    return scroller
 +  }
 +
 +  private fun showTextUnderOverlay() {
