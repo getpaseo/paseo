@@ -1,4 +1,4 @@
-import { useScopedValue } from "@/hooks/use-scoped-state";
+import { useScopeActive, useScopedValue } from "@/hooks/use-scoped-state";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -590,7 +590,8 @@ interface ComposerProps {
   onForgeChangeRequestAutoAttach?: (item: ForgeSearchItem) => void;
   cwd: string;
   getDraftRevision: () => number;
-  clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  clearDraft: (lifecycle: "sent" | "abandoned", expectedRevision?: number) => void;
+  onRestoreDraftText?: (text: string, expectedRevision: number) => void;
   /** When true, auto-focuses the text input on web. */
   autoFocus?: boolean;
   /** Changing this value requests focus again while autoFocus remains true. */
@@ -982,6 +983,7 @@ function ComposerContentImpl({
   cwd,
   getDraftRevision,
   clearDraft,
+  onRestoreDraftText,
   autoFocus = false,
   autoFocusKey,
   onFocusInput,
@@ -1575,12 +1577,22 @@ function ComposerContentImpl({
     [client, serverId, supportsForgeSearch, t],
   );
 
+  const isContentMountedRef = useRef(true);
+  useLayoutEffect(() => {
+    isContentMountedRef.current = true;
+    return () => {
+      isContentMountedRef.current = false;
+    };
+  }, []);
+  const isSameSubmissionTarget = useScopeActive(`${serverId}:${workspaceId ?? ""}:${agentId}`);
+
   const sendMessageWithContent = useCallback(
     async (
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
+      let submittedRevision: number | null = null;
       const result = await submitAgentInput({
         message: outgoingMessage,
         attachments: outgoingAttachments,
@@ -1604,9 +1616,29 @@ function ComposerContentImpl({
           }
           await submitMessage(submitText, submitAttachments);
         },
-        clearDraft,
-        getDraftRevision,
-        setUserInput: replaceUserInput,
+        clearDraft: (lifecycle) => {
+          if (!isContentMountedRef.current || !isSameSubmissionTarget()) {
+            if (submittedRevision !== null) {
+              clearDraft(lifecycle, submittedRevision);
+            }
+            return;
+          }
+          clearDraft(lifecycle);
+        },
+        getDraftRevision: () => {
+          const revision = getDraftRevision();
+          if (submittedRevision === null) submittedRevision = revision;
+          return revision;
+        },
+        setUserInput: (text) => {
+          if (!isContentMountedRef.current || !isSameSubmissionTarget()) {
+            if (submittedRevision !== null) {
+              onRestoreDraftText?.(text, submittedRevision);
+            }
+            return;
+          }
+          replaceUserInput(text);
+        },
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
@@ -1631,6 +1663,8 @@ function ComposerContentImpl({
       getDraftRevision,
       hasExternalContent,
       isAgentRunning,
+      isSameSubmissionTarget,
+      onRestoreDraftText,
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,

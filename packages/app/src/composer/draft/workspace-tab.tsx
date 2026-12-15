@@ -359,7 +359,9 @@ export function WorkspaceDraftComposer({
   }
 
   const clearDraftInput = draftInput.clear;
+  const getDraftRevision = draftInput.getRevision;
   const replaceDraftText = draftInput.replaceText;
+  const restoreDraftText = draftInput.restoreText;
   const setDraftAttachments = draftInput.setAttachments;
   const pendingAutoSubmit = useWorkspaceDraftSubmissionStore((state) => {
     const pending = state.pendingByDraftId[draftId] ?? null;
@@ -512,6 +514,7 @@ export function WorkspaceDraftComposer({
     autoSubmitKeyRef.current = submitKey;
     replaceDraftText("");
     setDraftAttachments([]);
+    const submittedRevision = getDraftRevision();
     const preparedAttempt =
       initialCreateAttempt?.clientMessageId === submission.clientMessageId
         ? initialCreateAttempt
@@ -527,7 +530,7 @@ export function WorkspaceDraftComposer({
           cwd: submission.cwd,
         });
     void createPromise.catch(() => {
-      replaceDraftText(submission.text);
+      restoreDraftText(submission.text, submittedRevision);
       setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
       autoSubmitKeyRef.current = null;
     });
@@ -535,9 +538,11 @@ export function WorkspaceDraftComposer({
     continueCreateFromAttempt,
     consumePendingAutoSubmit,
     draftId,
+    getDraftRevision,
     handleCreateFromInput,
     initialCreateAttempt,
     isReadyForPendingAutoSubmit,
+    restoreDraftText,
     serverId,
     setDraftAttachments,
     replaceDraftText,
@@ -595,6 +600,7 @@ export function WorkspaceDraftComposer({
         cwd={composerState.workingDir}
         getDraftRevision={draftInput.getRevision}
         clearDraft={draftInput.clear}
+        onRestoreDraftText={draftInput.restoreText}
         editingSession={editingSession}
         autoFocus={shouldAutoFocusWorkspaceDraftComposer({ isPaneFocused, isSubmitting })}
         autoFocusKey={String(draftInput.attachmentFocusRequestId)}

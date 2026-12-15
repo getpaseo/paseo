@@ -70,7 +70,8 @@ export interface AgentInputDraft {
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
   getRevision: () => number;
-  clear: (lifecycle: "sent" | "abandoned") => void;
+  clear: (lifecycle: "sent" | "abandoned", expectedRevision?: number) => void;
+  restoreText: (text: string, expectedRevision: number) => void;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;
@@ -205,12 +206,26 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   );
 
   const clear = useCallback(
-    (lifecycle: "sent" | "abandoned") => {
-      if (!isCurrentDraft()) return;
+    (lifecycle: "sent" | "abandoned", expectedRevision?: number) => {
+      if (
+        expectedRevision === undefined
+          ? !isCurrentDraft()
+          : useDraftStore.getState().getDraftRevision(draftKey) !== expectedRevision
+      ) {
+        return;
+      }
       useDraftStore.getState().clearDraftInput({ draftKey, lifecycle });
       if (lifecycle === "sent") useDraftStore.getState().clearDraftMetadata({ draftKey });
     },
     [draftKey, isCurrentDraft],
+  );
+
+  const restoreText = useCallback(
+    (nextText: string, expectedRevision: number) => {
+      if (useDraftStore.getState().getDraftRevision(draftKey) !== expectedRevision) return;
+      useDraftStore.getState().replaceDraftText({ draftKey, text: nextText });
+    },
+    [draftKey],
   );
 
   useEffect(() => {
@@ -393,6 +408,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     setAttachments,
     getRevision,
     clear,
+    restoreText,
     isHydrated,
     attachmentFocusRequestId,
     composerState,

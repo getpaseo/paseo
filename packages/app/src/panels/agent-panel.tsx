@@ -1241,6 +1241,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     setAttachments,
     getRevision,
     clear,
+    restoreText,
     isHydrated,
     attachmentFocusRequestId,
     composerState,
@@ -1255,6 +1256,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       setAttachments,
       getRevision,
       clear,
+      restoreText,
       isHydrated,
       attachmentFocusRequestId,
       composerState,
@@ -1268,6 +1270,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       setAttachments,
       getRevision,
       clear,
+      restoreText,
       isHydrated,
       attachmentFocusRequestId,
       composerState,
@@ -1855,6 +1858,7 @@ function AgentComposer({
         cwd={cwd}
         getDraftRevision={agentInputDraft.getRevision}
         clearDraft={agentInputDraft.clear}
+        onRestoreDraftText={agentInputDraft.restoreText}
         editingSession={editingSession}
         autoFocus={autoFocus}
         autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}

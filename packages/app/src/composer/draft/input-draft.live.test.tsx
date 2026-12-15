@@ -192,6 +192,65 @@ describe("useAgentInputDraft live contract", () => {
     expect(again.textSource.getSnapshot()).toBe("new A");
   });
 
+  it("restores or clears a submitted draft by revision across workspace switches unless edited", async () => {
+    const client = new QueryClient();
+    const root = createTestRoot(document.createElement("div"));
+    const commits: ReturnType<typeof useAgentInputDraft>[] = [];
+    function Probe({ id }: { id: string }) {
+      const draft = useAgentInputDraft({ draftKey: id });
+      React.useLayoutEffect(() => {
+        commits.push(draft);
+      });
+      return null;
+    }
+    async function show(id: string) {
+      commits.length = 0;
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <Probe id={id} />
+          </QueryClientProvider>,
+        ),
+      );
+      return commits.at(-1)!;
+    }
+
+    const a = await show("agent:host:A");
+    await act(async () => a.replaceText("pending send"));
+    await act(async () => a.editText(""));
+    const submittedRevision = a.getRevision();
+
+    const b = await show("agent:host:B");
+    expect(b.textSource.getSnapshot()).toBe("");
+    await act(async () => a.restoreText("pending send", submittedRevision));
+    expect(b.textSource.getSnapshot()).toBe("");
+
+    const backToA = await show("agent:host:A");
+    expect(backToA.textSource.getSnapshot()).toBe("pending send");
+    expect(commits[0].textReplacement.text).toBe("pending send");
+
+    await act(async () => backToA.editText(""));
+    const sentRevision = backToA.getRevision();
+    await show("agent:host:B");
+    await act(async () => backToA.clear("sent", sentRevision));
+    expect(useDraftStore.getState().drafts["agent:host:A"]).toMatchObject({
+      lifecycle: "sent",
+      input: { text: "", attachments: [] },
+    });
+
+    const editedA = await show("agent:host:A");
+    await act(async () => editedA.editText(""));
+    const staleRevision = editedA.getRevision();
+    await show("agent:host:B");
+    const returnedA = await show("agent:host:A");
+    await act(async () => returnedA.replaceText("newer draft"));
+    await act(async () => {
+      editedA.restoreText("stale failure", staleRevision);
+      editedA.clear("sent", staleRevision);
+    });
+    expect(returnedA.textSource.getSnapshot()).toBe("newer draft");
+  });
+
   it("hydrates persisted text and attachments and returns draft-mode composer state for a caller-provided key", async () => {
     let latest: ReturnType<typeof useAgentInputDraft> | null = null;
     const image: AttachmentMetadata = {

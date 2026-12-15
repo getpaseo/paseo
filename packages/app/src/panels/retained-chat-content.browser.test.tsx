@@ -46,6 +46,7 @@ import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
 
 import {
   ComposerEditingScope,
+  ComposerEditingSession,
   ComposerEditingSessionsProvider,
   WorkspaceComposerEditingSessionsProvider,
   useComposerEditingSession,
@@ -958,6 +959,9 @@ it("keeps the native shell and ready dock while replacing the list, editor and w
   const caches: unknown[] = [];
   let rename!: ReturnType<typeof useWorkspaceTabRename>;
   let errors!: ReturnType<typeof useToastHost>;
+  let submitHandler: (entry: string) => Promise<void> = async (entry) => {
+    sent.push(entry);
+  };
   function Timeline() {
     const { workspaceId } = usePaneContext();
     useLayoutEffect(() => {
@@ -978,7 +982,7 @@ it("keeps the native shell and ready dock while replacing the list, editor and w
     const session = useComposerEditingSession("chat");
     const submit = useCallback(
       async ({ text }: { text: string }) => {
-        sent.push([serverId, agentId, text].join("/"));
+        await submitHandler([serverId, agentId, text].join("/"));
       },
       [serverId, agentId],
     );
@@ -1012,6 +1016,7 @@ it("keeps the native shell and ready dock while replacing the list, editor and w
             cwd="/workspace"
             getDraftRevision={draft.getRevision}
             clearDraft={draft.clear}
+            onRestoreDraftText={draft.restoreText}
             onSubmitMessage={submit}
           />
         </DockProbe>
@@ -1153,6 +1158,35 @@ it("keeps the native shell and ready dock while replacing the list, editor and w
   await show("A", "other");
   await expect.element(input).toHaveValue("");
   expect(mounts).toEqual({ shell: 2, dock: 2, timeline: 4 });
+
+  // Failed in-flight sends restore A's draft without touching B's live input.
+  await show("A");
+  let rejectPendingSend!: (reason?: unknown) => void;
+  submitHandler = () =>
+    new Promise<void>((_resolve, reject) => {
+      rejectPendingSend = reject;
+    });
+  await userEvent.type(input, "retry me");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).toHaveValue("");
+  await show("B");
+  await expect.element(input).toHaveValue("");
+  await act(async () => {
+    rejectPendingSend(new Error("offline"));
+  });
+  await expect.element(input).toHaveValue("");
+  await show("A");
+  await expect.element(input).toHaveValue("draft Aretry me");
+
+  // Also restore live when switching A -> B -> A before the failure arrives.
+  await userEvent.keyboard("{Enter}");
+  await expect.element(input).toHaveValue("");
+  await show("B");
+  await show("A");
+  await act(async () => {
+    rejectPendingSend(new Error("still offline"));
+  });
+  await expect.element(input).toHaveValue("draft Aretry me");
 });
 
 it("moves session focus to the new agent or terminal and clears both behind a gate", () => {
@@ -1176,26 +1210,88 @@ it("moves session focus to the new agent or terminal and clears both behind a ga
   }
 });
 
-it("preserves the timeline on draft promotion but replaces it on retarget", () => {
-  const keys: number[] = [];
-  function Probe({ agentId, draftId }: { agentId: string; draftId?: string }) {
-    const key = useChatTimelineKey({
+it("preserves the timeline on draft promotion but replaces it on retarget", async () => {
+  const client = new QueryClient();
+  const mounts = { timeline: 0, composer: 0 };
+  function Timeline({ label }: { label: string }) {
+    useLayoutEffect(() => {
+      mounts.timeline++;
+    }, []);
+    return <div data-testid="chat-timeline">{label}</div>;
+  }
+  function DockComposer() {
+    useLayoutEffect(() => {
+      mounts.composer++;
+    }, []);
+    return <div data-testid="chat-composer" />;
+  }
+  function Surface({
+    workspaceId = "workspace",
+    agentId,
+    draftId,
+  }: {
+    workspaceId?: string;
+    agentId: string;
+    draftId?: string;
+  }) {
+    const [session] = useState(() => new ComposerEditingSession());
+    const timelineKey = useChatTimelineKey({
       serverId: "server",
-      workspaceId: "workspace",
+      workspaceId,
       tabId: "tab",
       agentId,
       draftId,
     });
-    useLayoutEffect(() => {
-      keys.push(key);
-    });
-    return null;
+    return (
+      <QueryClientProvider client={client}>
+        <SafeAreaProvider initialMetrics={metrics}>
+          <KeyboardShiftProvider>
+            <ViewportProvider>
+              <ToastProvider>
+                <ChatSurface
+                  serverId="server"
+                  timelineKey={timelineKey}
+                  editingSession={session}
+                  disabled={false}
+                  fullscreen={false}
+                >
+                  <Timeline label={workspaceId + ":" + (draftId ?? agentId)} />
+                  <DockComposer />
+                  {null}
+                </ChatSurface>
+              </ToastProvider>
+            </ViewportProvider>
+          </KeyboardShiftProvider>
+        </SafeAreaProvider>
+      </QueryClientProvider>
+    );
   }
-  act(() => root.render(<Probe agentId="tab" draftId="draft" />));
-  act(() => root.render(<Probe agentId="created" />));
-  act(() => root.render(<Probe agentId="created" />));
-  act(() => root.render(<Probe agentId="other" />));
-  expect(keys[0]).toBe(keys[1]);
-  expect(keys[1]).toBe(keys[2]);
-  expect(keys[2]).not.toBe(keys[3]);
+  const render = (props: React.ComponentProps<typeof Surface>) =>
+    act(() => root.render(<Surface {...props} />));
+
+  render({ agentId: "tab", draftId: "draft" });
+  const initialTimeline = container.querySelector('[data-testid="chat-timeline"]');
+  const initialComposer = container.querySelector('[data-testid="chat-composer"]');
+  expect(initialTimeline?.textContent).toBe("workspace:draft");
+  expect(mounts).toEqual({ timeline: 1, composer: 1 });
+
+  render({ agentId: "created" });
+  expect(container.querySelector('[data-testid="chat-timeline"]')).toBe(initialTimeline);
+  expect(initialTimeline?.textContent).toBe("workspace:created");
+  expect(container.querySelector('[data-testid="chat-composer"]')).toBe(initialComposer);
+  expect(mounts).toEqual({ timeline: 1, composer: 1 });
+
+  render({ agentId: "other" });
+  const retargetedTimeline = container.querySelector('[data-testid="chat-timeline"]');
+  expect(retargetedTimeline).not.toBe(initialTimeline);
+  expect(retargetedTimeline?.textContent).toBe("workspace:other");
+  expect(container.querySelector('[data-testid="chat-composer"]')).toBe(initialComposer);
+  expect(mounts).toEqual({ timeline: 2, composer: 1 });
+
+  render({ workspaceId: "workspace-2", agentId: "other" });
+  const switchedTimeline = container.querySelector('[data-testid="chat-timeline"]');
+  expect(switchedTimeline).not.toBe(retargetedTimeline);
+  expect(switchedTimeline?.textContent).toBe("workspace-2:other");
+  expect(container.querySelector('[data-testid="chat-composer"]')).toBe(initialComposer);
+  expect(mounts).toEqual({ timeline: 3, composer: 1 });
 });

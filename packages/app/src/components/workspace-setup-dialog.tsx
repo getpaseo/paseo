@@ -469,6 +469,7 @@ export function WorkspaceSetupDialog() {
             cwd={sourceDirectory}
             getDraftRevision={chatDraft.getRevision}
             clearDraft={chatDraft.clear}
+            onRestoreDraftText={chatDraft.restoreText}
             autoFocus
             commandDraft={composerState?.commandDraft}
             agentControls={agentControlsWithDisabled}
