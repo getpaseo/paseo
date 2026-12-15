@@ -19,7 +19,7 @@ import { WebSocket, WebSocketServer } from "ws";
 import { hashDaemonPassword } from "../auth.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { mcpServerSchema } from "../mcp-server/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 
@@ -321,11 +321,11 @@ describe("MCP Server", () => {
   test("aliases /mcp/agents to /mcp on the daemon port and isolates tunnels on an ephemeral loopback listener", async () => {
     const daemonBase = `http://127.0.0.1:${daemon.port}`;
     const aliasUrl = `${daemonBase}/mcp/agents`;
-    // While MCP Server is disabled, /mcp/agents returns 404 even with the daemon's local credential.
+    // While MCP Server is disabled, /mcp/agents returns 404 even over IPC.
     const disabledAlias = await fetch(aliasUrl, {
       method: "POST",
+      ...ownerRequest(daemon.ownerEndpoint!),
       headers: {
-        Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
@@ -362,7 +362,7 @@ describe("MCP Server", () => {
       (
         await fetch(aliasUrl, {
           method: "POST",
-          headers: { Authorization: `Bearer ${readLocalCredential(daemon.paseoHome) ?? ""}` },
+          ...ownerRequest(daemon.ownerEndpoint!),
         })
       ).status,
     ).toBe(401);

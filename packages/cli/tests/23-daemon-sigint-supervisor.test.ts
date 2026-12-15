@@ -124,8 +124,6 @@ async function startSupervisor() {
       url: `ws://${host}/ws`,
       clientId: "sigint-supervisor-test",
       appVersion: "0.17.0-beta.1",
-      localCredential: async () =>
-        (await readFile(join(paseoHome, "local-credential"), "utf8")).trim(),
       webSocketFactory: (url, options) => new WebSocket(url, options) as unknown as WebSocketLike,
       reconnect: { enabled: false },
     });

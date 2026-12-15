@@ -279,35 +279,21 @@ async function fakeOriginDaemon() {
   };
 }
 
-test.each([
-  ["the origin password", null, { kind: "password", password: "origin-secret" }],
-  ["a local origin's credential", "local-token", { kind: "localCredential", token: "local-token" }],
-])(
+test.each([["the origin password", { kind: "password", password: "origin-secret" }]])(
   "a routed spec opens a host channel through its origin authenticated with %s, and closing it releases the origin session",
-  async (_name, localToken, auth) => {
+  async (_name, auth) => {
     const origin = await fakeOriginDaemon();
-    const askedListens: string[] = [];
-    const transport = createHostTransportFactory(
-      {
-        via: `tcp://${origin.listen}`,
-        serverId: "srv-destination",
-        originPassword: "origin-secret",
-      },
-      undefined,
-      {
-        localCredential: (listen) => {
-          askedListens.push(listen);
-          return localToken;
-        },
-      },
-    )({ url: "ws://host-connector/ws" });
+    const transport = createHostTransportFactory({
+      via: `tcp://${origin.listen}`,
+      serverId: "srv-destination",
+      originPassword: "origin-secret",
+    })({ url: "ws://host-connector/ws" });
     cleanup.push(async () => transport.close());
     const received: unknown[] = [];
     transport.onMessage((data) => received.push(data));
     const closed = new Promise<void>((resolve) => transport.onClose(() => resolve()));
     await new Promise<void>((resolve) => transport.onOpen(resolve));
 
-    expect(askedListens).toEqual([origin.listen]);
     expect(origin.hellos).toMatchObject([{ auth }]);
     expect(origin.routedServerIds).toEqual(["srv-destination"]);
     await transport.send("tunnel_hello");
@@ -365,4 +351,26 @@ test("a connect that fails synchronously from a timer reports an error and close
   });
   await closed;
   expect(errors).toHaveLength(1);
+});
+
+test("dials IPC directly even when the path contains spaces", async () => {
+  const path =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-test-${process.pid}`
+      : `/tmp/paseo test-${process.pid}.sock`;
+  const server = createServer();
+  const wss = new WebSocketServer({ server, path: "/ws" });
+  server.listen(path);
+  await once(server, "listening");
+  const connected = once(wss, "connection");
+  const transport = createHostTransportFactory(path)({ url: "ws://host-connector/ws" });
+  cleanup.push(async () => {
+    transport.close();
+    for (const socket of wss.clients) socket.terminate();
+    wss.close();
+    server.close();
+  });
+  const [, request] = await connected;
+  expect(request.headers.authorization).toBeUndefined();
+  expect(request.socket.remoteAddress).toBeUndefined();
 });

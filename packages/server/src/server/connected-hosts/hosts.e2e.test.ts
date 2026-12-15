@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import {
   agentSubscriptionsSchema,
   createSqliteAgentSubscriptionStore,
@@ -46,9 +46,9 @@ function mcpTransport(
 ): StreamableHTTPClientTransport {
   const url = new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`);
   if (callerAgentId) url.searchParams.set("callerAgentId", callerAgentId);
-  const token = readLocalCredential(host.paseoHome);
+  const requestInit = ownerRequest(host.ownerEndpoint!);
   return new StreamableHTTPClientTransport(url, {
-    requestInit: { headers: { Authorization: `Bearer ${token!}` } },
+    requestInit,
   });
 }
 

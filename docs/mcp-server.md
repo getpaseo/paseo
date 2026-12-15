@@ -19,7 +19,7 @@ All active addresses work at the same time. When MCP Server is disabled, `/mcp` 
 On the main daemon server, the routes mount after `isHostnameAllowed` (DNS-rebinding protection) and before the global CORS middleware, `mountWebUi`, and `createRequireBearerMiddleware`. This gives three guarantees:
 
 - Requests to `/mcp` or `/mcp/agents` carrying an `Origin` header receive `403` before global CORS runs, even with auth off, so browser pages cannot call them. The sign-in pages under `/oauth/authorize` are for browsers and accept them.
-- Every route uses MCP Server authentication rather than the daemon password or `local-credential`.
+- Each route enforces MCP Server authentication independently of the daemon password and [local IPC](../SECURITY.md).
 - When disabled, `GET /mcp` and `GET /mcp/agents` return `404` instead of falling through to the web UI SPA. OAuth routes return `404` unless sign-in is on.
 
 When both MCP Server and a tunnel provider are enabled, the daemon starts an internal loopback-only HTTP server on `127.0.0.1:0` (OS-assigned ephemeral port, hidden from config, protocol, and UI). It mounts the same routes as the daemon port, minus the `/mcp/agents` alias. `TunnelManager` exposes that ephemeral port (`id: "mcp-server"`, `slug: "paseo-mcp"`), so the public tunnel gets JSON `404` on every other path, never exposing the web UI, `/ws`, `/api/*`, or `/_internal/*`. When no tunnel is active, no second HTTP listener runs.
