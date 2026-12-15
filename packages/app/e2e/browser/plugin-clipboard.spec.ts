@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 const clipboardModule = stripTypeScriptTypes(
-  readFileSync(new URL("../../src/plugins/react-native/clipboard.web.ts", import.meta.url), "utf8"),
+  readFileSync(path.join(__dirname, "../../src/plugins/react-native/clipboard.web.ts"), "utf8"),
 );
 const text = "Paseo ✓ 中文\nsecond line";
 
