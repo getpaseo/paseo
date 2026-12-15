@@ -273,6 +273,20 @@ it("hugs its content in a sent message instead of filling the room it was given"
   expect(summary.width).toBeLessThan(SUMMARY_ROOM / 2);
 });
 
+it("sizes a sent message's line to the summary, so its bubble hugs the summary too", async () => {
+  mount(
+    inRow(
+      SUMMARY_ROOM,
+      <CompactAttachments entries={sixFiles(null)} availableWidth={SUMMARY_ROOM} />,
+    ),
+  );
+  await collapsed();
+
+  const summary = find("attachment-summary").getBoundingClientRect();
+  const line = find("attachment-line").getBoundingClientRect();
+  expect(line.width).toBeLessThanOrEqual(summary.width + 1);
+});
+
 it("stays within a row too narrow for its content", async () => {
   mount(inRow(NARROW, <CompactAttachments entries={sixFiles(noop)} />));
   await collapsed();
