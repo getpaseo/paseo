@@ -447,7 +447,7 @@ let pendingOpenProjectPath = parseOpenProjectPathFromArgv({
   argv: process.argv,
   isDefaultApp: process.defaultApp,
 });
-let pendingInternalNavigation: InternalLinkTarget | null =
+const initialInternalNavigation =
   parseInternalLinkFromArgv(process.argv) ??
   workspacePathNavigation(parseWorkspaceDeepLinkFromArgv(process.argv));
 
@@ -1134,6 +1134,8 @@ desktopWindowOwner = createDesktopWindowOwner<InternalLinkTarget>({
 // App lifecycle
 // ---------------------------------------------------------------------------
 
+if (initialInternalNavigation) desktopWindowOwner.queueStartupNavigation(initialInternalNavigation);
+
 function receiveInternalDeepLink(target: InternalLinkTarget | null): void {
   if (!target) {
     return;
@@ -1146,7 +1148,7 @@ function receiveInternalDeepLink(target: InternalLinkTarget | null): void {
     return;
   }
 
-  pendingInternalNavigation = target;
+  desktopWindowOwner.queueStartupNavigation(target);
 }
 
 app.on("open-url", (event, url) => {
@@ -1306,14 +1308,7 @@ async function bootstrap(): Promise<void> {
   });
 
   // The first window of the session restores and persists saved geometry.
-  const initialRoute = pendingInternalNavigation
-    ? initialNavigationRoute(pendingInternalNavigation)
-    : null;
-  if (initialRoute !== null) pendingInternalNavigation = null;
-  const initialWindow = await desktopWindowOwner.openPrimary({
-    initialRoute,
-    pendingProjectPath: pendingOpenProjectPath,
-  });
+  const initialWindow = await desktopWindowOwner.openStartupWindow(pendingOpenProjectPath);
   pendingOpenProjectPath = null;
 
   // Protocol + IPC handlers and the first window now exist: release any
@@ -1321,11 +1316,7 @@ async function bootstrap(): Promise<void> {
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
 
-  if (pendingInternalNavigation) {
-    const target = pendingInternalNavigation;
-    pendingInternalNavigation = null;
-    await desktopWindowOwner.openOrFocusNavigation(target, { preferredWindow: initialWindow });
-  }
+  await desktopWindowOwner.deliverStartupNavigation(initialWindow);
 
   app.on("activate", () => {
     void desktopWindowOwner.restoreWhenActivated().catch((error) => {
@@ -1335,7 +1326,9 @@ async function bootstrap(): Promise<void> {
 }
 
 void runDesktopStartup({
-  hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingInternalNavigation),
+  hasPendingGuiLaunchRequest: Boolean(
+    pendingOpenProjectPath || desktopWindowOwner.hasStartupNavigation(),
+  ),
   runCliPassthroughIfRequested,
   inheritLoginShellEnv,
   bootstrapGui: bootstrap,

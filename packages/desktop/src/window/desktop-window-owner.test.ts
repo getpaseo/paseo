@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { createExternalUrlOpener } from "../features/opener.js";
 import { createDesktopWindowOwner, type OwnedDesktopWindow } from "./desktop-window-owner.js";
 
 interface Target {
   id: string;
 }
 
-function harness(beforePrimary?: Promise<void>) {
+function harness(beforePrimary?: Promise<void>, beforePrimaryLoad?: Promise<void>) {
   const windows: OwnedDesktopWindow<Target>[] = [];
   const launches: Array<{ initialRoute: string | null; restoreWindowState: boolean }> = [];
   const sent: Array<{ webContentsId: number; target: Target }> = [];
@@ -18,7 +19,7 @@ function harness(beforePrimary?: Promise<void>) {
         initialRoute: input.initialRoute,
         restoreWindowState: input.restoreWindowState,
       });
-      if (input.restoreWindowState) await beforePrimary;
+      if (input.restoreWindowState && beforePrimary) await beforePrimary;
       const id = nextId++;
       closeWindow = input.onClosed;
       const window: OwnedDesktopWindow<Target> = {
@@ -33,6 +34,7 @@ function harness(beforePrimary?: Promise<void>) {
       };
       windows.push(window);
       input.onCreated(id);
+      if (input.restoreWindowState) await beforePrimaryLoad;
       return window;
     },
     windows: () => windows,
@@ -84,17 +86,52 @@ describe("desktop window owner", () => {
     expect(h.sent).toEqual([{ webContentsId: 2, target: { id: "agent-9" } }]);
   });
 
+  it("does not replay a cold-launch workspace link after a newer opener activation", async () => {
+    const load = Promise.withResolvers<void>();
+    const h = harness(undefined, load.promise);
+    const startup = { id: "workspace-path" };
+    const newer = { id: "/repo/newer-checkout" };
+    const opener = createExternalUrlOpener({
+      trustedOrigin: "paseo://app",
+      policy: { authorize: async () => false },
+      openExternal: async () => {
+        throw new Error("Expected an internal link");
+      },
+      openInternal: async (target) => {
+        if (target.kind !== "workspace-path") throw new Error("Expected a workspace link");
+        await h.owner.openOrFocusNavigation(
+          { id: target.target.path },
+          { preferredWindow: h.windows[0] },
+        );
+      },
+    });
+    h.owner.queueStartupNavigation(startup);
+    const creation = h.owner.openStartupWindow(null);
+    const expected = [{ webContentsId: 1, target: newer }];
+    try {
+      expect(
+        await opener.open("paseo://h/srv_test/open-workspace?path=%2Frepo%2Fnewer-checkout"),
+      ).toBe(true);
+      expect(h.sent).toEqual(expected);
+    } finally {
+      load.resolve();
+      await h.owner.deliverStartupNavigation(await creation);
+    }
+    expect(h.sent).toEqual(expected);
+  });
+
   it("delivers a deferred workspace link to its primary window even if a project window gains focus", async () => {
     const creation = Promise.withResolvers<void>();
     const h = harness(creation.promise);
     const target = { id: "workspace-path" };
-    const pending = h.owner.openOrFocusNavigation(target);
+    h.owner.queueStartupNavigation(target);
+    const pending = h.owner.openStartupWindow(null);
 
     await h.owner.openAdditional({ pendingProjectPath: "/project/other" });
     const projectWindow = h.windows[0];
     h.setFocused(projectWindow);
     creation.resolve();
-    await pending;
+    await h.owner.deliverStartupNavigation(await pending);
 
     const primaryWindow = h.windows[1];
     expect(h.sent).toEqual([{ webContentsId: primaryWindow.webContentsId, target }]);

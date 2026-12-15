@@ -30,6 +30,12 @@ interface PrimaryWindowOptions {
 }
 
 export interface DesktopWindowOwner<TNavigationTarget> {
+  queueStartupNavigation(target: TNavigationTarget): void;
+  hasStartupNavigation(): boolean;
+  openStartupWindow(
+    pendingProjectPath: string | null,
+  ): Promise<OwnedDesktopWindow<TNavigationTarget>>;
+  deliverStartupNavigation(window: OwnedDesktopWindow<TNavigationTarget>): Promise<void>;
   openPrimary(input?: PrimaryWindowOptions): Promise<OwnedDesktopWindow<TNavigationTarget>>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
   openOrFocusNavigation(
@@ -46,6 +52,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   const pendingProjects = new PendingOpenProjectStore();
   let primaryWindowCreation: Promise<OwnedDesktopWindow<TNavigationTarget>> | null = null;
   let linkSequence = 0;
+  let startupNavigation: TNavigationTarget | null = null;
 
   const open = async (input: {
     initialRoute: string | null;
@@ -72,6 +79,21 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   }
 
   const owner: DesktopWindowOwner<TNavigationTarget> = {
+    queueStartupNavigation(target) {
+      startupNavigation = target;
+    },
+    hasStartupNavigation: () => startupNavigation !== null,
+    openStartupWindow(pendingProjectPath) {
+      const initialRoute =
+        startupNavigation === null ? null : port.navigationRoute(startupNavigation);
+      if (initialRoute !== null) startupNavigation = null;
+      return openPrimary({ initialRoute, pendingProjectPath });
+    },
+    async deliverStartupNavigation(window) {
+      if (startupNavigation !== null) {
+        await owner.openOrFocusNavigation(startupNavigation, { preferredWindow: window });
+      }
+    },
     openPrimary,
     async openAdditional(input = {}) {
       await open({
@@ -81,6 +103,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       });
     },
     async openOrFocusNavigation(target, options) {
+      startupNavigation = null;
       const sequence = ++linkSequence;
       const preferred = options?.preferredWindow;
       const windows = port.windows().filter((candidate) => !candidate.isDestroyed());
