@@ -197,6 +197,7 @@ import {
   AttachmentThumbnail,
 } from "@/components/attachment-pill";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { ScrollView } from "@/components/ui/scroll-view";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
@@ -403,6 +404,7 @@ interface RenderAttachmentTrayArgs {
   selectedAttachments: ComposerAttachment[];
   pendingFiles: PendingFileAttachment[];
   isComposerLocked: boolean;
+  compact: boolean;
   handleOpenAttachment: (attachment: ComposerAttachment) => void;
   handleRemoveAttachment: (index: number) => void;
   labels: {
@@ -420,33 +422,41 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
     selectedAttachments,
     pendingFiles,
     isComposerLocked,
+    compact,
     handleOpenAttachment,
     handleRemoveAttachment,
     labels,
   } = args;
   if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
   return (
-    <View style={styles.attachmentTray} testID="composer-attachment-tray">
-      {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          serverId,
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
-      )}
-      {pendingFiles.map(({ id, file }) => (
-        <AttachmentFrame key={id} testID="composer-pending-file-attachment">
-          <AttachmentLabel
-            icon={pendingFilePillIcon}
-            title={file.fileName}
-            subtitle={getFileTypeLabel(file.fileName) ?? ""}
-          />
-        </AttachmentFrame>
-      ))}
+    <View
+      style={[styles.attachmentTrayFrame, compact && styles.attachmentTrayFrameCompact]}
+      testID="composer-attachment-tray"
+    >
+      <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+        <View style={styles.attachmentTray}>
+          {selectedAttachments.map((attachment, index) =>
+            renderComposerAttachmentPill({
+              serverId,
+              attachment,
+              index,
+              disabled: isComposerLocked,
+              onOpen: handleOpenAttachment,
+              onRemove: handleRemoveAttachment,
+              labels,
+            }),
+          )}
+          {pendingFiles.map(({ id, file }) => (
+            <AttachmentFrame key={id} testID="composer-pending-file-attachment">
+              <AttachmentLabel
+                icon={pendingFilePillIcon}
+                title={file.fileName}
+                subtitle={getFileTypeLabel(file.fileName) ?? ""}
+              />
+            </AttachmentFrame>
+          ))}
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -2439,6 +2449,7 @@ function ComposerContentImpl({
         selectedAttachments,
         pendingFiles,
         isComposerLocked,
+        compact: isCompactFormFactor,
         handleOpenAttachment,
         handleRemoveAttachment,
         labels: {
@@ -2455,6 +2466,7 @@ function ComposerContentImpl({
       handleOpenAttachment,
       handleRemoveAttachment,
       isComposerLocked,
+      isCompactFormFactor,
       serverId,
       selectedAttachments,
       pendingFiles,
@@ -2827,10 +2839,25 @@ const styles = StyleSheet.create((theme: Theme) => ({
   discPressed: {
     opacity: 0.7,
   },
+  // The composer is height-capped; the tray gives up height and scrolls before the text
+  // field or toolbar shrink. The frame reaches 8pt past the tray so the pill remove
+  // badges, which overhang the pill frame, stay inside the scroll viewport.
+  attachmentTrayFrame: {
+    flexShrink: 1000,
+    minHeight: 0,
+    maxHeight: 240,
+    marginTop: -8,
+    marginHorizontal: -8,
+  },
+  attachmentTrayFrameCompact: {
+    maxHeight: 140,
+  },
   attachmentTray: {
     flexDirection: "row",
     gap: theme.spacing[2],
     flexWrap: "wrap",
+    paddingTop: 8,
+    paddingHorizontal: 8,
   },
   tooltipRow: {
     flexDirection: "row",

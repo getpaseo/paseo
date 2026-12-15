@@ -10,6 +10,7 @@ import { awaitAssistantMessage } from "../support/helpers/agent-stream";
 import {
   attachComposerTestImage,
   pasteComposerTestImage,
+  pasteFilesIntoComposer,
   enterComposerFullscreen,
   exitComposerFullscreen,
   resizeComposerViewport,
@@ -203,6 +204,55 @@ test("compact long drafts stop growing before the header", async ({ page }) => {
     await expectComposerVisible(page);
     await writeCompactDraft(page, "A long draft line\n".repeat(40));
     await expect.poll(() => composerHeight(page)).toBeLessThanOrEqual(160);
+  } finally {
+    await agent.cleanup();
+  }
+});
+
+test("compact composer keeps the editor and send button inside its cap with many files", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-attachments-cap-",
+    title: "Composer attachment cap",
+  });
+  try {
+    await resizeComposerViewport(page, "portrait");
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await resizeComposerViewport(page, "short");
+    const files = Array.from({ length: 6 }, (_, index) => ({
+      name: `20261214-20291${index}-P${index}-long-attachment-name.csv`,
+      mimeType: "text/csv",
+      buffer: Buffer.from("a,b\n1,2\n"),
+    }));
+    expect(await pasteFilesIntoComposer(page, files)).toBe(true);
+    await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(files.length);
+
+    const root = page.getByTestId("message-input-root").filter({ visible: true }).first();
+    const send = page.getByRole("button", { name: "Send message", exact: true });
+    await expect(send).toBeVisible();
+    await expect(composerLocator(page)).toBeEditable();
+    const rootBox = (await root.boundingBox())!;
+    const sendBox = (await send.boundingBox())!;
+    const editorBox = (await composerLocator(page).boundingBox())!;
+    expect(sendBox.y + sendBox.height).toBeLessThanOrEqual(rootBox.y + rootBox.height + 1);
+    expect(editorBox.y + editorBox.height).toBeLessThanOrEqual(sendBox.y + 1);
+
+    const tray = page.getByTestId("composer-attachment-tray");
+    const trayBox = (await tray.boundingBox())!;
+    expect(trayBox.height).toBeLessThanOrEqual(141);
+    const trayScroll = await tray.evaluate((element) => {
+      const scroller = [...element.querySelectorAll("div")].find((node) => {
+        const style = getComputedStyle(node);
+        return style.overflowY === "auto" || style.overflowY === "scroll";
+      });
+      return scroller
+        ? { scrollHeight: scroller.scrollHeight, clientHeight: scroller.clientHeight }
+        : null;
+    });
+    expect(trayScroll).not.toBeNull();
+    expect(trayScroll!.scrollHeight).toBeGreaterThan(trayScroll!.clientHeight);
   } finally {
     await agent.cleanup();
   }
