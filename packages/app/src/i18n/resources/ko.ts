@@ -1767,6 +1767,17 @@ export const ko: TranslationResources = {
         newVersionAvailable: "새 버전을 다운로드할 수 있습니다.",
         versionReady: "{{version}} 설치가 준비되었습니다.",
         newVersionReady: "새 버전 설치가 준비되었습니다.",
+        waitingTitle: "업데이트 예약됨",
+        waitingDescription_one:
+          "{{version}} 설치 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중입니다.",
+        waitingDescription_other:
+          "{{version}} 설치 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중입니다.",
+        waitingDescriptionNoVersion_one:
+          "설치 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중입니다.",
+        waitingDescriptionNoVersion_other:
+          "설치 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중입니다.",
+        cancelScheduled: "취소",
+        installNow: "지금 업데이트",
         restartWarning: "앱을 업그레이드하면 실행 중인 에이전트가 중지되고 터미널 세션이 닫힙니다.",
       },
     },
@@ -3196,6 +3207,12 @@ export const ko: TranslationResources = {
         installMessage: "이 컴퓨터의 Paseo를 업데이트합니다",
         installConfirm: "업데이트 설치",
         update: "업데이트",
+        updateWhenIdle: "모든 에이전트 완료 후 업데이트",
+        cancelScheduledUpdate: "예약된 업데이트 취소",
+        waitingForAgents_one:
+          "업데이트 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중...",
+        waitingForAgents_other:
+          "업데이트 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중...",
         updateTo: "{{version}}(으)로 업데이트",
         installing: "설치 중...",
         check: "확인",

@@ -1774,6 +1774,17 @@ export const ptBR: TranslationResources = {
         newVersionAvailable: "Uma nova versão está disponível para download.",
         versionReady: "{{version}} está pronta para instalar.",
         newVersionReady: "Uma nova versão está pronta para instalar.",
+        waitingTitle: "Atualização agendada",
+        waitingDescription_one:
+          "Aguardando {{count}} agente em execução terminar antes de instalar {{version}}.",
+        waitingDescription_other:
+          "Aguardando {{count}} agentes em execução terminarem antes de instalar {{version}}.",
+        waitingDescriptionNoVersion_one:
+          "Aguardando {{count}} agente em execução terminar antes de instalar.",
+        waitingDescriptionNoVersion_other:
+          "Aguardando {{count}} agentes em execução terminarem antes de instalar.",
+        cancelScheduled: "Cancelar",
+        installNow: "Atualizar agora",
         restartWarning:
           "Atualizar o app vai interromper agentes em execução e fechar sessões de terminal.",
       },
@@ -3165,6 +3176,12 @@ export const ptBR: TranslationResources = {
         installMessage: "Isso atualiza o Paseo neste computador",
         installConfirm: "Instalar atualização",
         update: "Atualizar",
+        updateWhenIdle: "Atualizar quando os agentes terminarem",
+        cancelScheduledUpdate: "Cancelar atualização agendada",
+        waitingForAgents_one:
+          "Aguardando {{count}} agente em execução terminar antes de atualizar...",
+        waitingForAgents_other:
+          "Aguardando {{count}} agentes em execução terminarem antes de atualizar...",
         updateTo: "Atualizar para {{version}}",
         installing: "Instalando...",
         check: "Verificar",

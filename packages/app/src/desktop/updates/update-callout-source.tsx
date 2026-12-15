@@ -13,13 +13,25 @@ import {
   type UpdateCalloutActionDescriptor,
   type UpdateCalloutBody,
 } from "@/desktop/updates/resolve-update-callout";
+import { selectActiveAgentCount } from "@/desktop/updates/active-agents";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { useSessionStore } from "@/stores/session-store";
 import { openChangelog } from "@/changelog";
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation>["t"]): ReactNode {
+  if (body.kind === "waiting") {
+    return body.versionLabel
+      ? t("desktop.updates.callout.waitingDescription", {
+          count: body.activeAgentCount,
+          version: body.versionLabel,
+        })
+      : t("desktop.updates.callout.waitingDescriptionNoVersion", {
+          count: body.activeAgentCount,
+        });
+  }
   if (body.kind === "downloading") {
     return (
       <UpdateDownloadingDescription
@@ -42,7 +54,7 @@ function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation
 
 function materializeActions(
   actions: readonly UpdateCalloutActionDescriptor[],
-  handlers: { changelog: () => void; install: () => void; retry: () => void },
+  handlers: { changelog: () => void; install: () => void; retry: () => void; cancel: () => void },
 ): SidebarCalloutAction[] {
   return actions.map((action) => ({
     label: action.label,
@@ -56,6 +68,7 @@ export function UpdateCalloutSource() {
   const { t } = useTranslation();
   const callouts = useSidebarCallouts();
   const { theme } = useUnistyles();
+  const activeAgentCount = useSessionStore(selectActiveAgentCount);
   const {
     isDesktopApp,
     updateMode,
@@ -66,7 +79,9 @@ export function UpdateCalloutSource() {
     errorMessage,
     checkForUpdates,
     installUpdate,
+    cancelScheduledInstall,
     isInstalling,
+    isWaitingForAgents,
   } = useDesktopAppUpdater();
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -76,6 +91,25 @@ export function UpdateCalloutSource() {
   const retry = useStableEvent(() => {
     void checkForUpdates();
   });
+  const cancel = useStableEvent(() => {
+    cancelScheduledInstall();
+  });
+
+  useEffect(() => {
+    if (!isDesktopApp || !isWaitingForAgents || isInstalling) return;
+    if (status !== "available" || availableUpdate?.hasUpdate !== true) return;
+    if (activeAgentCount === 0) {
+      void installUpdate();
+    }
+  }, [
+    activeAgentCount,
+    availableUpdate,
+    installUpdate,
+    isDesktopApp,
+    isInstalling,
+    isWaitingForAgents,
+    status,
+  ]);
   useEffect(() => {
     if (!isDesktopApp || isLoadingSettings || updateMode === "off") return;
 
@@ -97,6 +131,8 @@ export function UpdateCalloutSource() {
       isDesktopApp,
       status,
       isInstalling,
+      isWaitingForAgents,
+      activeAgentCount,
       availableUpdate,
       downloadProgress,
       errorMessage,
@@ -117,17 +153,21 @@ export function UpdateCalloutSource() {
         changelog: openChangelog,
         install,
         retry,
+        cancel,
       }),
       testID: descriptor.testID,
     });
   }, [
+    activeAgentCount,
     availableUpdate,
     callouts,
+    cancel,
     downloadProgress,
     errorMessage,
     install,
     isDesktopApp,
     isInstalling,
+    isWaitingForAgents,
     retry,
     status,
     theme.colors.foregroundMuted,

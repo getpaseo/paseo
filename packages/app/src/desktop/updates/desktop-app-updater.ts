@@ -28,6 +28,7 @@ export interface DesktopAppUpdaterSnapshot {
   lastCheckedAt: number | null;
   isChecking: boolean;
   isInstalling: boolean;
+  isWaitingForAgents: boolean;
 }
 
 export interface DesktopAppUpdaterPort {
@@ -56,6 +57,8 @@ export interface DesktopAppUpdater {
   getSnapshot(): DesktopAppUpdaterSnapshot;
   subscribe(listener: () => void): () => void;
   setDownloadProgress(progress: DesktopAppUpdateDownloadProgress | null): void;
+  scheduleInstallWhenIdle(): void;
+  cancelScheduledInstall(): void;
   checkForUpdates(options?: {
     releaseChannel: DesktopReleaseChannel;
     intent?: DesktopAppUpdateCheckIntent;
@@ -74,6 +77,7 @@ interface InternalState {
   installMessage: string | null;
   lastCheckedAt: number | null;
   isInstalling: boolean;
+  isWaitingForAgents: boolean;
   requestVersion: number;
 }
 
@@ -85,6 +89,7 @@ const INITIAL_STATE: InternalState = {
   installMessage: null,
   lastCheckedAt: null,
   isInstalling: false,
+  isWaitingForAgents: false,
   requestVersion: 0,
 };
 
@@ -98,6 +103,7 @@ function buildSnapshot(state: InternalState): DesktopAppUpdaterSnapshot {
     lastCheckedAt: state.lastCheckedAt,
     isChecking: state.status === "checking",
     isInstalling: state.status === "installing" || state.isInstalling,
+    isWaitingForAgents: state.isWaitingForAgents,
   };
 }
 
@@ -265,6 +271,13 @@ export function formatStatusText(input: {
   return i18n.t("desktop.updates.status.idle");
 }
 
+function isActionableUpdate(
+  status: DesktopAppUpdateStatus,
+  availableUpdate: DesktopAppUpdateCheckResult | null,
+): boolean {
+  return status === "available" && availableUpdate?.hasUpdate === true;
+}
+
 export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopAppUpdater {
   let state: InternalState = { ...INITIAL_STATE };
   let cachedSnapshot: DesktopAppUpdaterSnapshot = buildSnapshot(state);
@@ -285,6 +298,30 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
     commit({
       ...state,
       downloadProgress: progress,
+    });
+  }
+
+  function scheduleInstallWhenIdle(): void {
+    if (
+      state.isWaitingForAgents ||
+      state.isInstalling ||
+      !isActionableUpdate(state.status, state.availableUpdate)
+    ) {
+      return;
+    }
+    commit({
+      ...state,
+      isWaitingForAgents: true,
+    });
+  }
+
+  function cancelScheduledInstall(): void {
+    if (!state.isWaitingForAgents) {
+      return;
+    }
+    commit({
+      ...state,
+      isWaitingForAgents: false,
     });
   }
 
@@ -331,6 +368,7 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
           errorMessage: result.errorMessage,
           installMessage: null,
           lastCheckedAt: nextLastCheckedAt,
+          isWaitingForAgents: false,
         });
         return result;
       }
@@ -345,6 +383,8 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
         errorMessage: null,
         installMessage: null,
         lastCheckedAt: nextLastCheckedAt,
+        isWaitingForAgents:
+          state.isWaitingForAgents && isActionableUpdate(outcome.status, outcome.availableUpdate),
       });
 
       return result;
@@ -363,6 +403,7 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
           downloadProgress: null,
           errorMessage: message,
           lastCheckedAt: intent === "manual" ? deps.now() : state.lastCheckedAt,
+          isWaitingForAgents: false,
         });
       }
       return null;
@@ -381,6 +422,7 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
       status: "installing",
       errorMessage: null,
       isInstalling: true,
+      isWaitingForAgents: false,
     });
 
     try {
@@ -437,6 +479,8 @@ export function createDesktopAppUpdater(deps: DesktopAppUpdaterDeps): DesktopApp
       };
     },
     setDownloadProgress,
+    scheduleInstallWhenIdle,
+    cancelScheduledInstall,
     checkForUpdates,
     installUpdate,
   };

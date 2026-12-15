@@ -150,6 +150,24 @@ describe("resolveUpdateCalloutDescriptor", () => {
     ).toBe("desktop-update:available:1.2.4");
   });
 
+  it("builds a scheduled waiting descriptor with cancel and immediate install actions", () => {
+    const descriptor = resolveUpdateCalloutDescriptor(
+      input({ isWaitingForAgents: true, activeAgentCount: 2 }),
+    );
+
+    expect(descriptor?.title).toBe("Update scheduled");
+    expect(descriptor?.body).toEqual({
+      kind: "waiting",
+      versionLabel: "v1.2.3",
+      activeAgentCount: 2,
+    });
+    expect(descriptor?.dismissalKey).toBe("desktop-update:waiting:1.2.3");
+    expect(descriptor?.actions).toEqual([
+      { role: "cancel", label: "Cancel" },
+      { role: "install", label: "Update now", variant: "primary", disabled: false },
+    ]);
+  });
+
   it("uses the active app language for local callout chrome", async () => {
     await i18n.changeLanguage("zh-CN");
     try {

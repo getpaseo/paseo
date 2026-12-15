@@ -1772,6 +1772,17 @@ export const en = {
         newVersionAvailable: "A new version is available to download.",
         versionReady: "{{version}} is ready to install.",
         newVersionReady: "A new version is ready to install.",
+        waitingTitle: "Update scheduled",
+        waitingDescription_one:
+          "Waiting for {{count}} running agent to finish before installing {{version}}.",
+        waitingDescription_other:
+          "Waiting for {{count}} running agents to finish before installing {{version}}.",
+        waitingDescriptionNoVersion_one:
+          "Waiting for {{count}} running agent to finish before installing.",
+        waitingDescriptionNoVersion_other:
+          "Waiting for {{count}} running agents to finish before installing.",
+        cancelScheduled: "Cancel",
+        installNow: "Update now",
         restartWarning: "Upgrading the app will stop running agents and close terminal sessions.",
       },
     },
@@ -3278,6 +3289,10 @@ export const en = {
         installMessage: "This updates Paseo on this computer",
         installConfirm: "Install update",
         update: "Update",
+        updateWhenIdle: "Update once all agents finish",
+        cancelScheduledUpdate: "Cancel scheduled update",
+        waitingForAgents_one: "Waiting for {{count}} running agent to finish before updating...",
+        waitingForAgents_other: "Waiting for {{count}} running agents to finish before updating...",
         updateTo: "Update to {{version}}",
         installing: "Installing...",
         check: "Check",

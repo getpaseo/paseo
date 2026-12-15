@@ -1778,6 +1778,17 @@ export const fr: TranslationResources = {
         newVersionAvailable: "Une nouvelle version est disponible au téléchargement.",
         versionReady: "La version {{version}} est prête à être installée.",
         newVersionReady: "Une nouvelle version est prête à être installée.",
+        waitingTitle: "Mise à jour planifiée",
+        waitingDescription_one:
+          "En attente de la fin de {{count}} agent actif avant d'installer {{version}}.",
+        waitingDescription_other:
+          "En attente de la fin de {{count}} agents actifs avant d'installer {{version}}.",
+        waitingDescriptionNoVersion_one:
+          "En attente de la fin de {{count}} agent actif avant l'installation.",
+        waitingDescriptionNoVersion_other:
+          "En attente de la fin de {{count}} agents actifs avant l'installation.",
+        cancelScheduled: "Annuler",
+        installNow: "Mettre à jour maintenant",
         restartWarning:
           "La mise à jour de l’application arrêtera les agents en cours et fermera les sessions de terminal.",
       },
@@ -3185,6 +3196,12 @@ export const fr: TranslationResources = {
         installMessage: "Paseo sera mis à jour sur cet ordinateur",
         installConfirm: "Installer la mise à jour",
         update: "Mettre à jour",
+        updateWhenIdle: "Mettre à jour une fois les agents terminés",
+        cancelScheduledUpdate: "Annuler la mise à jour planifiée",
+        waitingForAgents_one:
+          "En attente de la fin de {{count}} agent actif avant la mise à jour...",
+        waitingForAgents_other:
+          "En attente de la fin de {{count}} agents actifs avant la mise à jour...",
         updateTo: "Mettre à jour vers {{version}}",
         installing: "Installation…",
         check: "Vérifier",

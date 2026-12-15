@@ -4,11 +4,12 @@ import { i18n } from "@/i18n/i18next";
 
 export type UpdateCalloutBody =
   | { kind: "available"; versionLabel: string | null; readyToInstall?: boolean }
+  | { kind: "waiting"; versionLabel: string | null; activeAgentCount: number }
   | { kind: "downloading"; versionLabel: string | null; percent: number }
   | { kind: "installing" }
   | { kind: "error"; message: string };
 
-export type UpdateCalloutActionRole = "changelog" | "install" | "retry";
+export type UpdateCalloutActionRole = "changelog" | "install" | "retry" | "cancel";
 
 export interface UpdateCalloutActionDescriptor {
   role: UpdateCalloutActionRole;
@@ -33,6 +34,8 @@ export interface ResolveUpdateCalloutInput {
   isDesktopApp: boolean;
   status: DesktopAppUpdateStatus;
   isInstalling: boolean;
+  isWaitingForAgents?: boolean;
+  activeAgentCount?: number;
   availableUpdate: { latestVersion?: string | null; readyToInstall?: boolean } | null;
   downloadProgress?: DesktopAppUpdateDownloadProgress | null;
   errorMessage: string | null;
@@ -46,6 +49,8 @@ function formatVersionLabel(latestVersion: string | null | undefined): string | 
 function resolveCalloutPresentation(input: {
   isError: boolean;
   isInstalling: boolean;
+  isWaitingForAgents: boolean;
+  activeAgentCount: number;
   readyToInstall: boolean;
   latestVersion: string | null;
   downloadProgress: DesktopAppUpdateDownloadProgress | null | undefined;
@@ -77,6 +82,12 @@ function resolveCalloutPresentation(input: {
     };
   }
   const versionLabel = formatVersionLabel(input.latestVersion);
+  if (input.isWaitingForAgents) {
+    return {
+      title: i18n.t("desktop.updates.callout.waitingTitle"),
+      body: { kind: "waiting", versionLabel, activeAgentCount: input.activeAgentCount },
+    };
+  }
   return {
     title: i18n.t("desktop.updates.callout.availableTitle"),
     body: input.readyToInstall
@@ -108,33 +119,49 @@ export function resolveUpdateCalloutDescriptor(
   const isInstalling = input.isInstalling;
   const isDownloading = isInstalling && input.downloadProgress != null;
   const isAvailable = !isInstalling && !isError;
+  const isWaitingForAgents = isAvailable && input.isWaitingForAgents === true;
+  const activeAgentCount = input.activeAgentCount ?? 0;
   const readyToInstall = input.availableUpdate?.readyToInstall !== false;
 
   const latestVersion =
     input.availableUpdate?.latestVersion ?? input.downloadProgress?.version ?? null;
-  const dismissalKey = `desktop-update:${input.status}:${latestVersion ?? "unknown"}`;
+  const dismissalStatus = isWaitingForAgents ? "waiting" : input.status;
+  const dismissalKey = `desktop-update:${dismissalStatus}:${latestVersion ?? "unknown"}`;
 
   const { title, body } = resolveCalloutPresentation({
     isError,
     isInstalling,
+    isWaitingForAgents,
+    activeAgentCount,
     readyToInstall,
     latestVersion,
     downloadProgress: input.downloadProgress,
     errorMessage: input.errorMessage,
   });
 
-  const actions: UpdateCalloutActionDescriptor[] = [
-    { role: "changelog", label: i18n.t("desktop.updates.callout.whatsNew") },
-  ];
-  if (isError) {
-    actions.push({ role: "retry", label: i18n.t("common.actions.retry"), variant: "primary" });
+  const actions: UpdateCalloutActionDescriptor[] = [];
+  if (isWaitingForAgents) {
+    actions.push(
+      { role: "cancel", label: i18n.t("desktop.updates.callout.cancelScheduled") },
+      {
+        role: "install",
+        label: i18n.t("desktop.updates.callout.installNow"),
+        variant: "primary",
+        disabled: false,
+      },
+    );
   } else {
-    actions.push({
-      role: "install",
-      label: resolveInstallActionLabel({ isDownloading, isInstalling, readyToInstall }),
-      variant: "primary",
-      disabled: isInstalling,
-    });
+    actions.push({ role: "changelog", label: i18n.t("desktop.updates.callout.whatsNew") });
+    if (isError) {
+      actions.push({ role: "retry", label: i18n.t("common.actions.retry"), variant: "primary" });
+    } else {
+      actions.push({
+        role: "install",
+        label: resolveInstallActionLabel({ isDownloading, isInstalling, readyToInstall }),
+        variant: "primary",
+        disabled: isInstalling,
+      });
+    }
   }
 
   return {

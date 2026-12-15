@@ -617,3 +617,51 @@ describe("formatStatusText", () => {
     }
   });
 });
+
+describe("desktop app updater — schedule install when idle", () => {
+  it("arms waitingForAgents only when an update is available and clears on cancel or install", async () => {
+    const { updater, port } = createUpdater();
+
+    updater.scheduleInstallWhenIdle();
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+
+    port.nextCheckResult(
+      buildFakeCheckResult({ hasUpdate: true, readyToInstall: true, latestVersion: "1.2.3" }),
+    );
+    await updater.checkForUpdates({ releaseChannel: "stable" });
+
+    updater.scheduleInstallWhenIdle();
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+
+    updater.cancelScheduledInstall();
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+
+    updater.scheduleInstallWhenIdle();
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+
+    port.nextInstallResult(buildFakeInstallResult({ installed: true }));
+    await updater.installUpdate({ releaseChannel: "stable" });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+  });
+
+  it("preserves waitingForAgents across silent checks that stay available and clears when up-to-date", async () => {
+    const { updater, port } = createUpdater();
+    port.nextCheckResult(
+      buildFakeCheckResult({ hasUpdate: true, readyToInstall: true, latestVersion: "1.2.3" }),
+    );
+    await updater.checkForUpdates({ releaseChannel: "stable" });
+
+    updater.scheduleInstallWhenIdle();
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+
+    port.nextCheckResult(
+      buildFakeCheckResult({ hasUpdate: true, readyToInstall: true, latestVersion: "1.2.3" }),
+    );
+    await updater.checkForUpdates({ releaseChannel: "stable", intent: "automatic", silent: true });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+
+    port.nextCheckResult(buildFakeCheckResult({ hasUpdate: false, readyToInstall: false }));
+    await updater.checkForUpdates({ releaseChannel: "stable", intent: "automatic", silent: true });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+  });
+});

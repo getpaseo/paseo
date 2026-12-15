@@ -1760,6 +1760,17 @@ export const ja: TranslationResources = {
         newVersionAvailable: "新しいバージョンをダウンロードできます。",
         versionReady: "{{version}}のインストール準備ができました。",
         newVersionReady: "新しいバージョンのインストール準備ができました。",
+        waitingTitle: "アップデート予約済み",
+        waitingDescription_one:
+          "{{version}} をインストールする前に、実行中のエージェント {{count}} 件の完了を待っています。",
+        waitingDescription_other:
+          "{{version}} をインストールする前に、実行中のエージェント {{count}} 件の完了を待っています。",
+        waitingDescriptionNoVersion_one:
+          "インストールする前に、実行中のエージェント {{count}} 件の完了を待っています。",
+        waitingDescriptionNoVersion_other:
+          "インストールする前に、実行中のエージェント {{count}} 件の完了を待っています。",
+        cancelScheduled: "キャンセル",
+        installNow: "今すぐアップデート",
         restartWarning:
           "アプリを更新すると、実行中のエージェントが停止しターミナルセッションが閉じられます。",
       },
@@ -3144,6 +3155,12 @@ export const ja: TranslationResources = {
         installMessage: "このコンピューターのPaseoを更新します",
         installConfirm: "更新をインストール",
         update: "更新",
+        updateWhenIdle: "すべてのエージェント完了後にアップデート",
+        cancelScheduledUpdate: "予約済みアップデートをキャンセル",
+        waitingForAgents_one:
+          "アップデート前に実行中のエージェント {{count}} 件の完了を待っています...",
+        waitingForAgents_other:
+          "アップデート前に実行中のエージェント {{count}} 件の完了を待っています...",
         updateTo: "{{version}}に更新",
         installing: "インストール中...",
         check: "確認",

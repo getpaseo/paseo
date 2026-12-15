@@ -1775,6 +1775,17 @@ export const ru: TranslationResources = {
         newVersionAvailable: "Новая версия доступна для загрузки.",
         versionReady: "Версия {{version}} готова к установке.",
         newVersionReady: "Новая версия готова к установке.",
+        waitingTitle: "Обновление запланировано",
+        waitingDescription_one:
+          "Ожидание завершения {{count}} активного агента перед установкой {{version}}.",
+        waitingDescription_other:
+          "Ожидание завершения {{count}} активных агентов перед установкой {{version}}.",
+        waitingDescriptionNoVersion_one:
+          "Ожидание завершения {{count}} активного агента перед установкой.",
+        waitingDescriptionNoVersion_other:
+          "Ожидание завершения {{count}} активных агентов перед установкой.",
+        cancelScheduled: "Отмена",
+        installNow: "Обновить сейчас",
         restartWarning:
           "При обновлении приложения работающие агенты будут остановлены, а сеансы терминала закрыты.",
       },
@@ -3176,6 +3187,11 @@ export const ru: TranslationResources = {
         installMessage: "Это обновит Paseo на этом компьютере.",
         installConfirm: "Установить обновление",
         update: "Обновить",
+        updateWhenIdle: "Обновить после завершения всех агентов",
+        cancelScheduledUpdate: "Отменить запланированное обновление",
+        waitingForAgents_one: "Ожидание завершения {{count}} активного агента перед обновлением...",
+        waitingForAgents_other:
+          "Ожидание завершения {{count}} активных агентов перед обновлением...",
         updateTo: "Обновить до {{version}}",
         installing: "Установка...",
         check: "Проверить",

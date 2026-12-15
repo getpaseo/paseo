@@ -93,11 +93,14 @@ export interface UseDesktopAppUpdaterReturn {
   lastCheckedAt: number | null;
   isChecking: boolean;
   isInstalling: boolean;
+  isWaitingForAgents: boolean;
   checkForUpdates: (options?: {
     intent?: DesktopAppUpdateCheckIntent;
     silent?: boolean;
   }) => Promise<DesktopAppUpdateCheckResult | null>;
   installUpdate: () => Promise<DesktopAppUpdateInstallResult | null>;
+  scheduleInstallWhenIdle: () => void;
+  cancelScheduledInstall: () => void;
 }
 
 export function useDesktopAppUpdater(): UseDesktopAppUpdaterReturn {
@@ -138,6 +141,20 @@ export function useDesktopAppUpdater(): UseDesktopAppUpdaterReturn {
     }
     return updater.installUpdate({ releaseChannel });
   }, [isDesktopApp, releaseChannel, updater]);
+
+  const scheduleInstallWhenIdle = useCallback(() => {
+    if (!isDesktopApp) {
+      return;
+    }
+    updater.scheduleInstallWhenIdle();
+  }, [isDesktopApp, updater]);
+
+  const cancelScheduledInstall = useCallback(() => {
+    if (!isDesktopApp) {
+      return;
+    }
+    updater.cancelScheduledInstall();
+  }, [isDesktopApp, updater]);
 
   useEffect(() => {
     if (!isDesktopApp) {
@@ -187,7 +204,10 @@ export function useDesktopAppUpdater(): UseDesktopAppUpdaterReturn {
     lastCheckedAt: snapshot.lastCheckedAt,
     isChecking: snapshot.isChecking,
     isInstalling: snapshot.isInstalling,
+    isWaitingForAgents: snapshot.isWaitingForAgents,
     checkForUpdates,
     installUpdate,
+    scheduleInstallWhenIdle,
+    cancelScheduledInstall,
   };
 }

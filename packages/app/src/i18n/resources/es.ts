@@ -1785,6 +1785,17 @@ export const es: TranslationResources = {
         newVersionAvailable: "Una nueva versión está disponible para descargar.",
         versionReady: "{{version}}está listo para instalar.",
         newVersionReady: "Una nueva versión está lista para instalar.",
+        waitingTitle: "Actualización programada",
+        waitingDescription_one:
+          "Esperando a que termine {{count}} agente en ejecución antes de instalar {{version}}.",
+        waitingDescription_other:
+          "Esperando a que terminen {{count}} agentes en ejecución antes de instalar {{version}}.",
+        waitingDescriptionNoVersion_one:
+          "Esperando a que termine {{count}} agente en ejecución antes de instalar.",
+        waitingDescriptionNoVersion_other:
+          "Esperando a que terminen {{count}} agentes en ejecución antes de instalar.",
+        cancelScheduled: "Cancelar",
+        installNow: "Actualizar ahora",
         restartWarning:
           "La actualización de la aplicación dejará de ejecutar agentes y cerrará sesiones de terminal.",
       },
@@ -3183,6 +3194,12 @@ export const es: TranslationResources = {
         installMessage: "Esto actualizaPaseoen esta computadora.",
         installConfirm: "Instalar actualización",
         update: "Actualizar",
+        updateWhenIdle: "Actualizar cuando terminen los agentes",
+        cancelScheduledUpdate: "Cancelar actualización programada",
+        waitingForAgents_one:
+          "Esperando a que termine {{count}} agente en ejecución antes de actualizar...",
+        waitingForAgents_other:
+          "Esperando a que terminen {{count}} agentes en ejecución antes de actualizar...",
         updateTo: "Actualización a{{version}}",
         installing: "Instalando...",
         check: "Controlar",

@@ -95,7 +95,9 @@ import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
+import { selectActiveAgentCount } from "@/desktop/updates/active-agents";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
+import { useSessionStore } from "@/stores/session-store";
 import {
   formatVersionWithPrefix,
   resolveReleaseChannelStatus,
@@ -716,6 +718,70 @@ function DesktopUpdateProgressBar({ percent }: { percent: number }) {
   );
 }
 
+function DesktopUpdateActionButtons({
+  isChecking,
+  isInstalling,
+  isUpdateActionable,
+  isUpdateReady,
+  isWaitingForAgents,
+  activeAgentCount,
+  hasDownloadProgress,
+  actionableVersion,
+  onCheckForUpdates,
+  onInstallUpdate,
+  onScheduleInstallWhenIdle,
+  onCancelScheduledInstall,
+}: {
+  isChecking: boolean;
+  isInstalling: boolean;
+  isUpdateActionable: boolean;
+  isUpdateReady: boolean;
+  isWaitingForAgents: boolean;
+  activeAgentCount: number;
+  hasDownloadProgress: boolean;
+  actionableVersion: string | null | undefined;
+  onCheckForUpdates: () => void;
+  onInstallUpdate: () => void;
+  onScheduleInstallWhenIdle: () => void;
+  onCancelScheduledInstall: () => void;
+}) {
+  const { t } = useTranslation();
+  const showScheduleButton = isUpdateActionable && (activeAgentCount > 0 || isWaitingForAgents);
+
+  return (
+    <View style={styles.aboutUpdateActions}>
+      <Button variant="outline" onPress={onCheckForUpdates} disabled={isChecking || isInstalling}>
+        {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
+      </Button>
+      {showScheduleButton ? (
+        <Button
+          variant="outline"
+          onPress={isWaitingForAgents ? onCancelScheduledInstall : onScheduleInstallWhenIdle}
+          disabled={isChecking || isInstalling}
+          testID="settings-about-update-when-idle"
+        >
+          {isWaitingForAgents
+            ? t("settings.about.updates.cancelScheduledUpdate")
+            : t("settings.about.updates.updateWhenIdle")}
+        </Button>
+      ) : null}
+      <Button
+        variant="default"
+        onPress={onInstallUpdate}
+        disabled={isChecking || isInstalling || !isUpdateActionable}
+      >
+        {getUpdateButtonLabel(t, {
+          isInstalling,
+          isDownloading: isInstalling && hasDownloadProgress,
+          isActionable: isUpdateActionable,
+          readyToInstall: isUpdateReady,
+          latestVersion: actionableVersion,
+        })}
+      </Button>
+    </View>
+  );
+}
+
 function DesktopAppUpdateRow() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useSettings();
@@ -725,6 +791,7 @@ function DesktopAppUpdateRow() {
     updateSettings: updateDesktopSettings,
   } = useDesktopSettings();
   const updateMode = desktopSettings.updates.mode;
+  const activeAgentCount = useSessionStore(selectActiveAgentCount);
   const {
     isDesktopApp,
     status,
@@ -734,8 +801,11 @@ function DesktopAppUpdateRow() {
     errorMessage,
     isChecking,
     isInstalling,
+    isWaitingForAgents,
     checkForUpdates,
     installUpdate,
+    scheduleInstallWhenIdle,
+    cancelScheduledInstall,
   } = useDesktopAppUpdater();
 
   useFocusEffect(
@@ -852,10 +922,15 @@ function DesktopAppUpdateRow() {
             })}
           </Text>
         ) : null}
+        {isWaitingForAgents ? (
+          <Text style={styles.aboutUpdateHint}>
+            {t("settings.about.updates.waitingForAgents", { count: activeAgentCount })}
+          </Text>
+        ) : null}
         {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
       </>
     ),
-    [downloadPercent, readyUpdateVersion, statusText, t],
+    [activeAgentCount, downloadPercent, isWaitingForAgents, readyUpdateVersion, statusText, t],
   );
 
   if (!isDesktopApp) {
@@ -896,30 +971,20 @@ function DesktopAppUpdateRow() {
           hint={updatesHint}
           error={errorMessage}
         >
-          <View style={styles.aboutUpdateActions}>
-            <Button
-              variant="outline"
-              onPress={handleCheckForUpdates}
-              disabled={isChecking || isInstalling}
-            >
-              {isChecking
-                ? t("settings.about.updates.checking")
-                : t("settings.about.updates.check")}
-            </Button>
-            <Button
-              variant="default"
-              onPress={handleInstallUpdate}
-              disabled={isChecking || isInstalling || !isUpdateActionable}
-            >
-              {getUpdateButtonLabel(t, {
-                isInstalling,
-                isDownloading: isInstalling && downloadProgress != null,
-                isActionable: isUpdateActionable,
-                readyToInstall: isUpdateReady,
-                latestVersion: actionableVersion,
-              })}
-            </Button>
-          </View>
+          <DesktopUpdateActionButtons
+            isChecking={isChecking}
+            isInstalling={isInstalling}
+            isUpdateActionable={isUpdateActionable}
+            isUpdateReady={isUpdateReady}
+            isWaitingForAgents={isWaitingForAgents}
+            activeAgentCount={activeAgentCount}
+            hasDownloadProgress={downloadProgress != null}
+            actionableVersion={actionableVersion}
+            onCheckForUpdates={handleCheckForUpdates}
+            onInstallUpdate={handleInstallUpdate}
+            onScheduleInstallWhenIdle={scheduleInstallWhenIdle}
+            onCancelScheduledInstall={cancelScheduledInstall}
+          />
         </SettingsRow>
       </View>
     </>
@@ -1937,7 +2002,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   aboutUpdateActions: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
+    justifyContent: "flex-end",
     gap: theme.spacing[2],
   },
   aboutUpdateProgressTrack: {
