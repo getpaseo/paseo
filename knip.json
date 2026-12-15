@@ -74,6 +74,7 @@
     }
   },
   "ignoreWorkspaces": ["packages/react-native-enriched-markdown"],
+  "ignore": ["skills/**"],
   "ignoreDependencies": [
     "sherpa-onnx-node",
     "@playwright/test",

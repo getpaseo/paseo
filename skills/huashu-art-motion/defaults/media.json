@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "revision": 0,
+  "preferences": {
+    "voice": {
+      "mode": "unconfigured",
+      "provider": "volcengine",
+      "voice_ref": "default",
+      "system_voice": ""
+    },
+    "image": {
+      "mode": "unconfigured",
+      "provider": "auto"
+    }
+  },
+  "policy": {
+    "cloud": "ask",
+    "paid_api": "ask",
+    "voice_training": "ask",
+    "image_generation": "ask",
+    "reference_upload": "ask",
+    "unknown_image_cost": "ask"
+  },
+  "onboarding": {
+    "voice": "ask",
+    "image": "ask"
+  },
+  "bindings": {
+    "volcengine": {
+      "appid_env": "VOLC_SPEECH_APPID",
+      "token_env": "VOLC_SPEECH_TOKEN",
+      "env_file": "",
+      "registry_file": "~/.koubo/voices.json",
+      "trust_env": true
+    },
+    "voices": {}
+  },
+  "provider_options": {
+    "volcengine": {
+      "model": "seed-tts-2.0-expressive",
+      "speech_rate": 0,
+      "tone_fidelity": true
+    },
+    "breezeblue": {
+      "model": "",
+      "speech_rate": 0,
+      "language_code": "",
+      "instructions": ""
+    }
+  }
+}
