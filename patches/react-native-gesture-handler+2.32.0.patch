@@ -23,10 +23,16 @@ index 6348d17..27b3604 100644
  
      if (shouldUseCommonInterfaceFromReanimated()) {
 diff --git a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
-index 8d78aea..3035476 100644
+index 8d78aea..8bcd6e9 100644
 --- a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
 +++ b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
-@@ -7,6 +7,7 @@ import android.view.View
+@@ -2,11 +2,13 @@ package com.swmansion.gesturehandler.core
+ 
+ import android.graphics.Matrix
+ import android.graphics.PointF
++import android.util.SparseArray
+ import android.view.MotionEvent
+ import android.view.View
  import android.view.ViewGroup
  import android.widget.EditText
  import com.facebook.react.uimanager.RootView
@@ -34,14 +40,13 @@ index 8d78aea..3035476 100644
  import com.swmansion.gesturehandler.react.RNGestureHandlerRootHelper
  import com.swmansion.gesturehandler.react.RNGestureHandlerRootView
  import com.swmansion.gesturehandler.react.isHoverAction
-@@ -28,6 +29,11 @@ class GestureHandlerOrchestrator(
+@@ -28,6 +30,10 @@ class GestureHandlerOrchestrator(
    private val awaitingHandlers = arrayListOf<GestureHandler>()
    private val preparedHandlers = arrayListOf<GestureHandler>()
  
-+  // Views under each pointer when it went down, kept until the next touch starts. The root can
-+  // start intercepting on the event that ends a touch (a late UP or a system CANCEL), and these
-+  // views still need their CANCEL then.
-+  private val touchedViews = arrayListOf<View>()
++  // Used by `cancelTouchesInInterceptedViews`.
++  private val viewsToCancel = arrayListOf<View>()
++  private val pointerDownPoints = SparseArray<PointF>()
 +
    // In `onHandlerStateChange` method we iterate through `awaitingHandlers`, but calling `tryActivate` may modify this list.
    // To avoid `ConcurrentModificationException` we iterate through copy. There is one more problem though - if handler was
@@ -50,60 +55,66 @@ index 8d78aea..3035476 100644
    fun onTouchEvent(event: MotionEvent): Boolean {
      isHandlingTouch = true
      val action = event.actionMasked
-+    recordTouchedViews(event)
++    trackPointerDownPoints(event)
      if (action == MotionEvent.ACTION_DOWN ||
        action == MotionEvent.ACTION_POINTER_DOWN ||
        action == MotionEvent.ACTION_HOVER_MOVE
-@@ -579,6 +586,108 @@ class GestureHandlerOrchestrator(
+@@ -579,6 +586,114 @@ class GestureHandlerOrchestrator(
    private fun shouldIgnoreSubtreeIfGestureHandlerRootView(view: View) =
      view is RNGestureHandlerRootView && view != wrapperView && view.isRootViewEnabled()
  
-+  private fun recordTouchedViews(event: MotionEvent) {
-+    val action = event.actionMasked
-+    if (action == MotionEvent.ACTION_DOWN) {
-+      touchedViews.clear()
-+    }
-+    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-+      val index = event.actionIndex
-+      tempCoords[0] = event.getX(index)
-+      tempCoords[1] = event.getY(index)
-+      collectViewsAtPoint(wrapperView, tempCoords, touchedViews)
++  private fun trackPointerDownPoints(event: MotionEvent) {
++    val index = event.actionIndex
++    when (event.actionMasked) {
++      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
++        pointerDownPoints.put(event.getPointerId(index), PointF(event.getX(index), event.getY(index)))
++      MotionEvent.ACTION_POINTER_UP ->
++        pointerDownPoints.remove(event.getPointerId(index))
++      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
++        pointerDownPoints.clear()
 +    }
 +  }
 +
 +  fun cancelTouchesInInterceptedViews(event: MotionEvent) {
-+    if (touchedViews.isEmpty()) {
++    viewsToCancel.clear()
++    for (i in 0 until pointerDownPoints.size()) {
++      val point = pointerDownPoints.valueAt(i)
++      tempCoords[0] = point.x
++      tempCoords[1] = point.y
++      collectViewsAtPoint(wrapperView, tempCoords, viewsToCancel)
++    }
++
++    if (viewsToCancel.isEmpty()) {
 +      return
 +    }
 +
-+    val activeHandlers = gestureHandlers.filter { it.isActive }
 +    val cancelEvent = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
 +
-+    for (view in touchedViews) {
-+      if (view === wrapperView || isViewDrivenByActiveNativeGesture(view, activeHandlers)) {
++    for (view in viewsToCancel) {
++      if (view === wrapperView || isViewDrivenByNativeGesture(view)) {
 +        continue
 +      }
 +      view.onTouchEvent(cancelEvent)
 +    }
 +
 +    cancelEvent.recycle()
-+    touchedViews.clear()
++    viewsToCancel.clear()
 +  }
 +
-+  // Whether the view's touch is still owned by a NativeViewGestureHandler that survived arbitration.
-+  // Only those are fed through `onTouchEvent`, so only those break if cancelled. Other handlers are
-+  // orchestrator-driven and unaffected.
-+  private fun isViewDrivenByActiveNativeGesture(view: View, activeHandlers: List<GestureHandler>) =
++  // A native gesture that began or activated and was not cancelled still feeds its view the touch,
++  // so that view must keep it.
++  fun isAnyNativeGestureInProgress() = gestureHandlers.any { isNativeGestureInProgress(it) }
++
++  private fun isViewDrivenByNativeGesture(view: View) =
 +    handlerRegistry.getHandlersForView(view)?.let { handlers ->
 +      synchronized(handlers) {
-+        handlers.any { nativeGestureSurvivesArbitration(it, activeHandlers) }
++        handlers.any { isNativeGestureInProgress(it) }
 +      }
 +    } ?: false
 +
-+  // A native handler survives arbitration if it is active, or it does not conflict with any active handler.
-+  private fun nativeGestureSurvivesArbitration(handler: GestureHandler, activeHandlers: List<GestureHandler>) =
++  private fun isNativeGestureInProgress(handler: GestureHandler) =
 +    handler is NativeViewGestureHandler &&
-+      (handler.isActive || activeHandlers.none { shouldHandlerBeCancelledBy(handler, it) })
++      (handler.state == GestureHandler.STATE_BEGAN || handler.state == GestureHandler.STATE_ACTIVE)
 +
 +  // Keep cancellation traversal in the same drawing order as Android touch dispatch.
 +  private fun getChildInDrawingOrderAtIndex(parent: ViewGroup, index: Int): View =
@@ -189,7 +200,7 @@ index 51180b2..4509ff6 100644
 +fun MotionEvent.isButtonAction(): Boolean = actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
 +  actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
 diff --git a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
-index 629c155..f99146b 100644
+index 629c155..ece5341 100644
 --- a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
 +++ b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
 @@ -19,6 +19,7 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
@@ -200,44 +211,86 @@ index 629c155..f99146b 100644
    private var passingTouch = false
  
    init {
-@@ -118,6 +119,15 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
+@@ -111,16 +112,37 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
+     }
+   }
+ 
+-  fun dispatchTouchEvent(event: MotionEvent): Boolean {
++  fun dispatchTouchEvent(event: MotionEvent, dispatchToChildren: (MotionEvent) -> Boolean): Boolean {
+     // We mark `mPassingTouch` before we get into `mOrchestrator.onTouchEvent` so that we can tell
+     // if `requestDisallow` has been called as a result of a normal gesture handling process or
+     // as a result of one of the gesture handlers activating
      passingTouch = true
      orchestrator!!.onTouchEvent(event)
      passingTouch = false
 +
-+    // On the transition into interception, cancel the native views the touch went down on - the
-+    // framework's ACTION_CANCEL never reaches them since RNGH ignores `onInterceptTouchEvent`. The
-+    // transition can land on UP or CANCEL, which this root then swallows too.
++    // Once the root intercepts, Android stops dispatching the touch, so the views that received it
++    // would never learn they lost it. This can start on any event, including UP and a system CANCEL.
 +    if (shouldIntercept && !wasIntercepting) {
-+      orchestrator!!.cancelTouchesInInterceptedViews(event)
++      cancelChildTouches(event, dispatchToChildren)
 +    }
 +    wasIntercepting = shouldIntercept
 +
      return shouldIntercept
    }
  
++  private fun cancelChildTouches(event: MotionEvent, dispatchToChildren: (MotionEvent) -> Boolean) {
++    // Android's CANCEL would also reach a view whose native gesture still drives it, such as a
++    // scroller that is scrolling, so then only the views under the pointers are cancelled.
++    if (orchestrator!!.isAnyNativeGestureInProgress()) {
++      orchestrator.cancelTouchesInInterceptedViews(event)
++      return
++    }
++    // Android delivers the CANCEL to the views that actually received the touch and forgets them.
++    val cancelEvent = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
++    dispatchToChildren(cancelEvent)
++    cancelEvent.recycle()
++  }
++
+   private fun tryCancelAllHandlers() {
+     // In order to cancel handlers we activate handler that is hooked to the root view
+     jsGestureHandler?.apply {
 diff --git a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootView.kt b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootView.kt
-index 2801b8a..a978d3b 100644
+index 2801b8a..568a6fc 100644
 --- a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootView.kt
 +++ b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootView.kt
-@@ -41,7 +41,7 @@ class RNGestureHandlerRootView(context: Context?) : ReactViewGroup(context) {
+@@ -34,14 +34,20 @@ class RNGestureHandlerRootView(context: Context?) : ReactViewGroup(context) {
+     rootHelper?.tearDown()
    }
+ 
+-  override fun dispatchTouchEvent(event: MotionEvent) = if (rootViewEnabled && rootHelper!!.dispatchTouchEvent(event)) {
+-    true
+-  } else {
+-    super.dispatchTouchEvent(event)
+-  }
++  override fun dispatchTouchEvent(event: MotionEvent) =
++    if (rootViewEnabled && rootHelper!!.dispatchTouchEvent(event, ::dispatchTouchEventToChildren)) {
++      true
++    } else {
++      super.dispatchTouchEvent(event)
++    }
++
++  private fun dispatchTouchEventToChildren(event: MotionEvent) = super.dispatchTouchEvent(event)
  
    override fun dispatchGenericMotionEvent(ev: MotionEvent) =
 -    if (rootViewEnabled && ev.isHoverAction() && rootHelper!!.dispatchTouchEvent(ev)) {
-+    if (rootViewEnabled && (ev.isHoverAction() || ev.isButtonAction()) && rootHelper!!.dispatchTouchEvent(ev)) {
++    if (rootViewEnabled &&
++      (ev.isHoverAction() || ev.isButtonAction()) &&
++      rootHelper!!.dispatchTouchEvent(ev, ::dispatchTouchEventToChildren)
++    ) {
        true
      } else {
        super.dispatchGenericMotionEvent(ev)
 diff --git a/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
 new file mode 100644
-index 0000000..c750eb3
+index 0000000..968d727
 --- /dev/null
 +++ b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,287 @@
 +package com.swmansion.gesturehandler.core
 +
 +import android.app.Activity
++import android.content.Context
 +import android.os.Looper
 +import android.os.SystemClock
 +import android.view.MotionEvent
@@ -245,8 +298,19 @@ index 0000000..c750eb3
 +import android.view.ViewConfiguration
 +import android.view.ViewGroup
 +import android.widget.FrameLayout
++import android.widget.HorizontalScrollView
++import android.widget.TextView
++import com.facebook.react.bridge.BridgeReactContext
 +import com.facebook.react.bridge.JavaOnlyMap
++import com.facebook.react.bridge.NativeModule
++import com.facebook.react.uimanager.DisplayMetricsHolder
++import com.facebook.react.uimanager.RootView
++import com.facebook.react.uimanager.ThemedReactContext
++import com.swmansion.gesturehandler.react.RNGestureHandlerModule
++import com.swmansion.gesturehandler.react.RNGestureHandlerRootView
 +import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
 +import org.junit.Before
 +import org.junit.Test
 +import org.junit.runner.RunWith
@@ -257,38 +321,56 @@ index 0000000..c750eb3
 +import java.time.Duration
 +
 +/**
-+ * When the gesture handler root starts intercepting a touch, the views that received the touch's
-+ * DOWN must get ACTION_CANCEL, whichever event the interception starts on.
++ * When the gesture handler root takes over a touch, it stops passing the touch on, so Android never
++ * cancels the views that received the touch's DOWN. The root must cancel them, whichever event the
++ * takeover lands on. A selectable text view that misses the CANCEL keeps its pending long press and
++ * selects a word after the finger lifted, behind the drawer that took the swipe.
 + *
-+ * The root stops forwarding events once it intercepts, so a view that misses the CANCEL keeps its
-+ * pending long-press callback. On Android a text view then selects a word after the finger has
-+ * lifted, behind the drawer that took the swipe.
-+ *
-+ * Each test mirrors `RNGestureHandlerRootHelper.dispatchTouchEvent`: events reach the view only
-+ * while the root is not intercepting, and the interception transition calls
-+ * `cancelTouchesInInterceptedViews` with the event the orchestrator just processed.
++ * The tests drive the real `RNGestureHandlerRootView`. The chat text sits under a sibling that covers
++ * it without consuming touches, so Android delivers the DOWN to the text beneath.
 + */
 +@RunWith(RobolectricTestRunner::class)
 +@Config(manifest = Config.NONE, sdk = [34])
 +class InterceptedTouchCancelTest {
-+  private lateinit var wrapper: FrameLayout
-+  private lateinit var target: RecordingView
-+  private val handlersByView = HashMap<View, ArrayList<GestureHandler>>()
-+  private lateinit var orchestrator: GestureHandlerOrchestrator
++  private lateinit var activity: Activity
++  private lateinit var module: RNGestureHandlerModule
++  private lateinit var root: RNGestureHandlerRootView
++  private lateinit var content: FrameLayout
++  private lateinit var text: SelectableText
++  private var nextHandlerTag = 1
 +  private var downTime = 0L
 +
-+  private class RecordingView(
-+    activity: Activity,
-+  ) : View(activity) {
++  private class SelectableText(
++    context: Context,
++  ) : TextView(context) {
 +    val actions = mutableListOf<Int>()
-+    var longClicks = 0
++    var longPresses = 0
 +
 +    init {
-+      setOnLongClickListener {
-+        longClicks++
-+        true
-+      }
++      text = "Fresh build includes the sidebar change"
++      setTextIsSelectable(true)
 +    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++      actions.add(event.actionMasked)
++      return super.onTouchEvent(event)
++    }
++
++    override fun performLongClick(): Boolean {
++      longPresses++
++      return super.performLongClick()
++    }
++  }
++
++  // A native horizontal scroller whose gesture handler takes the touch the way React Native's
++  // scroll views do: it cancels the root's handler when it starts scrolling.
++  private class NativeScroller(
++    context: Context,
++  ) : HorizontalScrollView(context),
++    NativeViewGestureHandler.NativeViewGestureHandlerHook {
++    val actions = mutableListOf<Int>()
++
++    override fun shouldCancelRootViewGestureHandlerIfNecessary() = true
 +
 +    override fun onTouchEvent(event: MotionEvent): Boolean {
 +      actions.add(event.actionMasked)
@@ -296,132 +378,200 @@ index 0000000..c750eb3
 +    }
 +  }
 +
-+  private object AllPointerEvents : ViewConfigurationHelper {
-+    override fun getPointerEventsConfigForView(view: View) = PointerEventsConfig.AUTO
++  // Stands in for the drawer pan when the input reaches the app late and the pan activates while the
++  // lift is being dispatched.
++  private class ActivatesOnLift : GestureHandler() {
++    override fun onHandle(
++      event: MotionEvent,
++      sourceEvent: MotionEvent,
++    ) {
++      when (event.actionMasked) {
++        MotionEvent.ACTION_DOWN -> begin()
++        MotionEvent.ACTION_UP -> {
++          activate()
++          end()
++        }
++      }
++    }
++  }
 +
-+    override fun isViewClippingChildren(view: ViewGroup) = false
++  private class ReactRoot(
++    context: Context,
++  ) : FrameLayout(context),
++    RootView {
++    override fun onChildStartedNativeGesture(
++      childView: View?,
++      ev: MotionEvent,
++    ) = Unit
++
++    override fun onChildEndedNativeGesture(
++      childView: View,
++      ev: MotionEvent,
++    ) = Unit
++
++    override fun handleException(t: Throwable) = throw t
 +  }
 +
 +  @Before
 +  fun setUp() {
-+    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-+    wrapper = FrameLayout(activity)
-+    target = RecordingView(activity)
-+    wrapper.addView(target, FrameLayout.LayoutParams(SIZE, SIZE))
-+    activity.setContentView(wrapper)
-+    wrapper.measure(
-+      View.MeasureSpec.makeMeasureSpec(SIZE * 4, View.MeasureSpec.EXACTLY),
-+      View.MeasureSpec.makeMeasureSpec(SIZE * 4, View.MeasureSpec.EXACTLY),
-+    )
-+    wrapper.layout(0, 0, SIZE * 4, SIZE * 4)
-+
-+    val registry = object : GestureHandlerRegistry {
-+      override fun getHandlersForView(view: View) = handlersByView[view]
++    activity = Robolectric.buildActivity(Activity::class.java).setup().get()
++    DisplayMetricsHolder.initDisplayMetricsIfNotInitialized(activity)
++    val reactContext = object : BridgeReactContext(activity) {
++      @Suppress("UNCHECKED_CAST")
++      override fun <T : NativeModule> getNativeModule(nativeModuleInterface: Class<T>): T = module as T
 +    }
-+    orchestrator = GestureHandlerOrchestrator(wrapper, registry, AllPointerEvents, wrapper)
++    module = RNGestureHandlerModule(reactContext)
++    root = RNGestureHandlerRootView(ThemedReactContext(reactContext, activity, null, -1)).apply { id = 1 }
++    content = FrameLayout(activity).apply { id = 2 }
++    root.addView(content)
++    text = SelectableText(activity)
 +    downTime = SystemClock.uptimeMillis()
 +  }
 +
 +  @Test
-+  fun heldFingerWithoutInterceptionLongPresses() {
-+    dispatch(MotionEvent.ACTION_DOWN)
++  fun heldFingerStillLongPressesTheText() {
++    showTextUnderOverlay()
++    attachDrawerPan()
 +
++    touch(MotionEvent.ACTION_DOWN, 100f)
 +    waitPastLongPressTimeout()
 +
-+    assertEquals(1, target.longClicks)
++    assertEquals(1, text.longPresses)
 +  }
 +
 +  @Test
-+  fun interceptionOnMoveCancelsTheTouchedView() {
-+    dispatch(MotionEvent.ACTION_DOWN)
++  fun panTakingOverOnMoveCancelsTheTextOnce() {
++    showTextUnderOverlay()
++    attachDrawerPan()
 +
-+    intercept(MotionEvent.ACTION_MOVE)
++    touch(MotionEvent.ACTION_DOWN, 100f)
++    touch(MotionEvent.ACTION_MOVE, 300f)
++    touch(MotionEvent.ACTION_UP, 300f)
++    waitPastLongPressTimeout()
++    startNextTouchElsewhere()
++
++    assertTextCancelledOnceWithoutLongPress()
++  }
++
++  @Test
++  fun panTakingOverOnTheLiftCancelsTheTextOnce() {
++    showTextUnderOverlay()
++    attach(ActivatesOnLift(), content)
++
++    touch(MotionEvent.ACTION_DOWN, 100f)
++    touch(MotionEvent.ACTION_UP, 100f)
++    waitPastLongPressTimeout()
++    startNextTouchElsewhere()
++
++    assertTextCancelledOnceWithoutLongPress()
++  }
++
++  @Test
++  fun systemCancelReachesTheTextOnce() {
++    showTextUnderOverlay()
++    attachDrawerPan()
++
++    touch(MotionEvent.ACTION_DOWN, 100f)
++    touch(MotionEvent.ACTION_CANCEL, 100f)
++    waitPastLongPressTimeout()
++    startNextTouchElsewhere()
++
++    assertTextCancelledOnceWithoutLongPress()
++  }
++
++  @Test
++  fun survivingNativeScrollKeepsItsTouchAndCancelsTheTextInside() {
++    val scroller = NativeScroller(activity).apply { id = 3 }
++    val track = FrameLayout(activity).apply { minimumWidth = WIDTH * 3 }
++    track.addView(text, FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    scroller.addView(track)
++    content.addView(scroller, FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    show()
++    attach(NativeViewGestureHandler(), scroller)
++
++    touch(MotionEvent.ACTION_DOWN, 600f)
++    touch(MotionEvent.ACTION_MOVE, 400f)
++    touch(MotionEvent.ACTION_MOVE, 300f)
++    val scrolledOnce = scroller.scrollX
++    touch(MotionEvent.ACTION_MOVE, 200f)
++
++    assertTrue(scrolledOnce > 0)
++    assertTrue(scroller.scrollX > scrolledOnce)
++    assertFalse(scroller.actions.contains(MotionEvent.ACTION_CANCEL))
++
++    touch(MotionEvent.ACTION_UP, 200f)
 +    waitPastLongPressTimeout()
 +
-+    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
-+    assertEquals(0, target.longClicks)
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), text.actions)
++    assertEquals(0, text.longPresses)
 +  }
 +
-+  @Test
-+  fun interceptionOnLateUpCancelsTheTouchedView() {
-+    dispatch(MotionEvent.ACTION_DOWN)
-+
-+    intercept(MotionEvent.ACTION_UP)
-+    waitPastLongPressTimeout()
-+
-+    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
-+    assertEquals(0, target.longClicks)
++  private fun showTextUnderOverlay() {
++    content.addView(text, FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    // Drawn above the text and covering it, but it does not consume touches.
++    content.addView(View(activity), FrameLayout.LayoutParams(WIDTH, HEIGHT))
++    show()
 +  }
 +
-+  @Test
-+  fun interceptionOnSystemCancelCancelsTheTouchedView() {
-+    dispatch(MotionEvent.ACTION_DOWN)
-+
-+    intercept(MotionEvent.ACTION_CANCEL)
-+    waitPastLongPressTimeout()
-+
-+    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
-+    assertEquals(0, target.longClicks)
++  private fun show() {
++    val reactRoot = ReactRoot(activity)
++    reactRoot.addView(root, FrameLayout.LayoutParams(WIDTH, HEIGHT * 4))
++    activity.setContentView(reactRoot)
++    shadowOf(Looper.getMainLooper()).idle()
++    // The root lays out no children itself; React Native's layout does that.
++    content.measure(exactly(WIDTH), exactly(HEIGHT * 4))
++    content.layout(0, 0, WIDTH, HEIGHT * 4)
 +  }
 +
-+  @Test
-+  fun interceptionDoesNotCancelAViewItsActiveNativeGestureStillDrives() {
-+    val nativeGesture = NativeViewGestureHandler()
-+    NativeViewGestureHandler.Factory().setConfig(nativeGesture, JavaOnlyMap.of("shouldActivateOnStart", true))
-+    handlersByView[target] = arrayListOf(nativeGesture)
-+
-+    orchestrator.onTouchEvent(event(MotionEvent.ACTION_DOWN))
-+    intercept(MotionEvent.ACTION_MOVE)
-+
-+    assertEquals(GestureHandler.STATE_ACTIVE, nativeGesture.state)
-+    assertEquals(false, target.actions.contains(MotionEvent.ACTION_CANCEL))
++  private fun attachDrawerPan() {
++    val pan = PanGestureHandler(activity)
++    PanGestureHandler.Factory().setConfig(pan, JavaOnlyMap.of("minDist", 20.0))
++    attach(pan, content)
 +  }
 +
-+  @Test
-+  fun aNewTouchDoesNotCancelTheViewsOfThePreviousTouch() {
-+    dispatch(MotionEvent.ACTION_DOWN)
-+    dispatch(MotionEvent.ACTION_UP)
-+    val outside = (SIZE * 3).toFloat()
-+
-+    downTime = SystemClock.uptimeMillis()
-+    val down = event(MotionEvent.ACTION_DOWN, outside)
-+    orchestrator.onTouchEvent(down)
-+    wrapper.dispatchTouchEvent(down)
-+    intercept(MotionEvent.ACTION_MOVE, outside)
-+
-+    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), target.actions)
-+  }
-+
-+  // The root is not intercepting: the orchestrator sees the event, then the view hierarchy does.
-+  private fun dispatch(action: Int) {
-+    val event = event(action)
-+    orchestrator.onTouchEvent(event)
-+    wrapper.dispatchTouchEvent(event)
-+  }
-+
-+  // The root starts intercepting on this event: the view hierarchy never sees it.
-+  private fun intercept(
-+    action: Int,
-+    at: Float = INSIDE,
++  private fun attach(
++    handler: GestureHandler,
++    view: View,
 +  ) {
-+    val event = event(action, at)
-+    orchestrator.onTouchEvent(event)
-+    orchestrator.cancelTouchesInInterceptedViews(event)
++    handler.tag = nextHandlerTag++
++    module.registry.registerHandler(handler)
++    module.registry.attachHandlerToView(handler.tag, view.id, GestureHandler.ACTION_TYPE_JS_FUNCTION_NEW_API)
 +  }
 +
-+  private fun event(
++  private fun touch(
 +    action: Int,
-+    at: Float = INSIDE,
-+  ): MotionEvent = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, at, at, 0)
++    x: Float,
++    y: Float = 100f,
++  ) {
++    val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x, y, 0)
++    root.dispatchTouchEvent(event)
++    event.recycle()
++  }
++
++  // Android cancels a stale touch target when the next touch starts. A cancellation that left the
++  // target in place would reach the text a second time here.
++  private fun startNextTouchElsewhere() {
++    downTime = SystemClock.uptimeMillis()
++    touch(MotionEvent.ACTION_DOWN, 100f, HEIGHT * 3f)
++    touch(MotionEvent.ACTION_UP, 100f, HEIGHT * 3f)
++  }
++
++  private fun assertTextCancelledOnceWithoutLongPress() {
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), text.actions)
++    assertEquals(0, text.longPresses)
++    assertFalse(text.hasSelection())
++  }
 +
 +  private fun waitPastLongPressTimeout() {
 +    shadowOf(Looper.getMainLooper())
 +      .idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
 +  }
 +
++  private fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
++
 +  private companion object {
-+    const val SIZE = 200
-+    const val INSIDE = SIZE / 2f
++    const val WIDTH = 800
++    const val HEIGHT = 200
 +  }
 +}
 diff --git a/node_modules/react-native-gesture-handler/lib/commonjs/web/handlers/GestureHandler.js b/node_modules/react-native-gesture-handler/lib/commonjs/web/handlers/GestureHandler.js
