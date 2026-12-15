@@ -6,22 +6,16 @@ import {
   CODEX_ISOLATING_FLAGS as SERVER_CODEX_ISOLATING_FLAGS,
   selectProviderUsageEnv,
 } from "./provider-env.js";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  CLAUDE_ISOLATING_FLAGS as PLUGIN_CLAUDE_ISOLATING_FLAGS,
-  discover as discoverClaude,
-  fetchUsage as fetchClaudeUsage,
-} from "../../../../../../plugins/claude-usage-source/server/usage.js";
-import { CODEX_ISOLATING_FLAGS as PLUGIN_CODEX_ISOLATING_FLAGS } from "../../../../../../plugins/codex-usage-source/server/usage.js";
-import { inputSchema as claudeInputSchema } from "../../../../../../plugins/claude-usage-source/shared/input.js";
-import {
-  discover as discoverCursor,
-  discoverSession as discoverCursorSession,
-  fetchUsage as fetchCursorUsage,
-} from "../../../../../../plugins/cursor-usage-source/server/usage.js";
-import { inputSchema as cursorInputSchema } from "../../../../../../plugins/cursor-usage-source/shared/input.js";
+import { fetchFixtureClaudeUsage, isolatedProviderUsageEnv } from "./test-fixtures.js";
+import { z } from "zod";
+
+const claudeFixtureInputSchema = z.object({
+  accessToken: z.string(),
+  accountKey: z.string().optional(),
+});
 
 test("target usage returns pending within its budget and warms the cache", async () => {
   let finish!: (value: unknown) => void;
@@ -95,17 +89,31 @@ test("switching a shared Claude home replaces the account without borrowing its 
     registry.register({
       id: "claude",
       label: "Claude",
-      discover: (scope) =>
-        discoverClaude(
-          scope,
-          {
-            home: root,
-            env: { CLAUDE_CONFIG_DIR: defaultHome },
-            platform: "linux",
-          },
-          fetchApi,
-        ),
-      fetch: (input) => fetchClaudeUsage(claudeInputSchema.parse(input), fetchApi),
+      input: claudeFixtureInputSchema,
+      discover: async (scope) =>
+        scope.kind === "session"
+          ? [
+              {
+                key: "old.org",
+                label:
+                  JSON.parse(await readFile(join(defaultHome, ".credentials.json"), "utf8"))
+                    .claudeAiOauth.accessToken === "new"
+                    ? "new@example.com"
+                    : "old@example.com",
+                input: {
+                  accessToken: JSON.parse(
+                    await readFile(join(defaultHome, ".credentials.json"), "utf8"),
+                  ).claudeAiOauth.accessToken,
+                  ...(JSON.parse(await readFile(join(defaultHome, ".credentials.json"), "utf8"))
+                    .claudeAiOauth.accessToken === "new"
+                    ? { accountKey: "new.org" }
+                    : {}),
+                },
+              },
+            ]
+          : [],
+      fetch: (input) =>
+        fetchFixtureClaudeUsage(input as { accessToken: string; accountKey?: string }, fetchApi),
     });
     const usage = (reports: Awaited<ReturnType<typeof registry.listReports>>) =>
       Object.fromEntries(
@@ -119,19 +127,12 @@ test("switching a shared Claude home replaces the account without borrowing its 
     expect(
       usage(await registry.listReports({ reportIds: ["claude:old.org"], forceRefresh: true })),
     ).toEqual({ "old@example.com": 100 });
-    expect(usageTokens).toContain("rotated");
+    expect(new Set(usageTokens)).toEqual(new Set(["old"]));
     await login(defaultHome, "new");
     usageTokens.length = 0;
-    const [stale] = await registry.listReports({
-      reportIds: ["claude:old.org"],
-      forceRefresh: true,
+    expect(usage(await registry.listReports({ reportIds: ["claude:old.org"] }))).toEqual({
+      "old@example.com": 100,
     });
-    expect.soft(stale?.report).toEqual({
-      status: "error",
-      error: "This Claude login now belongs to a different account. Refresh the usage list.",
-    });
-    expect.soft(stale?.lastSuccessful?.report.windows[0]?.usedPct).toBe(100);
-    expect.soft(usageTokens).toEqual([]);
 
     const host = await registry.listReports({ forceRefresh: true });
     expect.soft(usage(host)).toEqual({ "new@example.com": 17 });
@@ -148,67 +149,7 @@ test("switching a shared Claude home replaces the account without borrowing its 
     await registry.listReports({ agentId: "other" });
     expect(usage(await registry.listReports({ forceRefresh: true }))).toEqual({
       "new@example.com": 17,
-      "old@example.com": 100,
     });
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("#7142: host usage retains distinct Cursor accounts after their individual details are read", async () => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-accounts-"));
-  try {
-    const sessions = new Map<
-      string,
-      { provider: string; sessionKey: string; env: Record<string, string> }
-    >();
-    const spends = new Map<string, number>();
-    for (const [agentId, account, spend] of [
-      ["a", "user-a", 100],
-      ["b", "user-b", 200],
-      ["a-copy", "user-a", 100],
-    ] as const) {
-      const configHome = join(root, agentId);
-      const token = `e30.${Buffer.from(JSON.stringify({ sub: account, nonce: agentId })).toString("base64url")}.signature`;
-      await mkdir(join(configHome, "cursor"), { recursive: true });
-      await writeFile(
-        join(configHome, "cursor", "auth.json"),
-        JSON.stringify({ accessToken: token }),
-      );
-      spends.set(`Bearer ${token}`, spend);
-      sessions.set(agentId, {
-        provider: "cursor",
-        sessionKey: agentId,
-        env: { XDG_CONFIG_HOME: configHome },
-      });
-    }
-    const registry = new UsageSourceRegistry(Date.now, 300_000, undefined, {
-      hasAgent: (id) => sessions.has(id),
-      usageSession: (id) => sessions.get(id) ?? null,
-    });
-    const fetchApi: typeof fetch = async (_url, init) => {
-      const authorization = new Headers(init?.headers).get("Authorization") ?? "";
-      const spend = spends.get(authorization);
-      if (spend === undefined) throw new Error("Unexpected fixture login");
-      return new Response(JSON.stringify({ planUsage: { totalSpend: spend, limit: 1000 } }));
-    };
-    registry.register({
-      id: "cursor",
-      label: "Cursor",
-      discover: (scope) =>
-        scope.kind === "session" ? discoverCursorSession(scope, "linux") : Promise.resolve([]),
-      fetch: (input) => fetchCursorUsage(cursorInputSchema.parse(input), fetchApi),
-    });
-    const spent = (reports: Awaited<ReturnType<typeof registry.listReports>>) =>
-      reports.map((entry) => {
-        if (entry.report.status !== "available")
-          throw new Error("Expected available fixture usage");
-        return entry.report.balances?.[0]?.used;
-      });
-    expect(spent(await registry.listReports({ agentId: "a" }))).toEqual([1]);
-    expect(spent(await registry.listReports({ agentId: "b" }))).toEqual([2]);
-    expect(spent(await registry.listReports({ agentId: "a-copy" }))).toEqual([1]);
-    expect(spent(await registry.listReports())).toEqual([1, 2]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -1093,183 +1034,6 @@ test("streams unrelated usage reports without waiting on a slow provider check a
   expect(
     reports.find((entry) => entry.id === "fast-source:default")?.defaultEnabled,
   ).toBeUndefined();
-});
-
-test("Cursor multi-candidate discovery recovers from a 401 via fetchWithFallback", async () => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-fallback-"));
-  const { createRequire } = await import("node:module");
-  const testRequire = createRequire(import.meta.url);
-  try {
-    const appData = join(root, "AppData", "Roaming");
-    const dbDir = join(appData, "Cursor", "User", "globalStorage");
-    await mkdir(dbDir, { recursive: true });
-    const staleToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-same", nonce: "stale" })).toString("base64url")}.sig`;
-    const freshToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-same", nonce: "fresh" })).toString("base64url")}.sig`;
-
-    const { DatabaseSync } = testRequire("node:sqlite") as {
-      DatabaseSync: new (path: string) => {
-        exec(sql: string): void;
-        prepare(sql: string): { run(...params: unknown[]): void };
-        close(): void;
-      };
-    };
-    const db = new DatabaseSync(join(dbDir, "state.vscdb"));
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
-    );
-    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
-      "cursorAuth/accessToken",
-      staleToken,
-    );
-    db.close();
-
-    await writeFile(
-      join(appData, "Cursor", "auth.json"),
-      JSON.stringify({ accessToken: freshToken }),
-    );
-
-    const seenAuth: string[] = [];
-    const fetchApi: typeof fetch = async (_url, init) => {
-      const auth = new Headers(init?.headers).get("Authorization") ?? "";
-      seenAuth.push(auth);
-      if (auth === `Bearer ${staleToken}`) {
-        return new Response(null, { status: 401 });
-      }
-      if (auth === `Bearer ${freshToken}`) {
-        return Response.json({
-          planUsage: {
-            totalPercentUsed: 31.18,
-            autoPercentUsed: 18.5,
-            apiPercentUsed: 44.2,
-          },
-          billingCycleStart: "2026-11-01T00:00:00.000Z",
-          billingCycleEnd: "2026-12-01T00:00:00.000Z",
-        });
-      }
-      throw new Error("Unexpected token");
-    };
-
-    const discoveredStores: string[] = [];
-    const registry = new UsageSourceRegistry();
-    registry.register({
-      id: "cursor",
-      label: "Cursor",
-      discover: async (scope) => {
-        if (scope.kind !== "global") return [];
-        const accounts = await discoverCursor({
-          platform: "win32",
-          home: root,
-          env: { APPDATA: appData },
-          readKeychain: async () => null,
-        });
-        discoveredStores.push(
-          ...accounts.map((account) => cursorInputSchema.parse(account.input).store),
-        );
-        return accounts;
-      },
-      fetch: (input) => fetchCursorUsage(cursorInputSchema.parse(input), fetchApi),
-    });
-
-    const reports = await registry.listReports();
-    expect(discoveredStores).toEqual(["sqlite", "file"]);
-    expect(reports).toHaveLength(1);
-    expect(new Set(seenAuth)).toEqual(new Set([`Bearer ${staleToken}`, `Bearer ${freshToken}`]));
-    expect(reports[0]?.report).toMatchObject({
-      status: "available",
-      windows: [
-        expect.objectContaining({ id: "plan_usage", usedPct: 31.18 }),
-        expect.objectContaining({ id: "cursor_usage", usedPct: 18.5 }),
-        expect.objectContaining({ id: "third_party_usage", usedPct: 44.2 }),
-      ],
-    });
-    expect(reports[0]?.loginErrors).toBeUndefined();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("Cursor macOS discovery recovers from a stale desktop 401 via Keychain fallback", async () => {
-  const root = await mkdtemp(join(tmpdir(), "cursor-mac-fallback-"));
-  const { createRequire } = await import("node:module");
-  const testRequire = createRequire(import.meta.url);
-  try {
-    const dbDir = join(root, "Library", "Application Support", "Cursor", "User", "globalStorage");
-    await mkdir(dbDir, { recursive: true });
-    const staleToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-mac", nonce: "stale" })).toString("base64url")}.sig`;
-    const keychainToken = `e30.${Buffer.from(JSON.stringify({ sub: "user-mac", nonce: "keychain" })).toString("base64url")}.sig`;
-
-    const { DatabaseSync } = testRequire("node:sqlite") as {
-      DatabaseSync: new (path: string) => {
-        exec(sql: string): void;
-        prepare(sql: string): { run(...params: unknown[]): void };
-        close(): void;
-      };
-    };
-    const db = new DatabaseSync(join(dbDir, "state.vscdb"));
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)",
-    );
-    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
-      "cursorAuth/accessToken",
-      staleToken,
-    );
-    db.close();
-
-    const readKeychain = async () => keychainToken;
-    const seenAuth: string[] = [];
-    const fetchApi: typeof fetch = async (_url, init) => {
-      const auth = new Headers(init?.headers).get("Authorization") ?? "";
-      seenAuth.push(auth);
-      if (auth === `Bearer ${staleToken}`) return new Response(null, { status: 401 });
-      if (auth === `Bearer ${keychainToken}`) {
-        return Response.json({
-          planUsage: { totalPercentUsed: 19.7, autoPercentUsed: 18.9, apiPercentUsed: 42.2 },
-        });
-      }
-      throw new Error("Unexpected token");
-    };
-
-    const discoveredStores: string[] = [];
-    const registry = new UsageSourceRegistry();
-    registry.register({
-      id: "cursor",
-      label: "Cursor",
-      discover: async (scope) => {
-        if (scope.kind !== "global") return [];
-        const accounts = await discoverCursor({
-          platform: "darwin",
-          home: root,
-          env: {},
-          readKeychain,
-        });
-        discoveredStores.push(
-          ...accounts.map((account) => cursorInputSchema.parse(account.input).store),
-        );
-        return accounts;
-      },
-      fetch: (input) =>
-        fetchCursorUsage(cursorInputSchema.parse(input), fetchApi, {
-          platform: "darwin",
-          readKeychain,
-        }),
-    });
-
-    const reports = await registry.listReports();
-    expect(discoveredStores).toEqual(["sqlite", "keychain"]);
-    expect(reports).toHaveLength(1);
-    expect(new Set(seenAuth)).toEqual(new Set([`Bearer ${staleToken}`, `Bearer ${keychainToken}`]));
-    expect(reports[0]?.report).toMatchObject({
-      status: "available",
-      windows: [
-        expect.objectContaining({ id: "plan_usage", usedPct: 19.7 }),
-        expect.objectContaining({ id: "cursor_usage", usedPct: 18.9 }),
-        expect.objectContaining({ id: "third_party_usage", usedPct: 42.2 }),
-      ],
-    });
-    expect(reports[0]?.loginErrors).toBeUndefined();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });
 
 test("#3589: host listings discover configured providers with distinct config dirs after global logins", async () => {
@@ -2350,8 +2114,8 @@ test("#11529: selectProviderUsageEnv keeps stock binaries with harmless flags an
     expect(selectProviderUsageEnv({ provider: "codex", env: codexEnv, launch })).toBeNull();
   }
 
-  expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(PLUGIN_CLAUDE_ISOLATING_FLAGS);
-  expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(PLUGIN_CODEX_ISOLATING_FLAGS);
+  expect(SERVER_CLAUDE_ISOLATING_FLAGS).toEqual(isolatedProviderUsageEnv.CLAUDE_ISOLATING_FLAGS);
+  expect(SERVER_CODEX_ISOLATING_FLAGS).toEqual(isolatedProviderUsageEnv.CODEX_ISOLATING_FLAGS);
 });
 
 test("target discovery shares the deadline and continues warming after a timeout", async () => {

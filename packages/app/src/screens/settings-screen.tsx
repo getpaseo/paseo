@@ -125,7 +125,6 @@ import {
   HostDaemonPage,
   HostWorkspacesPage,
   HostProvidersPage,
-  HostUsagePage,
   HostTerminalsPage,
 } from "@/screens/settings/host-page";
 import { ClientHostDetailPage, ClientHostsSection } from "@/screens/settings/client-hosts-page";
@@ -171,7 +170,6 @@ import {
 import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
 import { useOpenOnboarding } from "@/onboarding";
-import { builtinSidebarNavIcon } from "@/sidebar-nav";
 
 // ---------------------------------------------------------------------------
 // View model
@@ -241,11 +239,6 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
   { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
-  {
-    id: "usage",
-    labelKey: "settings.hostSections.usage",
-    icon: builtinSidebarNavIcon("usage"),
-  },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
   { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
   { id: "devices", labelKey: "devices.title", icon: Smartphone },
@@ -269,7 +262,7 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
     case "voice":
       return <HostVoicePage serverId={view.serverId} />;
     case "usage":
-      return <HostUsagePage serverId={view.serverId} />;
+      return null;
     case "terminals":
       return <HostTerminalsPage serverId={view.serverId} />;
     case "plugins":

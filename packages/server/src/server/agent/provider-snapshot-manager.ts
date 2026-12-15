@@ -41,7 +41,6 @@ import type { ManagedAgent } from "./agent-manager.js";
 
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
-import type { OpenCodeBridge } from "./providers/opencode/bridge.js";
 import {
   buildProviderUsageLaunch,
   createProviderEnv,
@@ -160,7 +159,6 @@ export interface ProviderSnapshotManagerOptions {
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
   statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
-  openCodeBridge?: OpenCodeBridge;
   /** Optional path to persist non-background provider catalogs across daemon restarts. */
   catalogCachePath?: string;
   /** Refreshes enabled providers in the background; omitted, catalogues refresh only on request. */
@@ -318,7 +316,6 @@ export class ProviderSnapshotManager {
   private readonly logger: Logger;
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   private readonly managedProcesses?: ManagedProcessRegistry;
-  private readonly openCodeBridge?: OpenCodeBridge;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -350,7 +347,6 @@ export class ProviderSnapshotManager {
     );
     this.workspaceGitService = options.workspaceGitService;
     this.managedProcesses = options.managedProcesses;
-    this.openCodeBridge = options.openCodeBridge;
     this.isDev = options.isDev === true;
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
@@ -1112,7 +1108,6 @@ export class ProviderSnapshotManager {
       pluginProviders: this.pluginProviders.definitions(),
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
-      openCodeBridge: this.openCodeBridge,
       isDev: this.isDev,
     });
 

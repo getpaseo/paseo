@@ -7,7 +7,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 
-/** The usage source id the built-in `plugins/codex-usage-source` registers. */
+/** The usage source id Codex reports use. */
 export const CODEX_USAGE_SOURCE_ID = "codex";
 
 export interface ObservedCodexUsage {
@@ -127,7 +127,7 @@ function readCreditsBalance(raw: unknown): UsageBalance | null {
 
 /**
  * Parses a Codex `account/rateLimits/updated` snapshot into the canonical window, balance, and plan
- * shape produced by `plugins/codex-usage-source`. Returns null when the payload is not an object.
+ * shape produced by a Codex usage source. Returns null when the payload is not an object.
  */
 export function readCodexRateLimitUsage(snapshot: unknown): ObservedCodexUsage | null {
   const parsed = RateLimitSnapshotSchema.safeParse(snapshot);

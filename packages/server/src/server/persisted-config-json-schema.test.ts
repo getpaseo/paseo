@@ -7,7 +7,7 @@ import { PersistedConfigSchema } from "./persisted-config.js";
 
 const publishedSchema = JSON.parse(
   readFileSync(
-    new URL("../../../website/public/schemas/paseo.config.v1.json", import.meta.url),
+    new URL("../../../../artifacts/schemas/paseo.config.v1.json", import.meta.url),
     "utf8",
   ),
 );

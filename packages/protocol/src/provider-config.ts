@@ -67,14 +67,22 @@ export const ProviderOverrideSchema = z.object({
   order: z.number().optional(),
 });
 
-const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
+const BUILTIN_PROVIDER_IDS = ["claude", "codex"] as const;
+// COMPAT(prunedProviderConfig): remove after 2027-06-30 once old configs have been rewritten.
+// Old config records may still name providers removed from this build. Keep their override
+// syntax valid so loading the config does not fail before the registry runs.
+const LEGACY_BUILTIN_PROVIDER_IDS = ["copilot", "opencode", "pi", "omp"] as const;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const ProviderOverridesSchema = z
   .record(z.string(), ProviderOverrideSchema)
   .superRefine((providers, ctx) => {
     const builtinProviderIdSet = new Set<string>(BUILTIN_PROVIDER_IDS);
-    const validExtendsValues = new Set<string>([...BUILTIN_PROVIDER_IDS, "acp"]);
+    const validExtendsValues = new Set<string>([
+      ...BUILTIN_PROVIDER_IDS,
+      ...LEGACY_BUILTIN_PROVIDER_IDS,
+      "acp",
+    ]);
 
     for (const [providerId, provider] of Object.entries(providers)) {
       if (!PROVIDER_ID_PATTERN.test(providerId)) {

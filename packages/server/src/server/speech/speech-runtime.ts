@@ -377,9 +377,6 @@ export function createSpeechService(
   let localVoiceTtsProvider: TextToSpeechProvider | null = null;
 
   let missingLocalModelIds: LocalSpeechModelId[] = [];
-  let backgroundDownloadInProgress = false;
-  let backgroundDownloadPromise: Promise<void> | null = null;
-  let backgroundDownloadError: string | null = null;
   let stopped = false;
   let monitorTimeout: ReturnType<typeof setTimeout> | null = null;
   let reconcileQueue: Promise<void> = Promise.resolve();
@@ -410,16 +407,16 @@ export function createSpeechService(
       realtimeVoice,
       dictation,
       missingLocalModelIds,
-      backgroundDownloadInProgress,
-      backgroundDownloadError,
+      backgroundDownloadInProgress: false,
+      backgroundDownloadError: null,
     });
     return {
       generatedAt: new Date().toISOString(),
       requiredLocalModelIds: localModelConfig?.defaultModelIds ?? [],
       missingLocalModelIds: [...missingLocalModelIds],
       download: {
-        inProgress: backgroundDownloadInProgress,
-        error: backgroundDownloadError,
+        inProgress: false,
+        error: null,
       },
       realtimeVoice: {
         ...realtimeVoice,
@@ -568,54 +565,6 @@ export function createSpeechService(
     }, SPEECH_RUNTIME_MONITOR_INTERVAL_MS);
   };
 
-  const startBackgroundDownload = (): void => {
-    if (stopped || backgroundDownloadInProgress || !modelLibrary) {
-      return;
-    }
-    const modelsDir = modelLibrary.getModelsDir();
-    const modelIds = [...missingLocalModelIds];
-    if (modelIds.length === 0) {
-      return;
-    }
-
-    backgroundDownloadInProgress = true;
-    backgroundDownloadError = null;
-    publishReadinessIfChanged();
-
-    logger.info(
-      {
-        modelsDir,
-        modelIds,
-      },
-      "Starting background download for missing local speech models",
-    );
-
-    backgroundDownloadPromise = (async () => {
-      try {
-        await Promise.all(modelIds.map((modelId) => modelLibrary.download(modelId)));
-        await runReconcile();
-        backgroundDownloadError = null;
-      } catch (error) {
-        backgroundDownloadError = error instanceof Error ? error.message : String(error);
-        publishReadinessIfChanged();
-        logger.error(
-          {
-            err: error,
-            modelIds,
-          },
-          "Background local speech model download failed",
-        );
-      } finally {
-        backgroundDownloadInProgress = false;
-        await refreshMissingLocalModels().catch((error) => {
-          logger.warn({ err: error }, "Failed to refresh local speech model status after download");
-        });
-        publishReadinessIfChanged();
-        scheduleMonitor();
-      }
-    })();
-  };
-
   const runMonitorTick = async (): Promise<void> => {
     if (stopped) {
       return;
@@ -626,18 +575,9 @@ export function createSpeechService(
       if (
         snapshot.voiceFeature.enabled &&
         !snapshot.voiceFeature.available &&
-        missingLocalModelIds.length === 0 &&
-        !backgroundDownloadInProgress
+        missingLocalModelIds.length === 0
       ) {
         await runReconcile();
-      }
-
-      if (
-        missingLocalModelIds.length > 0 &&
-        !backgroundDownloadInProgress &&
-        !backgroundDownloadError
-      ) {
-        startBackgroundDownload();
       }
     } catch (error) {
       logger.warn({ err: error }, "Speech runtime monitor tick failed");
@@ -649,13 +589,7 @@ export function createSpeechService(
 
   const reconcileAndFetchMissingModels = async (): Promise<void> => {
     await runReconcile();
-    const snapshot = computeReadinessSnapshot();
-    if (snapshot.voiceFeature.enabled && !snapshot.voiceFeature.available) {
-      if (missingLocalModelIds.length > 0) {
-        startBackgroundDownload();
-      }
-      scheduleMonitor();
-    }
+    scheduleMonitor();
   };
 
   const reconfigure = (next: SpeechServiceConfig): void => {
@@ -663,8 +597,6 @@ export function createSpeechService(
     openaiConfig = next.openaiConfig;
     providers = resolveRequestedSpeechProviders(speechConfig);
     requestedProviders = describeRequestedProviders(providers);
-    // A failure for the previous selection must not block downloading the new one.
-    backgroundDownloadError = null;
     logReconciliationStart();
     if (!started || stopped) {
       return;
@@ -733,8 +665,6 @@ export function createSpeechService(
     }
     localCleanup();
     await modelLibrary?.stop();
-    await backgroundDownloadPromise?.catch(() => undefined);
-    backgroundDownloadPromise = null;
   };
 
   return {

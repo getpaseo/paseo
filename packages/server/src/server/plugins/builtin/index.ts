@@ -4,27 +4,9 @@ import { fileURLToPath } from "node:url";
 
 export const builtinPlugins = [
   "antigravity-provider",
-  "claude-usage-source",
-  "cloudflared-tunnel",
-  "codex-usage-source",
-  "copilot-usage-source",
-  "cursor-usage-source",
-  "fx-provider",
-  "goose-provider",
-  "grok-usage-source",
-  "hermes-provider",
-  "hoplite-provider",
-  "kimi-usage-source",
-  "minimax-usage-source",
-  "muse-provider",
-  "omp-usage-source",
-  "opencode-go-usage-source",
-  "openrouter-host-usage-source",
   "studio-orchestrator",
   "studio-provider",
-  "tailscale-funnel",
   "worktree-include",
-  "zai-usage-source",
 ] as const;
 
 export function resolveBuiltinPluginsRoot(moduleUrl: string | URL = import.meta.url): string {

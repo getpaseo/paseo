@@ -3,9 +3,9 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseEnv } from "node:util";
-import { OMP_MODES } from "@getpaseo/protocol/provider-manifest";
 import { z } from "zod";
 
+import type { AgentMode } from "../../agent-sdk-types.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 
 const DEFAULT_OMP_MODE_ID = "full";
@@ -13,7 +13,34 @@ const DEFAULT_OMP_READY_TIMEOUT_MS = 20_000;
 const DEFAULT_OMP_RPC_TIMEOUT_MS = 60_000;
 
 export const MIN_SUPPORTED_OMP_VERSION = "16.3.9";
-export { OMP_MODES };
+
+export const OMP_MODES = [
+  {
+    id: "full",
+    label: "Full Access",
+    description: "Launches OMP with yolo approval mode so tools run without prompts.",
+    icon: "ShieldOff",
+    colorTier: "dangerous",
+    permissionTier: "dangerous",
+    isUnattended: true,
+  },
+  {
+    id: "write",
+    label: "Write Approval",
+    description: "Launches OMP with write approval mode - reads are free, writes require approval.",
+    icon: "ShieldAlert",
+    colorTier: "moderate",
+    permissionTier: "moderate",
+  },
+  {
+    id: "ask",
+    label: "Always Ask",
+    description: "Launches OMP with always-ask approval mode for write and exec tools.",
+    icon: "ShieldCheck",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
+] satisfies AgentMode[];
 
 export const OmpProviderOptionsSchema = z
   .object({

@@ -114,81 +114,6 @@ const CODEX_MODES: AgentProviderModeDefinition[] = [
   },
 ];
 
-const COPILOT_MODES: AgentProviderModeDefinition[] = [
-  {
-    id: "https://agentclientprotocol.com/protocol/session-modes#agent",
-    label: "Agent",
-    description: "Default agent mode for conversational interactions",
-    icon: "Shield",
-    colorTier: "moderate",
-    permissionTier: "moderate",
-  },
-  {
-    id: "https://agentclientprotocol.com/protocol/session-modes#plan",
-    label: "Plan",
-    description: "Plan mode for creating and executing multi-step plans",
-    icon: "ShieldEllipsis",
-    colorTier: "planning",
-    permissionTier: "planning",
-  },
-  {
-    id: "allow-all",
-    label: "Allow All",
-    description: "Automatically approves all Copilot tool, path, and URL requests.",
-    icon: "ShieldOff",
-    colorTier: "dangerous",
-    permissionTier: "dangerous",
-    isUnattended: true,
-  },
-];
-
-const OPENCODE_MODES: AgentProviderModeDefinition[] = [
-  {
-    id: "build",
-    label: "Build",
-    description: "Allows edits and tool execution for implementation work",
-    icon: "Shield",
-    colorTier: "moderate",
-    permissionTier: "moderate",
-  },
-  {
-    id: "plan",
-    label: "Plan",
-    description: "Read-only planning mode that avoids file edits",
-    icon: "ShieldEllipsis",
-    colorTier: "planning",
-    permissionTier: "planning",
-  },
-];
-
-export const OMP_MODES: AgentProviderModeDefinition[] = [
-  {
-    id: "full",
-    label: "Full Access",
-    description: "Launches OMP with yolo approval mode so tools run without prompts.",
-    icon: "ShieldOff",
-    colorTier: "dangerous",
-    permissionTier: "dangerous",
-    isUnattended: true,
-  },
-  {
-    id: "write",
-    label: "Write Approval",
-    description: "Launches OMP with write approval mode — reads are free, writes require approval.",
-    icon: "ShieldAlert",
-    colorTier: "moderate",
-    permissionTier: "moderate",
-  },
-  {
-    id: "ask",
-    label: "Always Ask",
-    description: "Launches OMP with always-ask approval mode for write and exec tools.",
-    icon: "ShieldCheck",
-    colorTier: "safe",
-    permissionTier: "safe",
-  },
-];
-
 const MOCK_LOAD_TEST_MODES: AgentProviderModeDefinition[] = [
   {
     id: "load-test",
@@ -245,47 +170,6 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
       defaultModeId: "auto",
       defaultModel: "gpt-5.4-mini",
     },
-  },
-  {
-    id: "copilot",
-    label: "Copilot",
-    description: "GitHub Copilot via Agent Client Protocol with dynamic modes and session support",
-    docsUrl: "https://paseo.sh/docs/supported-providers/github-copilot",
-    catalogRefresh: "on_demand",
-    defaultModeId: "https://agentclientprotocol.com/protocol/session-modes#agent",
-    modes: COPILOT_MODES,
-  },
-  {
-    id: "opencode",
-    label: "OpenCode",
-    description: "Open-source coding assistant with multi-provider model support",
-    docsUrl: "https://paseo.sh/docs/supported-providers/opencode",
-    // No static default: OpenCode users can rename or delete any agent,
-    // including "build". Leaving this unset means the daemon and OpenCode
-    // itself decide (see normalizeOpenCodeModeId in opencode-agent.ts).
-    defaultModeId: null,
-    modes: OPENCODE_MODES,
-    voice: {
-      enabled: true,
-      defaultModeId: "build",
-    },
-  },
-  {
-    id: "pi",
-    label: "Pi",
-    description: "Minimal terminal-based coding agent with multi-provider LLM support",
-    docsUrl: "https://paseo.sh/docs/supported-providers/pi",
-    defaultModeId: null,
-    modes: [],
-  },
-  {
-    id: "omp",
-    label: "Oh My Pi",
-    description: "Multi-provider coding agent with native approvals, host tools, and subagents",
-    docsUrl: "https://paseo.sh/docs/supported-providers/omp",
-    enabledByDefault: false,
-    defaultModeId: "full",
-    modes: OMP_MODES,
   },
 ];
 

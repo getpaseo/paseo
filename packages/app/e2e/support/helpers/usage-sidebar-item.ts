@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -56,10 +55,11 @@ export default function contribute(server) {
   }
 }
 
-const PLUGINS_DIR = path.resolve(__dirname, "../../../../../plugins");
-
+const USAGE_FIXTURE_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="9"/></svg>';
 function sourceIcon(plugin: string): string {
-  return readFileSync(path.join(PLUGINS_DIR, plugin, "icon.svg"), "utf8");
+  void plugin;
+  return USAGE_FIXTURE_ICON;
 }
 
 function inOneDay(): string {

@@ -5,11 +5,10 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 
-/** The usage source id the built-in `plugins/claude-usage-source` registers. */
+/** The usage source id Claude reports use. */
 export const CLAUDE_USAGE_SOURCE_ID = "claude";
 
-// Event window names mapped to the canonical window metadata `plugins/claude-usage-source`
-// gives the same limits (UNSCOPED_WINDOWS). Model-scoped weekly limits are not in the event, so
+// Event window names map to canonical window metadata. Model-scoped weekly limits are not in the event, so
 // they keep the values of the last fetch when merged into a discovered report.
 const WINDOW_SPECS: Record<
   string,

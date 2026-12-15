@@ -1,4 +1,4 @@
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { UsageReport } from "@getpaseo/protocol/messages";
@@ -84,31 +84,54 @@ export async function installCodexWindowUsage(payload: unknown) {
     }
   };
   try {
-    const source = path.resolve(__dirname, "../../../../../plugins/codex-usage-source");
-    await cp(path.join(source, "server"), path.join(directory, "server"), { recursive: true });
-    await cp(path.join(source, "shared"), path.join(directory, "shared"), { recursive: true });
     await writeFile(
       path.join(directory, "auth.json"),
       JSON.stringify({ tokens: { access_token: "fixture-codex" } }),
     );
     await writeFile(path.join(directory, "payload.json"), JSON.stringify(payload));
     await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({ id: "codex-window-qa", requirements: pluginRequirements }),
-    );
-    await writeFile(
       path.join(directory, "index.server.ts"),
       `
-import {readFile} from "node:fs/promises";
-import {fetchUsage, discover} from "./server/usage.js";
-import {inputSchema} from "./shared/input.js";
+import { readFile } from "node:fs/promises";
+import { z } from "zod";
+function toWindow(value, id, label, summary) {
+  if (!value) return null;
+  return {
+    id,
+    label,
+    ...(value.limit_window_seconds === 18000 ? { shortLabel: "5h" } : {}),
+    ...(value.limit_window_seconds === 604800 ? { shortLabel: "wk" } : {}),
+    summary,
+    usedPct: value.used_percent,
+    resetsAt: new Date(value.reset_at * 1000).toISOString(),
+  };
+}
 export default function contribute(server) {
-  server.registerUsageSource({id: "codex-window-qa", label: "Codex", input: inputSchema,
-    discover: (scope) => discover(scope, {home: ${JSON.stringify(directory)}, env: {CODEX_HOME: ${JSON.stringify(directory)}}}),
-    fetch: (input) => fetchUsage(input, async () => Response.json(JSON.parse(await readFile(${JSON.stringify(path.join(directory, "payload.json"))}, "utf8")))),
+  server.registerUsageSource({
+    id: "codex-window-qa",
+    label: "Codex",
+    input: z.object({}),
+    discover: async () => [{ key: "account", input: {} }],
+    fetch: async () => {
+      const payload = JSON.parse(await readFile(${JSON.stringify(path.join(directory, "payload.json"))}, "utf8"));
+      const windows = [
+        toWindow(payload.rate_limit?.primary_window, "session", "Session", true),
+        toWindow(payload.rate_limit?.secondary_window, "weekly", "Weekly", true),
+        ...(payload.additional_rate_limits ?? []).flatMap((limit) => [
+          toWindow(limit.rate_limit?.primary_window, limit.metered_feature + ":5h", limit.limit_name + " · 5-hour", false),
+          toWindow(limit.rate_limit?.secondary_window, limit.metered_feature + ":weekly", limit.limit_name + " · Weekly", false),
+        ]),
+      ].filter(Boolean);
+      return { status: "available", windows };
+    },
   });
   return () => {};
-}`,
+}
+`,
+    );
+    await writeFile(
+      path.join(directory, "paseo-plugin.json"),
+      JSON.stringify({ id: "codex-window-qa", requirements: pluginRequirements }),
     );
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installPluginSource({ source: directory });

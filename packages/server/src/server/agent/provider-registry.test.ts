@@ -31,7 +31,6 @@ const mockState = vi.hoisted(() => {
     constructorArgs: {
       claude: [] as ConstructorEntry[],
       codex: [] as ConstructorEntry[],
-      copilot: [] as ConstructorEntry[],
       cursor: [] as Array<{
         command: string[];
         env?: Record<string, string>;
@@ -44,7 +43,6 @@ const mockState = vi.hoisted(() => {
         command: string[];
         env?: Record<string, string>;
       }>,
-      pi: [] as ConstructorEntry[],
       genericAcp: [] as Array<{
         command: string[];
         env?: Record<string, string>;
@@ -59,11 +57,9 @@ const mockState = vi.hoisted(() => {
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
-      this.constructorArgs.copilot = [];
       this.constructorArgs.cursor = [];
       this.constructorArgs.trae = [];
       this.constructorArgs.kimi = [];
-      this.constructorArgs.pi = [];
       this.constructorArgs.genericAcp = [];
       this.isCommandAvailable.mockReset();
       this.isCommandAvailable.mockImplementation(async (_command: string) => false);
@@ -186,105 +182,6 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
           await import("../../executable-resolution/executable-resolution.js");
         return await isCommandAvailable(command.argv?.[0] ?? "");
       }
-      return true;
-    }
-  },
-}));
-
-vi.mock("./providers/copilot-acp-agent.js", () => ({
-  CopilotACPAgentClient: class CopilotACPAgentClient {
-    readonly capabilities = {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    };
-    readonly provider = "copilot";
-    readonly runtimeSettings?: unknown;
-
-    constructor(options: { runtimeSettings?: unknown }) {
-      this.runtimeSettings = options.runtimeSettings;
-      mockState.constructorArgs.copilot.push({
-        runtimeSettings: options.runtimeSettings,
-      });
-    }
-
-    async createSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async resumeSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async fetchCatalog(): Promise<ProviderCatalog> {
-      return {
-        models: mockState.runtimeModels.get(this.provider) ?? [],
-        modes: [],
-      };
-    }
-
-    async isAvailable(): Promise<boolean> {
-      const command: { mode?: string; argv?: string[] } | undefined =
-        typeof this.runtimeSettings === "object" && this.runtimeSettings !== null
-          ? Reflect.get(this.runtimeSettings, "command")
-          : undefined;
-      if (command?.mode === "replace") {
-        const { isCommandAvailable } =
-          await import("../../executable-resolution/executable-resolution.js");
-        return await isCommandAvailable(command.argv?.[0] ?? "");
-      }
-      return true;
-    }
-  },
-}));
-
-vi.mock("./providers/pi/agent.js", () => ({
-  PiRpcAgentClient: class PiRpcAgentClient {
-    readonly capabilities = {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    };
-    readonly provider = "pi";
-    readonly runtimeSettings?: unknown;
-
-    constructor(options: {
-      runtimeSettings?: unknown;
-
-      commandsRpcType?: unknown;
-    }) {
-      this.runtimeSettings = options.runtimeSettings;
-      const entry: ConstructorEntry = {
-        runtimeSettings: options.runtimeSettings,
-      };
-      if (options.commandsRpcType !== undefined) {
-        entry.commandsRpcType = options.commandsRpcType;
-      }
-      mockState.constructorArgs.pi.push(entry);
-    }
-
-    async createSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async resumeSession(): Promise<never> {
-      throw new Error("not implemented");
-    }
-
-    async fetchCatalog(): Promise<ProviderCatalog> {
-      return {
-        models: mockState.runtimeModels.get(this.provider) ?? [],
-        modes: [],
-      };
-    }
-
-    async isAvailable(): Promise<boolean> {
       return true;
     }
   },
@@ -510,7 +407,6 @@ import {
   buildProviderRegistry,
   createAllClients,
 } from "./provider-registry.js";
-import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 
 const logger = createTestLogger();
 
@@ -578,39 +474,6 @@ test("built-in override applies env", () => {
   });
 });
 
-test("OMP is a disabled built-in backed by the real OMP adapter", async () => {
-  const omp = new FakeOmp();
-  const registry = buildProviderRegistry(logger, { ompRuntime: omp });
-
-  expect(registry.omp).toMatchObject({
-    id: "omp",
-    label: "Oh My Pi",
-    enabled: false,
-    derivedFromProviderId: null,
-  });
-  const client = registry.omp.createClient(logger);
-  expect(client.provider).toBe("omp");
-  const session = await client.createSession({ provider: "omp", cwd: "/tmp/registry-omp" });
-  expect(omp.recordedLaunches).toEqual([
-    expect.objectContaining({
-      cwd: "/tmp/registry-omp",
-      protocolMode: "rpc-ui",
-      argv: ["omp", "--mode", "rpc-ui", "--approval-mode", "yolo"],
-    }),
-  ]);
-  await session.close();
-});
-
-test("OMP can be enabled without custom provider boilerplate", () => {
-  const registry = buildProviderRegistry(logger, {
-    providerOverrides: {
-      omp: { enabled: true },
-    },
-  });
-
-  expect(registry.omp.enabled).toBe(true);
-});
-
 test("new provider extending claude appears in registry", () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: {
@@ -659,43 +522,11 @@ test("launch-wrap support comes from the provider contract and follows extends",
   expect(support).toEqual({
     claude: true,
     codex: true,
-    copilot: true,
-    opencode: true,
-    pi: true,
-    omp: true,
     mock: false,
     "mock-slow": false,
     "my-claude": true,
     "my-acp": true,
   });
-});
-
-test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
-  const omp = new FakeOmp(["custom-omp"]);
-  const registry = buildProviderRegistry(logger, {
-    ompRuntime: omp,
-    providerOverrides: {
-      omp: {
-        label: "OMP",
-        command: ["omp"],
-        params: {
-          sessionDir: "~/.omp/agent/sessions",
-        },
-      },
-    },
-  });
-
-  const client = registry.omp.createClient(logger);
-  const session = await client.createSession({ provider: "omp", cwd: "/tmp/registry-override" });
-  expect(client.provider).toBe("omp");
-  expect(omp.recordedLaunches[0]?.argv).toEqual([
-    "custom-omp",
-    "--mode",
-    "rpc-ui",
-    "--approval-mode",
-    "yolo",
-  ]);
-  await session.close();
 });
 
 test("new provider extending acp uses GenericACPAgentClient", () => {
@@ -1777,50 +1608,5 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
-  });
-
-  test("preserves OpenCode runtime hex colorTier while inheriting static permissionTier", async () => {
-    const injectedClient = {
-      provider: "opencode",
-      capabilities: {},
-      fetchCatalog: vi.fn(async () => ({
-        models: [{ provider: "opencode", id: "model-1", label: "Model 1" }],
-        modes: [
-          { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
-          { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
-          { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
-        ],
-      })),
-      isAvailable: vi.fn(async () => true),
-    } satisfies Partial<AgentClient> as AgentClient;
-
-    const registry = buildProviderRegistry(logger);
-    const catalog = await registry.opencode.fetchCatalog(
-      { cwd: "/tmp/catalog", force: false },
-      injectedClient,
-    );
-
-    expect(catalog.modes).toEqual([
-      {
-        id: "plan",
-        label: "Plan",
-        icon: "Bot",
-        colorTier: "#ff6b6b",
-        permissionTier: "planning",
-      },
-      {
-        id: "build",
-        label: "Build",
-        icon: "Bot",
-        colorTier: "#4ecdc4",
-        permissionTier: "moderate",
-      },
-      {
-        id: "review",
-        label: "Review",
-        icon: "Bot",
-        colorTier: "#ffd166",
-      },
-    ]);
   });
 });

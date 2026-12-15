@@ -52,6 +52,12 @@ export const LEGACY_SKILL_NAMES = [
   "paseo-loop",
   "paseo-orchestrate",
   "paseo-orchestrator",
+  "paseo",
+  "paseo-advisor",
+  "paseo-committee",
+  "paseo-handoff",
+  "paseo-help",
+  "paseo-plugin",
 ] as const;
 
 type SkillFiles = Map<string, string>;

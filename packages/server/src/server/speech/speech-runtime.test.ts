@@ -204,7 +204,11 @@ describe("createSpeechService readiness", () => {
     });
     runtime.start();
     await runtime.ready;
-    expect(ensureSherpaOnnxModelMock).toHaveBeenCalledOnce();
+    expect(ensureSherpaOnnxModelMock).not.toHaveBeenCalled();
+    expect(runtime.getReadiness().voiceFeature.reasonCode).toBe("models_missing");
+
+    runtime.downloadLocalModel("parakeet-tdt-0.6b-v2-int8");
+    await vi.waitFor(() => expect(ensureSherpaOnnxModelMock).toHaveBeenCalledOnce());
 
     await runtime.stop();
 
