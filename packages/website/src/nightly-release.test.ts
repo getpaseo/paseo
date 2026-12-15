@@ -56,6 +56,23 @@ describe("parseNightlyRecord", () => {
     expect(
       parseNightlyRecord({ nightlies: [nightly("0.21.4-nightly.20261215.1", [])] }),
     ).toBeNull();
+    expect(
+      parseNightlyRecord({
+        schemaVersion: 1,
+        nightlies: [
+          {
+            ...nightly("0.21.4-nightly.20261215.1", []),
+            pendingPlatforms: {
+              ios: {
+                appVersion: "0.999.0",
+                buildNumber: "2026121501",
+                submittedAt: "2026-12-15T05:30:00.000Z",
+              },
+            },
+          },
+        ],
+      }),
+    ).toBeNull();
     expect(parseNightlyRecord("not json")).toBeNull();
   });
 });

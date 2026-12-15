@@ -1,7 +1,7 @@
-// Publishes built Nightly desktop artifacts and npm results to the rolling
-// Nightly GitHub prerelease (`0.0.0-nightly`). Owns staging, checksums,
-// per-platform error isolation, manifest rollback on upload failure, Linux
-// unversioned AppImage ordering, release notes, and asset rotation.
+// Publishes built Nightly desktop, mobile (Android APK / iOS TestFlight), and
+// npm results to the rolling Nightly GitHub prerelease (`0.0.0-nightly`). Owns
+// staging, checksums, per-platform error isolation, manifest rollback on upload
+// failure, Linux unversioned AppImage ordering, release notes, and asset rotation.
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
@@ -15,12 +15,15 @@ import path from "node:path";
 
 import { isMainModule } from "./is-main-module.mjs";
 import {
+  ANDROID_PLATFORM_ARTIFACTS,
+  backfillApprovedIosBuilds,
   DESKTOP_PLATFORM_ARTIFACTS,
   listRotatedAssets,
   NIGHTLY_RELEASE_TAG,
   NIGHTLY_STATE_ASSET,
   parseNightlyState,
   recordAvailability,
+  recordPendingPlatform,
   renderNightlyNotes,
   serializeNightlyState,
 } from "./nightly-release.mjs";
@@ -362,6 +365,197 @@ function recordNpmAvailability({
   return nextState;
 }
 
+async function publishAndroidPlatform({
+  requestedPlatforms,
+  androidRunId,
+  state,
+  version,
+  repo,
+  dirs,
+  statePath,
+  runGh,
+  uploadFiles,
+  now,
+  log,
+  warn,
+}) {
+  if (!requestedPlatforms.has("android")) {
+    return state;
+  }
+  if (!androidRunId) {
+    warn(`::warning::android is not available in Nightly ${version}.`);
+    return state;
+  }
+
+  try {
+    const [artifact] = ANDROID_PLATFORM_ARTIFACTS.android;
+    const artifactDir = path.join(dirs.builds, artifact);
+    mkdirSync(artifactDir, { recursive: true });
+    const downloadResult = runGh([
+      "run",
+      "download",
+      String(androidRunId),
+      "--name",
+      artifact,
+      "--dir",
+      artifactDir,
+      "--repo",
+      repo,
+    ]);
+    if (downloadResult.status !== 0) {
+      warn(`::warning::${artifact} was not built for Nightly ${version}.`);
+      return state;
+    }
+
+    const apkName = `Paseo-${version}-android.apk`;
+    const sourceApk = path.join(artifactDir, apkName);
+    if (!existsSync(sourceApk)) {
+      warn(`::warning::${apkName} was not found in ${artifact}.`);
+      return state;
+    }
+
+    const stagedAndroidDir = path.join(dirs.staged, "android");
+    mkdirSync(stagedAndroidDir, { recursive: true });
+    copyFileSync(sourceApk, path.join(stagedAndroidDir, apkName));
+    await writeChecksums(stagedAndroidDir, `SHA256SUMS-${version}-android.txt`);
+
+    const assets = collectAssets(stagedAndroidDir);
+    if (assets.length === 0 || (await uploadFiles(assets)) !== 0) {
+      warn(
+        `::warning::android failed to publish Nightly ${version} and keeps its previous Nightly.`,
+      );
+      return state;
+    }
+
+    const nextState = recordAvailability(state, { version, platform: "android", at: now() }).state;
+    writeFileSync(statePath, serializeNightlyState(nextState));
+    if ((await uploadFiles([statePath])) !== 0) {
+      warn("::warning::The record did not upload after android. The next upload carries it.");
+    }
+    log(`Published Android Nightly ${version}.`);
+    return nextState;
+  } catch (error) {
+    warn(`::warning::android publish threw an error: ${formatError(error)}`);
+    return state;
+  }
+}
+
+function parseIosResultJson(iosResultJson, warn) {
+  const trimmed = String(iosResultJson ?? "").trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch (error) {
+    warn(`::warning::Failed to parse iOS Nightly result JSON: ${formatError(error)}`);
+    return null;
+  }
+}
+
+function reconcilePendingIos({ parsed, state, now, log }) {
+  if (!parsed) {
+    return { state, changed: false };
+  }
+  const approvedBuilds = Array.isArray(parsed.approvedBuilds) ? parsed.approvedBuilds : [];
+  const terminalBuilds = Array.isArray(parsed.terminalBuilds) ? parsed.terminalBuilds : [];
+  if (approvedBuilds.length === 0 && terminalBuilds.length === 0) {
+    return { state, changed: false };
+  }
+
+  const reconciled = backfillApprovedIosBuilds(state, {
+    approvedBuilds,
+    terminalBuilds,
+    at: now(),
+  });
+  let changed = false;
+  if (reconciled.backfilledVersions.length > 0) {
+    changed = true;
+    log(
+      `Backfilled approved iOS TestFlight Nightlies: ${reconciled.backfilledVersions.join(", ")}.`,
+    );
+  }
+  if (reconciled.clearedVersions.length > 0) {
+    changed = true;
+    log(
+      `Cleared rejected/expired pending iOS Nightlies: ${reconciled.clearedVersions.join(", ")}.`,
+    );
+  }
+  return { state: reconciled.state, changed };
+}
+
+function recordCurrentIosNightly({ parsed, state, version, now, log, warn }) {
+  if (!parsed) {
+    warn(`::warning::ios did not publish Nightly ${version}.`);
+    return { state, changed: false };
+  }
+  const appVersion = parsed.appVersion || "0.999.0";
+  if (parsed.status === "available" && parsed.buildNumber) {
+    const buildNumber = String(parsed.buildNumber);
+    log(`Recorded available iOS Nightly ${version} (${appVersion} #${buildNumber}).`);
+    return {
+      state: recordAvailability(state, {
+        version,
+        platform: "ios",
+        at: now(),
+        metadata: { appVersion, buildNumber },
+      }).state,
+      changed: true,
+    };
+  }
+  if (parsed.status === "pending_review" && parsed.buildNumber) {
+    const buildNumber = String(parsed.buildNumber);
+    log(
+      `Recorded pending iOS TestFlight review for Nightly ${version} (${appVersion} #${buildNumber}).`,
+    );
+    return {
+      state: recordPendingPlatform(state, {
+        version,
+        platform: "ios",
+        details: { appVersion, buildNumber, submittedAt: now().toISOString() },
+      }).state,
+      changed: true,
+    };
+  }
+  if (parsed.status === "skipped_pending_review") {
+    log(
+      `Skipped iOS Nightly ${version} because a previous 0.999.0 TestFlight build is still in Apple review.`,
+    );
+    return { state, changed: false };
+  }
+  warn(
+    `::warning::ios did not publish Nightly ${version} (status: ${parsed.status ?? "unknown"}).`,
+  );
+  return { state, changed: false };
+}
+
+function applyIosWorkflowResult({
+  requestedPlatforms,
+  iosResultJson,
+  state,
+  version,
+  statePath,
+  now,
+  log,
+  warn,
+}) {
+  const parsed = parseIosResultJson(iosResultJson, warn);
+  const reconciled = reconcilePendingIos({ parsed, state, now, log });
+  let current = reconciled.state;
+  let changed = reconciled.changed;
+
+  if (requestedPlatforms.has("ios")) {
+    const recorded = recordCurrentIosNightly({ parsed, state: current, version, now, log, warn });
+    current = recorded.state;
+    changed = changed || recorded.changed;
+  }
+
+  if (changed) {
+    writeFileSync(statePath, serializeNightlyState(current));
+  }
+  return { state: current, changed };
+}
+
 const DEFAULT_PUBLISH_DEPS = {
   runGh: defaultRunGh,
   mergeMacManifest: defaultMergeMacManifest,
@@ -380,6 +574,8 @@ export async function publishNightlyRelease(options, deps = {}) {
     version,
     platforms,
     desktopRunId = "",
+    androidRunId = "",
+    iosResultJson = "",
     npmResult = "skipped",
     workDir = process.cwd(),
   } = options;
@@ -395,8 +591,13 @@ export async function publishNightlyRelease(options, deps = {}) {
   }
 
   const requestedPlatforms = new Set(
-    Array.isArray(platforms) ? platforms : String(platforms).split(/\s+/).filter(Boolean),
+    Array.isArray(platforms)
+      ? platforms
+      : String(platforms ?? "")
+          .split(/\s+/)
+          .filter(Boolean),
   );
+  const isBackfillOnly = !version && requestedPlatforms.size === 0;
   const dirs = {
     nightly: path.join(workDir, "nightly"),
     builds: path.join(workDir, "builds"),
@@ -421,15 +622,6 @@ export async function publishNightlyRelease(options, deps = {}) {
     ]),
     `Downloading ${NIGHTLY_STATE_ASSET}`,
   );
-
-  downloadDesktopArtifacts({ desktopRunId, buildsDir: dirs.builds, repo, runGh, log });
-  await stageDesktopBuilds({
-    version,
-    buildsDir: dirs.builds,
-    stagedDir: dirs.staged,
-    manifestsDir: dirs.manifests,
-    mergeMacManifest,
-  });
 
   const uploadFiles = (files) =>
     uploadWithRetry(
@@ -457,6 +649,43 @@ export async function publishNightlyRelease(options, deps = {}) {
     );
 
   let state = parseNightlyState(readFileSync(statePath, "utf8"));
+  if (isBackfillOnly) {
+    const iosOutcome = applyIosWorkflowResult({
+      requestedPlatforms,
+      iosResultJson,
+      state,
+      version: "",
+      statePath,
+      now,
+      log,
+      warn,
+    });
+    if (!iosOutcome.changed) {
+      log("No pending iOS TestFlight approvals to backfill.");
+      return { state: iosOutcome.state };
+    }
+    if ((await uploadFiles([statePath])) !== 0) {
+      throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
+    }
+    updateNotesAndRotateAssets({
+      state: iosOutcome.state,
+      tag,
+      repo,
+      nightlyDir: dirs.nightly,
+      runGh,
+    });
+    return { state: iosOutcome.state };
+  }
+
+  downloadDesktopArtifacts({ desktopRunId, buildsDir: dirs.builds, repo, runGh, log });
+  await stageDesktopBuilds({
+    version,
+    buildsDir: dirs.builds,
+    stagedDir: dirs.staged,
+    manifestsDir: dirs.manifests,
+    mergeMacManifest,
+  });
+
   state = await publishAllDesktopPlatforms({
     requestedPlatforms,
     state,
@@ -481,6 +710,30 @@ export async function publishNightlyRelease(options, deps = {}) {
     log,
     warn,
   });
+  state = await publishAndroidPlatform({
+    requestedPlatforms,
+    androidRunId,
+    state,
+    version,
+    repo,
+    dirs,
+    statePath,
+    runGh,
+    uploadFiles,
+    now,
+    log,
+    warn,
+  });
+  state = applyIosWorkflowResult({
+    requestedPlatforms,
+    iosResultJson,
+    state,
+    version,
+    statePath,
+    now,
+    log,
+    warn,
+  }).state;
 
   if ((await uploadFiles([statePath])) !== 0) {
     throw new Error(`Failed to upload ${NIGHTLY_STATE_ASSET} to ${tag}.`);
@@ -512,12 +765,20 @@ function requireOption(options, name) {
 
 if (isMainModule(import.meta.url)) {
   const options = parseOptions(process.argv.slice(2));
+  const version = options.version ?? "";
+  const platforms = options.platforms ?? "";
+  const iosResultJson = options["ios-result-json"] ?? "";
+  if (!version && !iosResultJson) {
+    throw new Error("Missing --version.");
+  }
   await publishNightlyRelease({
     repo: requireOption(options, "repo"),
     tag: options.tag || NIGHTLY_RELEASE_TAG,
-    version: requireOption(options, "version"),
-    platforms: requireOption(options, "platforms"),
+    version,
+    platforms,
     desktopRunId: options["desktop-run"] ?? "",
+    androidRunId: options["android-run"] ?? "",
+    iosResultJson,
     npmResult: options["npm-result"] || "skipped",
   });
 }
