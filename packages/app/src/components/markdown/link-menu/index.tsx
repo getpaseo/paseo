@@ -95,12 +95,25 @@ export function useLinkMenuLongPress(markdown: string) {
     touch.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
   });
   const onLinkLongPress = useStableEvent(({ url }: { url: string }) => {
-    // Nor does it say how the link was written. One that is no `](destination)` was recognized
-    // in the text.
-    open?.({ url, sourceType: markdown.includes(`](${url}`) ? "markdown" : "text" }, touch.current);
+    // Nor does it say how the link was written. One that is no authored destination was
+    // recognized in the text.
+    open?.({ url, sourceType: isAuthoredLink(markdown, url) ? "markdown" : "text" }, touch.current);
   });
   return useMemo(
     () => (isWeb ? null : { onTouchStart, onLinkLongPress }),
     [onTouchStart, onLinkLongPress],
   );
+}
+
+function isAuthoredLink(markdown: string, url: string): boolean {
+  if (new RegExp(`\\]\\(\\s*<?${escapeRegExp(url)}`).test(markdown)) return true;
+  const definition = new RegExp(
+    `^\\s*\\[[^\\]]+\\]:\\s*(?:<)?${escapeRegExp(url)}(?:>)?(?:\\s|$|")`,
+    "m",
+  );
+  return definition.test(markdown);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
