@@ -1,3 +1,4 @@
+import type { AgentWorkScope } from "./agent-work.js";
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
@@ -87,6 +88,7 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  openAgentWork?: () => AgentWorkScope;
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -161,6 +163,7 @@ export class PluginService {
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
         settingsDirectory: dependencies.settingsDirectory,
+        openAgentWork: dependencies.openAgentWork,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);

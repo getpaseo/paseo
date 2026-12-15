@@ -8,6 +8,7 @@ export type {
 export type {
   PluginHandlerContext,
   PluginServerContext,
+  PluginAgentWork,
   PluginServerContribution,
   PluginSettings,
   PluginSettingsState,
