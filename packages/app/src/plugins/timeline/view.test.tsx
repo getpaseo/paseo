@@ -7,6 +7,27 @@ import React, { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  useWorkspaceLayoutStore,
+  collectAllPanes,
+  collectAllTabs,
+} from "@/stores/workspace-layout-store";
+import { useBrowserStore } from "@/desktop/browser/store";
+
+const desktop = vi.hoisted(() => ({ enabled: false, tabId: "" }));
+vi.mock("@/constants/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/constants/platform")>()),
+  getIsElectron: () => desktop.enabled,
+}));
+vi.mock("@/panels/pane-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/panels/pane-context")>()),
+  useEnclosingPane: () => ({
+    serverId: "host-1",
+    workspaceId: "workspace-1",
+    tabId: desktop.tabId,
+  }),
+}));
+
 const hostClient = vi.hoisted(() => ({ invokePluginRpc: async () => null }));
 const selectedHost = vi.hoisted(() => ({ client: null as DaemonClient | null }));
 vi.mock("@/runtime/host-runtime", async (importOriginal) => ({
@@ -48,7 +69,10 @@ const bundle = `(function(require) {
   const React = require("react");
   return { default: function(plugin) {
     function Card(props) {
-      return React.createElement("span", null, props.item.data.label);
+      return React.createElement("button", {
+        disabled: !props.openBrowserBeside,
+        onClick: () => props.openBrowserBeside("https://example.com/pr#comment"),
+      }, props.item.data.label);
     }
     plugin.addTimelineRenderer({
       kind: "test-report",
@@ -117,6 +141,7 @@ afterEach(() => {
   for (const container of containers.splice(0)) container.remove();
   pluginRegistry.removeHost("host-1");
   pluginExecutionApprovals.clearHost("host-1");
+  desktop.enabled = false;
   selectedHost.client = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -143,6 +168,46 @@ describe("PluginTimelineItemView", () => {
       ),
     );
     expect(container.textContent).toContain("Four tests passed");
+    expect(container.querySelector("button")?.disabled).toBe(true);
+  });
+
+  it("opens a plugin link to the right and leaves the conversation in its original pane", async () => {
+    desktop.enabled = true;
+    const workspaceKey = "host-1:workspace-1";
+    const store = useWorkspaceLayoutStore.getState();
+    store.setLayoutMode("split-panes");
+    desktop.tabId = store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "agent-1" },
+      intent: "reveal",
+    })!;
+    pluginRegistry.installCatalog(
+      "host-1",
+      [{ id: "reports", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
+      { client: daemonClient, audio },
+    );
+    const container = document.createElement("div");
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+    await act(async () =>
+      root.render(
+        <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={timelineItem} />,
+      ),
+    );
+    const link = container.querySelector("button")!;
+    expect(link.disabled).toBe(false);
+    act(() => link.click());
+    const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey]!;
+    const panes = collectAllPanes(layout.root);
+    expect(panes).toHaveLength(2);
+    expect(panes[0]?.tabIds).toEqual([desktop.tabId]);
+    const browser = collectAllTabs(layout.root).find((tab) => tab.target.kind === "browser")!;
+    expect(panes[1]?.tabIds).toEqual([browser.tabId]);
+    if (browser.target.kind !== "browser") throw new Error("Missing browser");
+    expect(useBrowserStore.getState().browsersById[browser.target.browserId]?.url).toBe(
+      "https://example.com/pr#comment",
+    );
   });
 
   it("contains renderer crashes to one timeline item", async () => {
