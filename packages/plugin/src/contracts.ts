@@ -1,4 +1,10 @@
-import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "./refs.js";
+import type {
+  WorkspaceRef,
+  AgentRef,
+  ProjectRef,
+  TerminalRef,
+  ProviderSubagentRef,
+} from "./refs.js";
 import type { PluginText } from "./text.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginSerializableIcon } from "./icons.js";
@@ -182,4 +188,23 @@ export interface PluginTerminalSnapshot {
   readonly isScript: boolean;
   /** Null for terminals owned by workers started before timestamps were tracked. */
   readonly createdAt: string | null;
+}
+
+/** A running subagent that the provider started itself, such as a Claude Code task. */
+export interface PluginProviderSubagentSnapshot {
+  readonly ref: ProviderSubagentRef;
+  readonly hostId: string;
+  readonly id: string;
+  /** The Paseo agent whose session runs this subagent, at any nesting depth. */
+  readonly agent: AgentRef;
+  /** The provider subagent that started this one. Null when the agent started it. */
+  readonly parentSubagentId: string | null;
+  readonly provider: string;
+  /** The subagent's own name, often its type. Siblings can share it. */
+  readonly title: string | null;
+  /** The task it was given. Paseo names the subagent by this, then by `title`. */
+  readonly description: string | null;
+  /** Provider-formatted context for display, such as its type, model and token use. */
+  readonly subtitle: string | null;
+  readonly createdAt: string;
 }

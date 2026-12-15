@@ -6,6 +6,7 @@ export type {
   PluginAgentSnapshot,
   PluginProjectSnapshot,
   PluginTerminalSnapshot,
+  PluginProviderSubagentSnapshot,
   WorkspaceIndicator,
   PluginThemeColors,
   PluginThemeContribution,

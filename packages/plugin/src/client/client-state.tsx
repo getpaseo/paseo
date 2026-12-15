@@ -1,21 +1,35 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/shim/with-selector";
-import type { AgentRef, WorkspaceRef, ProjectRef, TerminalRef } from "../refs.js";
+import type {
+  AgentRef,
+  WorkspaceRef,
+  ProjectRef,
+  TerminalRef,
+  ProviderSubagentRef,
+} from "../refs.js";
 import type {
   PluginAgentSnapshot,
   PluginWorkspaceSnapshot,
   PluginProjectSnapshot,
   PluginTerminalSnapshot,
+  PluginProviderSubagentSnapshot,
 } from "../contracts.js";
 import { createCollectionQuery, type Query, type Group } from "./query.js";
 import { shallowEqual } from "./shallow.js";
 
+/** Data a host loads only while a hook that reads it is mounted. */
+export interface PluginClientStateDemand {
+  readonly terminals?: boolean;
+  readonly providerSubagents?: boolean;
+}
+
 export interface PluginClientStateSource {
-  subscribe(listener: () => void, options?: { terminals?: boolean }): () => void;
+  subscribe(listener: () => void, demand?: PluginClientStateDemand): () => void;
   getWorkspace(id: string | WorkspaceRef): PluginWorkspaceSnapshot | null;
   getAgent(id: string | AgentRef): PluginAgentSnapshot | null;
   getProject(ref: ProjectRef): PluginProjectSnapshot | null;
   getTerminal(ref: TerminalRef): PluginTerminalSnapshot | null;
+  getProviderSubagent(ref: ProviderSubagentRef): PluginProviderSubagentSnapshot | null;
   getSnapshot(): PluginClientSnapshot;
 }
 
@@ -25,6 +39,8 @@ export interface PluginClientSnapshot {
   readonly projects: readonly PluginProjectSnapshot[];
   readonly terminals: readonly PluginTerminalSnapshot[];
   readonly terminalErrors?: ReadonlyMap<string, Error>;
+  readonly providerSubagents: readonly PluginProviderSubagentSnapshot[];
+  readonly providerSubagentErrors?: ReadonlyMap<string, Error>;
 }
 
 const PluginClientStateContext = createContext<PluginClientStateSource | null>(null);
@@ -43,26 +59,29 @@ export function usePaseoSelector<Entity, Selection>(
   return useSyncExternalStoreWithSelector(source.subscribe, read, read, selector, equals);
 }
 
+const TERMINALS: PluginClientStateDemand = { terminals: true };
+const PROVIDER_SUBAGENTS: PluginClientStateDemand = { providerSubagents: true };
+
 type Equality<T> = { equals(left: T, right: T): boolean }["equals"];
 
-function useStateSource(terminals: boolean) {
+function useStateSource(demand?: PluginClientStateDemand) {
   const source = usePluginClientStateSource();
   if (!source) throw new Error("Plugin state hooks must run inside a plugin host");
   return useMemo(
     () =>
-      terminals
+      demand
         ? {
             ...source,
-            subscribe: (listener: () => void) => source.subscribe(listener, { terminals: true }),
+            subscribe: (listener: () => void) => source.subscribe(listener, demand),
           }
         : source,
-    [source, terminals],
+    [source, demand],
   );
 }
 
 function createEntityHook<Ref, Entity>(
   read: (source: PluginClientStateSource, ref: Ref) => Entity | null,
-  terminals = false,
+  demand?: PluginClientStateDemand,
 ) {
   function useEntity(
     ref: Ref,
@@ -79,7 +98,7 @@ function createEntityHook<Ref, Entity>(
     selector?: (entity: Entity) => Selection,
     equals?: Equality<Entity | Selection | null>,
   ): Entity | Selection | null {
-    const source = useStateSource(terminals);
+    const source = useStateSource(demand);
     function select(entity: Entity | null): Entity | Selection | null {
       return entity !== null && selector ? selector(entity) : entity;
     }
@@ -98,12 +117,25 @@ export const useAgent = createEntityHook((source, ref: AgentRef | string) => sou
 export const useProject = createEntityHook((source, ref: ProjectRef) => source.getProject(ref));
 export const useTerminal = createEntityHook(
   (source, ref: TerminalRef) => source.getTerminal(ref),
-  true,
+  TERMINALS,
 );
+export const useProviderSubagent = createEntityHook(
+  (source, ref: ProviderSubagentRef) => source.getProviderSubagent(ref),
+  PROVIDER_SUBAGENTS,
+);
+
+function throwQueriedHostError(
+  errors: ReadonlyMap<string, Error> | undefined,
+  hosts: readonly string[] | undefined,
+) {
+  for (const [hostId, error] of errors ?? []) {
+    if (!hosts || hosts.includes(hostId)) throw error;
+  }
+}
 
 function createCollectionHook<Snapshot extends { readonly ref: unknown; readonly hostId: string }>(
   read: (source: PluginClientStateSource, query: Query<Snapshot>) => readonly Snapshot[],
-  terminals = false,
+  demand?: PluginClientStateDemand,
 ) {
   function useCollection(
     query: Query<Snapshot> & { groupBy: NonNullable<Query<Snapshot>["groupBy"]> },
@@ -117,7 +149,7 @@ function createCollectionHook<Snapshot extends { readonly ref: unknown; readonly
   function useCollection(
     query: Query<Snapshot> = {},
   ): readonly Snapshot["ref"][] | readonly Group<Snapshot["ref"]>[] {
-    const source = useStateSource(terminals);
+    const source = useStateSource(demand);
     const project = useMemo(() => createCollectionQuery<Snapshot>(), []);
     return usePaseoSelector(
       source,
@@ -134,11 +166,17 @@ export const useAgents = createCollectionHook((source) => source.getSnapshot().a
 export const useProjects = createCollectionHook((source) => source.getSnapshot().projects);
 export const useTerminals = createCollectionHook<PluginTerminalSnapshot>((source, query) => {
   const snapshot = source.getSnapshot();
-  for (const [hostId, error] of snapshot.terminalErrors ?? []) {
-    if (!query.hosts || query.hosts.includes(hostId)) throw error;
-  }
+  throwQueriedHostError(snapshot.terminalErrors, query.hosts);
   return snapshot.terminals;
-}, true);
+}, TERMINALS);
+export const useProviderSubagents = createCollectionHook<PluginProviderSubagentSnapshot>(
+  (source, query) => {
+    const snapshot = source.getSnapshot();
+    throwQueriedHostError(snapshot.providerSubagentErrors, query.hosts);
+    return snapshot.providerSubagents;
+  },
+  PROVIDER_SUBAGENTS,
+);
 
 export function PluginClientStateProvider({
   children,

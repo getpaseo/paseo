@@ -49,6 +49,7 @@ import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import { applyCheckoutStatusUpdateFromEvent } from "@/git/checkout-status-cache";
+import { providerSubagentFeed } from "@/subagents/provider-feed";
 import { resyncProviderSubagents, useProviderSubagentStore } from "@/subagents/provider-store";
 
 // Re-export types from session-store and draft-store for backward compatibility
@@ -386,6 +387,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     viewedTimelineSyncRef.current?.setConnected(isConnected);
   }, [isConnected]);
 
+  // Outlives the feed below, so plugins keep a host's rows while its client is replaced.
+  useEffect(() => () => providerSubagentFeed.close(serverId), [serverId]);
+
   // Daemon message handlers - directly update Zustand store
   useEffect(() => {
     const feeds = client.observeEvents(
@@ -422,10 +426,12 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unsubProviderSubagentUpdate = feeds.subscribe({
       snapshot: () => {
         void resyncProviderSubagents(client, serverId);
+        providerSubagentFeed.open(serverId, client);
       },
       update: (message) => {
         if (message.type !== "agent.provider_subagents.update") return;
         useProviderSubagentStore.getState().applyUpdate(serverId, message.payload);
+        providerSubagentFeed.update(serverId, message.payload);
       },
     });
 

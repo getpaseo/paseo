@@ -6,7 +6,7 @@ nav: 侧边栏视图
 
 # 构建侧边栏视图 {#build-a-sidebar-view}
 
-侧边栏视图替换 Paseo 页眉与页脚之间的内容。插件接收主题令牌、当前实体引用和导航方法，使用 React Native 绘制自己的界面。安装[侧边栏视图示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/sidebar-views)，体验项目列表、按任务分组的 Agent、嵌套 Agent 和标签文件夹。
+侧边栏视图替换 Paseo 页眉与页脚之间的内容。插件接收主题令牌、当前实体引用和导航方法，使用 React Native 绘制自己的界面。安装[侧边栏视图示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/sidebar-views)，体验项目列表、按任务分组的 Agent、嵌套 Agent、运行中的子 Agent 和标签文件夹。
 
 ## 注册视图 {#register-a-view}
 
@@ -58,11 +58,11 @@ export default function contribute(client: PluginClientContext) {
 
 注册后，用户可以在**设置 → 侧边栏 → 侧边栏视图**中选择该视图。安装插件不会切换当前视图。页眉导航、插件页眉项、提示区域和页脚保持可见。所选视图缺失或被禁用时，显示默认视图。视图抛出异常时，显示带有**使用默认视图**按钮的占位界面。
 
-视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal` 或 `openProject`；`openProject` 打开新建工作区流程。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。
+视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal`、`openProviderSubagent` 或 `openProject`；`openProject` 打开新建工作区流程。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。
 
 ## 查询引用，逐行读取 {#query-refs-read-each-row}
 
-`useWorkspaces`、`useAgents`、`useProjects` 和 `useTerminals` 返回不可变的引用数组。引用包含 `kind`、`hostId`、`id` 和跨主机唯一的 `key`。在一次应用会话中，同一实体使用同一个冻结引用。在行组件内将它传给 `useWorkspace`、`useAgent`、`useProject` 或 `useTerminal`。实体删除后返回 `null`。
+`useWorkspaces`、`useAgents`、`useProjects`、`useTerminals` 和 `useProviderSubagents` 返回不可变的引用数组。引用包含 `kind`、`hostId`、`id` 和跨主机唯一的 `key`。在一次应用会话中，同一实体使用同一个冻结引用。在行组件内将它传给 `useWorkspace`、`useAgent`、`useProject`、`useTerminal` 或 `useProviderSubagent`。实体删除后返回 `null`。
 
 ```tsx
 const projects = useProjects({ orderBy: "displayName" }); // Includes empty projects.
@@ -99,6 +99,25 @@ const selected = useWorkspace(ref, selector, equals);
 终端示例支持选择主机、列出终端、聚焦终端标签页，以及通过句柄关闭终端。`useTerminals({ hosts: [hostId] })` 要求主机声明 `terminalCollection` 能力。查询不支持该能力的主机时，终端读取会抛出要求更新主机的错误；其他实体钩子继续工作。将主机选择器放在错误边界之外，方便用户切换主机。省略 `hosts` 时，所有已连接主机都必须支持该能力。
 
 终端快照包含 `workspace`、`title`、`isScript` 和 `createdAt`。在时间戳跟踪引入前启动的 worker 所保留的终端，其 `createdAt` 为 null。脚本归属来自工作区脚本运行时条目。主机观察跟踪终端创建、关闭、标题变化和重新连接，并在最后一个终端读取订阅者离开时释放。
+
+## 显示运行中的子 Agent {#show-running-subagents}
+
+**尚未发布的 API。**发布插件前，将 `requirements.paseo` 和 `requirements.app` 设置为引入这些 API 的版本。
+
+`useProviderSubagents` 返回各 Agent 的提供商当前正在运行的子 Agent，例如 Claude Code 任务。提供商在 Agent 的会话内运行它们，因此它们不会出现在 `useAgents` 中。子 Agent 结束后会离开列表，其记录仍保留在该 Agent 的对话中。
+
+```tsx
+const subagents = useProviderSubagents({
+  hosts: [agentRef.hostId],
+  where: (item) => item.agent.key === agentRef.key && item.parentSubagentId === null,
+  orderBy: "createdAt",
+});
+// "3 working" is subagents.length. Open one with navigation.openProviderSubagent(subagents[0]).
+```
+
+快照包含 `agent`、`parentSubagentId`、`provider`、`title`、`description`、`subtitle` 和 `createdAt`。`agent` 是树顶端的 Paseo Agent。由该 Agent 直接启动的子 Agent，其 `parentSubagentId` 为 null；嵌套子 Agent 的该字段指向其父级。`description` 是分配给子 Agent 的任务，`title` 通常是其类型，因此与 Paseo 一样使用 `description ?? title` 作为行标签。`subtitle` 由提供商格式化，仅用于显示，不要解析它。
+
+子 Agent 运行时，Agent 本身可能处于空闲状态。列表覆盖主机上的所有 Agent，包括对话未打开的 Agent，并由一个主机级观察更新，因此在每一行中读取不会增加请求。主机必须声明 `runningProviderSubagents` 能力。与终端相同，读取不支持的主机会抛出要求更新主机的错误，因此应传入 `hosts`，并为每个主机的行设置错误边界。将 `useHosts` 返回的主机 `status` 用作错误边界的 key，使其在主机更新后恢复。主机断开连接时保留最后的行，直到它再次响应。
 
 ## 通过引用执行操作 {#act-on-a-ref}
 

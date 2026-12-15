@@ -4972,6 +4972,53 @@ test("sends internal in create_agent_request when the host advertises internal a
   await expect(createPromise).rejects.toThrow("internal agent sentinel");
 });
 
+test("lists running subagents across agents only on hosts that support it", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true, providerSubagents: true } });
+  await connected;
+  await expect(client.listRunningProviderSubagents()).rejects.toThrow(
+    "Update the host to list running subagents across agents.",
+  );
+  expect(mock.sent).toEqual([]);
+
+  mock.triggerOpen({ features: { ownedSubscriptions: true, runningProviderSubagents: true } });
+  const listed = client.listRunningProviderSubagents();
+  const request = parseSentFrame(mock.sent.at(-1));
+  expect(request).toMatchObject({ type: "agent.provider_subagents.list_running.request" });
+  const subagent = {
+    id: "child",
+    parentAgentId: "agent-1",
+    provider: "claude",
+    title: "Explore",
+    description: null,
+    status: "running",
+    createdAt: "2026-12-15T10:00:00.000Z",
+    updatedAt: "2026-12-15T10:00:00.000Z",
+    toolCallId: null,
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.provider_subagents.list_running.response",
+      payload: { requestId: request.requestId, subagents: [subagent], error: null },
+    }),
+  );
+  await expect(listed).resolves.toEqual([subagent]);
+
+  // Offline, the host's capabilities are unknown: that is a lost connection, not an old host.
+  mock.triggerClose({ code: 1006 });
+  await expect(client.listRunningProviderSubagents()).rejects.toMatchObject({
+    code: "DAEMON_CONNECTION_LOST",
+  });
+});
+
 test("rejects an internal create before sending when the host predates internal agents", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

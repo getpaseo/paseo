@@ -73,4 +73,33 @@ describe("provider subagent protocol", () => {
       }),
     ).toMatchObject({ payload: { subagents: [{ id: "child-1" }] } });
   });
+
+  test("lists running subagents across agents", () => {
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "agent.provider_subagents.list_running.request",
+        requestId: "request-1",
+      }),
+    ).toEqual({ type: "agent.provider_subagents.list_running.request", requestId: "request-1" });
+
+    const response = {
+      type: "agent.provider_subagents.list_running.response",
+      payload: {
+        requestId: "request-1",
+        subagents: ["parent-1", "parent-2"].map((parentAgentId) => ({
+          id: "child-1",
+          parentAgentId,
+          provider: "claude",
+          title: "Explore",
+          description: null,
+          status: "running",
+          createdAt: "2026-12-15T10:00:00.000Z",
+          updatedAt: "2026-12-15T10:00:00.000Z",
+          toolCallId: null,
+        })),
+        error: null,
+      },
+    };
+    expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  });
 });

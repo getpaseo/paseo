@@ -6253,6 +6253,38 @@ test("a failing direct source observes fire-and-forget file replies without unha
   }
 });
 
+test("lists the subagents running under every agent", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const running = ["agent-a", "agent-b"].map((parentAgentId) => ({
+    id: "child",
+    parentAgentId,
+    parentSubagentId: null,
+    provider: "claude",
+    title: "Explore",
+    description: null,
+    status: "running",
+    createdAt: "2026-12-15T10:00:00.000Z",
+    updatedAt: "2026-12-15T10:00:00.000Z",
+    toolCallId: null,
+    cwd: null,
+    subtitle: null,
+  }));
+  const session = createSessionForTest({
+    messages,
+    agentManager: { listProviderSubagentActivity: async () => running },
+  });
+
+  await session.handleMessage({
+    type: "agent.provider_subagents.list_running.request",
+    requestId: "list-running",
+  });
+
+  expect(messages).toContainEqual({
+    type: "agent.provider_subagents.list_running.response",
+    payload: { requestId: "list-running", subagents: running, error: null },
+  });
+});
+
 test("answers an agent background work list request", async () => {
   const messages: SessionOutboundMessage[] = [];
   const session = createSessionForTest({

@@ -164,12 +164,21 @@ function stateSource() {
       return () => {};
     },
     getSnapshot() {
-      return { workspaces: [workspace], agents: [agent], projects: [], terminals: [] };
+      return {
+        workspaces: [workspace],
+        agents: [agent],
+        projects: [],
+        terminals: [],
+        providerSubagents: [],
+      };
     },
     getProject() {
       return null;
     },
     getTerminal() {
+      return null;
+    },
+    getProviderSubagent() {
       return null;
     },
     getWorkspace(id: string) {

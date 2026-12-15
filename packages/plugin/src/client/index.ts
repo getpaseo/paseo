@@ -94,10 +94,12 @@ export {
   useWorkspace,
   useProject,
   useTerminal,
+  useProviderSubagent,
   useWorkspaces,
   useAgents,
   useProjects,
   useTerminals,
+  useProviderSubagents,
 } from "./client-state.js";
 export { useComposer, useComposers } from "./composer.js";
 export type {
@@ -204,7 +206,13 @@ export type {
   PluginOpenTabOptions,
 } from "./workspace-layout.js";
 
-export type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
+export type {
+  WorkspaceRef,
+  AgentRef,
+  ProjectRef,
+  TerminalRef,
+  ProviderSubagentRef,
+} from "../refs.js";
 export type { Query, Group, GroupKey } from "./query.js";
 
 export type { PluginPaseoApi, PluginProjectHandle, PluginTerminalHandle } from "./reference-api.js";

@@ -1,10 +1,11 @@
 import { i18n } from "@/i18n/i18next";
 import type { PluginClientSnapshot, PluginClientStateSource } from "@getpaseo/plugin/client/host";
-import type { PluginTerminalSnapshot } from "@getpaseo/plugin";
+import type { PluginProviderSubagentSnapshot, PluginTerminalSnapshot } from "@getpaseo/plugin";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
 import { connectedPluginHosts } from "./connected-hosts";
+import { pluginProviderSubagents } from "./provider-subagents";
 import { pluginTerminals } from "./terminals";
 import { entityRefs } from "./refs";
 import {
@@ -18,13 +19,35 @@ export interface PluginConnectedHostsSource {
   getSnapshot(): readonly string[];
 }
 
-export interface PluginTerminalsSource {
+/** Data observed on every connected host while a plugin reads it. */
+export interface PluginObservedSource<Snapshot> {
   subscribe(listener: () => void): () => void;
-  getSnapshot(): readonly PluginTerminalSnapshot[];
+  getSnapshot(): readonly Snapshot[];
   getErrors?(): ReadonlyMap<string, Error>;
 }
 
+/** Holds one subscription to an observed source while any reader demands it. */
+function createDemand(source: PluginObservedSource<unknown>) {
+  const subscribers = new Set<() => void>();
+  let release: (() => void) | null = null;
+  return {
+    add(listener: () => void) {
+      subscribers.add(listener);
+      release ??= source.subscribe(() => {
+        for (const subscriber of subscribers) subscriber();
+      });
+    },
+    remove(listener: () => void) {
+      subscribers.delete(listener);
+      if (subscribers.size > 0 || !release) return;
+      release();
+      release = null;
+    },
+  };
+}
+
 const emptyTerminals: readonly PluginTerminalSnapshot[] = Object.freeze([]);
+const emptyProviderSubagents: readonly PluginProviderSubagentSnapshot[] = Object.freeze([]);
 const listeners = new Set<() => void>();
 let releaseStores: (() => void) | null = null;
 
@@ -66,7 +89,7 @@ interface HostProjection {
   projects: SessionState["projects"];
   activity: SessionState["workspaceAgentActivity"];
   pending: ReturnType<typeof useCreateFlowStore.getState>["pendingByDraftId"];
-  snapshot: Omit<PluginClientSnapshot, "terminals">;
+  snapshot: Pick<PluginClientSnapshot, "workspaces" | "agents" | "projects">;
   workspaceById: Map<string, PluginClientSnapshot["workspaces"][number]>;
   agentById: Map<string, PluginClientSnapshot["agents"][number]>;
   projectById: Map<string, PluginClientSnapshot["projects"][number]>;
@@ -135,23 +158,32 @@ function sameSequence<T>(left: readonly T[], right: readonly T[]): boolean {
 /** A host scope only resolves legacy string ids. Ref lookups and collections span hosts. */
 export function createPluginClientStateSource(
   serverId?: string,
-  options: { hosts?: PluginConnectedHostsSource; terminals?: PluginTerminalsSource } = {},
+  options: {
+    hosts?: PluginConnectedHostsSource;
+    terminals?: PluginObservedSource<PluginTerminalSnapshot>;
+    providerSubagents?: PluginObservedSource<PluginProviderSubagentSnapshot>;
+  } = {},
 ): PluginClientStateSource {
   const terminals = options.terminals ?? pluginTerminals;
+  const providerSubagents = options.providerSubagents ?? pluginProviderSubagents;
   const hosts = options.hosts ?? connectedPluginHosts;
   const subscribers = new Set<() => void>();
-  const terminalSubscribers = new Set<() => void>();
-  let releaseTerminals: (() => void) | null = null;
+  const terminalDemand = createDemand(terminals);
+  const providerSubagentDemand = createDemand(providerSubagents);
   let release: (() => void) | null = null;
   let previousProjections: readonly HostProjection[] = [];
   let previousTerminals = emptyTerminals;
   let previousTerminalErrors: ReadonlyMap<string, Error> | undefined;
-  let snapshot: PluginClientSnapshot = {
+  let previousProviderSubagents = emptyProviderSubagents;
+  let previousProviderSubagentErrors: ReadonlyMap<string, Error> | undefined;
+  const emptySnapshot: PluginClientSnapshot = {
     workspaces: [],
     agents: [],
     projects: [],
     terminals: emptyTerminals,
+    providerSubagents: emptyProviderSubagents,
   };
+  let snapshot = emptySnapshot;
   function getSnapshot(): PluginClientSnapshot {
     const ids = hosts.getSnapshot();
     const projections: HostProjection[] = [];
@@ -161,33 +193,37 @@ export function createPluginClientStateSource(
     }
     const terminalSnapshots = terminals.getSnapshot();
     const terminalErrors = terminals.getErrors?.();
+    const providerSubagentSnapshots = providerSubagents.getSnapshot();
+    const providerSubagentErrors = providerSubagents.getErrors?.();
     if (
       sameSequence(previousProjections, projections) &&
       previousTerminals === terminalSnapshots &&
-      previousTerminalErrors === terminalErrors
+      previousTerminalErrors === terminalErrors &&
+      previousProviderSubagents === providerSubagentSnapshots &&
+      previousProviderSubagentErrors === providerSubagentErrors
     )
       return snapshot;
     previousProjections = projections;
     previousTerminals = terminalSnapshots;
     previousTerminalErrors = terminalErrors;
+    previousProviderSubagents = providerSubagentSnapshots;
+    previousProviderSubagentErrors = providerSubagentErrors;
     snapshot = Object.freeze({
       workspaces: Object.freeze(projections.flatMap((host) => host.snapshot.workspaces)),
       agents: Object.freeze(projections.flatMap((host) => host.snapshot.agents)),
       projects: Object.freeze(projections.flatMap((host) => host.snapshot.projects)),
       terminals: terminalSnapshots,
       terminalErrors,
+      providerSubagents: providerSubagentSnapshots,
+      providerSubagentErrors,
     });
     return snapshot;
   }
   return {
-    subscribe(listener, subscriptionOptions) {
+    subscribe(listener, demand) {
       subscribers.add(listener);
-      if (subscriptionOptions?.terminals) {
-        terminalSubscribers.add(listener);
-        releaseTerminals ??= terminals.subscribe(() => {
-          for (const subscriber of terminalSubscribers) subscriber();
-        });
-      }
+      if (demand?.terminals) terminalDemand.add(listener);
+      if (demand?.providerSubagents) providerSubagentDemand.add(listener);
       if (!release) {
         const notify = () => {
           for (const subscriber of subscribers) subscriber();
@@ -201,18 +237,17 @@ export function createPluginClientStateSource(
       }
       return () => {
         subscribers.delete(listener);
-        terminalSubscribers.delete(listener);
-        if (terminalSubscribers.size === 0 && releaseTerminals) {
-          releaseTerminals();
-          releaseTerminals = null;
-        }
+        terminalDemand.remove(listener);
+        providerSubagentDemand.remove(listener);
         if (subscribers.size === 0 && release) {
           release();
           release = null;
           previousProjections = [];
           previousTerminals = emptyTerminals;
           previousTerminalErrors = undefined;
-          snapshot = { workspaces: [], agents: [], projects: [], terminals: emptyTerminals };
+          previousProviderSubagents = emptyProviderSubagents;
+          previousProviderSubagentErrors = undefined;
+          snapshot = emptySnapshot;
         }
       };
     },
@@ -243,6 +278,11 @@ export function createPluginClientStateSource(
       const error = terminals.getErrors?.().get(ref.hostId);
       if (error) throw error;
       return terminals.getSnapshot().find((terminal) => terminal.ref === ref) ?? null;
+    },
+    getProviderSubagent(ref) {
+      const error = providerSubagents.getErrors?.().get(ref.hostId);
+      if (error) throw error;
+      return providerSubagents.getSnapshot().find((subagent) => subagent.ref === ref) ?? null;
     },
   };
 }

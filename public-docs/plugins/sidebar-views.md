@@ -11,7 +11,7 @@ category: Guides
 A sidebar view replaces the content between Paseo's header and footer. You receive theme tokens,
 active entity refs and navigation methods, then render your own React Native UI. Install the
 [sidebar-views example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/sidebar-views)
-to try projects, task-based agents, nested agents and label folders.
+to try projects, task-based agents, nested agents, running subagents and label folders.
 
 ## Register a view
 
@@ -67,16 +67,17 @@ the callout and footer stay visible. A missing or disabled view falls back to De
 A view that throws shows a placeholder with **Use default view**.
 
 The view renders once across connected hosts. `active.workspace` and `active.agent` are refs or
-`null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal` or `openProject` with a ref;
-`openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
+`null`. Use `navigation.openWorkspace`, `openAgent`, `openTerminal`, `openProviderSubagent` or
+`openProject` with a ref; `openProject` starts the new workspace flow. Navigation closes the compact sidebar. Call
 `dismiss()` after navigation you implement yourself.
 
 ## Query refs, read each row
 
-`useWorkspaces`, `useAgents`, `useProjects` and `useTerminals` return immutable arrays of refs.
+`useWorkspaces`, `useAgents`, `useProjects`, `useTerminals` and `useProviderSubagents` return
+immutable arrays of refs.
 A ref has `kind`, `hostId`, `id` and a cross-host `key`. The same entity keeps the same frozen
-ref for the app session. Pass it to `useWorkspace`, `useAgent`, `useProject` or `useTerminal`
-inside the row. A deleted entity returns `null`.
+ref for the app session. Pass it to `useWorkspace`, `useAgent`, `useProject`, `useTerminal` or
+`useProviderSubagent` inside the row. A deleted entity returns `null`.
 
 ```tsx
 const projects = useProjects({ orderBy: "displayName" }); // Includes empty projects.
@@ -139,6 +140,37 @@ Terminal snapshots contain `workspace`, `title`, `isScript` and `createdAt`. A t
 by a worker from before timestamp tracking has `createdAt: null`. Script ownership follows
 workspace script runtime entries. The host observation follows terminal creation, closure, title
 changes and reconnects, and releases when its last plugin subscriber leaves.
+
+## Show running subagents
+
+**Unreleased API.** Set `requirements.paseo` and `requirements.app` to the release that introduces
+these APIs before publishing your plugin.
+
+`useProviderSubagents` returns the subagents that agents' providers are running now, such as Claude
+Code tasks. A provider runs these inside the agent's session, so they are not in `useAgents`. A
+subagent leaves the list when it ends; its transcript stays in the agent's chat.
+
+```tsx
+const subagents = useProviderSubagents({
+  hosts: [agentRef.hostId],
+  where: (item) => item.agent.key === agentRef.key && item.parentSubagentId === null,
+  orderBy: "createdAt",
+});
+// "3 working" is subagents.length. Open one with navigation.openProviderSubagent(subagents[0]).
+```
+
+Snapshots contain `agent`, `parentSubagentId`, `provider`, `title`, `description`, `subtitle` and
+`createdAt`. `agent` is the Paseo agent at the top of the tree. `parentSubagentId` is null for a
+subagent the agent started itself, and names the parent of a nested one. `description` is the task
+the subagent was given and `title` is often its type, so label a row with `description ?? title` as
+Paseo does. The provider formats `subtitle` for display; do not parse it.
+
+An agent can be idle while its subagents run. The list covers every agent on the host, including
+agents whose chat is closed, and updates from one host-wide observation, so reading it in each row
+adds no requests. The host must advertise `runningProviderSubagents`. Reading an unsupported host
+throws an update-host error, as for terminals, so pass `hosts` and keep an error boundary around
+each host's rows. Key the boundary by the host's `status` from `useHosts` so it recovers after an
+update. A host that loses its connection keeps its last rows until it answers again.
 
 ## Act on a ref
 

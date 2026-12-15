@@ -378,6 +378,7 @@ import {
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
+import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
 
 type ProviderSubagentManagerEvent = Extract<
@@ -3651,6 +3652,8 @@ export class Session {
         return this.handleAgentTimelineListPromptsRequest(msg, source);
       case "agent.provider_subagents.list.request":
         return this.handleProviderSubagentListRequest(msg);
+      case "agent.provider_subagents.list_running.request":
+        return this.handleRunningProviderSubagentListRequest(msg);
       case "agent.background_work.list.request":
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
@@ -10139,6 +10142,22 @@ export class Session {
         },
       });
     }
+  }
+
+  private async handleRunningProviderSubagentListRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.list_running.request" }>,
+  ): Promise<void> {
+    let subagents: ProviderSubagentDescriptor[] = [];
+    let error: string | null = null;
+    try {
+      subagents = await this.agentManager.listProviderSubagentActivity();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    this.emit({
+      type: "agent.provider_subagents.list_running.response",
+      payload: { requestId: msg.requestId, subagents, error },
+    });
   }
 
   private async handleAgentBackgroundWorkStopRequest(

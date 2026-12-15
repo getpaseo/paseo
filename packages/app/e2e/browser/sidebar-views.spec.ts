@@ -11,6 +11,7 @@ test("sidebar views replace the content, preserve chrome, and recover to the def
     await views.expectNavRowsAboveViewOnPhone();
     await views.exerciseExamples();
     await views.exerciseTerminals();
+    await views.exerciseSubagents();
     await views.restoreDefault();
     await views.recoverFromFailure();
     await views.chooseWorkspaces();

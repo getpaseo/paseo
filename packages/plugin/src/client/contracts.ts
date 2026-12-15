@@ -1,5 +1,11 @@
 import type { PluginActionContribution, PluginKeybindingContribution } from "./actions.js";
-import type { WorkspaceRef, AgentRef, ProjectRef, TerminalRef } from "../refs.js";
+import type {
+  WorkspaceRef,
+  AgentRef,
+  ProjectRef,
+  TerminalRef,
+  ProviderSubagentRef,
+} from "../refs.js";
 import type { PluginText } from "../text.js";
 import type { ComponentType } from "react";
 import type { PluginPaseoApi } from "./reference-api.js";
@@ -153,6 +159,8 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
     openWorkspace(ref: WorkspaceRef): void;
     openAgent(ref: AgentRef): void;
     openTerminal(ref: TerminalRef): void;
+    /** Opens the subagent's transcript in its agent's workspace. */
+    openProviderSubagent(ref: ProviderSubagentRef): void;
     openProject(ref: ProjectRef): void;
   };
   dismiss(): void;

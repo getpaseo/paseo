@@ -4,7 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
-import { seedWorkspace } from "./seed-client";
+import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { gotoWorkspace } from "./launcher";
 import { openSidebarNavSettings, leaveSettings } from "./sidebar-nav-settings";
 import { visibleTestId } from "./plugin-sidebar-items";
@@ -36,7 +36,7 @@ export async function withSidebarViews(
     await page.setViewportSize({ width: 1280, height: 900 });
     await gotoWorkspace(page, workspace.workspaceId);
     await approveClientPluginsInUi(page, ["sidebar-views"]);
-    await run(sidebarViews(page, workspace.workspaceId, client));
+    await run(sidebarViews(page, workspace, client));
   } finally {
     await client.removePlugin("sidebar-views");
     await client.close();
@@ -46,9 +46,10 @@ export async function withSidebarViews(
 }
 function sidebarViews(
   page: Page,
-  workspaceId: string,
+  seeded: SeededWorkspace,
   client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>,
 ) {
+  const { workspaceId } = seeded;
   const builtinRow = () =>
     visibleTestId(page, `sidebar-workspace-row-${getServerId()}:${workspaceId}`);
   async function choose(title: string) {
@@ -180,6 +181,39 @@ function sidebarViews(
       } finally {
         await client.killTerminal(created.terminal.id);
       }
+    },
+    async exerciseSubagents() {
+      await choose("Example subagents");
+      const slot = visibleTestId(page, "plugin-sidebar-view");
+      const row = slot.getByRole("button", {
+        name: "Open subagent Background subagent",
+        exact: true,
+      });
+      // The chat stays closed: the sidebar alone has to learn about its subagent.
+      const startAgent = (title: string, durationMs: number) =>
+        seeded.client.createAgent({
+          provider: "mock",
+          cwd: seeded.repoPath,
+          workspaceId,
+          title,
+          modeId: "load-test",
+          model: "e2e-fast-stream",
+          initialPrompt: `Start a provider subagent for ${durationMs}ms.`,
+        });
+      await startAgent("Short parent", 5_000);
+      await expect(slot.getByText("1 working", { exact: true })).toBeVisible();
+      await expect(slot.getByText("Explore", { exact: true })).toBeVisible();
+      await expect(row).toHaveCount(0, { timeout: 15_000 });
+
+      const parent = await startAgent("Long parent", 60_000);
+      await expect(row).toBeVisible();
+      // A client that connects after the subagent started learns about it from the list.
+      await page.reload();
+      await expect(row).toBeVisible({ timeout: 30_000 });
+      await row.click();
+      await expect(visibleTestId(page, "provider-subagent-panel")).toBeVisible();
+      await seeded.client.archiveAgent(parent.id);
+      await expect(row).toHaveCount(0);
     },
     async expectNavRowsAboveViewOnPhone() {
       await page.setViewportSize({ width: 390, height: 844 });

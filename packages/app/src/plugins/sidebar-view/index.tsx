@@ -208,6 +208,19 @@ function SidebarView({
         });
         dismiss();
       },
+      openProviderSubagent(ref) {
+        const agent = source.getAgent(ref.agent);
+        if (!agent) {
+          toast.error(t("sidebar.view.agentUnavailable"));
+          return;
+        }
+        navigateToWorkspace({
+          serverId: ref.hostId,
+          workspaceId: agent.workspace.id,
+          target: { kind: "provider_subagent", parentAgentId: ref.agent.id, subagentId: ref.id },
+        });
+        dismiss();
+      },
       openProject(ref) {
         const project = source.getProject(ref);
         if (!project) {

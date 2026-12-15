@@ -13,10 +13,15 @@ import {
   useWorkspaces,
   useWorkspace,
   useAgent,
+  useProviderSubagent,
+  useProviderSubagents,
+  type ProviderSubagentRef,
   type WorkspaceRef,
   type AgentRef,
 } from "@getpaseo/plugin/client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
+import { createProviderSubagentFeed } from "@/subagents/provider-feed";
+import { createPluginProviderSubagentsSource } from "./provider-subagents";
 import { createPluginClientStateSource, type PluginConnectedHostsSource } from "./source";
 import { agent, workspace } from "./fixtures";
 
@@ -340,7 +345,13 @@ it("shows a restored child in the nested example while its cached parent remains
     theme: toPluginTheme(lightTheme),
     layout: { compact: false, platform: "web" as const },
     active: { workspace: null, agent: null },
-    navigation: { openWorkspace() {}, openAgent() {}, openProject() {}, openTerminal() {} },
+    navigation: {
+      openWorkspace() {},
+      openAgent() {},
+      openProject() {},
+      openTerminal() {},
+      openProviderSubagent() {},
+    },
     dismiss() {},
   };
   const source = mount(<Nested {...view} />);
@@ -496,4 +507,75 @@ it("terminal row reads propagate only the referenced host's observation error", 
   const refs = createEntityRefs();
   expect(() => source.getTerminal(refs.terminal("unsupported", "retained"))).toThrow(error);
   expect(source.getTerminal(refs.terminal("supported", "missing"))).toBeNull();
+});
+
+function ProviderSubagentRow({ reference }: { reference: ProviderSubagentRef }) {
+  const subagent = useProviderSubagent(reference);
+  count(reference.key);
+  return (
+    <div>
+      {subagent?.title}:{subagent?.subtitle}
+    </div>
+  );
+}
+function ProviderSubagents() {
+  const subagents = useProviderSubagents({ hosts: ["host-1"], orderBy: "createdAt" });
+  count("subagents");
+  return (
+    <div>
+      {subagents.map((reference) => (
+        <ProviderSubagentRow key={reference.key} reference={reference} />
+      ))}
+    </div>
+  );
+}
+
+it("updates a running subagent's row alone and removes it when it ends", async () => {
+  const feed = createProviderSubagentFeed();
+  const descriptor = {
+    id: "child",
+    parentAgentId: "agent-1",
+    parentSubagentId: null,
+    provider: "claude",
+    title: "Explore",
+    description: null,
+    subtitle: "10k tokens",
+    status: "running" as const,
+    createdAt: "2026-12-15T10:00:00.000Z",
+    updatedAt: "2026-12-15T10:00:00.000Z",
+    toolCallId: null,
+  };
+  const source = createPluginClientStateSource(undefined, {
+    hosts: { getSnapshot: () => [], subscribe: () => () => {} },
+    providerSubagents: createPluginProviderSubagentsSource(feed),
+  });
+  feed.open("host-1", { listRunningProviderSubagents: async () => [descriptor] });
+  container = document.createElement("div");
+  root = createRoot(container);
+  await act(async () =>
+    root?.render(
+      <PluginClientStateProvider source={source}>
+        <ProviderSubagents />
+      </PluginClientStateProvider>,
+    ),
+  );
+  expect(container.textContent).toBe("Explore:10k tokens");
+  const key = createEntityRefs().providerSubagent("host-1", "agent-1", "child").key;
+  const listRenders = renders.get("subagents") ?? 0;
+  const rowRenders = renders.get(key) ?? 0;
+
+  act(() =>
+    feed.update("host-1", {
+      kind: "upsert",
+      subagent: { ...descriptor, subtitle: "20k tokens" },
+    }),
+  );
+  expect(container.textContent).toBe("Explore:20k tokens");
+  expect(renders.get("subagents")).toBe(listRenders);
+  expect(renders.get(key)).toBe(rowRenders + 1);
+
+  act(() =>
+    feed.update("host-1", { kind: "upsert", subagent: { ...descriptor, status: "completed" } }),
+  );
+  expect(container.textContent).toBe("");
 });

@@ -220,6 +220,8 @@ import {
 } from "./daemon-client-relay-utils.js";
 import { DaemonConnectionError } from "./daemon-connection-error.js";
 export { DaemonConnectionError } from "./daemon-connection-error.js";
+import { UnsupportedHostError } from "./unsupported-host-error.js";
+export { UnsupportedHostError } from "./unsupported-host-error.js";
 import {
   createWebSocketTransportFactory,
   defaultWebSocketFactory,
@@ -4647,6 +4649,27 @@ export class DaemonClientCore {
       throw new Error(payload.error);
     }
     return payload;
+  }
+
+  /** The subagents this host's providers are running now, across every agent. */
+  async listRunningProviderSubagents(
+    options: { requestId?: string; timeout?: number } = {},
+  ): Promise<ProviderSubagentListPayload["subagents"]> {
+    // COMPAT(runningProviderSubagents): added in v0.22.0, remove gate after 2027-06-15.
+    if (!this.lastServerInfoMessage) throw this.unavailableError();
+    if (this.lastServerInfoMessage.features?.runningProviderSubagents !== true) {
+      throw new UnsupportedHostError("Update the host to list running subagents across agents.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.provider_subagents.list_running.response">(
+        {
+          requestId: options.requestId,
+          timeout: options.timeout,
+          message: { type: "agent.provider_subagents.list_running.request" },
+        },
+      );
+    if (payload.error) throw new Error(payload.error);
+    return payload.subagents;
   }
 
   async listAgentBackgroundWork(

@@ -947,7 +947,7 @@ describe("sidebar data SDK boundary", () => {
   it("accepts references and preserves string-id panel consumers", () => {
     expect(
       typeErrors(`
-      import { useWorkspace, useAgent, usePaseo, type PluginClientContext, type PluginSidebarViewProps, type WorkspaceRef, type AgentRef, useProject, useTerminal, useWorkspaces, useAgents, useProjects, useTerminals, type ProjectRef, type TerminalRef, type Query, type Group } from "@getpaseo/plugin/client";
+      import { useWorkspace, useAgent, usePaseo, type PluginClientContext, type PluginSidebarViewProps, type WorkspaceRef, type AgentRef, useProject, useTerminal, useWorkspaces, useAgents, useProjects, useTerminals, useProviderSubagent, useProviderSubagents, type ProjectRef, type TerminalRef, type ProviderSubagentRef, type Query, type Group } from "@getpaseo/plugin/client";
       import type { PluginWorkspaceSnapshot } from "@getpaseo/plugin";
       function Panel({ workspace, agent }: { workspace: WorkspaceRef; agent: AgentRef }) {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
@@ -970,6 +970,9 @@ describe("sidebar data SDK boundary", () => {
         const groups: readonly Group<AgentRef>[] = useAgents({ groupBy: item => item.status });
         const projects: readonly ProjectRef[] = useProjects({ hosts: [workspace.hostId] });
         const terminals: readonly TerminalRef[] = useTerminals();
+        const subagents: readonly ProviderSubagentRef[] = useProviderSubagents({ where: item => item.agent.key === agent.key && item.parentSubagentId === null });
+        const subagentTitle: string | null = useProviderSubagent(subagents[0]!, item => item.title);
+        void subagentTitle;
         const paseo = usePaseo();
         void paseo.workspaces.ref(workspace).setPinned(true);
         void paseo.workspaces.ref(workspace).setLabel("Later", { assigned: true });
@@ -983,6 +986,7 @@ describe("sidebar data SDK boundary", () => {
         function View(props: PluginSidebarViewProps) {
           props.navigation.openWorkspace(workspace);
           props.navigation.openAgent(agent);
+          if (subagents[0]) props.navigation.openProviderSubagent(subagents[0]);
           props.dismiss();
           return null;
         }

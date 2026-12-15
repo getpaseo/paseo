@@ -3,7 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TerminalsChanged } from "@getpaseo/protocol/messages";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { entityRefs } from "./refs";
-import type { PluginTerminalsSource } from "./source";
+import type { PluginObservedSource } from "./source";
 
 interface TerminalHost {
   serverId: string;
@@ -22,7 +22,9 @@ interface Observation {
 }
 
 /** One owned observation per connected host, shared by every plugin surface. */
-export function createPluginTerminalsSource(hosts: TerminalHostsSource): PluginTerminalsSource {
+export function createPluginTerminalsSource(
+  hosts: TerminalHostsSource,
+): PluginObservedSource<PluginTerminalSnapshot> {
   const observations = new Map<string, Observation>();
   const listeners = new Set<() => void>();
   let snapshot: readonly PluginTerminalSnapshot[] = Object.freeze([]);

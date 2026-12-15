@@ -42,7 +42,7 @@ export function createPluginReferenceApi(input: {
   paseo: PaseoApi;
   resolveHost(hostId: string): PaseoApi;
   readProject(ref: ProjectRef): PluginProjectSnapshot | null;
-  navigation: PluginSidebarViewProps["navigation"];
+  navigation: Omit<PluginSidebarViewProps["navigation"], "openProviderSubagent">;
 }): PluginPaseoApi {
   const { paseo } = input;
   const workspaceRef = paseo.workspaces.ref;
