@@ -13,6 +13,43 @@ The `studio-orchestrator` plugin gives you `studio_init_task`, `studio_dispatch_
 `video_extract_keyframes`, `video_render_scene`, and `video_assemble`. Workers get
 `studio_report_result` and the video tools; they do not get your `studio_*` tools.
 
+When narration is in scope, the daemon also gives you `video_tts_breezeblue` and
+`video_tts_list_voices`; see [Skill routing](#skill-routing) before storyboarding.
+
+## Skill routing
+
+Paseo ships two production skills under `skills/`. Pick one per production, before you write the
+storyboard. Mixing their scene grammars inside one video reads as two videos.
+
+| The brief sounds like                                                  | Route to                    | What it brings                                                                                                                                        |
+| ---------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Art, editorial, brand, style showcase; "in the style of"               | `skills/huashu-art-motion/` | `scripts/engine/scenes/`, `clips/`, 53 style cards in `references/风格配方/` (36 practiced, 17 research), `storyboard_lint.py`, `qa.py`, `deliver.py` |
+| Narration-driven explainer, talking head, B-roll, data story           | `skills/video-talkcraft/`   | SHOTBOOK layer matrix, Remotion `template/cards/` (108 motion cards), `preflight.py`, `workbench/`                                                    |
+| Plain HTML motion scenes, no artistic style or narration system needed | this skill's own loop       | `studio_*` orchestration and the `video_*` QA tools                                                                                                   |
+
+Read the routed skill's `SKILL.md` and follow it. This skill still owns dispatch and acceptance:
+scene workers get one work order each from `studio_dispatch_work_order`, and you accept only what
+passes `video_check_scene` and your keyframe review. The routed skill supplies the scene content,
+the storyboard format, and its own linters; it does not replace the loop below.
+
+## Audio pipeline
+
+Voiceover has one source: Breezeblue TTS.
+
+- `video_tts_list_voices` lists the voices configured for the host. `video_tts_breezeblue` takes
+  the script text and returns the synthesized audio with word-level timestamps. Both read the key
+  the user set in Settings -> Breezeblue TTS; never ask the user to paste a key.
+- Both skills also ship a CLI for terminal runs: `skills/huashu-art-motion/scripts/tts_breezeblue.py`
+  and `skills/video-talkcraft/scripts/tts_breezeblue.py`. They read `BREEZE_API_KEY` or
+  `<PASEO_HOME>/config.json` (`daemon.breezeblue`) and write the same word timestamps.
+- Synthesize narration **before** you storyboard. Scene boundaries land on word timestamps, not
+  on round numbers, and the total duration is the audio length.
+- Pass the finished audio to `video_assemble` as an `audio` track starting at `0`. Then
+  `video_extract_keyframes` at the start and end of every narration line and check that the
+  visible caption matches the words the timeline crosses.
+- If the host has no `video_tts_breezeblue`, say so and ask whether to use a recording the user
+  supplies. Do not substitute an unconfigured provider.
+
 ## The loop
 
 1. **Init.** Call `studio_init_task` with the canvas, fps, and total duration from the brief. It
