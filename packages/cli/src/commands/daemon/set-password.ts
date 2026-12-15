@@ -208,7 +208,13 @@ async function tryConnectLiveClient(
       instance,
       timeout: 2_000,
     });
-    return { client, connectedPassword: undefined };
+    return {
+      client,
+      connectedPassword:
+        !instance.ownerEndpoint && instance.listen
+          ? resolveDaemonPassword(instance.listen)
+          : undefined,
+    };
   }
   const client = await connectToDaemon({
     target,

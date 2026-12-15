@@ -24,7 +24,7 @@ function promptSequence(values: string[]): PromptPassword {
   };
 }
 
-async function startFakeSetPasswordServer(home: string) {
+async function startFakeSetPasswordServer(home: string, ipc: boolean) {
   const seenHellos: Array<{ auth?: { kind?: string; token?: string; password?: string } }> = [];
   const seenSetRequests: Array<{ password: string | null; currentPassword?: string }> = [];
 
@@ -58,7 +58,7 @@ async function startFakeSetPasswordServer(home: string) {
                 permissions: ["workspace.read", "workspace.write"],
                 passwordConfigured: true,
                 passwordManagedByEnv: false,
-                localCredentialAuth: true,
+                localCredentialAuth: ipc,
                 features: { daemonPasswordManagement: true },
               },
             },
@@ -94,9 +94,13 @@ async function startFakeSetPasswordServer(home: string) {
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(ownerEndpoint(home), resolve));
+  await new Promise<void>((resolve) => {
+    if (ipc) server.listen(ownerEndpoint(home), resolve);
+    else server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
   return {
-    listen: "127.0.0.1:6767",
+    listen: address && typeof address !== "string" ? `127.0.0.1:${address.port}` : "127.0.0.1:1",
     seenHellos,
     seenSetRequests,
     close: async () => {
@@ -267,40 +271,48 @@ describe("daemon set-password command", () => {
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
 
-  test("sets the password over IPC without sending PASEO_PASSWORD", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-fallback-"));
-    homes.push(home);
-    const previousPassword = process.env.PASEO_PASSWORD;
-    const fakeServer = await startFakeSetPasswordServer(home);
-    await writeFile(
-      path.join(home, "paseo.pid"),
-      JSON.stringify({
-        pid: process.pid,
-        startedAt: new Date().toISOString(),
-        hostname: hostname(),
-        uid: typeof process.getuid === "function" ? process.getuid() : 0,
-        listen: fakeServer.listen,
-      }),
-    );
-
-    try {
-      process.env.PASEO_PASSWORD = "old-secret";
-      const okRes = await runSetPasswordCommand(
-        {
-          home,
-          daemonTarget: { kind: "instance", home },
-          promptPassword: promptSequence(["new-secret", "new-secret"]),
-        },
-        {} as Command,
+  test.each([true, false])(
+    "sets the password using the advertised transport (IPC available: %s)",
+    async (ipc) => {
+      const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-fallback-"));
+      homes.push(home);
+      const previousPassword = process.env.PASEO_PASSWORD;
+      const fakeServer = await startFakeSetPasswordServer(home, ipc);
+      await writeFile(
+        path.join(home, "paseo.pid"),
+        JSON.stringify({
+          pid: process.pid,
+          startedAt: new Date().toISOString(),
+          hostname: hostname(),
+          uid: typeof process.getuid === "function" ? process.getuid() : 0,
+          listen: fakeServer.listen,
+          ...(ipc ? { ownerEndpoint: ownerEndpoint(home) } : {}),
+        }),
       );
-      expect(okRes.data.appliedLive).toBe(true);
-      expect(okRes.data.action).toBe("password_set");
-      expect(fakeServer.seenHellos).toEqual([{ auth: undefined }]);
-      expect(fakeServer.seenSetRequests).toEqual([{ password: "new-secret" }]);
-    } finally {
-      if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
-      else process.env.PASEO_PASSWORD = previousPassword;
-      await fakeServer.close();
-    }
-  });
+
+      try {
+        process.env.PASEO_PASSWORD = "old-secret";
+        const okRes = await runSetPasswordCommand(
+          {
+            home,
+            daemonTarget: { kind: "instance", home },
+            promptPassword: promptSequence(["new-secret", "new-secret"]),
+          },
+          {} as Command,
+        );
+        expect(okRes.data.appliedLive).toBe(true);
+        expect(okRes.data.action).toBe("password_set");
+        expect(fakeServer.seenHellos).toEqual([
+          { auth: ipc ? undefined : { kind: "password", password: "old-secret" } },
+        ]);
+        expect(fakeServer.seenSetRequests).toEqual([
+          { password: "new-secret", ...(ipc ? {} : { currentPassword: "old-secret" }) },
+        ]);
+      } finally {
+        if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
+        else process.env.PASEO_PASSWORD = previousPassword;
+        await fakeServer.close();
+      }
+    },
+  );
 });

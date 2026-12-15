@@ -411,7 +411,10 @@ describe("upsertDesktopDaemonConnection", () => {
 
   it("adds the owner socket to a saved daemon on upgrade", async () => {
     const fake = createFakeStore([makeRelayOnlyHost("srv_desktop")]);
-    await upsertDesktopDaemonConnection(fake.store, makeStatus({ listen: "/tmp/owner.sock" }));
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
     expect(fake.upserts).toMatchObject([
       { listenAddress: "/tmp/owner.sock", serverId: "srv_desktop" },
     ]);

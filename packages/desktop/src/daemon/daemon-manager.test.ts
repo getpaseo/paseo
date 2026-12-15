@@ -186,11 +186,21 @@ describe("daemon-manager commands", () => {
       hostname: hostname(),
       uid: process.getuid?.() ?? 0,
       listen: "0.0.0.0:6799",
+      ownerEndpoint: ownerEndpoint(mocks.paseoHome),
     };
     writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(instance));
     mocks.runExternalCliJsonCommand.mockResolvedValue({ ...instance, localDaemon: "running" });
     const status = await createDaemonCommandHandlers().desktop_daemon_status();
-    expect(status.listen).toMatch(process.platform === "win32" ? /paseo-owner-/ : /owner[.]sock$/);
+    expect(status.listen).toBe(instance.listen);
+    expect(status.ownerEndpoint).toBe(instance.ownerEndpoint);
+    mocks.runExternalCliJsonCommand.mockResolvedValue({
+      ...instance,
+      ownerEndpoint: undefined,
+      localDaemon: "running",
+    });
+    const older = await createDaemonCommandHandlers().desktop_daemon_status();
+    expect(older.ownerEndpoint).toBeUndefined();
+    expect(older.listen).toBe(instance.listen);
   });
   it("reports an errored daemon when the local daemon state cannot be read", async () => {
     mkdirSync(mocks.paseoHome);
@@ -281,6 +291,7 @@ describe("desktop stops and terminals", () => {
       hostname: "host",
       uid: 501,
       listen: "127.0.0.1:6799",
+      ownerEndpoint: ownerEndpoint("/tmp/paseo-home"),
     };
     const stopInstance = (async (
       _home: string,
@@ -290,7 +301,7 @@ describe("desktop stops and terminals", () => {
       },
     ) => {
       stops.push({ keepTerminals: options.keepTerminals });
-      await options.requestShutdown?.({ listen: instance.listen });
+      await options.requestShutdown?.(instance);
       return { action: "stopped", pid: instance.pid, forced: false, usedLifecycleRpc: true };
     }) as unknown as NonNullable<Parameters<typeof stopCapturedDaemon>[0]["stopInstance"]>;
     return {
@@ -305,6 +316,21 @@ describe("desktop stops and terminals", () => {
       } as Omit<Parameters<typeof stopCapturedDaemon>[0], "reason" | "keepTerminals">,
     };
   }
+
+  it("stops a pre-IPC daemon at its advertised address during a version upgrade", async () => {
+    const calls: string[][] = [];
+    const harness = stopHarness(async (args) => {
+      calls.push(args);
+      return { action: "shutdown_requested" };
+    });
+    delete harness.input.instance.ownerEndpoint;
+    await stopCapturedDaemon({
+      ...harness.input,
+      reason: "version_mismatch",
+      keepTerminals: false,
+    });
+    expect(calls).toEqual([["daemon", "stop", "--host", "127.0.0.1:6799", "--json"]]);
+  });
 
   it("asks the daemon to keep its terminals on an app update", async () => {
     const calls: string[][] = [];

@@ -9,7 +9,6 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
   isSameDaemonInstance,
-  ownerEndpoint,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
 import {
@@ -77,6 +76,7 @@ export interface DesktopDaemonStatus {
   serverId: string;
   status: DesktopDaemonState;
   listen: string | null;
+  ownerEndpoint?: string;
   hostname: string | null;
   pid: number | null;
   home: string;
@@ -179,7 +179,8 @@ function statusFromDaemonProbe(
   return {
     serverId: typeof payload.serverId === "string" ? payload.serverId : "",
     status,
-    listen: processAlive ? ownerEndpoint(home) : null,
+    listen: typeof payload.listen === "string" ? payload.listen : null,
+    ownerEndpoint: typeof payload.ownerEndpoint === "string" ? payload.ownerEndpoint : undefined,
     hostname:
       status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
     pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
@@ -400,12 +401,12 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
       instance: input.instance,
       timeoutMs: 15_000,
       keepTerminals: keep,
-      requestShutdown: async () => {
+      requestShutdown: async (ready) => {
         await runCliJson([
           "daemon",
           "stop",
           "--host",
-          ownerEndpoint(input.home),
+          ready.ownerEndpoint ?? ready.listen,
           ...(keep ? ["--keep-terminals"] : []),
           "--json",
         ]);

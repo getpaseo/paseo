@@ -34,6 +34,7 @@ describe("pid-lock ownership", () => {
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(ownerPid);
       expect(lock?.listen).toBeNull();
+      expect(lock?.ownerEndpoint).toBeUndefined();
       expect(lock?.heartbeat).toBe(true);
 
       await (
@@ -46,6 +47,9 @@ describe("pid-lock ownership", () => {
 
       const updatedLock = await getPidLockInfo(paseoHome);
       expect(updatedLock?.listen).toBe("127.0.0.1:6767");
+      expect(updatedLock?.ownerEndpoint).toMatch(
+        process.platform === "win32" ? /paseo-owner-/ : /owner[.]sock$/,
+      );
 
       await (
         releasePidLock as unknown as (home: string, options: { ownerPid: number }) => Promise<void>

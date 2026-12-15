@@ -29,12 +29,11 @@ export async function upsertDesktopDaemonConnection(
   if (!serverId) {
     return { ok: false, error: "Desktop daemon did not return a server id." };
   }
-  const listenAddress = daemon.listen?.trim() ?? "";
+  const listenAddress = daemon.ownerEndpoint ?? daemon.listen?.trim() ?? "";
   const existing = store.getHosts().find((host) => host.serverId === serverId);
   const connection = connectionFromListen(listenAddress);
   if (existing) {
-    if (connection?.type !== "directSocket" && connection?.type !== "directPipe")
-      return { ok: true };
+    if (!daemon.ownerEndpoint || !connection) return { ok: true };
     if (existing.connections.some((c) => c.id === connection.id)) return { ok: true };
   }
   if (!listenAddress) {

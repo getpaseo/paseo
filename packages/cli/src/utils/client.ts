@@ -10,7 +10,6 @@ import {
   waitForDaemonReady,
   resolvePaseoHome,
   type DaemonInstance,
-  ownerEndpoint,
 } from "@getpaseo/server/daemon-files";
 import { describeDaemonTarget, type DaemonTarget } from "./daemon-target.js";
 export type { DaemonTarget } from "./daemon-target.js";
@@ -232,10 +231,14 @@ function resolveCliClientInfo(): HelloClientInfo {
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
   const timeout = options.timeout ?? defaultConnectTimeout(options.target);
   const home = resolveClientPaseoHome(options.target);
-  if (options.target.kind === "instance")
-    await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance });
-  const host = options.target.kind === "instance" ? ownerEndpoint(home) : options.target.host;
-  const password = options.target.kind === "endpoint" ? resolveDaemonPassword(host) : undefined;
+  // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
+  // Already running supervisors publish only listen. Never retry a failed owner socket over TCP.
+  const target =
+    options.target.kind === "instance"
+      ? await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance })
+      : { listen: options.target.host, ownerEndpoint: undefined };
+  const host = target.ownerEndpoint ?? target.listen;
+  const password = target.ownerEndpoint ? undefined : resolveDaemonPassword(host);
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",

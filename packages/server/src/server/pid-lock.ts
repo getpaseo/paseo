@@ -4,6 +4,7 @@ import type { FileHandle } from "node:fs/promises";
 import { ensurePrivateDirectory } from "./private-files.js";
 import { join } from "node:path";
 import { uptime } from "node:os";
+import { ownerEndpoint } from "./owner-endpoint.js";
 import { getHostName } from "./host-name.js";
 
 export interface PidLockInfo {
@@ -12,6 +13,7 @@ export interface PidLockInfo {
   hostname: string;
   uid: number;
   listen: string | null;
+  ownerEndpoint?: string;
   serverId?: string | null;
   desktopManaged?: boolean;
   heartbeat?: true;
@@ -28,18 +30,23 @@ function isOptionalNullableString(value: unknown): value is string | null | unde
 
 function parseOptionalPidLockFields(
   record: Record<string, unknown>,
-): Pick<PidLockInfo, "serverId" | "desktopManaged" | "heartbeat" | "bootId"> | null {
+): Pick<
+  PidLockInfo,
+  "ownerEndpoint" | "serverId" | "desktopManaged" | "heartbeat" | "bootId"
+> | null {
   if (!isOptionalNullableString(record.serverId)) return null;
   if (record.desktopManaged !== undefined && typeof record.desktopManaged !== "boolean") {
     return null;
   }
   if (record.heartbeat !== undefined && record.heartbeat !== true) return null;
+  if (!isOptionalString(record.ownerEndpoint)) return null;
   if (!isOptionalString(record.bootId)) return null;
 
   return {
     ...(record.serverId !== undefined ? { serverId: record.serverId } : {}),
     ...(record.desktopManaged !== undefined ? { desktopManaged: record.desktopManaged } : {}),
     ...(record.heartbeat !== undefined ? { heartbeat: record.heartbeat } : {}),
+    ...(record.ownerEndpoint ? { ownerEndpoint: record.ownerEndpoint } : {}),
     ...(record.bootId !== undefined ? { bootId: record.bootId } : {}),
   };
 }
@@ -419,6 +426,7 @@ export async function updatePidLock(
     const updatedLock: PidLockInfo = {
       ...existingLock,
       ...patch,
+      ownerEndpoint: patch.listen ? ownerEndpoint(paseoHome) : undefined,
     };
     await fd.truncate(0);
     await fd.writeFile(JSON.stringify(updatedLock));
