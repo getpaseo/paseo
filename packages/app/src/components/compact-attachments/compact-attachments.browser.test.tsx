@@ -5,11 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { composerMinInputHeight } from "@/constants/presentation";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ComposerInputPresentation } from "@/composer/input/presentation";
-import "@/i18n/i18next";
+import { i18n } from "@/i18n/i18next";
 import { CompactAttachments, type AttachmentEntry } from "./index";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
-beforeEach(() => vi.stubGlobal("React", React));
+beforeEach(async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+});
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -65,29 +68,41 @@ function fileEntry(name: string, onRemove: (() => void) | null): AttachmentEntry
 const sixFiles = (onRemove: (() => void) | null) =>
   Array.from({ length: 6 }, (_, i) => fileEntry(`data_cached_${i}.csv`, onRemove));
 
-it("is one summary line that keeps the composer's text and toolbar inside the cap", () => {
-  const CAP = 147;
-  const noop = () => {};
-  mount(
-    <View testID="cap" style={{ width: 360, maxHeight: CAP }}>
+const CAP = 147;
+const noop = () => {};
+const capStyle = { width: 360, maxHeight: CAP };
+const textStyle = { height: composerMinInputHeight };
+const toolbarStyle = { height: 32 };
+const wrapperStyle = { flexShrink: 1, flexDirection: "column", gap: 12, padding: 8 } as const;
+const text = <View testID="text" style={textStyle} />;
+const toolbar = <View testID="toolbar" style={toolbarStyle} />;
+const tray = <CompactAttachments entries={sixFiles(noop)} fill />;
+
+function CappedComposer() {
+  return (
+    <View testID="cap" style={capStyle}>
       <ComposerInputPresentation
         fullscreen={false}
         controlSizing="touch"
-        surface={<View testID="text" style={{ height: composerMinInputHeight }} />}
-        toolbar={<View testID="toolbar" style={{ height: 32 }} />}
+        surface={text}
+        toolbar={toolbar}
         send={null}
         error={null}
         onExit={noop}
         inputWrapperRef={null}
-        inputWrapperStyle={{ flexShrink: 1, flexDirection: "column", gap: 12, padding: 8 }}
+        inputWrapperStyle={wrapperStyle}
         inputPointerEvents="auto"
-        attachmentSlot={<CompactAttachments entries={sixFiles(noop)} fill />}
+        attachmentSlot={tray}
         showFullscreenButton={false}
         onEnter={noop}
         overlay={null}
       />
-    </View>,
+    </View>
   );
+}
+
+it("is one summary line that keeps the composer's text and toolbar inside the cap", () => {
+  mount(<CappedComposer />);
 
   const cap = find("cap").getBoundingClientRect();
   expect(find("toolbar").getBoundingClientRect().bottom).toBeLessThanOrEqual(cap.bottom);

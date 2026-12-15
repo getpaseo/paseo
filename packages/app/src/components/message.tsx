@@ -453,7 +453,7 @@ interface UserMessageAttachmentsProps {
   attachments: AgentAttachment[];
   hasText: boolean;
   client?: DaemonClient | null;
-  serverId: string;
+  serverId?: string;
   onOpenImage: (metadata: AttachmentMetadata) => void;
 }
 
