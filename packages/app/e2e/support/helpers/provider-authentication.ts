@@ -301,19 +301,35 @@ export async function expectLoginOnlyConnected(journey: AuthenticationJourney, n
   await expect(journey.page.getByText(`Connected · ${name}`, { exact: true })).toBeVisible();
 }
 
-export async function expectEnvOverride(journey: AuthenticationJourney, envKey: string) {
-  await expect(journey.page.getByText(`Connected via ${envKey}`, { exact: true })).toBeVisible();
+async function expectEnvOverrideState(
+  journey: AuthenticationJourney,
+  expectedHeading: string,
+  expectedHint: string,
+) {
+  await expect(journey.page.getByText(expectedHeading, { exact: true })).toBeVisible();
   await expect(journey.page.getByText("Environment override", { exact: true })).toBeVisible();
-  await expect(
-    journey.page.getByText(`Clear ${envKey} in the host environment to manage sign-in here`, {
-      exact: true,
-    }),
-  ).toBeVisible();
+  await expect(journey.page.getByText(expectedHint, { exact: true })).toBeVisible();
   await expect(
     journey.page.getByRole("button", { name: /^(Sign in|Disconnect|Revoke)/ }),
   ).toHaveCount(0);
   await expect(journey.page.getByRole("button", { name: /^Sign-in method \(/ })).toHaveCount(0);
   await expect(journey.page.getByText("Sign-in complete", { exact: true })).toHaveCount(0);
+}
+
+export async function expectEnvOverride(journey: AuthenticationJourney, envKey: string) {
+  await expectEnvOverrideState(
+    journey,
+    `Connected via ${envKey}`,
+    `Clear ${envKey} in the host environment to manage sign-in here`,
+  );
+}
+
+export async function expectEnvOverrideWithoutKey(journey: AuthenticationJourney) {
+  await expectEnvOverrideState(
+    journey,
+    "Connected via environment variable",
+    "Clear this variable in the host environment to manage sign-in here",
+  );
 }
 
 export async function injectUnknownAuthActionOnAttempt(page: Page) {

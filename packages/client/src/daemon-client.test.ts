@@ -12799,3 +12799,50 @@ test("listProviderSubagents passes includeArchived and archiveProviderSubagents 
     error: null,
   });
 });
+
+test("authentication.start enforces isLocalClient: false when transport.local === false", async () => {
+  for (const local of [false, true]) {
+    const mock = createMockTransport();
+    mock.transport.local = local;
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: `clsk_unit_auth_local_${String(local)}`,
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ preserveSent: true, features: { pluginAuthentication: true } });
+    await connecting;
+
+    const sentBeforeDefault = mock.sent.length;
+    void client.authentication.start("demo-source", "default").catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeDefault));
+    const defaultPayload = parseSentFrame(mock.sent[sentBeforeDefault]) as {
+      type?: string;
+      isLocalClient?: boolean;
+    };
+    expect(defaultPayload).toMatchObject({
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+    });
+    if (local) {
+      expect("isLocalClient" in defaultPayload).toBe(false);
+    } else {
+      expect(defaultPayload.isLocalClient).toBe(false);
+    }
+
+    // Even if a caller passes { isLocalClient: true } on a non-local transport, client still sends false.
+    const sentBeforeForced = mock.sent.length;
+    void client.authentication
+      .start("demo-source", "default", { isLocalClient: true })
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeForced));
+    const forcedPayload = parseSentFrame(mock.sent[sentBeforeForced]) as {
+      isLocalClient?: boolean;
+    };
+    expect(forcedPayload.isLocalClient).toBe(local);
+  }
+});

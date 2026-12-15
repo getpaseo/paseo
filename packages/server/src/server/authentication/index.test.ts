@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { z } from "zod";
 import { AuthenticationService } from "./index.js";
 
 test("a cancelled attempt never admits credential storage", async () => {
@@ -295,7 +296,6 @@ test("a change arriving as a status check settles is rechecked", async () => {
 });
 
 test("unloading an inline worker keeps an admitted writer excluded until its save settles", async () => {
-  const { z } = await import("zod");
   const { createAuthenticationWorker } = await import("./worker.js");
   const { createAuthenticationPluginBridge } = await import("./index.js");
   const host = new AuthenticationService();
@@ -744,6 +744,225 @@ test("retired source completing an admitted save still refreshes and notifies ac
     expect(notified).toContain("active-b");
 
     regB.unregister();
+  } finally {
+    host.close();
+  }
+});
+
+test("rejects mismatched credential/acquire pairs and empty credentialBindingKey", () => {
+  const host = new AuthenticationService({ now: Date.now });
+  try {
+    expect(() =>
+      host.registerSource({
+        id: "cred-only",
+        label: "Cred only",
+        credential: { id: "demo.key", schema: z.object({ key: z.string() }) },
+        methods: [{ id: "save", label: "Save" }],
+        async status() {
+          return { status: "sign_in_required", reason: "missing" };
+        },
+        async authenticate() {},
+        async disconnect() {},
+      } as unknown as Parameters<typeof host.registerSource>[0]),
+    ).toThrow("Authentication source must define both credential and acquire, or neither");
+
+    expect(() =>
+      host.registerSource({
+        id: "acquire-only",
+        label: "Acquire only",
+        methods: [{ id: "save", label: "Save" }],
+        async status() {
+          return { status: "sign_in_required", reason: "missing" };
+        },
+        async authenticate() {},
+        async acquire() {
+          return { status: "unavailable", message: "missing" };
+        },
+        async disconnect() {},
+      } as unknown as Parameters<typeof host.registerSource>[0]),
+    ).toThrow("Authentication source must define both credential and acquire, or neither");
+
+    expect(() =>
+      host.registerSource({
+        id: "empty-binding",
+        label: "Empty binding",
+        credentialBindingKey: "",
+        methods: [{ id: "save", label: "Save" }],
+        async status() {
+          return { status: "sign_in_required", reason: "missing" };
+        },
+        async authenticate() {},
+        async disconnect() {},
+      }),
+    ).toThrow("Authentication source credentialBindingKey must not be empty");
+  } finally {
+    host.close();
+  }
+});
+
+test("credentialBindingKey covers retired disconnects, revoke locks, acquire forceRefresh, mixed siblings, and publish aborts", async () => {
+  const host = new AuthenticationService({ now: Date.now });
+  let sharedAccount: string | undefined = "InitialUser";
+  let disconnectStarted!: () => void;
+  let releaseDisconnect!: () => void;
+  const disconnectGate = new Promise<void>((resolve) => {
+    releaseDisconnect = resolve;
+  });
+  let revokeStarted!: () => void;
+  let releaseRevoke!: () => void;
+  const revokeGate = new Promise<void>((resolve) => {
+    releaseRevoke = resolve;
+  });
+
+  const regA = host.registerSource({
+    id: "inproc-retire-disconnect",
+    label: "Inproc A",
+    credentialBindingKey: "mixed:shared",
+    methods: [{ id: "save", label: "Save" }],
+    async status() {
+      return sharedAccount
+        ? { status: "connected", accountLabel: sharedAccount }
+        : { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate() {},
+    async disconnect() {
+      disconnectStarted();
+      await disconnectGate;
+      sharedAccount = undefined;
+    },
+  });
+
+  // Register a worker-style port source sharing the same credentialBindingKey.
+  host.register({
+    pluginId: "worker-plugin",
+    credentialBindingKey: "mixed:shared",
+    metadata: {
+      id: "worker-b",
+      label: "Worker B",
+      credentialType: "demo.token.v1",
+      methods: [{ id: "save", label: "Save" }],
+      supportsRevoke: true,
+    },
+    port: {
+      async call(operation, input) {
+        if (operation === "status") {
+          return sharedAccount
+            ? { status: "connected", accountLabel: sharedAccount }
+            : { status: "sign_in_required", reason: "missing" };
+        }
+        if (operation === "acquire") {
+          const { forceRefresh } = z.object({ forceRefresh: z.boolean() }).parse(input);
+          if (forceRefresh) {
+            sharedAccount = undefined;
+            return { status: "sign_in_required", reason: "rejected" };
+          }
+          return sharedAccount
+            ? { status: "available", value: { token: "t" } }
+            : { status: "sign_in_required", reason: "missing" };
+        }
+        if (operation === "revoke") {
+          revokeStarted();
+          await revokeGate;
+          sharedAccount = undefined;
+          return null;
+        }
+        return null;
+      },
+      cancel() {},
+    },
+  });
+
+  // Separate binding source verifies publish rejection aborts flow.signal matching worker parity.
+  let publishAborted = false;
+  const regPublish = host.registerSource({
+    id: "publish-abort",
+    label: "Publish Abort",
+    methods: [{ id: "run", label: "Run" }],
+    async status() {
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate(_m, flow) {
+      flow.publish({
+        message: "invalid",
+        actions: [{ type: "open_url", url: "javascript:alert(1)", label: "Bad" }],
+      });
+      publishAborted = flow.signal.aborted;
+    },
+    async disconnect() {},
+  });
+
+  try {
+    await expect
+      .poll(() =>
+        host.list().every((s) => s.status.status === "connected" || s.id === "publish-abort"),
+      )
+      .toBe(true);
+
+    // 1. Mixed in-process + worker sibling: revoke on worker B serializes A until settled.
+    const revokePending = new Promise<void>((resolve) => {
+      revokeStarted = resolve;
+    });
+    const revoking = host.disconnect({ owner: "owner-b", sourceId: "worker-b", revoke: true });
+    await revokePending;
+    expect(() =>
+      host.start({ owner: "owner-a", sourceId: "inproc-retire-disconnect", methodId: "save" }),
+    ).toThrow(/busy/);
+    releaseRevoke();
+    await revoking;
+    await expect
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .toEqual({ status: "sign_in_required", reason: "missing" });
+
+    // Restore account and verify acquire({ forceRefresh: true }) refreshes in-process sibling A.
+    sharedAccount = "RenewedUser";
+    host.changed("worker-b");
+    await expect
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .toEqual({ status: "connected", accountLabel: "RenewedUser" });
+
+    const notified: string[] = [];
+    host.subscribe((sourceId) => notified.push(sourceId));
+    const acquired = await host.acquire({
+      pluginId: "consumer",
+      request: { sourceId: "worker-b", credentialType: "demo.token.v1", forceRefresh: true },
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(acquired).toEqual({ status: "sign_in_required", reason: "rejected" });
+    await expect
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .toEqual({ status: "sign_in_required", reason: "missing" });
+    expect(notified).toContain("inproc-retire-disconnect");
+
+    // 2. Retired source A completing disconnect still refreshes surviving worker B.
+    sharedAccount = "BeforeRetiredDisconnect";
+    host.changed("worker-b");
+    await expect
+      .poll(() => host.list().find((s) => s.id === "worker-b")?.status)
+      .toEqual({ status: "connected", accountLabel: "BeforeRetiredDisconnect" });
+
+    notified.length = 0;
+    const discStarted = new Promise<void>((resolve) => {
+      disconnectStarted = resolve;
+    });
+    const disconnecting = host.disconnect({
+      owner: "owner-a",
+      sourceId: "inproc-retire-disconnect",
+      revoke: false,
+    });
+    await discStarted;
+    regA.unregister();
+    releaseDisconnect();
+    await disconnecting;
+    await expect
+      .poll(() => host.list().find((s) => s.id === "worker-b")?.status)
+      .toEqual({ status: "sign_in_required", reason: "missing" });
+    expect(notified).toContain("worker-b");
+
+    // 3. Invalid host publish aborts controller in registerSource without throwing out of flow.publish.
+    const pubAttempt = host.start({ owner: "owner-p", sourceId: "publish-abort", methodId: "run" });
+    await expect.poll(() => host.get({ owner: "owner-p", id: pubAttempt.id }).state).toBe("failed");
+    expect(publishAborted).toBe(true);
+    regPublish.unregister();
   } finally {
     host.close();
   }

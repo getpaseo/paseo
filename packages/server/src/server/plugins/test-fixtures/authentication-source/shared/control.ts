@@ -15,6 +15,7 @@ export const control = defineRpc({
       "inspect",
       "renewable",
       "env-override",
+      "env-override-no-key",
       "env-override-clear",
       "login-only-reset",
     ]),

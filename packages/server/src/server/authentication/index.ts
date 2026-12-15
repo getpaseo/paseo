@@ -158,15 +158,20 @@ export class AuthenticationService {
           attemptId = z.object({ attemptId: z.string() }).parse(input).attemptId;
           inProcessAttempts.set(attemptId, controller);
         }
+        let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
-          return await executeAuthenticationSourceOperation({
+          const execution = executeAuthenticationSourceOperation({
             source: source as AuthenticationSource<JsonValue>,
             operation,
             input,
             signal: controller.signal,
             flowCallbacks: {
               publish: (id, step) => {
-                this.publish({ pluginId: ownerId, id, raw: step });
+                try {
+                  this.publish({ pluginId: ownerId, id, raw: step });
+                } catch {
+                  controller.abort();
+                }
               },
               requestInput: (id, step) => this.requestInput({ pluginId: ownerId, id, raw: step }),
               admitCommit: async (id) => {
@@ -177,7 +182,20 @@ export class AuthenticationService {
               },
             },
           });
+          if (operation !== "status" && operation !== "acquire") {
+            return await execution;
+          }
+          // Match worker bridge parity: bound status/acquire probes at 30s so a hung handler cannot wedge checks.
+          void execution.catch(() => {});
+          return await new Promise((resolve, reject) => {
+            timeout = setTimeout(() => {
+              controller.abort();
+              reject(new Error("Authentication operation aborted"));
+            }, 30_000);
+            execution.then(resolve, reject);
+          });
         } finally {
+          clearTimeout(timeout);
           signal.removeEventListener("abort", abort);
           if (attemptId !== undefined) inProcessAttempts.delete(attemptId);
         }
@@ -295,6 +313,14 @@ export class AuthenticationService {
       }
     }
   }
+  private refreshSiblings(source: Source): void {
+    if (!source.credentialBindingKey) return;
+    for (const sibling of this.sources.values()) {
+      if (sibling !== source && this.sharesBinding(source, sibling)) {
+        this.refreshStatus(sibling.metadata.id);
+      }
+    }
+  }
   private refreshStatus(id: string): void {
     const source = this.sources.get(id);
     if (!source) return;
@@ -390,6 +416,9 @@ export class AuthenticationService {
         result = { status: "sign_in_required", reason: "expired" };
       outcome = result.status;
       this.refreshStatus(request.sourceId);
+      if (request.forceRefresh || result.status !== "available") {
+        this.refreshSiblings(source);
+      }
       return result;
     } finally {
       this.options.logger?.info(
@@ -422,8 +451,13 @@ export class AuthenticationService {
         if (attempt.owner !== owner) throw new Error("Authentication source is busy");
         return structuredClone(attempt.snapshot);
       }
-    if (source.saving || this.findActiveSiblingSave(source))
+    const activeSave = source.saving ?? this.findActiveSiblingSave(source);
+    if (activeSave) {
+      if (activeSave.owner !== owner && active(activeSave)) {
+        throw new Error("Authentication source is busy");
+      }
       throw new Error("Authentication is finishing; wait for save or reload the source plugin");
+    }
     if (this.hasActiveSiblingMutationOrAttempt(source))
       throw new Error("Authentication source is busy");
     if (!source.metadata.methods.some((method) => method.id === methodId))
@@ -662,13 +696,11 @@ export class AuthenticationService {
   }): Promise<void> {
     const source = this.sources.get(sourceId);
     if (!source) throw new Error("Authentication source is unavailable");
-    if (source.saving) {
-      if (source.saving.owner !== owner) throw new Error("Authentication source is busy");
-      throw new Error("Authentication is finishing; wait for save or reload the source plugin");
-    }
-    const siblingSave = this.findActiveSiblingSave(source);
-    if (siblingSave) {
-      if (siblingSave.owner !== owner) throw new Error("Authentication source is busy");
+    const activeSave = source.saving ?? this.findActiveSiblingSave(source);
+    if (activeSave) {
+      if (activeSave.owner !== owner && active(activeSave)) {
+        throw new Error("Authentication source is busy");
+      }
       throw new Error("Authentication is finishing; wait for save or reload the source plugin");
     }
     if (source.mutating || this.hasActiveSiblingMutationOrAttempt(source))

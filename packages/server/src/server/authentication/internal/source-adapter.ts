@@ -30,7 +30,9 @@ export interface AuthenticationFlowCallbacks {
   saved(attemptId: string): Promise<void>;
 }
 
-const credentialBindingKeySchema = z.string().min(1);
+const credentialBindingKeySchema = z
+  .string()
+  .min(1, "Authentication source credentialBindingKey must not be empty");
 
 export function validateAuthenticationSource<T extends JsonValue>(
   source: AuthenticationSource<T>,
@@ -38,10 +40,10 @@ export function validateAuthenticationSource<T extends JsonValue>(
   const hasCredential = source.credential !== undefined;
   const hasAcquire = source.acquire !== undefined;
   if (hasCredential !== hasAcquire) {
-    throw new Error("Invalid authentication source");
+    throw new Error("Authentication source must define both credential and acquire, or neither");
   }
   if (hasCredential && (!source.credential?.schema || typeof source.acquire !== "function")) {
-    throw new Error("Invalid authentication source");
+    throw new Error("Invalid authentication source credential or acquire handler");
   }
   if (
     ![source.status, source.authenticate, source.disconnect].every((fn) => typeof fn === "function")

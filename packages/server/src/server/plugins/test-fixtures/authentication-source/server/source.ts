@@ -15,6 +15,7 @@ export function registerSource(server: PluginServerContext) {
   let release: (() => void) | undefined;
   let renewing: Promise<void> | undefined;
   let sharedLoginOnlyAccount: string | undefined;
+  let envOverrideActive = false;
   let envOverrideKey: string | undefined;
   let releaseSibling: (() => void) | undefined;
   const source: AuthenticationSource<{ key: string; displayName: string }> = {
@@ -166,8 +167,12 @@ export function registerSource(server: PluginServerContext) {
       { id: "staged", label: "Staged login" },
     ],
     async status() {
-      if (envOverrideKey) {
-        return { status: "connected", via: "env_override", envKey: envOverrideKey };
+      if (envOverrideActive) {
+        return {
+          status: "connected",
+          via: "env_override",
+          ...(envOverrideKey ? { envKey: envOverrideKey } : {}),
+        };
       }
       if (sharedLoginOnlyAccount) {
         return { status: "connected", via: "login", accountLabel: sharedLoginOnlyAccount };
@@ -223,8 +228,12 @@ export function registerSource(server: PluginServerContext) {
     credentialBindingKey: "shared-binding",
     methods: [{ id: "command", label: "Sibling command login" }],
     async status() {
-      if (envOverrideKey) {
-        return { status: "connected", via: "env_override", envKey: envOverrideKey };
+      if (envOverrideActive) {
+        return {
+          status: "connected",
+          via: "env_override",
+          ...(envOverrideKey ? { envKey: envOverrideKey } : {}),
+        };
       }
       if (sharedLoginOnlyAccount) {
         return { status: "connected", via: "login", accountLabel: sharedLoginOnlyAccount };
@@ -266,16 +275,28 @@ export function registerSource(server: PluginServerContext) {
     if (operation === "revoke-fail") revokeFail = true;
     if (operation === "revoke-ok") revokeFail = false;
     if (operation === "renewable") renewable = true;
-    if (operation === "env-override") envOverrideKey = "SYNTHETIC_DEMO_KEY";
-    if (operation === "env-override-clear") envOverrideKey = undefined;
+    if (operation === "env-override") {
+      envOverrideActive = true;
+      envOverrideKey = "SYNTHETIC_DEMO_KEY";
+    }
+    if (operation === "env-override-no-key") {
+      envOverrideActive = true;
+      envOverrideKey = undefined;
+    }
+    if (operation === "env-override-clear") {
+      envOverrideActive = false;
+      envOverrideKey = undefined;
+    }
     if (operation === "login-only-reset") {
       sharedLoginOnlyAccount = undefined;
+      envOverrideActive = false;
       envOverrideKey = undefined;
     }
     if (operation === "release") {
       release?.();
       releaseSibling?.();
       releaseSibling = undefined;
+      return { saved, renewals };
     }
     if (operation !== "inspect") {
       registration.changed();

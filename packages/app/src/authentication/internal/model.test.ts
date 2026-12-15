@@ -550,5 +550,15 @@ test("matches login-only source without credentialType and blocks mutations unde
   expect(h.starts).toBe(0);
   expect(disconnects).toBe(0);
   expect(revokes).toBe(0);
+
+  // env_override without envKey also blocks local mutations cleanly.
+  h.sources([{ ...loginOnlySource, status: { status: "connected", via: "env_override" } }]);
+  expect(model.getState().source?.status).toEqual({ status: "connected", via: "env_override" });
+  await model.start();
+  await model.disconnect();
+  await model.revoke();
+  expect(h.starts).toBe(0);
+  expect(disconnects).toBe(0);
+  expect(revokes).toBe(0);
   model.close();
 });

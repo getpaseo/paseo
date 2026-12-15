@@ -2106,6 +2106,34 @@ describe("authentication SDK boundary (Phase 1B)", () => {
           async disconnect() {},
         };
         server.registerAuthenticationSource(loginOnly);
+        // @ts-expect-error credential requires acquire
+        const invalidCredentialOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-cred-only",
+          label: "Bad",
+          credential: { id: "demo.key", schema: { parseAsync: async (v: unknown) => v } as never },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        // @ts-expect-error acquire requires credential
+        const invalidAcquireOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-acquire-only",
+          label: "Bad",
+          async acquire() {
+            return { status: "unavailable" as const, message: "missing" };
+          },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        void invalidCredentialOnly;
+        void invalidAcquireOnly;
         server.registerProvider({
           id: "login-only-provider",
           label: "Login-only provider",

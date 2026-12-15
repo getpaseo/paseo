@@ -30,6 +30,7 @@ import {
   expectUnknownActionSkipped,
   expectLoginOnlyConnected,
   expectEnvOverride,
+  expectEnvOverrideWithoutKey,
   injectUnknownAuthActionOnAttempt,
   openLoginOnlyProviderAccount,
 } from "../support/helpers/provider-authentication";
@@ -240,4 +241,6 @@ test("login-only source renders copy_command, skips unknown action types, and di
   await expectLoginOnlyConnected(authentication, "Login-only app account");
   await control(authentication, "env-override");
   await expectEnvOverride(authentication, "SYNTHETIC_DEMO_KEY");
+  await control(authentication, "env-override-no-key");
+  await expectEnvOverrideWithoutKey(authentication);
 });

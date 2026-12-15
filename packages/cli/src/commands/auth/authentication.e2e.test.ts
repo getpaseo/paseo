@@ -56,6 +56,7 @@ async function startAuthTestDaemon(finalizationMs: number, logger: pino.Logger) 
     }
     return {
       port: listenTarget.port,
+      ownerEndpoint: instance.getOwnerEndpoint(),
       paseoHome,
       close: async () => {
         await instance.stop().catch(() => undefined);
@@ -817,6 +818,79 @@ test("CLI formats env_override, copy_command actions, and forwards isLocalClient
     const humanLs = await c.run(["auth", "ls"]);
     expect(humanLs.code, humanLs.stderr).toBe(0);
     expect(humanLs.stdout).toContain("env_override (SYNTHETIC_DEMO_KEY)");
+
+    // 4. Default local CLI over ownerEndpoint (without --host) yields isLocalClient: true and --no-open -> false.
+    await c.client.invokePluginRpc("authentication-fixture", "control", {
+      operation: "login-only-reset",
+    });
+    const localHome = c.daemon.paseoHome;
+    await writeFile(
+      join(localHome, "paseo.pid"),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        listen: c.host,
+        ...(c.daemon.ownerEndpoint ? { ownerEndpoint: c.daemon.ownerEndpoint } : {}),
+        hostname: "localhost",
+        uid: process.getuid?.() ?? 0,
+      }),
+    );
+    const ipcStart = await c.run(
+      [
+        "--home",
+        localHome,
+        "auth",
+        "start",
+        "synthetic-login-only",
+        "--method",
+        "command",
+        "--json",
+      ],
+      "",
+      "",
+    );
+    expect(ipcStart.code, ipcStart.stderr).toBe(0);
+    const ipcAttemptId = JSON.parse(ipcStart.stdout).attempt.id as string;
+    const ipcObs = await c.run(
+      ["--home", localHome, "auth", "observe", ipcAttemptId, "--json"],
+      "",
+      "",
+    );
+    expect((JSON.parse(ipcObs.stdout).attempt as AuthAttempt).step?.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "show_code", code: "LOCAL-CLIENT" }),
+      ]),
+    );
+    expect(
+      (await c.run(["--home", localHome, "auth", "cancel", ipcAttemptId, "--json"], "", "")).code,
+    ).toBe(0);
+
+    const ipcNoOpen = await c.run(
+      [
+        "--home",
+        localHome,
+        "auth",
+        "login",
+        "synthetic-login-only",
+        "--method",
+        "command",
+        "--no-open",
+        "--json",
+      ],
+      "",
+      "",
+    );
+    expect(ipcNoOpen.code).toBe(2);
+    const ipcNoOpenAttempt = JSON.parse(ipcNoOpen.stdout).attempt as AuthAttempt;
+    expect(ipcNoOpenAttempt.step?.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "show_code", code: "REMOTE-CLIENT" }),
+      ]),
+    );
+    expect(
+      (await c.run(["--home", localHome, "auth", "cancel", ipcNoOpenAttempt.id, "--json"], "", ""))
+        .code,
+    ).toBe(0);
   } finally {
     await c.close();
   }

@@ -1468,6 +1468,124 @@ describe("relay external socket reconnect behavior", () => {
     expect(relaySession?.args.isSourceLocalClient?.(relaySocket)).toBe(false);
     expect(ipcSession?.args.isSourceLocalClient?.(localIpcSocket)).toBe(false);
 
+    // Loopback with proxy forwarding headers or non-loopback Host must also return false.
+    for (const headerName of [
+      "forwarded",
+      "x-forwarded-for",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-real-ip",
+    ]) {
+      const proxiedSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(server).attachSocket(proxiedSocket, {
+        headers: {
+          ...createDirectRequest().headers,
+          [headerName]: "203.0.113.42",
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+        url: "/ws",
+      });
+      proxiedSocket.emit("message", JSON.stringify(createHelloMessage(`cid-proxy-${headerName}`)));
+      await vi.waitFor(() => expect(proxiedSocket.sent.length).toBeGreaterThan(0));
+      const session = sessionMock.instances.at(-1);
+      expect(session?.args.isSourceLocalClient?.(proxiedSocket), headerName).toBe(false);
+    }
+
+    const remoteHostSocket = new MockSocket();
+    await asInternals<WebSocketServerInternals>(server).attachSocket(remoteHostSocket, {
+      headers: {
+        ...createDirectRequest().headers,
+        host: "devbox.example.com:6767",
+      },
+      socket: { remoteAddress: "127.0.0.1" },
+      url: "/ws",
+    });
+    remoteHostSocket.emit("message", JSON.stringify(createHelloMessage("cid-non-loopback-host")));
+    await vi.waitFor(() => expect(remoteHostSocket.sent.length).toBeGreaterThan(0));
+    expect(sessionMock.instances.at(-1)?.args.isSourceLocalClient?.(remoteHostSocket)).toBe(false);
+
+    // Spoofing isLocalClient: true from a relay/external/proxied socket still results in isLocalClient: false.
+    const { AuthenticationSession } = await import("./authentication/internal/session.js");
+    const { AuthenticationService } = await import("./authentication/index.js");
+    const authService = new AuthenticationService();
+    let observedLocalClient: boolean | undefined;
+    authService.registerSource({
+      id: "spoof-check",
+      label: "Spoof check",
+      methods: [{ id: "default", label: "Default" }],
+      async status() {
+        return { status: "sign_in_required", reason: "missing" };
+      },
+      async authenticate(_method, flow) {
+        observedLocalClient = flow.isLocalClient;
+        await flow.commit(async () => {});
+      },
+      async disconnect() {},
+    });
+    const authSession = new AuthenticationSession(
+      authService,
+      "owner-spoof",
+      new SessionDelivery(() => {}),
+      () => {},
+      (source) =>
+        Boolean(
+          relaySession?.args.isSourceLocalClient &&
+          (relaySession.args.isSourceLocalClient as (s?: object) => boolean)(source),
+        ),
+    );
+    await authSession.handle(
+      {
+        type: "authentication.start.request",
+        requestId: "req-spoof",
+        sourceId: "spoof-check",
+        methodId: "default",
+        isLocalClient: true,
+      },
+      relaySocket,
+    );
+    await vi.waitFor(() => expect(observedLocalClient).toBe(false));
+    authService.close();
+
+    // Real verified owner IPC socket (via startOwnerListener / isOwnerSocket) returns true.
+    if (process.platform !== "win32") {
+      const { createServer: createHttpServer } = await import("node:http");
+      const { mkdtemp, rm } = await import("node:fs/promises");
+      const { createConnection } = await import("node:net");
+      const { startOwnerListener } = await import("./owner-ipc.js");
+      const ownerRoot = await mkdtemp("/tmp/p-ws-owner-");
+      const httpServer = createHttpServer();
+      const listener = await startOwnerListener(ownerRoot, httpServer, { env: {} });
+      try {
+        expect(listener).not.toBeNull();
+        const serverSocketPromise = new Promise<import("node:net").Socket>((resolve) => {
+          httpServer.once("connection", resolve);
+        });
+        const clientConn = createConnection(listener!.endpoint);
+        const ownerNetSocket = await serverSocketPromise;
+        const ownerWs = Object.assign(new MockSocket(), {
+          pause() {},
+          resume() {},
+        });
+        await (
+          server as unknown as {
+            attachAuthenticatedSocket(ws: unknown, req: unknown): Promise<void>;
+          }
+        ).attachAuthenticatedSocket(ownerWs, {
+          headers: createDirectRequest().headers,
+          socket: ownerNetSocket,
+          url: "/ws",
+        });
+        ownerWs.emit("message", JSON.stringify(createHelloMessage("cid-real-owner-ipc")));
+        await vi.waitFor(() => expect(ownerWs.sent.length).toBeGreaterThan(0));
+        expect(sessionMock.instances.at(-1)?.args.isSourceLocalClient?.(ownerWs)).toBe(true);
+        clientConn.destroy();
+        ownerNetSocket.destroy();
+      } finally {
+        await listener?.close();
+        await rm(ownerRoot, { recursive: true, force: true });
+      }
+    }
+
     await server.close();
   });
 });

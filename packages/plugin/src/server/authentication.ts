@@ -29,19 +29,29 @@ export interface AuthFlowContext extends AuthContext {
   requestInput(step: AuthStep & { input: { label: string; secret: boolean } }): Promise<string>;
   commit(save: () => Promise<void>): Promise<void>;
 }
-export interface AuthenticationSource<T extends JsonValue = never> {
+interface AuthenticationSourceBase {
   id: string;
   label: string;
   icon?: string;
-  credential?: CredentialType<T>;
   credentialBindingKey?: string;
   methods: readonly { id: string; label: string }[];
   status(context: AuthContext): Promise<AuthStatus>;
   authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
-  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
   disconnect(context: AuthContext): Promise<void>;
   revoke?(context: AuthContext): Promise<void>;
 }
+
+export type AuthenticationSource<T extends JsonValue = never> = AuthenticationSourceBase &
+  (
+    | {
+        credential: CredentialType<T>;
+        acquire(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+      }
+    | {
+        credential?: undefined;
+        acquire?: undefined;
+      }
+  );
 export interface PluginAuthentication {
   acquire<T extends JsonValue>(request: {
     sourceId: string;
