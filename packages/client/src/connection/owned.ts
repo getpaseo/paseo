@@ -20,7 +20,7 @@ export interface OwnedSubscription<T> {
 
 interface Registration {
   start(): void;
-  disconnected(): void;
+  disconnected(error?: Error): void;
   receive(message: SessionOutboundMessage): void;
   receiveBinary(payload: Uint8Array): void;
   release(): Promise<void>;
@@ -41,6 +41,7 @@ export class OwnedSubscriptions {
   private readonly routes = new Map<string, Registration>();
   private generation = 0;
   private connected = false;
+  private terminalError: Error | undefined;
 
   constructor(private readonly host: OwnedSubscriptionsHost) {}
 
@@ -54,6 +55,7 @@ export class OwnedSubscriptions {
     let pending: Promise<void> | null = null;
     let teardown: Promise<void> | null = null;
     let disposed = false;
+    let terminalError: Error | undefined;
     let overflow = false;
     const buffered: Update[] = [];
     const observers = new Set<SubscriptionObserver<SubscriptionSnapshot<T>>>();
@@ -74,6 +76,16 @@ export class OwnedSubscriptions {
         this.host.failed(error);
       }
     };
+    const notifyError = (
+      observer: SubscriptionObserver<SubscriptionSnapshot<T>>,
+      error: unknown,
+    ) => {
+      try {
+        observer.error?.(error);
+      } catch (failure) {
+        this.host.failed(failure);
+      }
+    };
     const releaseId = async () => {
       const released = id;
       id = null;
@@ -87,6 +99,12 @@ export class OwnedSubscriptions {
         buffered.length = 0;
         overflow = true;
       }
+    };
+    const detach = () => {
+      disposed = true;
+      signal?.removeEventListener("abort", abort);
+      observers.clear();
+      buffered.length = 0;
     };
     const registration: Registration = {
       start: () => {
@@ -113,13 +131,7 @@ export class OwnedSubscriptions {
           .catch((error) => {
             if (generation !== this.generation) return;
             reject(error);
-            for (const observer of observers) {
-              try {
-                observer.error?.(error);
-              } catch (failure) {
-                this.host.failed(failure);
-              }
-            }
+            for (const observer of observers) notifyError(observer, error);
             void handle.release().catch(this.host.failed);
             this.host.failed(error);
             requestFailed?.();
@@ -130,11 +142,23 @@ export class OwnedSubscriptions {
             if (generation !== this.generation && !disposed) registration.start();
           });
       },
-      disconnected: () => {
+      disconnected: (error) => {
         id = null;
         snapshot = undefined;
         buffered.length = 0;
         overflow = false;
+        if (error === undefined || disposed) return;
+        terminalError = error;
+        reject(error);
+        // The transport is gone, so there is no subscription ID left to release.
+        pending = null;
+        const listeners = [...observers];
+        detach();
+        this.registrations.delete(registration);
+        // Notify after the connection owner finishes its state transition.
+        queueMicrotask(() => {
+          for (const observer of listeners) notifyError(observer, error);
+        });
       },
       receive: (message) => {
         if (disposed || ("payload" in message && Object.is(message.payload, snapshot))) return;
@@ -149,10 +173,7 @@ export class OwnedSubscriptions {
       },
       release: () => {
         if (teardown) return teardown;
-        disposed = true;
-        signal?.removeEventListener("abort", abort);
-        observers.clear();
-        buffered.length = 0;
+        detach();
         if (id) this.routes.delete(id);
         // A host that already accepted keeps `ready` resolved, even if released in the same tick.
         if (snapshot) resolve(snapshot);
@@ -175,6 +196,10 @@ export class OwnedSubscriptions {
       ready,
       release: registration.release,
       subscribe: (observer) => {
+        if (terminalError !== undefined) {
+          notifyError(observer, terminalError);
+          return () => {};
+        }
         if (disposed) throw new Error("Subscription released");
         observers.add(observer);
         if (overflow) {
@@ -196,7 +221,8 @@ export class OwnedSubscriptions {
       },
     };
     this.registrations.add(registration);
-    if (signal?.aborted) abort();
+    if (this.terminalError !== undefined) registration.disconnected(this.terminalError);
+    else if (signal?.aborted) abort();
     else {
       signal?.addEventListener("abort", abort, { once: true });
       registration.start();
@@ -223,16 +249,22 @@ export class OwnedSubscriptions {
     this.routes.get(subscriptionId)?.receiveBinary(payload);
   }
 
+  connecting(): void {
+    this.terminalError = undefined;
+  }
+
   restore(): void {
+    this.terminalError = undefined;
     this.connected = true;
     for (const registration of this.registrations) registration.start();
   }
 
-  disconnected(): void {
+  disconnected(error?: Error): void {
+    if (error !== undefined) this.terminalError = error;
     this.connected = false;
     this.generation++;
     this.routes.clear();
-    for (const registration of this.registrations) registration.disconnected();
+    for (const registration of this.registrations) registration.disconnected(error);
   }
 
   async close(): Promise<void> {

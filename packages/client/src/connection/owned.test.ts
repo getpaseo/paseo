@@ -124,6 +124,56 @@ test("surviving handles use new remote IDs after reconnect and released handles 
   await a.release();
 });
 
+test("a terminal disconnect fails pending and not-yet-started handles after transport disposal", async () => {
+  const c = connection();
+  const pending = c.observe();
+  c.subscriptions.disconnected();
+  const waiting = c.observe();
+  const seen: unknown[] = [];
+  for (const handle of [pending, waiting]) {
+    handle.subscribe({ snapshot: () => {}, update: () => {}, error: (error) => seen.push(error) });
+  }
+
+  const error = new Error("Transport closed");
+  c.subscriptions.disconnected(error);
+  const late = c.observe();
+  late.subscribe({ snapshot: () => {}, update: () => {}, error: (failure) => seen.push(failure) });
+  for (const handle of [pending, waiting, late]) {
+    await expect(handle.ready).rejects.toBe(error);
+    expect(handle.subscriptionId).toBeNull();
+    await handle.release();
+  }
+
+  c.subscriptions.restore();
+  c.requests[0]!("stale");
+  await Promise.resolve();
+  expect(seen).toEqual([error, error, error]);
+  expect(c.requests).toHaveLength(1);
+  expect(c.released).toEqual([]);
+});
+
+test("an in-flight handle waits for a new acknowledgement across a reconnect", async () => {
+  const c = connection();
+  const handle = c.observe();
+  const failures: unknown[] = [];
+  handle.subscribe({
+    snapshot: () => {},
+    update: () => {},
+    error: (error) => failures.push(error),
+  });
+  c.subscriptions.disconnected();
+  c.subscriptions.restore();
+  c.requests[0]!("stale");
+  await expect.poll(() => c.requests.length).toBe(2);
+  expect(handle.subscriptionId).toBeNull();
+  c.requests[1]!("restored");
+
+  await expect(handle.ready).resolves.toMatchObject({ subscriptionId: "restored" });
+  expect(failures).toEqual([]);
+  await handle.release();
+  expect(c.released).toEqual(["restored"]);
+});
+
 test("a late listener after bounded replay overflow gets a fresh snapshot", async () => {
   const c = connection();
   const handle = c.observe();
