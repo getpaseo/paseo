@@ -121,6 +121,7 @@ import {
 } from "./list-metrics";
 import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider";
 import { createWorkspaceRanker } from "./workspace-search";
+import { workspaceMruStore } from "@/workspace-switcher/mru";
 import {
   joinSubtitleParts,
   moveForArrowKey,
@@ -730,7 +731,21 @@ function useCommandCenterNavigation(input: {
 
 /** The archived rows the search placed, as Command Center results, and the line under them. */
 function workspaceResultId(workspace: WorkspaceRef | null): string | null {
-  return workspace ? `workspace:${workspace.serverId}:${workspace.workspaceId}` : null;
+  return workspace ? visitedWorkspaceResultId(workspace) : null;
+}
+
+function visitedWorkspaceResultId(workspace: WorkspaceRef): string {
+  return `workspace:${workspace.serverId}:${workspace.workspaceId}`;
+}
+
+/** The workspaces this device visited, as result IDs, most recent first. */
+function useWorkspaceVisitOrder(): readonly string[] {
+  const order = useSyncExternalStore(
+    workspaceMruStore.subscribe,
+    workspaceMruStore.getOrder,
+    workspaceMruStore.getOrder,
+  );
+  return useMemo(() => order.map(visitedWorkspaceResultId), [order]);
 }
 
 /**
@@ -899,6 +914,7 @@ function useCommandCenterState(
   useHoldArchivedAgentHead(activeWorkspace);
   const workspaceRows = useWorkspaceRows(open);
   const [rankWorkspaces] = useState(createWorkspaceRanker);
+  const visitOrder = useWorkspaceVisitOrder();
   const currentWorkspaceId = workspaceResultId(activeWorkspace);
   const {
     entries: fileSearchEntries,
@@ -937,6 +953,7 @@ function useCommandCenterState(
             sublist: activeSublist,
             query: deferredQuery,
             rankWorkspaces,
+            visitOrder,
             workspaces: workspaceRows.active,
             archived: archivedRows,
             archivedPreview,
@@ -969,6 +986,7 @@ function useCommandCenterState(
       files,
       open,
       rankWorkspaces,
+      visitOrder,
       showAll,
       showBackground,
       snapshot.contributions,

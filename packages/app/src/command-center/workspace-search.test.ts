@@ -34,8 +34,16 @@ function agent(id: string, title: string): CommandCenterWorkspaceAgent {
   return { id, title, provider: "mock" };
 }
 
-function ids(rows: readonly CommandCenterWorkspaceResult[], query: string): string[] {
-  return createWorkspaceRanker()(rows, query).map((row) => row.id);
+function rowIds(rows: readonly CommandCenterWorkspaceResult[]): string[] {
+  return rows.map((row) => row.id);
+}
+
+function ids(
+  rows: readonly CommandCenterWorkspaceResult[],
+  query: string,
+  visitOrder: readonly string[] = [],
+): string[] {
+  return createWorkspaceRanker()(rows, query, visitOrder).map((row) => row.id);
 }
 
 describe("workspace ranking", () => {
@@ -344,5 +352,70 @@ describe("workspace ranking", () => {
 
     const arrived = [...rows, workspace({ id: "late", title: "Billing" })];
     expect(rank(arrived, "billi").map((row) => row.id)).toEqual(["newer", "older", "late"]);
+  });
+
+  describe("device visit order", () => {
+    const old = workspace({ id: "old", title: "Billing old", activityAt: new Date("2026-01-01") });
+    const mid = workspace({ id: "mid", title: "Billing mid", activityAt: new Date("2026-06-01") });
+    const fresh = workspace({
+      id: "fresh",
+      title: "Billing new",
+      activityAt: new Date("2026-10-01"),
+    });
+    const rows = [fresh, mid, old];
+
+    it("lists visited workspaces first, most recently visited first, without a query", () => {
+      expect(ids(rows, "", ["old", "mid"])).toEqual(["old", "mid", "fresh"]);
+    });
+
+    it("keeps status recency for workspaces outside the visit history", () => {
+      expect(ids(rows, "", [])).toEqual(["fresh", "mid", "old"]);
+      expect(ids(rows, "", ["mid"])).toEqual(["mid", "fresh", "old"]);
+    });
+
+    it("ignores visit entries for workspaces that are not listed", () => {
+      expect(ids(rows, "", ["gone", "old"])).toEqual(["old", "fresh", "mid"]);
+    });
+
+    it("breaks ties within a match class by visit order, then status recency", () => {
+      expect(ids(rows, "billing", ["old", "mid"])).toEqual(["old", "mid", "fresh"]);
+      expect(ids(rows, "billing", ["mid"])).toEqual(["mid", "fresh", "old"]);
+    });
+
+    it("never lets a visit outrank a better match class", () => {
+      const prefix = workspace({
+        id: "prefix",
+        title: "Billing",
+        activityAt: new Date("2026-01-01"),
+      });
+      const inside = workspace({
+        id: "inside",
+        title: "Rebilling",
+        activityAt: new Date("2026-10-01"),
+      });
+      expect(ids([inside, prefix], "billing", ["inside", "prefix"])).toEqual(["prefix", "inside"]);
+    });
+
+    it("never lets a visit outrank an exact change-request hit", () => {
+      const pr = workspace({ id: "pr", title: "Unrelated", changeRequestNumber: 42 });
+      const text = workspace({ id: "text", title: "Migration 42" });
+      expect(ids([text, pr], "42", ["text"])).toEqual(["pr", "text"]);
+    });
+
+    it("never lets a visit outrank a workspace's own match over an agent match", () => {
+      const own = workspace({ id: "own", title: "Receipts" });
+      const viaAgent = workspace({
+        id: "via-agent",
+        title: "Onboarding",
+        agents: [agent("agent-receipts", "Receipts")],
+      });
+      expect(ids([viaAgent, own], "receipts", ["via-agent", "own"])).toEqual(["own", "via-agent"]);
+    });
+
+    it("ranks again when the visit order changes for the same list and query", () => {
+      const rank = createWorkspaceRanker();
+      expect(rowIds(rank(rows, "", ["old"]))).toEqual(["old", "fresh", "mid"]);
+      expect(rowIds(rank(rows, "", ["mid"]))).toEqual(["mid", "fresh", "old"]);
+    });
   });
 });
