@@ -261,8 +261,8 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
     });
     expect(dockWidth()).toBe(480);
 
-    const separator = host.querySelector(
-      '[data-testid="workspace-explorer-sidebar-resize-handle"] [role="separator"]',
+    const separator = document.querySelector(
+      '[data-testid="workspace-explorer-sidebar-resize-handle-separator"]',
     );
     expect(separator).not.toBeNull();
     const firstRect = separator!.getBoundingClientRect();

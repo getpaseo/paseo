@@ -21,9 +21,7 @@ async function beginResizeMeasurement(page: Page): Promise<void> {
 }
 
 async function previewExplorerResize(page: Page, distance: number) {
-  const handle = page
-    .getByTestId("workspace-explorer-sidebar-resize-handle")
-    .getByRole("separator");
+  const handle = page.getByTestId("workspace-explorer-sidebar-resize-handle-separator");
   const explorer = page.getByTestId("workspace-explorer-sidebar");
   const bounds = await handle.boundingBox();
   if (!bounds) throw new Error("Explorer resize handle is missing");
