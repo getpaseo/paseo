@@ -430,6 +430,102 @@ describe("archiveWorkspacesWithUndo", () => {
     });
   });
 
+  it("notes a folder left behind by an older archive without taking a newer archive's Undo", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const committed: string[] = [];
+
+    const first = startArchive({ host, toast, workspaceId: "a", committed });
+    const second = startArchive({ host, toast, workspaceId: "b", committed });
+    host.finishArchive("a", {
+      directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" },
+    });
+    await first;
+
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+      committed,
+      undone: undoLatestWorkspaceArchive(),
+      undoB: host.undoRequested("b"),
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      committed: ["a"],
+      undone: true,
+      undoB: true,
+    });
+    host.finishArchive("b", { canceled: true });
+    await second;
+  });
+
+  it("adds more workspaces to a batch whose Undo is up, and one Undo restores all of them", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const committed: string[] = [];
+    const entry = (workspaceId: string) => ({
+      client: host.client,
+      workspace: { serverId: SERVER_ID, workspaceId },
+      onArchiveCommitted: () => committed.push(workspaceId),
+    });
+
+    const batch = archiveWorkspacesWithUndo({ entries: [entry("a")], toast: toast.api });
+    host.finishArchive("a");
+    const first = await batch;
+    const more = first.archiveMore([entry("b")]);
+    host.finishArchive("b");
+    await more;
+
+    expect({
+      rows: [storedWorkspace("a"), storedWorkspace("b")],
+      undone: undoLatestWorkspaceArchive(),
+      undoA: host.undoRequested("a"),
+      undoB: host.undoRequested("b"),
+      committed,
+    }).toEqual({
+      rows: [undefined, undefined],
+      undone: true,
+      undoA: true,
+      undoB: true,
+      committed: [],
+    });
+  });
+
+  it("gives more workspaces their own Undo once the batch's Undo is gone", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const committed: string[] = [];
+    const entry = (workspaceId: string) => ({
+      client: host.client,
+      workspace: { serverId: SERVER_ID, workspaceId },
+      onArchiveCommitted: () => committed.push(workspaceId),
+    });
+
+    const batch = archiveWorkspacesWithUndo({ entries: [entry("a")], toast: toast.api });
+    host.finishArchive("a");
+    const first = await batch;
+    toast.timeOut();
+    const more = first.archiveMore([entry("b")]);
+    host.finishArchive("b");
+    await more;
+
+    expect({
+      toast: toast.shownTestID,
+      undone: undoLatestWorkspaceArchive(),
+      undoA: host.undoRequested("a"),
+      undoB: host.undoRequested("b"),
+      committed,
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      undone: true,
+      undoA: false,
+      undoB: true,
+      committed: ["a"],
+    });
+  });
+
   it("hands a blocked archive back with the host's warnings and closes its toast", async () => {
     const host = createClient();
     const toast = createToastHost();

@@ -36,6 +36,12 @@ interface UndoWindowEntry extends UndoableWorkspaceArchiveEntryInput {
 
 type ArchivedWorkspaceOutcome = Extract<WorkspaceArchiveOutcome, { status: "archived" }>;
 
+/** What the Undo toast says besides the archived count. */
+interface ToastNote {
+  message?: string;
+  variant: "default" | "warning" | "error";
+}
+
 interface UndoWindowInput {
   entries: UndoWindowEntry[];
   toast: ToastApi;
@@ -55,23 +61,21 @@ class UndoWindow {
   phase: "open" | "closed" | "undone" = "open";
   private dismissToast: DismissToast = () => {};
   private toastToken: object | null = null;
+  private toastNote: ToastNote = { variant: "default" };
 
   constructor(private readonly input: UndoWindowInput) {
-    this.showToast({ variant: "default" });
+    this.showToast(this.toastNote);
   }
 
-  private showToast(options: { message?: string; variant: "default" | "warning" | "error" }): void {
+  private showToast(note: ToastNote): void {
     const token = {};
     this.toastToken = token;
+    this.toastNote = note;
     const remainingCount = this.input.entries.filter((entry) => !entry.failed).length;
     this.dismissToast = this.input.toast.show(
-      <WorkspaceArchivedToast
-        count={remainingCount}
-        message={options.message}
-        onUndo={this.undo}
-      />,
+      <WorkspaceArchivedToast count={remainingCount} message={note.message} onUndo={this.undo} />,
       {
-        variant: options.variant,
+        variant: note.variant,
         layout: "action",
         durationMs: WORKSPACE_ARCHIVE_UNDO_WINDOW_MS,
         testID: "workspace-archived-toast",
@@ -95,6 +99,24 @@ class UndoWindow {
     return true;
   }
 
+  /**
+   * Adds workspaces to this window while Undo is offered, so one Undo restores all of them.
+   * Returns false once Undo is no longer offered.
+   */
+  join(entries: readonly UndoWindowEntry[]): boolean {
+    if (this.phase !== "open" || latest !== this) return false;
+    this.input.entries.push(...entries);
+    this.showToast(this.toastNote);
+    return true;
+  }
+
+  /** Notes a warning on this window's Undo toast while Undo is offered. */
+  showWarning(message: string): boolean {
+    if (this.phase !== "open" || latest !== this) return false;
+    this.showToast({ message, variant: "warning" });
+    return true;
+  }
+
   /** The host finished archiving this entry. It commits now if undo is no longer offered. */
   entryFinished(entry: UndoWindowEntry, outcome: ArchivedWorkspaceOutcome): void {
     entry.archived = true;
@@ -103,8 +125,9 @@ class UndoWindow {
   }
 
   /**
-   * The workspace is archived but its directory is still on disk. Says so on the Undo toast while
-   * it is up, or on a toast of its own once it is gone.
+   * The workspace is archived but its directory is still on disk. Says so on the Undo toast that is
+   * up, this archive's or a newer one's, so the note never takes another archive's Undo away. With
+   * no Undo toast up, it gets a toast of its own.
    */
   private showDirectoryLeftBehind(directory: WorkspaceDirectoryLeftBehind): void {
     if (this.phase === "undone") return;
@@ -112,10 +135,7 @@ class UndoWindow {
     const message = i18n.t("sidebar.workspace.toasts.archivedDirectoryLeftBehind", {
       path: directory.path,
     });
-    if (this.phase === "open" && latest === this) {
-      this.showToast({ message, variant: "warning" });
-      return;
-    }
+    if (latest?.showWarning(message)) return;
     this.input.toast.show(message, { variant: "warning" });
   }
 
@@ -176,13 +196,23 @@ export interface WorkspaceArchiveBatchFailure {
   error: unknown;
 }
 
-export interface WorkspaceArchiveBatchResult {
-  failures: WorkspaceArchiveBatchFailure[];
+export interface WorkspaceArchiveBatch {
   /**
    * Updates this batch's live undo toast to show a partial-failure error while keeping Undo active
    * for the workspaces that succeeded. Returns false if the undo window is no longer open.
    */
   showPartialFailure: (message: string) => boolean;
+  /**
+   * Archives more workspaces as part of this batch. While its Undo is offered they join it, so one
+   * Undo restores the whole batch. Once it is gone they get an Undo of their own.
+   */
+  archiveMore: (
+    entries: readonly UndoableWorkspaceArchiveEntryInput[],
+  ) => Promise<WorkspaceArchiveBatchResult>;
+}
+
+export interface WorkspaceArchiveBatchResult extends WorkspaceArchiveBatch {
+  failures: WorkspaceArchiveBatchFailure[];
 }
 
 /**
@@ -192,12 +222,25 @@ export interface WorkspaceArchiveBatchResult {
  * longer be undone, and only if the workspace is still gone then. Returns failures for any
  * workspace whose archive failed while not undone; those rows are already restored.
  */
-export async function archiveWorkspacesWithUndo(input: {
+export function archiveWorkspacesWithUndo(input: {
   entries: readonly UndoableWorkspaceArchiveEntryInput[];
   toast: ToastApi;
 }): Promise<WorkspaceArchiveBatchResult> {
+  return archiveInUndoWindow({ ...input, joining: null });
+}
+
+async function archiveInUndoWindow(input: {
+  entries: readonly UndoableWorkspaceArchiveEntryInput[];
+  toast: ToastApi;
+  joining: UndoWindow | null;
+}): Promise<WorkspaceArchiveBatchResult> {
+  const { toast } = input;
   if (input.entries.length === 0) {
-    return { failures: [], showPartialFailure: () => false };
+    return {
+      failures: [],
+      showPartialFailure: () => false,
+      archiveMore: (entries) => archiveInUndoWindow({ entries, toast, joining: input.joining }),
+    };
   }
 
   const started = input.entries.map((entry) => {
@@ -212,12 +255,15 @@ export async function archiveWorkspacesWithUndo(input: {
     };
     return { windowEntry, done: archive.done };
   });
+  const windowEntries = started.map((item) => item.windowEntry);
 
-  const window = new UndoWindow({
-    entries: started.map((item) => item.windowEntry),
-    toast: input.toast,
-  });
-  latest = window;
+  let window: UndoWindow;
+  if (input.joining?.join(windowEntries)) {
+    window = input.joining;
+  } else {
+    window = new UndoWindow({ entries: windowEntries, toast });
+    latest = window;
+  }
 
   const failures: WorkspaceArchiveBatchFailure[] = [];
   await Promise.all(
@@ -238,6 +284,7 @@ export async function archiveWorkspacesWithUndo(input: {
   return {
     failures,
     showPartialFailure: (message) => window.showPartialFailure(message),
+    archiveMore: (entries) => archiveInUndoWindow({ entries, toast, joining: window }),
   };
 }
 

@@ -17,6 +17,9 @@ import {
   hasUndoableWorkspaceArchive,
   supportsWorkspaceArchiveUndo,
   type UndoableWorkspaceArchiveClient,
+  type UndoableWorkspaceArchiveEntryInput,
+  type WorkspaceArchiveBatch,
+  type WorkspaceArchiveBatchResult,
 } from "@/workspace/archive-undo";
 import {
   confirmWorkspaceArchiveWarnings,
@@ -202,26 +205,40 @@ function toTarget(entry: SidebarWorkspaceEntry): WorkspaceArchiveTarget {
   return { serverId: entry.serverId, workspaceId: entry.workspaceId };
 }
 
+type ArchiveWithUndo = (
+  entries: readonly UndoableWorkspaceArchiveEntryInput[],
+) => Promise<WorkspaceArchiveBatchResult>;
+
+interface PlannedArchiveResult {
+  failures: PlannedArchiveFailure[];
+  /** The Undo batch these archives went into. A retry joins it. */
+  batch: WorkspaceArchiveBatch;
+}
+
+/**
+ * Archives the planned workspaces. `archiveWithUndo` starts their Undo batch, or adds them to an
+ * earlier one.
+ */
 async function archivePlanned(input: {
   items: readonly PlannedWorkspaceArchive[];
-  toast: ToastApi;
+  archiveWithUndo: ArchiveWithUndo;
   deps: BulkArchiveWorkspacesDeps;
-}): Promise<{
-  failures: PlannedArchiveFailure[];
-  showPartialFailure: (message: string) => boolean;
-}> {
-  const { items, toast, deps } = input;
+}): Promise<PlannedArchiveResult> {
+  const { items, deps } = input;
   const undoable = items.filter((item) => deps.supportsUndo(item.entry.serverId));
   const legacy = items.filter((item) => !deps.supportsUndo(item.entry.serverId));
 
   const failures: PlannedArchiveFailure[] = [];
-  let showPartialFailure: (message: string) => boolean = () => false;
+  let batch: WorkspaceArchiveBatch = {
+    showPartialFailure: () => false,
+    archiveMore: input.archiveWithUndo,
+  };
 
   await Promise.all([
     undoable.length > 0
       ? (async () => {
-          const result = await deps.archiveWithUndo({
-            entries: undoable.map(({ entry, client, force }) => {
+          const result = await input.archiveWithUndo(
+            undoable.map(({ entry, client, force }) => {
               const workspace = toTarget(entry);
               return {
                 client,
@@ -230,8 +247,7 @@ async function archivePlanned(input: {
                 onArchiveCommitted: () => deps.purgeWorkspaceState(workspace),
               };
             }),
-            toast,
-          });
+          );
           for (const failure of result.failures) {
             const item = undoable.find(
               ({ entry }) =>
@@ -240,7 +256,7 @@ async function archivePlanned(input: {
             );
             if (item) failures.push({ item, error: failure.error });
           }
-          showPartialFailure = result.showPartialFailure;
+          batch = result;
         })()
       : Promise.resolve(),
     // COMPAT(workspaceArchiveUndo): hosts before v0.15.3 cannot undo; remove after 2027-05-06.
@@ -255,7 +271,7 @@ async function archivePlanned(input: {
     }),
   ]);
 
-  return { failures, showPartialFailure };
+  return { failures, batch };
 }
 
 function reportArchiveFailures(input: {
@@ -324,7 +340,11 @@ export async function archiveSelectedWorkspaces(input: {
 
   onArchiveStarted();
 
-  const first = await archivePlanned({ items: planned, toast, deps });
+  const first = await archivePlanned({
+    items: planned,
+    archiveWithUndo: (entries) => deps.archiveWithUndo({ entries, toast }),
+    deps,
+  });
   const blocked: PlannedWorkspaceArchive[] = [];
   const failed: PlannedArchiveFailure[] = [];
   for (const failure of first.failures) {
@@ -340,7 +360,7 @@ export async function archiveSelectedWorkspaces(input: {
   }
   reportArchiveFailures({
     failures: failed,
-    showPartialFailure: first.showPartialFailure,
+    showPartialFailure: first.batch.showPartialFailure,
     toast,
     fallbackErrorToast,
     deps,
@@ -358,10 +378,15 @@ export async function archiveSelectedWorkspaces(input: {
   if (!confirmed) {
     return false;
   }
-  const retry = await archivePlanned({ items: blocked, toast, deps });
+  // The retry joins the first batch's Undo, so one Undo still restores the whole selection.
+  const retry = await archivePlanned({
+    items: blocked,
+    archiveWithUndo: first.batch.archiveMore,
+    deps,
+  });
   reportArchiveFailures({
     failures: retry.failures,
-    showPartialFailure: retry.showPartialFailure,
+    showPartialFailure: retry.batch.showPartialFailure,
     toast,
     fallbackErrorToast,
     deps,

@@ -58,6 +58,20 @@ function createFakeToast(): { toast: ToastApi; errors: string[] } {
   };
 }
 
+/** An Undo batch result whose batch never gets more archives. */
+function undoBatchResult(
+  result: Partial<Awaited<ReturnType<BulkArchiveWorkspacesDeps["archiveWithUndo"]>>> = {},
+): Awaited<ReturnType<BulkArchiveWorkspacesDeps["archiveWithUndo"]>> {
+  return {
+    failures: [],
+    showPartialFailure: () => false,
+    archiveMore: async () => {
+      throw new Error("This batch is never asked to archive more");
+    },
+    ...result,
+  };
+}
+
 function createFakeClient(): BulkArchiveClient {
   return {
     archiveWorkspace: async () => ({ error: null }),
@@ -90,7 +104,7 @@ describe("archiveSelectedWorkspaces", () => {
         order.push(
           `archive:${input.entries.map((entry) => entry.workspace.workspaceId).join(",")}`,
         );
-        return { failures: [], showPartialFailure: () => false };
+        return undoBatchResult();
       },
       archiveWithoutUndo: async () => ({ status: "archived", directoryLeftBehind: null }),
       hasActiveUndo: () => false,
@@ -117,10 +131,7 @@ describe("archiveSelectedWorkspaces", () => {
     const client = createFakeClient();
     const { toast, errors } = createFakeToast();
     const onArchiveStarted = vi.fn();
-    const archiveWithUndo = vi.fn(async () => ({
-      failures: [],
-      showPartialFailure: () => false,
-    }));
+    const archiveWithUndo = vi.fn(async () => undoBatchResult());
     const confirmArchiveWarnings = vi.fn(async () => false);
 
     const ok = await archiveSelectedWorkspaces({
@@ -197,13 +208,13 @@ describe("archiveSelectedWorkspaces", () => {
         supportsArchiveWarnings: () => false,
         readWorktreeRisk: vi.fn(),
         confirmArchiveWarnings: vi.fn(),
-        archiveWithUndo: async () => ({
-          failures: [
-            { workspace: { serverId: "srv", workspaceId: "w1" }, error: new Error("boom 1") },
-            { workspace: { serverId: "srv", workspaceId: "w2" }, error: new Error("boom 2") },
-          ],
-          showPartialFailure: () => false,
-        }),
+        archiveWithUndo: async () =>
+          undoBatchResult({
+            failures: [
+              { workspace: { serverId: "srv", workspaceId: "w1" }, error: new Error("boom 1") },
+              { workspace: { serverId: "srv", workspaceId: "w2" }, error: new Error("boom 2") },
+            ],
+          }),
         archiveWithoutUndo: vi.fn(),
         hasActiveUndo: () => false,
         purgeWorkspaceState: vi.fn(),
@@ -230,15 +241,19 @@ describe("archiveSelectedWorkspaces", () => {
         supportsArchiveWarnings: () => false,
         readWorktreeRisk: vi.fn(),
         confirmArchiveWarnings: vi.fn(),
-        archiveWithUndo: async () => ({
-          failures: [
-            { workspace: { serverId: "srv", workspaceId: "w2" }, error: new Error("Host offline") },
-          ],
-          showPartialFailure: (message) => {
-            partialErrors.push(message);
-            return true;
-          },
-        }),
+        archiveWithUndo: async () =>
+          undoBatchResult({
+            failures: [
+              {
+                workspace: { serverId: "srv", workspaceId: "w2" },
+                error: new Error("Host offline"),
+              },
+            ],
+            showPartialFailure: (message) => {
+              partialErrors.push(message);
+              return true;
+            },
+          }),
         archiveWithoutUndo: vi.fn(),
         hasActiveUndo: () => false,
         purgeWorkspaceState: vi.fn(),
@@ -373,16 +388,17 @@ describe("archiveSelectedWorkspaces", () => {
         supportsArchiveWarnings: () => false,
         readWorktreeRisk: vi.fn(),
         confirmArchiveWarnings: vi.fn(),
-        archiveWithUndo: async () => ({
-          failures: [
-            {
-              workspace: { serverId: "srv", workspaceId: "w1" },
-              error: new Error("Host timed out"),
-            },
-          ],
-          // This batch's own undo window was closed when a newer batch superseded it.
-          showPartialFailure: () => false,
-        }),
+        archiveWithUndo: async () =>
+          undoBatchResult({
+            failures: [
+              {
+                workspace: { serverId: "srv", workspaceId: "w1" },
+                error: new Error("Host timed out"),
+              },
+            ],
+            // This batch's own undo window was closed when a newer batch superseded it.
+            showPartialFailure: () => false,
+          }),
         archiveWithoutUndo: vi.fn(),
         hasActiveUndo: () => true,
         purgeWorkspaceState: vi.fn(),
@@ -435,21 +451,33 @@ function createInspectingHost(warnings: Record<string, WorkspaceArchiveWarning[]
 
 type ArchiveWithUndoInput = Parameters<BulkArchiveWorkspacesDeps["archiveWithUndo"]>[0];
 
-/** Records each archive batch as `[workspaceId, force]` pairs. */
-function recordArchiveBatches(
-  respond: (
-    batch: number,
-  ) => Awaited<ReturnType<BulkArchiveWorkspacesDeps["archiveWithUndo"]>> = () => ({
-    failures: [],
-    showPartialFailure: () => false,
-  }),
-) {
+type ArchiveBatchFailures = Awaited<
+  ReturnType<BulkArchiveWorkspacesDeps["archiveWithUndo"]>
+>["failures"];
+
+/**
+ * Records each archive batch as `[workspaceId, force]` pairs, and in `joinedBatches` the batch each
+ * `archiveMore` added to.
+ */
+function recordArchiveBatches(respond: (batch: number) => ArchiveBatchFailures = () => []) {
   const batches: Array<Array<[string, boolean]>> = [];
-  const archiveWithUndo = async (input: ArchiveWithUndoInput) => {
-    batches.push(input.entries.map((entry) => [entry.workspace.workspaceId, entry.force === true]));
-    return respond(batches.length);
+  const joinedBatches: number[] = [];
+  const archive = async (
+    entries: ArchiveWithUndoInput["entries"],
+  ): Promise<Awaited<ReturnType<BulkArchiveWorkspacesDeps["archiveWithUndo"]>>> => {
+    batches.push(entries.map((entry) => [entry.workspace.workspaceId, entry.force === true]));
+    const batch = batches.length;
+    return {
+      failures: respond(batch),
+      showPartialFailure: () => false,
+      archiveMore: (more) => {
+        joinedBatches.push(batch);
+        return archive(more);
+      },
+    };
   };
-  return { batches, archiveWithUndo };
+  const archiveWithUndo = (input: ArchiveWithUndoInput) => archive(input.entries);
+  return { batches, joinedBatches, archiveWithUndo };
 }
 
 function inspectingDeps(input: {
@@ -638,21 +666,19 @@ describe("archiveSelectedWorkspaces on a host that checks archives", () => {
     });
   });
 
-  it("asks again with the new warnings when the host blocks an archive that inspected clean", async () => {
+  it("asks again with the new warnings when the host blocks an archive that inspected clean, and keeps one Undo", async () => {
     const host = createInspectingHost({});
     const confirmArchiveWarnings = vi.fn(async () => true);
-    const { batches, archiveWithUndo } = recordArchiveBatches((batch) => ({
-      failures:
-        batch === 1
-          ? [
-              {
-                workspace: { serverId: "srv", workspaceId: "w2" },
-                error: new WorkspaceArchiveBlockedError([DIRTY_WORKTREE], DIRTY_WORKTREE.message),
-              },
-            ]
-          : [],
-      showPartialFailure: () => false,
-    }));
+    const { batches, joinedBatches, archiveWithUndo } = recordArchiveBatches((batch) =>
+      batch === 1
+        ? [
+            {
+              workspace: { serverId: "srv", workspaceId: "w2" },
+              error: new WorkspaceArchiveBlockedError([DIRTY_WORKTREE], DIRTY_WORKTREE.message),
+            },
+          ]
+        : [],
+    );
     const { toast, errors } = createFakeToast();
 
     const ok = await archiveSelectedWorkspaces({
@@ -662,7 +688,13 @@ describe("archiveSelectedWorkspaces on a host that checks archives", () => {
       deps: inspectingDeps({ client: host.client, confirmArchiveWarnings, archiveWithUndo }),
     });
 
-    expect({ ok, errors, confirm: confirmArchiveWarnings.mock.calls, batches }).toEqual({
+    expect({
+      ok,
+      errors,
+      confirm: confirmArchiveWarnings.mock.calls,
+      batches,
+      joinedBatches,
+    }).toEqual({
       ok: true,
       errors: [],
       confirm: [
@@ -687,23 +719,22 @@ describe("archiveSelectedWorkspaces on a host that checks archives", () => {
         ],
         [["w2", true]],
       ],
+      joinedBatches: [1],
     });
   });
 
   it("leaves a blocked workspace in place when the user cancels the new warnings", async () => {
     const host = createInspectingHost({});
-    const { batches, archiveWithUndo } = recordArchiveBatches((batch) => ({
-      failures:
-        batch === 1
-          ? [
-              {
-                workspace: { serverId: "srv", workspaceId: "w1" },
-                error: new WorkspaceArchiveBlockedError([RUNNING_AGENT], RUNNING_AGENT.message),
-              },
-            ]
-          : [],
-      showPartialFailure: () => false,
-    }));
+    const { batches, archiveWithUndo } = recordArchiveBatches((batch) =>
+      batch === 1
+        ? [
+            {
+              workspace: { serverId: "srv", workspaceId: "w1" },
+              error: new WorkspaceArchiveBlockedError([RUNNING_AGENT], RUNNING_AGENT.message),
+            },
+          ]
+        : [],
+    );
     const { toast, errors } = createFakeToast();
 
     const ok = await archiveSelectedWorkspaces({

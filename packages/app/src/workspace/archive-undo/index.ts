@@ -6,6 +6,7 @@ export {
   undoLatestWorkspaceArchive,
   type UndoableWorkspaceArchiveClient,
   type UndoableWorkspaceArchiveEntryInput,
+  type WorkspaceArchiveBatch,
   type WorkspaceArchiveBatchFailure,
   type WorkspaceArchiveBatchResult,
 } from "./internal/undo-window";
