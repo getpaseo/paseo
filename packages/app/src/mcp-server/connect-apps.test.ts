@@ -75,6 +75,22 @@ describe("connectGuide", () => {
       mcpUrls: ["http://localhost:8080/mcp", "http://127.0.0.1:6767/mcp"],
     });
     expect(connectGuide(loopback, app("grok"), true)).toEqual({ kind: "needs-public" });
+    const httpsLoopback = fakeStatus({
+      auth: SIGN_IN_ON,
+      publicUrl: "https://localhost:8443",
+      mcpUrls: ["https://localhost:8443/mcp", "http://127.0.0.1:6767/mcp"],
+    });
+    expect(connectGuide(httpsLoopback, app("claude"), true)).toEqual({ kind: "needs-public" });
+    const httpsLoopbackWithTunnel = {
+      ...tunnel,
+      publicUrl: "https://localhost:8443",
+      mcpUrls: ["https://localhost:8443/mcp", ...tunnel.mcpUrls],
+    };
+    expect(connectGuide(httpsLoopbackWithTunnel, app("claude"), true)).toEqual({
+      kind: "ready",
+      url: "https://abc.tunnel.example/mcp",
+      mode: "signIn",
+    });
   });
 
   it("tells the owner what a cloud app is missing before its steps", () => {

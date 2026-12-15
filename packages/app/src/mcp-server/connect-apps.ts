@@ -204,10 +204,28 @@ export function connectGuide(
   return { kind: "ready", url, mode: signIn ? "signIn" : "none" };
 }
 
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname.replace(/^\[|\]$/gu, "").toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname.endsWith(".localhost") ||
+      hostname === "127.0.0.1" ||
+      hostname.startsWith("127.") ||
+      hostname === "::1"
+    );
+  } catch {
+    return true;
+  }
+}
+
 function publicHttpsUrl(status: McpServerStatus): string | null {
   for (const kind of ["public", "tunnel"] as const) {
     const url = status.mcpUrls.find(
-      (candidate) => candidate.startsWith("https://") && mcpUrlKind(status, candidate) === kind,
+      (candidate) =>
+        candidate.startsWith("https://") &&
+        !isLoopbackUrl(candidate) &&
+        mcpUrlKind(status, candidate) === kind,
     );
     if (url) return url;
   }

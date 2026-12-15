@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DaemonPermission } from "@getpaseo/protocol/messages";
+import type { DaemonPermission, McpServerStatus } from "@getpaseo/protocol/messages";
 import { ActionRegistryProvider, createActionRegistry, createActionScopeStore } from "@/actions";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n } from "@/i18n/i18next";
@@ -12,6 +12,7 @@ import { ConnectAppSteps } from "./connect-app-sheet";
 import { CONNECT_APPS } from "./connect-apps";
 import { ApprovalSheet } from "./approval-prompt";
 import { ApprovalCodeSheet, TokenCreator } from "./grant-sheets";
+import { useMcpServer } from "./host";
 import {
   createMcpServerModel,
   type McpServerAccess,
@@ -156,6 +157,25 @@ const SIGNED_IN_ACCESS: McpServerLoad<McpServerAccess> = {
 
 function noop() {}
 
+function AccessWithApprovalPrompt({
+  model,
+  status,
+}: {
+  model: McpServerModel;
+  status: McpServerStatus;
+}) {
+  const state = useMcpServer(model);
+  if (state.host !== "online") return null;
+  return (
+    <>
+      <AccessSection model={model} status={status} signInSupported access={state.access} />
+      {state.prompt ? (
+        <ApprovalSheet model={model} approval={state.prompt} hostLabel="Laptop" />
+      ) : null}
+    </>
+  );
+}
+
 describe("access", () => {
   it("lists each token with its access while tokens are required", () => {
     const { model } = recordingModel();
@@ -269,15 +289,21 @@ describe("access", () => {
   });
 
   it("with only sign-in on, lists signed-in apps and waiting sign-ins, and offers an approval code", async () => {
-    const { model } = recordingModel();
-    mount(
-      <AccessSection
-        model={model}
-        status={SIGN_IN_ONLY}
-        signInSupported
-        access={SIGNED_IN_ACCESS}
-      />,
-    );
+    let emitAccess: ((snapshot: McpServerAccess) => void) | null = null;
+    const { model } = recordingModel({
+      observeMcpServerAccess: () => ({
+        subscribe: (observer) => {
+          emitAccess = observer.snapshot;
+          return () => {};
+        },
+        release: async () => {},
+      }),
+    });
+    act(() => {
+      emitAccess?.(SIGNED_IN_ACCESS.value);
+      model.dismissPrompt("approval-1");
+    });
+    mount(<AccessWithApprovalPrompt model={model} status={SIGN_IN_ONLY} />);
 
     expect(byTestId("mcp-server-credential-cred-oauth").textContent).toContain(
       "Signed in · claude.ai · Read-only · Never used",
@@ -288,15 +314,16 @@ describe("access", () => {
     expect(byTestId("mcp-server-create-code")).toBeTruthy();
     expect(document.querySelector('[data-testid="mcp-server-create-token"]')).toBeNull();
     expect(document.querySelector('[data-testid="mcp-server-no-auth-warning"]')).toBeNull();
+    expect(document.querySelector('[data-testid="mcp-server-approval-approve"]')).toBeNull();
 
     // Review reopens the prompt for a sign-in the owner closed.
-    const review = vi.spyOn(model, "reviewApproval");
     await act(async () => {
       byTestId("mcp-server-approval-approval-1")
         .querySelector<HTMLElement>('[role="button"]')
         ?.click();
     });
-    expect(review).toHaveBeenCalledWith("approval-1");
+    expect(byTestId("mcp-server-approval-redirect").textContent).toBe("chatgpt.com");
+    expect(byTestId("mcp-server-approval-approve")).toBeTruthy();
   });
 });
 
