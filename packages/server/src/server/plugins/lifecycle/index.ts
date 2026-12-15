@@ -614,22 +614,34 @@ export class PluginHookHandlers implements PluginLifecycleRegistration {
     }
   }
 
-  // Checks are independent and only add warnings, so they run together.
+  // Checks are independent and only add warnings, so they run together. One failure fails the
+  // plugin's whole check, so it aborts the others and reports once they have all settled.
   private async checkArchive(
     input: unknown,
     context: PluginHookContext,
   ): Promise<{ warnings: PluginArchiveWarning[] }> {
     const handlers = [...(this.handlers.get("workspace.archive.before") ?? [])];
-    const results = await Promise.all(
+    const failed = new AbortController();
+    const signal = AbortSignal.any([context.signal, failed.signal]);
+    const results = await Promise.allSettled(
       handlers.map(async (handler) => {
-        const result = await handler(structuredClone(input), context);
-        if (result === undefined) {
-          return [];
+        try {
+          const result = await handler(structuredClone(input), { ...context, signal });
+          return result === undefined ? [] : validateArchiveCheckResult(result).warnings;
+        } catch (error) {
+          failed.abort(error);
+          throw error;
         }
-        return validateArchiveCheckResult(result).warnings;
       }),
     );
-    return { warnings: results.flat() };
+    const warnings: PluginArchiveWarning[] = [];
+    for (const result of results) {
+      if (result.status === "rejected") {
+        throw failed.signal.reason;
+      }
+      warnings.push(...result.value);
+    }
+    return { warnings };
   }
 
   private async openSession(

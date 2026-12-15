@@ -100,22 +100,37 @@ export async function runArchiveChecks(
     skipBuiltInChecks?: boolean;
   },
 ): Promise<WorkspaceArchiveWarning[]> {
-  const selected = options.skipBuiltInChecks
-    ? checks.filter((check) => check.kind !== "built-in")
-    : checks;
-  if (selected.length === 0) {
-    return [];
-  }
+  // Plugin checks may take seconds, so the built-in checks read live state, such as running
+  // agents, after them and as close to the mutation as possible.
+  const pluginWarnings = await runCheckGroup(
+    checks.filter((check) => check.kind === "plugin"),
+    target,
+    options.signal,
+  );
+  const builtInWarnings = options.skipBuiltInChecks
+    ? []
+    : await runCheckGroup(
+        checks.filter((check) => check.kind === "built-in"),
+        target,
+        options.signal,
+      );
+  return [...builtInWarnings, ...pluginWarnings];
+}
 
+async function runCheckGroup(
+  checks: readonly WorkspaceArchiveCheck[],
+  target: WorkspaceArchiveCheckTarget,
+  signal: AbortSignal,
+): Promise<WorkspaceArchiveWarning[]> {
   const results = await Promise.all(
-    selected.map(async (check): Promise<WorkspaceArchiveWarning[]> => {
-      if (options.signal.aborted) {
+    checks.map(async (check): Promise<WorkspaceArchiveWarning[]> => {
+      if (signal.aborted) {
         return [];
       }
       try {
-        return await check.check(target, { signal: options.signal });
+        return await check.check(target, { signal });
       } catch (error) {
-        if (options.signal.aborted) {
+        if (signal.aborted) {
           return [];
         }
         const message =

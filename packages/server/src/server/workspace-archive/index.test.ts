@@ -520,6 +520,48 @@ describe("WorkspaceArchive safety engine", () => {
     expect(forced).toMatchObject({ status: "archived", archivedWorkspaceIds: ["wks_ext"] });
   });
 
+  test("an agent that starts while a plugin check runs still blocks the archive", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_late",
+      cwd: repoDir,
+      kind: "local_checkout",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: repoDir,
+    };
+    const liveAgents: Array<{ id: string; workspaceId: string; lifecycle: string }> = [];
+    const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace], liveAgents });
+    const archive = createWorkspaceArchive(deps, {
+      extraChecks: [
+        {
+          name: "slow-plugin",
+          kind: "plugin",
+          async check() {
+            liveAgents.push({ id: "agent-late", workspaceId: "wks_late", lifecycle: "running" });
+            return [];
+          },
+        },
+      ],
+    });
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_late" },
+      requestId: "req-late",
+    });
+    expect(result).toEqual({
+      status: "blocked",
+      warnings: [
+        {
+          code: "agents.running",
+          params: { count: 1 },
+          message: "1 agent is still running and will be stopped.",
+        },
+      ],
+    });
+    expect(spies.archiveWorkspaceRecord).not.toHaveBeenCalled();
+  });
+
   test("allows an agent to archive its own workspace when no other agents are running", async () => {
     const { repoDir, paseoHome } = createGitRepo();
     const workspace: ActiveWorkspaceRef = {
