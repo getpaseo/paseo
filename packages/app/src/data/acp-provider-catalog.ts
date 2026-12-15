@@ -16,16 +16,6 @@ export interface AcpProviderCatalogEntry {
 
 const CATALOG_DATA = [
   {
-    id: "agoragentic-acp",
-    title: "Agoragentic",
-    description:
-      "Agent marketplace with 174+ AI capabilities. Browse, invoke, and pay for agent services settled in USDC on Base L2.",
-    version: "1.3.6",
-    iconId: "agoragentic-acp",
-    installLink: "https://agoragentic.com",
-    command: ["npx", "-y", "agoragentic-mcp@1.3.6", "--acp"],
-  },
-  {
     id: "amp-acp",
     title: "Amp",
     description: "ACP wrapper for Amp - the frontier coding agent",
