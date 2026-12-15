@@ -27,6 +27,7 @@ const projectDeleteSchema = {
 
 export function formatProjectRemoveBlockedMessage(
   blocked: readonly ProjectRemoveBlockedWorkspace[],
+  removedWorkspaceIds: readonly string[] = [],
 ): string {
   const lines = ["Project removal blocked:"];
   for (const entry of blocked) {
@@ -35,7 +36,14 @@ export function formatProjectRemoveBlockedMessage(
       lines.push(`  - ${entry.workspaceId}: ${text}`);
     }
   }
-  lines.push("Nothing was changed. Re-run with --force to remove anyway.");
+  if (removedWorkspaceIds.length > 0) {
+    const noun = removedWorkspaceIds.length === 1 ? "workspace" : "workspaces";
+    lines.push(
+      `Archived ${removedWorkspaceIds.length} ${noun} before removal stopped (${removedWorkspaceIds.join(", ")}); the project was kept. Re-run with --force to remove the remaining workspaces and project.`,
+    );
+  } else {
+    lines.push("Nothing was changed. Re-run with --force to remove anyway.");
+  }
   return lines.join("\n");
 }
 
@@ -61,10 +69,13 @@ export async function runDeleteCommand(
     if (error instanceof ProjectRemoveBlockedError) {
       throw {
         code: "PROJECT_REMOVE_BLOCKED",
-        message: formatProjectRemoveBlockedMessage(error.blocked),
+        message: formatProjectRemoveBlockedMessage(error.blocked, error.removedWorkspaceIds),
         details: {
           projectId,
           blocked: error.blocked,
+          ...(error.removedWorkspaceIds.length > 0
+            ? { removedWorkspaceIds: error.removedWorkspaceIds }
+            : {}),
         },
       } satisfies CommandError;
     }

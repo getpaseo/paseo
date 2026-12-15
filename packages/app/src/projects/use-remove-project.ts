@@ -361,7 +361,11 @@ async function runProjectRemovalFlow(input: {
     showError(t("sidebar.project.toasts.hostDisconnected"));
     return "failed";
   }
-  if (outcome.kind === "failed" || outcome.kind === "blocked") {
+  if (outcome.kind === "failed") {
+    showError(outcome.error ?? t("sidebar.project.toasts.removeFailed"));
+    return "failed";
+  }
+  if (outcome.kind === "blocked") {
     showError(t("sidebar.project.toasts.removeFailed"));
     return "failed";
   }

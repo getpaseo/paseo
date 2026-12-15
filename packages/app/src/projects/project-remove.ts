@@ -35,7 +35,7 @@ export type ProjectRemoveOutcome =
   | { kind: "removed"; serverIds: string[] }
   | { kind: "blocked"; blockedHosts: ProjectRemoveBlockedHost[]; removedServerIds: string[] }
   | { kind: "host_disconnected"; serverIds: string[] }
-  | { kind: "failed"; serverIds: string[] };
+  | { kind: "failed"; serverIds: string[]; error?: string };
 
 type ProjectRemoveClient = Pick<DaemonClient, "removeProject">;
 
@@ -116,6 +116,7 @@ export async function removeProjectFromHosts(input: {
   const removedServerIds: string[] = [];
   const blockedHosts: ProjectRemoveBlockedHost[] = [];
   const failedServerIds: string[] = [];
+  let firstErrorMessage: string | undefined;
   for (const [index, result] of results.entries()) {
     const entry = clients[index];
     if (!entry) continue;
@@ -129,11 +130,22 @@ export async function removeProjectFromHosts(input: {
       });
     } else {
       failedServerIds.push(entry.serverId);
+      if (
+        firstErrorMessage === undefined &&
+        result.reason instanceof Error &&
+        result.reason.message.trim().length > 0
+      ) {
+        firstErrorMessage = result.reason.message;
+      }
     }
   }
 
   if (failedServerIds.length > 0) {
-    return { kind: "failed", serverIds: failedServerIds };
+    return {
+      kind: "failed",
+      serverIds: failedServerIds,
+      ...(firstErrorMessage ? { error: firstErrorMessage } : {}),
+    };
   }
 
   if (blockedHosts.length > 0) {

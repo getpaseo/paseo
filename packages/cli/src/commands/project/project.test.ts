@@ -188,4 +188,48 @@ describe("project commands", () => {
     expect(formatted).toContain("ws-dirty: Preview Guard: Preview is still running.");
     expect(formatted).toContain("Nothing was changed. Re-run with --force to remove anyway.");
   });
+
+  it("reports already-archived workspaces when project delete is blocked partway", async () => {
+    const blocked = [
+      {
+        workspaceId: "ws-second",
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ];
+    removeProject.mockRejectedValueOnce(
+      new ProjectRemoveBlockedError("1 agent is still running and will be stopped.", {
+        projectId: "project-1",
+        blocked,
+        removedWorkspaceIds: ["ws-first"],
+      }),
+    );
+
+    await expect(
+      runDeleteCommand(
+        "project-1",
+        { daemonTarget: { kind: "instance", home: "/tmp/project-test" } },
+        {} as never,
+      ),
+    ).rejects.toEqual({
+      code: "PROJECT_REMOVE_BLOCKED",
+      message: formatProjectRemoveBlockedMessage(blocked, ["ws-first"]),
+      details: {
+        projectId: "project-1",
+        blocked,
+        removedWorkspaceIds: ["ws-first"],
+      },
+    });
+
+    const formatted = formatProjectRemoveBlockedMessage(blocked, ["ws-first"]);
+    expect(formatted).not.toContain("Nothing was changed.");
+    expect(formatted).toContain(
+      "Archived 1 workspace before removal stopped (ws-first); the project was kept.",
+    );
+  });
 });

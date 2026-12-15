@@ -664,4 +664,32 @@ describe("useRemoveProject confirmation impact", () => {
     });
     expect(onRemoved).toHaveBeenCalledTimes(1);
   });
+
+  it("shows the host error message in a toast when project removal keeps the project after failed disposal", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const hostError = "Couldn't delete /tmp/wt-stuck: teardown failed. The project was kept.";
+
+    const { trigger, onRemoved } = await mountRemoveProjectHook({
+      hosts: [
+        {
+          serverId: SERVER_ID,
+          projectId: PROJECT_ID,
+          workspaceArchiveWarnings: true,
+          workspaces: [makeWorkspace({ id: "ws-stuck", projectId: PROJECT_ID, name: "wt-stuck" })],
+          removeProjectImpl: async () => {
+            throw new Error(hostError);
+          },
+        },
+      ],
+    });
+
+    let outcome!: RemoveProjectOutcome;
+    await act(async () => {
+      outcome = await trigger();
+    });
+
+    expect(outcome).toBe("failed");
+    expect(onRemoved).not.toHaveBeenCalled();
+    await expect.poll(() => document.body.textContent).toContain(hostError);
+  });
 });
