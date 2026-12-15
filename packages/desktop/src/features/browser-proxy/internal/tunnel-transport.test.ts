@@ -26,6 +26,7 @@ import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daem
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
 import {
   openTunnelWireConnection,
+  resolveTunnelTarget,
   TunnelHandshakeError,
   type TunnelWireConnection,
 } from "./tunnel-transport.js";
@@ -321,6 +322,33 @@ describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => 
       await pair.mintTicket(),
     );
     expect(await httpGetThroughWire(wire, port)).toMatch(/local origin ok$/);
+  });
+
+  test("routed: refreshes a rotated Windows owner pipe for a matching origin identity", async () => {
+    const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    const refreshed = await resolveTunnelTarget(
+      { via: `pipe://${oldPipe}`, serverId: "srv_dest", originServerId: "srv_origin" },
+      async (target) => (target.serverId === "srv_origin" ? newPipe : target.transportPath),
+    );
+    expect(refreshed).toEqual({
+      via: `pipe://${newPipe}`,
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    });
+
+    // Non-pipe origins pass through unchanged without calling the pipe resolver.
+    const unixTarget = {
+      via: "unix:///tmp/paseo.sock",
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    };
+    expect(
+      await resolveTunnelTarget(unixTarget, async () => {
+        throw new Error("should not refresh non-pipe target");
+      }),
+    ).toBe(unixTarget);
   });
 
   test("routed: an invalid ticket rejects with tunnel_error and releases the origin session", async () => {

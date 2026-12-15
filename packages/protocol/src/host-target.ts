@@ -26,7 +26,9 @@ export type HostTarget =
  * host routed through the daemon that `via` dials. `originPassword` authenticates
  * the client session to that origin daemon.
  */
-export type HostTransportSpec = string | { via: string; serverId: string; originPassword?: string };
+export type HostTransportSpec =
+  | string
+  | { via: string; serverId: string; originServerId?: string; originPassword?: string };
 
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
