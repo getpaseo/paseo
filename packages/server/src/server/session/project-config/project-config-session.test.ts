@@ -263,6 +263,49 @@ describe("ProjectConfigSession", () => {
     expect(onProjectConfigWritten).toHaveBeenCalledExactlyOnceWith(project.projectId);
   });
 
+  test.skipIf(process.platform === "win32")(
+    "write rejects a symlink when its project becomes archived during resolution",
+    async () => {
+      const repoRoot = makeRoot();
+      const linkRoot = join(makeRoot(), "link");
+      symlinkSync(repoRoot, linkRoot, "dir");
+      const project = projectRecord(repoRoot);
+      const archivedProject: PersistedProjectRecord = {
+        ...project,
+        archivedAt: "2026-01-02T00:00:00.000Z",
+      };
+      const emitted: SessionOutboundMessage[] = [];
+      const subsystem = new ProjectConfigSession({
+        host: { emit: (msg) => emitted.push(msg) },
+        projectRegistry: {
+          list: vi.fn(async () => [archivedProject]).mockResolvedValueOnce([project]),
+        },
+        logger: pino({ level: "silent" }),
+      });
+
+      await subsystem.handleWriteProjectConfigRequest({
+        type: "write_project_config_request",
+        requestId: "write-archived-alias",
+        repoRoot: linkRoot,
+        config: { worktree: { setup: "npm ci" } },
+        expectedRevision: null,
+      });
+
+      expect(emitted).toEqual([
+        {
+          type: "write_project_config_response",
+          payload: {
+            requestId: "write-archived-alias",
+            repoRoot: linkRoot,
+            ok: false,
+            error: { code: "project_not_found" },
+          },
+        },
+      ]);
+      expect(await statPaseoConfigPath(repoRoot)).toBeNull();
+    },
+  );
+
   test("write recomputes the worktree setup commit status", async () => {
     const repoRoot = makeRoot();
     execFileSync("git", ["init", "-b", "main"], { cwd: repoRoot });
