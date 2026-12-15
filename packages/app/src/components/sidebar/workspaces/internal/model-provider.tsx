@@ -1,5 +1,6 @@
 import React, {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -22,6 +23,7 @@ import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
+import { areSidebarWorkspaceEntriesEqual } from "@/hooks/sidebar-workspaces-view-model";
 import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
@@ -55,8 +57,12 @@ import {
   hasAuthoritativeWorkspaceLabelCatalog,
   useWorkspaceLabelProjection,
 } from "@/workspace-labels";
-import { buildSidebarProjection, buildSidebarShortcutsProjection } from "./projection";
-import type { HostSidebarCapabilities, SidebarProjection } from "./types";
+import {
+  buildSidebarProjection,
+  buildSidebarShortcutsProjection,
+  resolveEffectiveSidebarSelection,
+} from "./projection";
+import type { HostSidebarCapabilities, SidebarProjection, WorkspaceRef } from "./types";
 
 const EMPTY_WORKSPACE_ENTRIES: ReadonlyMap<string, SidebarWorkspaceEntry> = new Map();
 const EMPTY_PLACEMENTS: SidebarWorkspacePlacement[] = [];
@@ -75,7 +81,6 @@ const EMPTY_SHORTCUT_MODEL: SidebarShortcutModel = {
 
 const EMPTY_PROJECTION: SidebarProjection = {
   sections: [],
-  visibleKeys: EMPTY_STRINGS,
   shortcuts: EMPTY_SHORTCUT_MODEL,
   scrollTestID: "sidebar-project-workspace-list-scroll",
 };
@@ -113,6 +118,7 @@ class ExternalValueStore<T> {
 export interface SidebarEntriesStore {
   getSnapshot: () => ReadonlyMap<string, SidebarWorkspaceEntry>;
   getEntry: (workspaceKey: string) => SidebarWorkspaceEntry | undefined;
+  subscribeKey: (workspaceKey: string, listener: () => void) => () => void;
   subscribeKeys: (keys: readonly string[], listener: () => void) => () => void;
   subscribeAll: (listener: () => void) => () => void;
 }
@@ -134,6 +140,23 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
     this.allListeners.add(listener);
     return () => {
       this.allListeners.delete(listener);
+    };
+  };
+
+  subscribeKey = (workspaceKey: string, listener: () => void) => {
+    let listeners = this.keyListeners.get(workspaceKey);
+    if (!listeners) {
+      listeners = new Set();
+      this.keyListeners.set(workspaceKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.keyListeners.get(workspaceKey);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.keyListeners.delete(workspaceKey);
+      }
     };
   };
 
@@ -161,16 +184,43 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
   publish(nextSnapshot: ReadonlyMap<string, SidebarWorkspaceEntry>): void {
     const prevSnapshot = this.snapshot;
     if (prevSnapshot === nextSnapshot) return;
-    this.snapshot = nextSnapshot;
+
+    let allUnchanged = prevSnapshot.size === nextSnapshot.size;
+    let reconciled: Map<string, SidebarWorkspaceEntry> | null = null;
+    const changedKeys: string[] = [];
+
+    for (const [key, nextEntry] of nextSnapshot) {
+      const prevEntry = prevSnapshot.get(key);
+      if (prevEntry === nextEntry) continue;
+      if (prevEntry && areSidebarWorkspaceEntriesEqual(prevEntry, nextEntry)) {
+        // Value-identical fresh object (e.g. after remounting the visual producer on drawer
+        // reopen): preserve the committed entry reference so unchanged rows do not re-render.
+        reconciled ??= new Map(nextSnapshot);
+        reconciled.set(key, prevEntry);
+        continue;
+      }
+      allUnchanged = false;
+      changedKeys.push(key);
+    }
+    for (const key of prevSnapshot.keys()) {
+      if (!nextSnapshot.has(key)) {
+        allUnchanged = false;
+        changedKeys.push(key);
+      }
+    }
+    if (allUnchanged) return;
+
+    this.snapshot = reconciled ?? nextSnapshot;
 
     for (const listener of this.allListeners) {
       listener();
     }
 
-    if (this.keyListeners.size === 0) return;
+    if (this.keyListeners.size === 0 || changedKeys.length === 0) return;
     const notified = new Set<() => void>();
-    for (const [key, listeners] of this.keyListeners) {
-      if (prevSnapshot.get(key) === nextSnapshot.get(key)) continue;
+    for (const key of changedKeys) {
+      const listeners = this.keyListeners.get(key);
+      if (!listeners) continue;
       for (const listener of listeners) {
         if (!notified.has(listener)) {
           notified.add(listener);
@@ -178,6 +228,108 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
         }
       }
     }
+  }
+}
+
+interface SidebarSelectionSnapshot {
+  raw: WorkspaceRef | null;
+  effective: WorkspaceRef | null;
+  effectiveKey: string | null;
+}
+
+const EMPTY_SELECTION_SNAPSHOT: SidebarSelectionSnapshot = {
+  raw: null,
+  effective: null,
+  effectiveKey: null,
+};
+
+function areWorkspaceRefsEqual(a: WorkspaceRef | null, b: WorkspaceRef | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.serverId === b.serverId && a.workspaceId === b.workspaceId;
+}
+
+class SidebarSelectionStoreController {
+  private snapshot: SidebarSelectionSnapshot = EMPTY_SELECTION_SNAPSHOT;
+  private readonly keyListeners = new Map<string, Set<() => void>>();
+
+  getEffectiveKey = (): string | null => this.snapshot.effectiveKey;
+
+  getEffectiveSelection = (): WorkspaceRef | null => this.snapshot.effective;
+
+  getRawServerId = (): string | null => this.snapshot.raw?.serverId ?? null;
+
+  isKeySelected = (workspaceKey: string): boolean => this.snapshot.effectiveKey === workspaceKey;
+
+  subscribeKey = (workspaceKey: string, listener: () => void) => {
+    let listeners = this.keyListeners.get(workspaceKey);
+    if (!listeners) {
+      listeners = new Set();
+      this.keyListeners.set(workspaceKey, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.keyListeners.get(workspaceKey);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.keyListeners.delete(workspaceKey);
+      }
+    };
+  };
+
+  subscribeKeys = (keys: readonly string[], listener: () => void) => {
+    for (const key of keys) {
+      let listeners = this.keyListeners.get(key);
+      if (!listeners) {
+        listeners = new Set();
+        this.keyListeners.set(key, listeners);
+      }
+      listeners.add(listener);
+    }
+    return () => {
+      for (const key of keys) {
+        const listeners = this.keyListeners.get(key);
+        if (!listeners) continue;
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          this.keyListeners.delete(key);
+        }
+      }
+    };
+  };
+
+  publish(next: { raw: WorkspaceRef | null; effective: WorkspaceRef | null }): void {
+    const prev = this.snapshot;
+    const nextEffectiveKey = next.effective
+      ? `${next.effective.serverId}:${next.effective.workspaceId}`
+      : null;
+    const rawEqual = areWorkspaceRefsEqual(prev.raw, next.raw);
+    const effectiveEqual = prev.effectiveKey === nextEffectiveKey;
+    if (rawEqual && effectiveEqual) return;
+
+    const prevEffectiveKey = prev.effectiveKey;
+    this.snapshot = {
+      raw: rawEqual ? prev.raw : next.raw,
+      effective: effectiveEqual ? prev.effective : next.effective,
+      effectiveKey: nextEffectiveKey,
+    };
+
+    if (effectiveEqual || this.keyListeners.size === 0) return;
+    const notified = new Set<() => void>();
+    const notifyKey = (key: string | null) => {
+      if (key === null) return;
+      const listeners = this.keyListeners.get(key);
+      if (!listeners) return;
+      for (const listener of listeners) {
+        if (!notified.has(listener)) {
+          notified.add(listener);
+          listener();
+        }
+      }
+    };
+    notifyKey(prevEffectiveKey);
+    notifyKey(nextEffectiveKey);
   }
 }
 
@@ -237,6 +389,7 @@ export interface SidebarModelStores {
   listMetaStore: ExternalValueStore<SidebarListMeta>;
   primedStore: ExternalValueStore<string | null>;
   entriesStore: SidebarEntriesStoreController;
+  selectionStore: SidebarSelectionStoreController;
   expandedStore: ExternalValueStore<ExpandedStoreState>;
   toggleExpanded: (expandKey: string) => void;
   commitArrangementBucket: (bucket: ArrangementBucket) => void;
@@ -244,6 +397,7 @@ export interface SidebarModelStores {
 
 function createSidebarModelStores(): SidebarModelStores {
   const entriesStore = new SidebarEntriesStoreController(EMPTY_WORKSPACE_ENTRIES);
+  const selectionStore = new SidebarSelectionStoreController();
   const expandedStore = new ExternalValueStore<ExpandedStoreState>({
     bucket: null,
     keys: EMPTY_STRING_SET,
@@ -294,6 +448,7 @@ function createSidebarModelStores(): SidebarModelStores {
     }),
     primedStore: new ExternalValueStore<string | null>(null),
     entriesStore,
+    selectionStore,
     expandedStore,
     toggleExpanded,
     commitArrangementBucket,
@@ -548,6 +703,29 @@ function SidebarVisualProducerWithQuery({
   return <SidebarVisualProducerCore stores={stores} data={data} badges={badges} icons={icons} />;
 }
 
+/**
+ * Always mounted inside `SidebarModelProvider` so active workspace selection stays live even when
+ * the mobile drawer is closed (`active === false`). Isolates Expo Router context changes behind
+ * `selectionStore`'s keyed subscriptions so switching workspaces wakes strictly the 2 affected
+ * rows (and any collapsed/truncated section whose hidden set contains old or new selection).
+ */
+function SidebarSelectionSync({ stores }: { stores: SidebarModelStores }): null {
+  const selected = useSidebarSelectedWorkspace();
+  const pathname = usePathname();
+  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
+  const groupMode = useSidebarViewStore((state) => state.groupMode);
+  const effective = useMemo(
+    () => resolveEffectiveSidebarSelection({ selected, selectionEnabled, groupMode }),
+    [groupMode, selected, selectionEnabled],
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    stores.selectionStore.publish({ raw: selected, effective });
+  }, [effective, selected, stores]);
+
+  return null;
+}
+
 function SidebarVisualProducerCore({
   stores,
   data,
@@ -561,10 +739,6 @@ function SidebarVisualProducerCore({
 }): null {
   const { t } = useTranslation();
 
-  const pathname = usePathname();
-  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
-  const selected = useSidebarSelectedWorkspace();
-  const showShortcutBadges = useShowShortcutBadges();
   const hosts = useHosts();
   const expandedState = useSyncExternalStore(
     stores.expandedStore.subscribe,
@@ -586,11 +760,8 @@ function SidebarVisualProducerCore({
     for (const workspace of data.filteredUnownedWorkspaces) {
       set.add(workspace.serverId);
     }
-    if (selected?.serverId) {
-      set.add(selected.serverId);
-    }
     return [...set];
-  }, [allServerIds, data.filteredUnownedWorkspaces, selected?.serverId]);
+  }, [allServerIds, data.filteredUnownedWorkspaces]);
 
   const connectionStatusByServerId = useHostRuntimeConnectionStatuses(allRelevantServerIds);
   const connected = useMemo(() => {
@@ -602,9 +773,6 @@ function SidebarVisualProducerCore({
     }
     return online;
   }, [allRelevantServerIds, connectionStatusByServerId]);
-
-  const preferredServerId =
-    selected?.serverId && connected.has(selected.serverId) ? selected.serverId : null;
 
   const supportsMultiplicityByServerId = useHostFeatureMap(
     allRelevantServerIds,
@@ -664,14 +832,10 @@ function SidebarVisualProducerCore({
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
           t,
-          selected,
-          selectionEnabled,
           expanded: effectiveExpanded,
-          showShortcutBadges,
           badges,
           icons,
           pinning,
-          preferredServerId,
           allServerIds,
           connected,
           capabilities,
@@ -704,10 +868,6 @@ function SidebarVisualProducerCore({
       hasActiveFilter,
       icons,
       pinning,
-      preferredServerId,
-      selected,
-      selectionEnabled,
-      showShortcutBadges,
       sidebarFilterEmpty,
       stores.visualStore,
       t,
@@ -854,6 +1014,7 @@ export function SidebarModelProvider({
 
   return (
     <SidebarModelStoresContext.Provider value={stores}>
+      <SidebarSelectionSync stores={stores} />
       {shouldMountVisualProducer ? (
         <SidebarVisualProducer
           stores={stores}
@@ -910,6 +1071,55 @@ export function useSidebarVisualSnapshot(): SidebarVisualSnapshot {
 
 const NOOP_SUBSCRIBE = () => NOOP;
 const GET_EMPTY_ENTRIES = () => EMPTY_WORKSPACE_ENTRIES;
+const GET_NULL_SHORTCUT = () => null;
+
+export function useSidebarWorkspaceEntry(workspaceKey: string): SidebarWorkspaceEntry | undefined {
+  const stores = useSidebarModelStores();
+  const subscribe = useCallback(
+    (listener: () => void) => stores.entriesStore.subscribeKey(workspaceKey, listener),
+    [stores, workspaceKey],
+  );
+  const getSnapshot = useCallback(
+    () => stores.entriesStore.getEntry(workspaceKey),
+    [stores, workspaceKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useIsSidebarRowSelected(workspaceKey: string): boolean {
+  const stores = useSidebarModelStores();
+  const subscribe = useCallback(
+    (listener: () => void) => stores.selectionStore.subscribeKey(workspaceKey, listener),
+    [stores, workspaceKey],
+  );
+  const getSnapshot = useCallback(
+    () => stores.selectionStore.isKeySelected(workspaceKey),
+    [stores, workspaceKey],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useSidebarRowShortcut(workspaceKey: string): number | null {
+  const stores = useSidebarModelStores();
+  const showShortcutBadges = useShowShortcutBadges();
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      showShortcutBadges ? stores.shortcutStore.subscribe(listener) : NOOP,
+    [showShortcutBadges, stores],
+  );
+  const getSnapshot = useCallback(
+    () =>
+      stores.shortcutStore
+        .getSnapshot()
+        .shortcutModel.shortcutIndexByWorkspaceKey.get(workspaceKey) ?? null,
+    [stores, workspaceKey],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    showShortcutBadges ? getSnapshot : GET_NULL_SHORTCUT,
+    showShortcutBadges ? getSnapshot : GET_NULL_SHORTCUT,
+  );
+}
 
 export function useSidebarEntriesMap(
   entriesStore: SidebarEntriesStore,
