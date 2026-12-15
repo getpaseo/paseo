@@ -145,13 +145,18 @@ function startArchive(input: {
 beforeEach(() => {
   seedSessionHosts([SERVER_ID]);
   useSessionStore.getState().initializeSession(SERVER_ID, {} as DaemonClient);
-  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [workspace("a"), workspace("b")]);
+  getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [
+    workspace("a"),
+    workspace("b"),
+    workspace("c"),
+  ]);
 });
 
 afterEach(() => {
   undoLatestWorkspaceArchive();
   clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "a" });
   clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "b" });
+  clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "c" });
   seedSessionHosts([]);
   useSessionStore.setState((state) => ({ ...state, sessions: {} }));
 });
@@ -462,6 +467,30 @@ describe("archiveWorkspacesWithUndo", () => {
     });
     host.finishArchive("b");
     await second;
+  });
+
+  it("lists every folder left behind while a newer archive's Undo was up on one toast", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const committed: string[] = [];
+
+    const first = startArchive({ host, toast, workspaceId: "a", committed });
+    const second = startArchive({ host, toast, workspaceId: "b", committed });
+    const third = startArchive({ host, toast, workspaceId: "c", committed });
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    host.finishArchive("b", { directoryLeftBehind: { path: "/repo/project/b", reason: "EBUSY" } });
+    await Promise.all([first, second]);
+    toast.timeOut();
+
+    expect({ variant: toast.shownVariant, message: toast.shownMessage }).toEqual({
+      variant: "warning",
+      message: [
+        "Workspace archived. Its folder is still on disk: /repo/project/a",
+        "Workspace archived. Its folder is still on disk: /repo/project/b",
+      ].join("\n"),
+    });
+    host.finishArchive("c");
+    await third;
   });
 
   it("adds more workspaces to a batch whose Undo is up, and one Undo restores all of them", async () => {

@@ -55,11 +55,14 @@ let latest: UndoWindow | null = null;
  */
 const heldNotes: Array<{ message: string; toast: ToastApi }> = [];
 
+/** Shows the held notes together, since the toast host shows one toast at a time. */
 function showHeldNotes(): void {
   if (latest !== null) return;
-  for (const note of heldNotes.splice(0)) {
-    note.toast.show(note.message, { variant: "warning" });
-  }
+  const notes = heldNotes.splice(0);
+  const last = notes.at(-1);
+  if (!last) return;
+  const message = notes.map((note) => note.message).join("\n");
+  last.toast.show(message, { variant: "warning" });
 }
 
 /**
