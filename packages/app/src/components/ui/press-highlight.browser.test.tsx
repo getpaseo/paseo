@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { afterEach, expect, it } from "vitest";
+import { cdp } from "vitest/browser";
 import { PressHighlight } from "./press-highlight.native";
 import { PressHighlight as AndroidPressHighlight } from "./press-highlight.android";
 import { PressHighlight as WebPressHighlight } from "./press-highlight";
@@ -67,6 +68,37 @@ it("paints the native row fill while pressed and keeps its existing corners", as
 
   fireEvent.mouseUp(row, { button: 0 });
   await waitFor(() => expect(getComputedStyle(row).backgroundColor).toBe("rgb(255, 255, 255)"));
+});
+
+function recordHover() {
+  const calls: string[] = [];
+  return {
+    calls,
+    onHoverIn: () => calls.push("enter"),
+    onHoverOut: () => calls.push("leave"),
+  };
+}
+
+it("resumes hover after leaving a nested action and releases the previous pointer target on exit", async () => {
+  const hover = recordHover();
+  const { getByTestId } = render(
+    <WebPressHighlight testID="row" onHoverIn={hover.onHoverIn} onHoverOut={hover.onHoverOut}>
+      <WebPressHighlight testID="action" />
+    </WebPressHighlight>,
+  );
+  const row = getByTestId("row");
+  const action = getByTestId("action");
+  const previous = new WeakRef(document.body.appendChild(document.createElement("section")));
+
+  fireEvent.pointerEnter(row, { pointerType: "mouse", relatedTarget: previous.deref() });
+  fireEvent.pointerEnter(action, { pointerType: "mouse", relatedTarget: row });
+  fireEvent.pointerLeave(action, { pointerType: "mouse", relatedTarget: row });
+  fireEvent.pointerLeave(row, { pointerType: "mouse" });
+  expect(hover.calls).toEqual(["enter", "leave", "enter", "leave"]);
+
+  previous.deref()?.remove();
+  await cdp().send("HeapProfiler.collectGarbage");
+  expect(previous.deref()).toBeUndefined();
 });
 
 it("paints the pressed fill on web and reports it, so a caller does not paint its own", async () => {

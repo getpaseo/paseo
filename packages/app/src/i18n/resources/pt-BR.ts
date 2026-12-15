@@ -233,6 +233,9 @@ export const ptBR: TranslationResources = {
       removeBrowserElement: "Remover anexo de elemento do navegador",
       openReview: "Abrir anexo de revisão",
       removeReview: "Remover anexo de revisão",
+      kindImage_one: "{{count}} imagem",
+      kindImage_other: "{{count}} imagens",
+      untitledImage: "Imagem",
     },
     errors: {
       draftLoadFailed: "Não foi possível carregar o rascunho salvo.",

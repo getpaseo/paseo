@@ -651,14 +651,30 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     if ((await handoff) === "navigated") return "navigated";
     throw error;
   }
-  const outcome = await handoff;
-  await clearConsumedDraft();
-  if (outcome === "background") {
-    clearCopiedDraftContext({ draftId: input.draftId, sourceScopeKey: input.draftContextScopeKey });
+  const outcome = await handoff.catch((error) => {
+    console.warn("[NewWorkspace] Could not hand off the completed creation", error);
+    return "background" as const;
+  });
+  const cleanUp = async () => {
+    await clearConsumedDraft();
+    if (outcome === "background") {
+      clearCopiedDraftContext({
+        draftId: input.draftId,
+        sourceScopeKey: input.draftContextScopeKey,
+      });
+    }
+    await useWorkspaceAttachmentsStore.checkpoint();
+    await workspaceDraftSetups.checkpoint();
+    await flushDraftPersistStorage();
+  };
+  try {
+    await cleanUp();
+  } catch (error) {
+    console.warn("[NewWorkspace] Could not clean up the completed creation", error);
+    void cleanUp().catch((retryError) =>
+      console.warn("[NewWorkspace] Cleanup retry failed", retryError),
+    );
   }
-  await useWorkspaceAttachmentsStore.checkpoint();
-  await workspaceDraftSetups.checkpoint();
-  await flushDraftPersistStorage();
   return outcome;
 }
 

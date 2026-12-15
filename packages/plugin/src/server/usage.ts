@@ -112,6 +112,11 @@ export interface UsageSourceRegistration {
   provider?: string;
   /** Provider IDs associated with this source, used as a hint for default visibility. */
   providers?: readonly string[];
+  /**
+   * Non-secret config-directory or credential-store locator environment variable names
+   * forwarded to `discover` for configured providers matching `providers`.
+   */
+  locatorEnvKeys?: readonly string[];
   input: ZodType;
   /**
    * When Paseo calls `fetch`. "automatic" (the default) fetches when a client lists usage and

@@ -33,7 +33,8 @@ import {
   withTiming,
   type SharedValue,
 } from "react-native-reanimated";
-import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
+import { WorkspaceSwitchProvider } from "./switch-cover";
+import { runOnUISync, scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import {
@@ -117,6 +118,8 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (hasSoftwareKeyboard && panel !== "agent") {
         Keyboard.dismiss();
       }
+      if (selection.closingWorkspaceSidebar)
+        usePanelStore.getState().finishWorkspaceClose(revision);
       settledPanel.setState({ target: panel, revision });
     },
     [settledPanel],
@@ -199,7 +202,11 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       return;
     }
     const selection = usePanelStore.getState().mobilePanel;
-    const settledTarget = shellOverlayToMobilePanelTarget(effectiveOverlay);
+    const settledTarget = selection.closingWorkspaceSidebar
+      ? "agent"
+      : shellOverlayToMobilePanelTarget(effectiveOverlay);
+    if (selection.closingWorkspaceSidebar)
+      usePanelStore.getState().finishWorkspaceClose(selection.revision);
     scheduleOnUI(snapToTargetOnUI, settledTarget, selection.revision);
     if (
       settledPanel.getState().target !== settledTarget ||
@@ -218,7 +225,8 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
           return;
         }
       }
-      scheduleOnUI(applySelection, selection);
+      if (!isWeb && selection.target === "agent") runOnUISync(applySelection, selection);
+      else scheduleOnUI(applySelection, selection);
     });
   }, [applySelection, publishActivePanel]);
 
@@ -298,7 +306,9 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
 
   return (
     <MobilePanelsContext.Provider value={value}>
-      <SettledPanelContext.Provider value={settledPanel}>{children}</SettledPanelContext.Provider>
+      <SettledPanelContext.Provider value={settledPanel}>
+        {isWeb ? children : <WorkspaceSwitchProvider>{children}</WorkspaceSwitchProvider>}
+      </SettledPanelContext.Provider>
     </MobilePanelsContext.Provider>
   );
 }

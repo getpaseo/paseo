@@ -694,11 +694,11 @@ test("chat admission keeps its prepared ID when a late terminal retires it durin
   }
 });
 
-test("a completed background creation releases its identity while preserving a newer prompt across reload", async ({
+test("a completed background creation releases its identity when cleanup storage fails and preserves a newer prompt across reload", async ({
   creation,
   startup,
   page,
-}) => {
+}, testInfo) => {
   test.setTimeout(90_000);
   const delay = await delayBrowserWorkspaceCreatedResponse(page);
   const client = await connectNewWorkspaceDaemonClient();
@@ -718,7 +718,36 @@ test("a completed background creation releases its identity while preserving a n
     );
     await creation.returnToWorkspaceForm();
     await fillComposerDraft(page, "A newer independent idea");
+    const sourceOwnerKey = JSON.stringify([getServerId(), "new-workspace"]);
+    await page.evaluate((ownerKey) => {
+      const write = Storage.prototype.setItem;
+      const warn = console.warn;
+      let retryAllowed = false;
+      console.warn = function (...args: unknown[]) {
+        if (args[0] === "[NewWorkspace] Could not clean up the completed creation") {
+          retryAllowed = true;
+          console.warn = warn;
+        }
+        warn.apply(this, args);
+      };
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "draft-workspace-context") {
+          const draft = JSON.parse(this.getItem("paseo-drafts") ?? "{}");
+          if (!retryAllowed && draft.state?.creationIdByDraftKey[ownerKey] === null)
+            throw new Error("Test: background creation cleanup checkpoint failed");
+          if (retryAllowed) {
+            write.call(this, "test-creation-cleanup", "retried");
+            Storage.prototype.setItem = write;
+          }
+        }
+        return write.call(this, key, value);
+      };
+    }, sourceOwnerKey);
     await startup.release();
+    await page.waitForFunction(() => localStorage.getItem("test-creation-cleanup") === "retried");
+    await expect(page.getByText(/Test: background creation cleanup checkpoint failed/)).toHaveCount(
+      0,
+    );
     await page.waitForFunction(
       (key) =>
         JSON.parse(localStorage.getItem("paseo-drafts")!).state.creationIdByDraftKey[key] === null,
@@ -728,6 +757,7 @@ test("a completed background creation releases its identity while preserving a n
     await expect(
       page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true }).first(),
     ).toHaveText("A newer independent idea");
+    await page.screenshot({ path: testInfo.outputPath("background-cleanup-preserved-draft.png") });
     await creation.submitPrompt("A newer independent idea", "Create");
     await creation.expectPromptVisible("A newer independent idea");
     const workspaces = (await client.fetchWorkspaces()).entries.filter(
@@ -1894,7 +1924,7 @@ for (const correction of [
   test(`a failed workspace draft retry ${outcome}${timing[correction]}`, async ({
     page,
     startup,
-  }) => {
+  }, testInfo) => {
     test.setTimeout(120_000);
     const project = await seedWorkspace({ repoPrefix: "review-failed-retry-" });
     const submitted: unknown[] = [];
@@ -1984,6 +2014,7 @@ for (const correction of [
           .filter({ visible: true })
           .click();
         await expect(pill).toHaveCount(0);
+        await page.screenshot({ path: testInfo.outputPath("retry-excluded-review.png") });
       } else {
         await page
           .getByTestId("workspace-tab-working_diff")

@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import type { ComposerAttachment, WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import { isPullRequestContextAttachment } from "@/attachments/workspace-attachment-utils";
@@ -39,6 +40,23 @@ export function getAttachmentKey(attachment: WorkspaceComposerAttachment): strin
       body: comment.body,
     })),
   });
+}
+
+/** Drop obsolete recovery snapshots without adding feedback excluded from the submission. */
+export function keepCurrentSelectedReviews(input: {
+  selected: readonly WorkspaceComposerAttachment[];
+  current: readonly WorkspaceComposerAttachment[];
+}): WorkspaceComposerAttachment[] {
+  const currentReviews = input.current.filter((attachment) => attachment.kind === "review");
+  return input.selected.filter(
+    (attachment) =>
+      attachment.kind !== "review" ||
+      currentReviews.some(
+        (review) =>
+          review.reviewDraftKey === attachment.reviewDraftKey &&
+          equal(review.attachment, attachment.attachment),
+      ),
+  );
 }
 
 export function removeWorkspaceAttachmentsMatching(input: {

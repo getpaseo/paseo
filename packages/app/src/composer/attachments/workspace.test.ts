@@ -5,7 +5,7 @@ import {
   resetWorkspaceAttachmentsStore,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
-import { removeSentContextAttachments } from "./workspace-cleanup";
+import { keepCurrentSelectedReviews, removeSentContextAttachments } from "./workspace-cleanup";
 
 function chatHistoryAttachment(): WorkspaceComposerAttachment {
   return {
@@ -88,4 +88,45 @@ it("clears submitted context only from the sending composer's scopes", () => {
   removeSentContextAttachments({ attachments: [context], scopeKeys: [sending] });
   expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[sending]).toBeUndefined();
   expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[pending]).toEqual([context]);
+});
+
+it("keeps only selected, current review snapshots when a failed draft is rebuilt", () => {
+  function review(content: string): WorkspaceComposerAttachment {
+    const line = { type: "add" as const, oldLineNumber: null, newLineNumber: 1, content };
+    return {
+      kind: "review",
+      reviewDraftKey: "working",
+      commentCount: 1,
+      attachment: {
+        type: "review",
+        mimeType: "application/paseo-review",
+        cwd: "/repo",
+        mode: "uncommitted",
+        comments: [
+          {
+            filePath: "README.md",
+            lineNumber: 1,
+            side: "new",
+            body: "Review this change",
+            context: { hunkHeader: "@@ -0,0 +1 @@", targetLine: line, lines: [line] },
+          },
+        ],
+      },
+    };
+  }
+  const frozen = review("Old code");
+  const republished = review("New code");
+  const otherContext = chatHistoryAttachment();
+  expect(
+    keepCurrentSelectedReviews({
+      selected: [frozen, republished, otherContext],
+      current: [structuredClone(republished)],
+    }),
+  ).toEqual([republished, otherContext]);
+  expect(
+    keepCurrentSelectedReviews({
+      selected: [otherContext],
+      current: [republished],
+    }),
+  ).toEqual([otherContext]);
 });
