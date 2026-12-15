@@ -31,13 +31,12 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "expo-router/react-navigation";
-import { BackHandler, Text, View, type ViewProps } from "react-native";
+import { BackHandler, Text, View } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -131,6 +130,7 @@ import {
 import { useWorkspace } from "@/stores/session-store-hooks";
 import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
+import { useScopedState, useScopedValue } from "@/hooks/use-scoped-state";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
@@ -150,7 +150,7 @@ import {
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { useDesktopBrowserNewTabRequests } from "@/desktop/browser/new-tab-requests";
-import { useWorkspaceSwitchLayout } from "@/mobile-panels/switch-cover";
+import { WorkspaceSwitchLayout } from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
 import {
@@ -194,7 +194,7 @@ import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
 import type { PaneHost } from "@/panels/panel-manifest";
-import { WorkspaceFocusProvider } from "@/workspace/focus";
+import { WorkspaceSessionFocus, WorkspaceFocusProvider } from "@/workspace/focus";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import {
@@ -350,6 +350,7 @@ function WorkspaceDocumentTitleEffect({
 }
 
 interface MobileMountedTabSlotProps {
+  slotKey: number;
   tabDescriptor: WorkspaceTabDescriptor;
   isVisible: boolean;
   isWorkspaceFocused: boolean;
@@ -363,6 +364,7 @@ interface MobileMountedTabSlotProps {
 }
 
 const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
+  slotKey,
   tabDescriptor,
   isVisible,
   isWorkspaceFocused,
@@ -389,6 +391,7 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
       <RetainedPanel active={isVisible} style={styles.mobileMountedTabSlot}>
         <View style={styles.mobileMountedTabSlot} onStartShouldSetResponderCapture={handleTouch}>
           <WorkspacePaneContent
+            slotKey={slotKey}
             content={content}
             isWorkspaceFocused={isWorkspaceFocused}
             isPaneFocused={isPaneFocused}
@@ -399,8 +402,10 @@ const MobileMountedTabSlot = memo(function MobileMountedTabSlot({
   );
 });
 
-function useStableTabDescriptorMap(tabDescriptors: WorkspaceTabDescriptor[]) {
-  const cacheRef = useRef(new Map<string, WorkspaceTabDescriptor>());
+function useStableTabDescriptorMap(workspaceKey: string, tabDescriptors: WorkspaceTabDescriptor[]) {
+  const cacheRef = useScopedValue(workspaceKey, () => ({
+    current: new Map<string, WorkspaceTabDescriptor>(),
+  }));
   const tabDescriptorMap = useMemo(() => {
     const next = new Map<string, WorkspaceTabDescriptor>();
     for (const tabDescriptor of tabDescriptors) {
@@ -418,10 +423,10 @@ function useStableTabDescriptorMap(tabDescriptors: WorkspaceTabDescriptor[]) {
       next.set(tabDescriptor.tabId, tabDescriptor);
     }
     return next;
-  }, [tabDescriptors]);
+  }, [tabDescriptors, cacheRef]);
   useEffect(() => {
     cacheRef.current = tabDescriptorMap;
-  }, [tabDescriptorMap]);
+  }, [tabDescriptorMap, cacheRef]);
 
   return tabDescriptorMap;
 }
@@ -521,6 +526,7 @@ function WorkspaceHeaderTitleBar({
           ]}
         >
           <WorkspaceHeaderMenuDesktop
+            key={normalizedWorkspaceId}
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
             currentBranchName={currentBranchName}
@@ -576,6 +582,7 @@ interface RenderWorkspaceContentInput {
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
   mountedFocusedPaneTabIds: string[];
+  slotKeys: Map<string, number>;
   focusedPaneTabDescriptorMap: Map<string, WorkspaceTabDescriptor>;
   isRouteFocused: boolean;
   focusedPaneId: string | null;
@@ -595,6 +602,7 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
     hasHydratedAgents,
     hasLoadedTerminals,
     mountedFocusedPaneTabIds,
+    slotKeys,
     focusedPaneTabDescriptorMap,
     isRouteFocused,
     focusedPaneId,
@@ -631,12 +639,14 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   }
   return mountedFocusedPaneTabIds.map((tabId) => {
     const tabDescriptor = focusedPaneTabDescriptorMap.get(tabId);
-    if (!tabDescriptor) {
+    const slotKey = slotKeys.get(tabId);
+    if (!tabDescriptor || slotKey === undefined) {
       return null;
     }
     return (
       <MobileMountedTabSlot
-        key={tabId}
+        key={slotKey}
+        slotKey={slotKey}
         tabDescriptor={tabDescriptor}
         isVisible={isRouteFocused && tabId === activeTabDescriptor.tabId}
         isWorkspaceFocused={isRouteFocused}
@@ -825,7 +835,7 @@ function WorkspaceContentProviders({
 }) {
   return (
     <WorkspaceFocusProvider workspaceKey={workspaceKey}>
-      <DiffDocumentWorkspaceCacheProvider>
+      <DiffDocumentWorkspaceCacheProvider workspaceKey={workspaceKey}>
         <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
       </DiffDocumentWorkspaceCacheProvider>
     </WorkspaceFocusProvider>
@@ -936,6 +946,12 @@ const WorkspaceToastChromeSlot = memo(function WorkspaceToastChromeSlot({
   useRegisterAppShellToastChrome(desktopWithTabs, chrome);
   return null;
 });
+
+function isReusableChat(tab: WorkspaceTabDescriptor | null) {
+  return (
+    isNative && !supportsDesktopPaneSplits() && (tab?.kind === "agent" || tab?.kind === "draft")
+  );
+}
 
 /**
  * The header floats over a conversation's timeline. A draft and the agent it creates share one
@@ -1148,6 +1164,7 @@ function WorkspaceScreenContent({
     () => resolveWorkspaceRouteId({ routeWorkspaceId: workspaceId }) ?? "",
     [workspaceId],
   );
+  const workspacePanelKey = `${normalizedServerId}:${normalizedWorkspaceId}`;
   const workspaceDescriptor = useWorkspace(normalizedServerId, normalizedWorkspaceId);
   useEffect(() => {
     if (!normalizedServerId || !normalizedWorkspaceId || workspaceDescriptor) return;
@@ -1175,14 +1192,14 @@ function WorkspaceScreenContent({
   );
   const workspaceDirectory = workspaceDescriptor?.workspaceDirectory || null;
   const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
-  const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
+  const [isImportSheetVisible, setIsImportSheetVisible] = useScopedState(workspacePanelKey, false);
   const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
   const openImportSheet = useCallback(() => {
     setIsImportSheetVisible(true);
-  }, []);
+  }, [setIsImportSheetVisible]);
   const closeImportSheet = useCallback(() => {
     setIsImportSheetVisible(false);
-  }, []);
+  }, [setIsImportSheetVisible]);
 
   useEffect(() => {
     if (
@@ -1329,6 +1346,7 @@ function WorkspaceScreenContent({
     serverId: normalizedServerId,
     workspaceId: normalizedWorkspaceId,
     scripts: workspaceScripts,
+    cwd: workspaceDirectory,
     onScriptTerminalStarted: handleScriptTerminalStarted,
   });
 
@@ -1469,7 +1487,7 @@ function WorkspaceScreenContent({
       workspaceKey: persistenceKey,
     });
   }, [isMobile, persistenceKey]);
-  const paneFocusSuppressedRef = useRef(false);
+  const paneFocusSuppressedRef = useScopedValue(workspacePanelKey, () => ({ current: false }));
   const resizeWorkspaceSplit = useWorkspaceLayoutStore((state) => state.resizeSplit);
   const reorderWorkspaceTabsInPane = useWorkspaceLayoutStore((state) => state.reorderTabsInPane);
   const _pinnedAgentIds = useWorkspaceLayoutStore((state) =>
@@ -1524,29 +1542,12 @@ function WorkspaceScreenContent({
     }
     viewedTimelineSync.replaceVisibleAgentIds(persistenceKey, visibleAgentIds);
   }, [persistenceKey, viewedTimelineSync, visibleAgentIds]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!persistenceKey || !viewedTimelineSync) {
       return;
     }
     return () => viewedTimelineSync.replaceVisibleAgentIds(persistenceKey, []);
   }, [persistenceKey, viewedTimelineSync]);
-  const setFocusedAgentId = useSessionStore((state) => state.setFocusedAgentId);
-  const setFocusedTerminalId = useSessionStore((state) => state.setFocusedTerminalId);
-  const focusedPaneAgentId = useMemo(() => {
-    const target = focusedPaneTabState.activeTab?.descriptor.target;
-    if (target?.kind !== "agent") {
-      return null;
-    }
-    return target.agentId;
-  }, [focusedPaneTabState.activeTab]);
-  const focusedPaneTerminalId = useMemo(() => {
-    const target = focusedPaneTabState.activeTab?.descriptor.target;
-    if (target?.kind !== "terminal") {
-      return null;
-    }
-    return target.terminalId;
-  }, [focusedPaneTabState.activeTab]);
-
   const {
     displayedRouteState: displayedWorkspaceRouteState,
     revealHolds,
@@ -1568,31 +1569,6 @@ function WorkspaceScreenContent({
     isRouteFocused,
     paneFocusSuspended,
   });
-
-  useEffect(() => {
-    if (!isPaneRouteFocused) {
-      return;
-    }
-    setFocusedAgentId(normalizedServerId, focusedPaneAgentId);
-    setFocusedTerminalId(normalizedServerId, focusedPaneTerminalId);
-  }, [
-    focusedPaneAgentId,
-    focusedPaneTerminalId,
-    isPaneRouteFocused,
-    normalizedServerId,
-    setFocusedAgentId,
-    setFocusedTerminalId,
-  ]);
-
-  useEffect(() => {
-    if (!isRouteFocused) {
-      return;
-    }
-    return () => {
-      setFocusedAgentId(normalizedServerId, null);
-      setFocusedTerminalId(normalizedServerId, null);
-    };
-  }, [isRouteFocused, normalizedServerId, setFocusedAgentId, setFocusedTerminalId]);
 
   const openWorkspaceDraftTab = useCallback(
     function openWorkspaceDraftTab(input?: {
@@ -1843,11 +1819,15 @@ function WorkspaceScreenContent({
       return;
     }
     handleOpenFileFromChat(request.location, parentTabId);
-  });
+  }, workspacePanelKey);
 
-  const [hoveredCloseTabKey, setHoveredCloseTabKey] = useState<string | null>(null);
+  const [hoveredCloseTabKey, setHoveredCloseTabKey] = useScopedState<string | null>(
+    workspacePanelKey,
+    null,
+  );
   const { handleRenameTab, renamingTab, handleRenameModalSubmit, handleRenameModalClose } =
     useWorkspaceTabRename({
+      workspaceKey: workspacePanelKey,
       client,
       normalizedServerId,
       queryClient,
@@ -1867,7 +1847,7 @@ function WorkspaceScreenContent({
     createTerminal({
       destination: input?.paneId ? { kind: "open", paneId: input.paneId } : { kind: "open" },
     });
-  });
+  }, workspacePanelKey);
 
   const handleCreateTerminalWithProfile = useCallback(
     (profile: TerminalProfile, paneId?: string) => {
@@ -1984,11 +1964,14 @@ function WorkspaceScreenContent({
     [persistenceKey, splitWorkspacePaneEmpty],
   );
 
-  const clearCloseHover = useCallback((closedTabIds: readonly string[]) => {
-    setHoveredCloseTabKey((current) =>
-      current && closedTabIds.includes(current) ? null : current,
-    );
-  }, []);
+  const clearCloseHover = useCallback(
+    (closedTabIds: readonly string[]) => {
+      setHoveredCloseTabKey((current) =>
+        current && closedTabIds.includes(current) ? null : current,
+      );
+    },
+    [setHoveredCloseTabKey],
+  );
 
   const canReopenClosedTab = useCanReopenClosedWorkspaceTab(persistenceKey);
   const handleReopenClosedTab = useCallback(() => {
@@ -2546,6 +2529,7 @@ function WorkspaceScreenContent({
       handleClosePane,
       handleCreateEmptySplit,
       moveWorkspaceTabToPane,
+      paneFocusSuppressedRef,
       persistenceKey,
       focusedPaneTabState.activeTabId,
       focusedPaneTabState.pane,
@@ -2780,8 +2764,10 @@ function WorkspaceScreenContent({
     workspaceId: normalizedWorkspaceId,
     tabIds: focusedPaneTabIds,
   });
-  const focusedPaneTabDescriptorMap = useStableTabDescriptorMap(tabs);
-  const { mountedTabIds: mountedFocusedPaneTabIdsSet } = useMountedTabSet({
+  const focusedPaneTabDescriptorMap = useStableTabDescriptorMap(workspacePanelKey, tabs);
+  const { mountedTabIds: mountedFocusedPaneTabIdsSet, slotKeys } = useMountedTabSet({
+    workspaceKey: workspacePanelKey,
+    activeChat: isReusableChat(activeTabDescriptor),
     activeTabId,
     allTabIds: focusedPaneTabIds,
     retainedTabIds: modifiedFocusedPaneTabIds,
@@ -2840,7 +2826,7 @@ function WorkspaceScreenContent({
       return;
     }
     focusWorkspacePane(persistenceKey, paneId);
-  });
+  }, workspacePanelKey);
   const content = renderWorkspaceContent({
     isMissingWorkspaceDirectory,
     activeTabDescriptor,
@@ -2848,6 +2834,7 @@ function WorkspaceScreenContent({
     hasHydratedAgents,
     hasLoadedTerminals: terminalsQuery.isSuccess,
     mountedFocusedPaneTabIds,
+    slotKeys,
     focusedPaneTabDescriptorMap,
     isRouteFocused: isPaneRouteFocused,
     focusedPaneId,
@@ -2964,6 +2951,7 @@ function WorkspaceScreenContent({
   const headerRight = useMemo(
     () => (
       <View
+        key={normalizedWorkspaceId}
         style={[styles.headerRight, isMobile ? styles.headerRightCompact : styles.headerRightWide]}
       >
         {workspaceActionsInBar ? null : <HostRefusalHeaderButton serverId={normalizedServerId} />}
@@ -3173,6 +3161,7 @@ function WorkspaceScreenContent({
           serverId={normalizedServerId}
         >
           <WorkspaceHeaderMenuMobile
+            key={normalizedWorkspaceId}
             pane={paneTabs?.actions.pane}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
             normalizedServerId={normalizedServerId}
@@ -3239,7 +3228,7 @@ function WorkspaceScreenContent({
   const compactWorkspaceHeader = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs);
   const centerColumnCompactHeader = compactWorkspaceHeader;
   const fullWorkspaceActions = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs, true);
-  const workspacePanelKey = `${normalizedServerId}:${normalizedWorkspaceId}`;
+
   const compactHeaderLayout = resolveCompactHeaderLayout({
     header: compactWorkspaceHeader,
     activeTab: activeTabDescriptor,
@@ -3294,6 +3283,7 @@ function WorkspaceScreenContent({
       />
     );
   }, [
+    setHoveredCloseTabKey,
     canRenderDesktopPaneSplits,
     workspaceLayout,
     isMissingWorkspaceDirectory,
@@ -3370,6 +3360,7 @@ function WorkspaceScreenContent({
         {shouldRenderDesktopPaneFallback ? (
           <NewTabLauncherProvider value={newTabLauncher}>
             <WorkspaceDesktopTabsRow
+              key={normalizedWorkspaceId}
               paneId={focusedPaneIdOrUndefined}
               ownsKeyboardShortcuts={false}
               isFocused={isRouteFocused}
@@ -3398,6 +3389,7 @@ function WorkspaceScreenContent({
       </AdaptiveWorkspaceChrome>
     );
   }, [
+    setHoveredCloseTabKey,
     centerColumnChromeState.headerMode,
     compactHeaderLayout.header,
     centerColumnCompactHeader,
@@ -3427,8 +3419,9 @@ function WorkspaceScreenContent({
     centerChrome.tabRailWidth,
   ]);
   const compactSheets = useMemo(
-    () => (isMobile ? <SheetTabs onCloseTab={handleCloseTabById} /> : null),
-    [isMobile, handleCloseTabById],
+    () =>
+      isMobile ? <SheetTabs key={normalizedWorkspaceId} onCloseTab={handleCloseTabById} /> : null,
+    [isMobile, handleCloseTabById, normalizedWorkspaceId],
   );
 
   // Compact sheets escape to the app overlay host, above both sidebars.
@@ -3488,6 +3481,7 @@ function WorkspaceScreenContent({
       </ExplorerFrame>
     );
   }, [
+    setHoveredCloseTabKey,
     explorerPane,
     persistenceKey,
     uiTabs,
@@ -3522,7 +3516,7 @@ function WorkspaceScreenContent({
   });
   const openMarkdownFile = useStableEvent((location: WorkspaceFileLocation) => {
     handleOpenPreferredAssistantFile({ location, parentTabId: activeTabId });
-  });
+  }, workspacePanelKey);
   const openMarkdownDirectory = useStableEvent((directoryPath: string) => {
     void revealDirectory(directoryPath);
     openExplorerSidebarView({
@@ -3530,7 +3524,7 @@ function WorkspaceScreenContent({
       workspaceKey: persistenceKey,
       view: "files",
     });
-  });
+  }, workspacePanelKey);
   const openMarkdownOutsideDirectory = useOpenOutsideWorkspaceFolder(normalizedServerId);
   const markdownPathOpener = useMemo(
     () =>
@@ -3557,12 +3551,15 @@ function WorkspaceScreenContent({
     (target: InlinePathTarget, disposition: OpenFileDisposition) => {
       if (isRouteFocused) void markdownPathOpener.open(target, disposition);
     },
+    workspacePanelKey,
   );
 
-  const handleWorkspaceLayout = useWorkspaceSwitchLayout(normalizedServerId, normalizedWorkspaceId);
   const renderedWorkspaceScreen = (
     <RenderProfile id="WorkspaceScreenContent">
       <View style={containerStyle}>
+        {isPaneRouteFocused ? (
+          <WorkspaceSessionFocus serverId={normalizedServerId} tab={activeTabDescriptor} />
+        ) : null}
         <WorkspaceToastChromeSlot active={isRouteFocused} focusMode={desktopFocusModeEnabled} />
         <WorkspaceDocumentTitleEffectSlot
           tab={activeTabDescriptor}
@@ -3592,9 +3589,13 @@ function WorkspaceScreenContent({
               {sharedExplorer}
             </WorkspaceTabDragScope>
           </FloatingPanelPortalHostNameProvider>
-          <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
+          <FloatingPanelPortalHost
+            key={normalizedWorkspaceId}
+            name={workspaceFloatingPanelPortalHostName}
+          />
         </WorkspacePanelSurface>
         <ImportSessionSheet
+          key={normalizedWorkspaceId}
           visible={isRouteFocused && isImportSheetVisible}
           client={client}
           serverId={normalizedServerId}
@@ -3605,6 +3606,7 @@ function WorkspaceScreenContent({
           onImported={navigateToImportedAgent}
         />
         <WorkspaceTabRenameModal
+          key={normalizedWorkspaceId}
           renamingTab={isRouteFocused ? renamingTab : null}
           onSubmit={handleRenameModalSubmit}
           onClose={handleRenameModalClose}
@@ -3620,7 +3622,8 @@ function WorkspaceScreenContent({
       overlay={gatedWorkspaceScreen}
       workspaceKey={persistenceKey}
       sheetPaneHost={sheetPaneHost}
-      onLayout={handleWorkspaceLayout}
+      serverId={normalizedServerId}
+      workspaceId={normalizedWorkspaceId}
     >
       <WorkspaceMarkdownLinks
         workspace={workspaceDescriptor}
@@ -3645,7 +3648,8 @@ function PostUnarchiveOverlayShell({
   overlay,
   workspaceKey,
   sheetPaneHost,
-  onLayout,
+  serverId,
+  workspaceId,
   children,
 }: {
   isHoldingHandoff: boolean;
@@ -3653,12 +3657,14 @@ function PostUnarchiveOverlayShell({
   overlay: ReactNode;
   workspaceKey: string | null;
   sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
-  onLayout?: ViewProps["onLayout"];
+  serverId: string;
+  workspaceId: string;
   children: ReactNode;
 }) {
   const showContent = !overlay || isHoldingHandoff;
   return (
-    <View style={styles.postUnarchiveOverlayHost} onLayout={onLayout}>
+    <View style={styles.postUnarchiveOverlayHost}>
+      <WorkspaceSwitchLayout serverId={serverId} workspaceId={workspaceId} />
       {showContent ? (
         <View
           style={
@@ -3671,17 +3677,17 @@ function PostUnarchiveOverlayShell({
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
           <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
-            <WorkspaceContentProviders
-              key={workspaceKey}
-              workspaceKey={workspaceKey}
-              sheetPaneHost={sheetPaneHost}
-            >
+            <WorkspaceContentProviders workspaceKey={workspaceKey} sheetPaneHost={sheetPaneHost}>
               {children}
             </WorkspaceContentProviders>
           </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}
-      {overlay ? <View style={styles.postUnarchiveOverlay}>{overlay}</View> : null}
+      {overlay ? (
+        <View key={workspaceKey} style={styles.postUnarchiveOverlay}>
+          {overlay}
+        </View>
+      ) : null}
     </View>
   );
 }

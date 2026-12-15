@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { useScopedState } from "@/hooks/use-scoped-state";
+import { useCallback } from "react";
 import { type QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ListTerminalsResponse } from "@getpaseo/protocol/messages";
@@ -14,6 +15,7 @@ interface RenamingTabState {
 }
 
 interface UseWorkspaceTabRenameInput {
+  workspaceKey: string;
   client: DaemonClient | null;
   normalizedServerId: string;
   queryClient: QueryClient;
@@ -33,7 +35,10 @@ export function useWorkspaceTabRename(
 ): UseWorkspaceTabRenameResult {
   const { client, normalizedServerId, queryClient, terminalsData, terminalsQueryKey } = input;
   const { t } = useTranslation();
-  const [renamingTab, setRenamingTab] = useState<RenamingTabState | null>(null);
+  const [renamingTab, setRenamingTab] = useScopedState<RenamingTabState | null>(
+    input.workspaceKey,
+    null,
+  );
 
   const handleRenameTab = useCallback(
     (tab: WorkspaceTabDescriptor) => {
@@ -52,7 +57,7 @@ export function useWorkspaceTabRename(
         setRenamingTab({ kind: "agent", id: agentId, currentTitle });
       }
     },
-    [normalizedServerId, terminalsData],
+    [normalizedServerId, terminalsData, setRenamingTab],
   );
 
   const handleRenameModalSubmit = useCallback(
@@ -86,7 +91,7 @@ export function useWorkspaceTabRename(
 
   const handleRenameModalClose = useCallback(() => {
     setRenamingTab(null);
-  }, []);
+  }, [setRenamingTab]);
 
   return {
     renamingTab,

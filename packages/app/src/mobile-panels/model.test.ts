@@ -438,12 +438,38 @@ describe("mobile workspace switch", () => {
     controller.settle({ target: "agent", revision: 5 });
     expect(events.slice(3)).toEqual(["open bravo"]);
     expect(controller.getSnapshot()?.name).toBe("bravo");
-    controller.laidOut({ serverId: "local", workspaceId: "alpha" });
+    controller.laidOut({ serverId: "local", workspaceId: "alpha", name: "alpha", token: 0 });
     expect(controller.getSnapshot()?.name).toBe("bravo");
-    controller.laidOut({ serverId: "local", workspaceId: "bravo" });
+    controller.laidOut(controller.getSnapshot()!);
     expect(controller.getSnapshot()).toBeNull();
     expect(events.at(-1)).toBe("release bravo");
   });
+  it("rejects a late UI frame from an earlier switch to the same destination", () => {
+    const { controller, begin, events } = scenario();
+    const open = (id: string) => {
+      begin(id);
+      controller.settle({ target: "agent", revision: 5 });
+      return controller.getSnapshot()!;
+    };
+    const markers: (number | undefined)[] = [];
+    const unsubscribe = controller.subscribe(() => markers.push(controller.getOpening()?.token));
+    const first = open("bravo");
+    controller.laidOut(first);
+    controller.laidOut(open("alpha"));
+    const last = open("bravo");
+    controller.laidOut(first);
+    expect(controller.getSnapshot()).toBe(last);
+    controller.laidOut(last);
+    expect(controller.getSnapshot()).toBeNull();
+    unsubscribe();
+    expect(markers).toEqual([1, undefined, 2, undefined, 3, undefined]);
+    expect(events.filter((event) => event.startsWith("release"))).toEqual([
+      "release bravo",
+      "release alpha",
+      "release bravo",
+    ]);
+  });
+
   it("drops a workspace that disappears before settlement", () => {
     const { begin, controller, remove, events } = scenario();
     begin("alpha");

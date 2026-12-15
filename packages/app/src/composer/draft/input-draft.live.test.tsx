@@ -148,6 +148,50 @@ describe("useAgentInputDraft live contract", () => {
     });
   });
 
+  it("binds the initial replacement and late attachments to their original draft", async () => {
+    const client = new QueryClient();
+    const root = createTestRoot(document.createElement("div"));
+    const commits: ReturnType<typeof useAgentInputDraft>[] = [];
+    function Probe({ id }: { id: string }) {
+      const draft = useAgentInputDraft({ draftKey: id });
+      React.useLayoutEffect(() => {
+        commits.push(draft);
+      });
+      return null;
+    }
+    async function show(id: string) {
+      commits.length = 0;
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <Probe id={id} />
+          </QueryClientProvider>,
+        ),
+      );
+      return commits.at(-1)!;
+    }
+    const a = await show("agent:host:A");
+    await act(async () => a.replaceText("only A"));
+    const b = await show("agent:host:B");
+    expect(commits[0].textReplacement.text).toBe("");
+    await act(async () => {
+      b.replaceText("only B");
+      a.setAttachments([createWorkspaceFileAttachment({ path: "a.txt" })]);
+    });
+    expect(b.attachments).toEqual([]);
+    expect(b.textSource.getSnapshot()).toBe("only B");
+    const again = await show("agent:host:A");
+    expect(commits[0].textReplacement.text).toBe("only A");
+    expect(again.attachments).toEqual([createWorkspaceFileAttachment({ path: "a.txt" })]);
+    await act(async () => {
+      again.replaceText("new A");
+      a.clear("sent");
+      a.replaceText("late paste");
+      a.editText("late transcription");
+    });
+    expect(again.textSource.getSnapshot()).toBe("new A");
+  });
+
   it("hydrates persisted text and attachments and returns draft-mode composer state for a caller-provided key", async () => {
     let latest: ReturnType<typeof useAgentInputDraft> | null = null;
     const image: AttachmentMetadata = {

@@ -39,12 +39,12 @@ export function useAgentAttentionClear({
   const [isAppVisible, setIsAppVisible] = useState<boolean>(() => getIsAppActivelyVisible());
   const clearAttention = useStableEvent(async (id: string) => {
     if (client) await client.clearAgentAttention(id);
-  });
+  }, agentId);
   const reportError = useStableEvent((error: unknown) => {
     // The timeline's reconnect status already explains a lost connection.
     if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") return;
     onError(error);
-  });
+  }, agentId);
   const controller = useMemo(
     () =>
       createAgentAttentionController({

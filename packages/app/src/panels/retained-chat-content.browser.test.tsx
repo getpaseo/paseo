@@ -1,3 +1,16 @@
+import { useToastHost } from "@/components/toast-host";
+import { WorkspaceSessionFocus } from "@/workspace/focus";
+import { KeyboardShiftProvider } from "@/keyboard/shift";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { ChatSurface, useChatTimelineKey } from "./chat-surface";
+import { getWorkspaceDeckEntryKey } from "@/screens/workspace/workspace-deck-retention";
+import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
+import { usePaneContext } from "./pane-context";
+import { useWorkspaceTabRename } from "@/screens/workspace/use-workspace-tab-rename";
+import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { Composer } from "@/composer";
+import { ToastProvider } from "@/contexts/toast-context";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import React, {
   act,
   Profiler,
@@ -197,7 +210,15 @@ describe("workspace sheet environment", () => {
         </SheetPaneHostProvider>
       );
     }
-    function Source({ workspaceRoot, active }: { workspaceRoot: string; active: boolean }) {
+    function Source({
+      workspaceRoot,
+      active,
+      workspaceKey = "host:workspace",
+    }: {
+      workspaceRoot: string;
+      active: boolean;
+      workspaceKey?: string;
+    }) {
       const onOpenFile = useCallback(
         (target: InlinePathTarget) => {
           opened.push({ root: workspaceRoot, path: target.path });
@@ -207,11 +228,8 @@ describe("workspace sheet environment", () => {
       return (
         <QueryClientProvider client={queryClient}>
           <ComposerEditingSessionsProvider>
-            <WorkspaceComposerEditingSessionsProvider
-              workspaceKey="host:workspace"
-              tabIds={["file"]}
-            >
-              <DiffDocumentWorkspaceCacheProvider>
+            <WorkspaceComposerEditingSessionsProvider workspaceKey={workspaceKey} tabIds={["file"]}>
+              <DiffDocumentWorkspaceCacheProvider workspaceKey={workspaceKey}>
                 <AssistantFileLinkResolverProvider
                   workspaceRoot={workspaceRoot}
                   onOpenWorkspaceFile={onOpenFile}
@@ -253,6 +271,16 @@ describe("workspace sheet environment", () => {
     expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/after");
     expect(observations.get("sheet")?.active).toBe(false);
+    source.rerender(<Source workspaceRoot="/other" workspaceKey="host:other" active />);
+    sheet.rerender(
+      <QueryClientProvider client={queryClient}>{bridge(sheetContent)}</QueryClientProvider>,
+    );
+    const next = observations.get("pane")!;
+    expect(next.cache).not.toBe(pane.cache);
+    expect(observations.get("sheet")?.cache).toBe(next.cache);
+    expect(observations.get("sheet")?.session).toBe(next.session);
+    expect(next.session.getFullscreen()).toBe(false);
+    expect(observations.get("sheet")?.active).toBe(true);
     expect(mounts).toBe(1);
     sheet.unmount();
     source.unmount();
@@ -917,4 +945,257 @@ it("web restores an open hover card after a Suspense boundary temporarily hides 
   } finally {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevActEnv;
   }
+});
+
+const metrics = {
+  frame: { x: 0, y: 0, width: 500, height: 800 },
+  insets: { top: 0, bottom: 0, left: 0, right: 0 },
+};
+it("keeps the native shell and ready dock while replacing the list, editor and workspace actions", async () => {
+  const client = new QueryClient();
+  const mounts = { shell: 0, dock: 0, timeline: 0 };
+  const sent: string[] = [];
+  const caches: unknown[] = [];
+  let rename!: ReturnType<typeof useWorkspaceTabRename>;
+  let errors!: ReturnType<typeof useToastHost>;
+  function Timeline() {
+    const { workspaceId } = usePaneContext();
+    useLayoutEffect(() => {
+      mounts.timeline++;
+    }, []);
+    return <span>{workspaceId}</span>;
+  }
+  function ReadyChat() {
+    const { serverId, workspaceId, tabId, target } = usePaneContext();
+    const agentId = target.kind === "agent" ? target.agentId : tabId;
+    const timelineKey = useChatTimelineKey({
+      serverId,
+      workspaceId,
+      tabId,
+      agentId,
+      draftId: target.kind === "draft" ? target.draftId : undefined,
+    });
+    const session = useComposerEditingSession("chat");
+    const submit = useCallback(
+      async ({ text }: { text: string }) => {
+        sent.push([serverId, agentId, text].join("/"));
+      },
+      [serverId, agentId],
+    );
+    errors = useToastHost(workspaceId);
+    const draft = useAgentInputDraft({ draftKey: "agent:" + serverId + ":" + agentId });
+    const cache = useDiffDocumentWorkspaceCache();
+    useLayoutEffect(() => {
+      caches.push(cache);
+    }, [cache]);
+    return (
+      <ChatSurface
+        serverId={serverId}
+        timelineKey={timelineKey}
+        editingSession={session}
+        disabled={false}
+        fullscreen={false}
+      >
+        <Timeline />
+        <DockProbe>
+          <Composer
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agentId}
+            editingSession={session}
+            isPaneFocused
+            textSource={draft.textSource}
+            textReplacement={draft.textReplacement}
+            onChangeText={draft.editText}
+            attachments={draft.attachments}
+            onChangeAttachments={draft.setAttachments}
+            cwd="/workspace"
+            getDraftRevision={draft.getRevision}
+            clearDraft={draft.clear}
+            onSubmitMessage={submit}
+          />
+        </DockProbe>
+        {null}
+      </ChatSurface>
+    );
+  }
+  function DockProbe({ children }: { children: React.ReactNode }) {
+    useLayoutEffect(() => {
+      mounts.dock++;
+    }, []);
+    return children;
+  }
+  function Shell({ serverId, workspaceId }: { serverId: string; workspaceId: string }) {
+    useLayoutEffect(() => {
+      mounts.shell++;
+    }, []);
+    const workspaceKey = serverId + ":" + workspaceId;
+    const tabId = "shared";
+    const { slotKeys } = useMountedTabSet({
+      workspaceKey,
+      activeChat: true,
+      activeTabId: tabId,
+      allTabIds: [tabId],
+      cap: 3,
+    });
+    const slotKey = slotKeys.get(tabId);
+    rename = useWorkspaceTabRename({
+      workspaceKey,
+      normalizedServerId: serverId,
+      client: null,
+      queryClient: client,
+      terminalsQueryKey: [],
+      terminalsData: undefined,
+    });
+    const content = React.useMemo<
+      React.ComponentProps<typeof WorkspacePaneContent>["content"]
+    >(() => {
+      const noop = () => {};
+      return {
+        key: workspaceKey + ":" + tabId,
+        Component: ReadyChat,
+        paneContextValue: {
+          serverId,
+          workspaceId,
+          tabId,
+          host: "main",
+          target: { kind: "agent", agentId: workspaceId },
+          state: undefined,
+          openTab: noop,
+          openPreferredTarget: noop,
+          closeCurrentTab: noop,
+          retargetCurrentTab: noop,
+          setCurrentTabState: noop,
+          openFileInWorkspace: noop,
+          openImportSheet: noop,
+        },
+      };
+    }, [workspaceKey, serverId, workspaceId]);
+    return (
+      <WorkspaceComposerEditingSessionsProvider workspaceKey={workspaceKey} tabIds={[tabId]}>
+        <DiffDocumentWorkspaceCacheProvider workspaceKey={workspaceKey}>
+          <WorkspacePaneContent
+            key={slotKey}
+            slotKey={slotKey}
+            isPaneFocused
+            isWorkspaceFocused
+            content={content}
+          />
+        </DiffDocumentWorkspaceCacheProvider>
+      </WorkspaceComposerEditingSessionsProvider>
+    );
+  }
+  async function show(workspaceId: string, serverId = "host") {
+    const key = getWorkspaceDeckEntryKey({ serverId, workspaceId }, true, 1);
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <SafeAreaProvider initialMetrics={metrics}>
+            <KeyboardShiftProvider>
+              <ViewportProvider>
+                <ToastProvider>
+                  <ComposerEditingSessionsProvider>
+                    <Shell key={key} serverId={serverId} workspaceId={workspaceId} />
+                  </ComposerEditingSessionsProvider>
+                </ToastProvider>
+              </ViewportProvider>
+            </KeyboardShiftProvider>
+          </SafeAreaProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  }
+  await show("A");
+  const input = page.getByRole("textbox", { name: "Message agent..." });
+  const first = input.element();
+  await userEvent.type(input, "draft A");
+  const startRename = () =>
+    rename.handleRenameTab({
+      kind: "agent",
+      tabId: "shared",
+      key: "shared",
+      target: { kind: "agent", agentId: "A" },
+    });
+  act(startRename);
+  expect(rename.renamingTab?.id).toBe("A");
+  const old = rename;
+  const previousErrors = errors.api;
+  act(() => {
+    previousErrors.error("Only in A");
+  });
+  expect(errors.toast?.content).toBe("Only in A");
+  await show("B");
+  expect(mounts).toEqual({ shell: 1, dock: 1, timeline: 2 });
+  expect(caches[1]).not.toBe(caches[0]);
+  expect(rename.renamingTab).toBeNull();
+  expect(input.element()).not.toBe(first);
+  expect(errors.toast).toBeNull();
+  act(() => {
+    previousErrors.error("Late error from A");
+  });
+  expect(errors.toast).toBeNull();
+  await expect.element(input).toHaveValue("");
+  await userEvent.type(input, "send B");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => sent).toEqual(["host/B/send B"]);
+  await show("A");
+  act(() =>
+    old.handleRenameTab({
+      kind: "agent",
+      tabId: "shared",
+      key: "shared",
+      target: { kind: "agent", agentId: "A" },
+    }),
+  );
+  expect(rename.renamingTab).toBeNull();
+  await expect.element(input).toHaveValue("draft A");
+  expect(mounts).toEqual({ shell: 1, dock: 1, timeline: 3 });
+  await show("A", "other");
+  await expect.element(input).toHaveValue("");
+  expect(mounts).toEqual({ shell: 2, dock: 2, timeline: 4 });
+});
+
+it("moves session focus to the new agent or terminal and clears both behind a gate", () => {
+  const serverId = "rebound-host";
+  const { initializeSession, clearSession, getSession } = useSessionStore.getState();
+  initializeSession(serverId, null);
+  function show(tab: React.ComponentProps<typeof WorkspaceSessionFocus>["tab"]) {
+    act(() => root.render(tab ? <WorkspaceSessionFocus serverId={serverId} tab={tab} /> : null));
+    return getSession(serverId);
+  }
+  try {
+    expect(show({ target: { kind: "agent", agentId: "A" } })?.focusedAgentId).toBe("A");
+    expect(show({ target: { kind: "agent", agentId: "B" } })?.focusedAgentId).toBe("B");
+    expect(show({ target: { kind: "terminal", terminalId: "C" } })).toMatchObject({
+      focusedAgentId: null,
+      focusedTerminalId: "C",
+    });
+    expect(show(null)).toMatchObject({ focusedAgentId: null, focusedTerminalId: null });
+  } finally {
+    clearSession(serverId);
+  }
+});
+
+it("preserves the timeline on draft promotion but replaces it on retarget", () => {
+  const keys: number[] = [];
+  function Probe({ agentId, draftId }: { agentId: string; draftId?: string }) {
+    const key = useChatTimelineKey({
+      serverId: "server",
+      workspaceId: "workspace",
+      tabId: "tab",
+      agentId,
+      draftId,
+    });
+    useLayoutEffect(() => {
+      keys.push(key);
+    });
+    return null;
+  }
+  act(() => root.render(<Probe agentId="tab" draftId="draft" />));
+  act(() => root.render(<Probe agentId="created" />));
+  act(() => root.render(<Probe agentId="created" />));
+  act(() => root.render(<Probe agentId="other" />));
+  expect(keys[0]).toBe(keys[1]);
+  expect(keys[1]).toBe(keys[2]);
+  expect(keys[2]).not.toBe(keys[3]);
 });

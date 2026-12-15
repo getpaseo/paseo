@@ -8,7 +8,7 @@ import { ShellLayoutProvider } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { ExplorerFrame } from "./frame";
+import { ExplorerContent, ExplorerFrame } from "./frame";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -304,5 +304,46 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+it("waits for a fresh idle period before mounting each hidden native explorer", async () => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const mounts: string[] = [];
+  function Tree({ name }: { name: string }) {
+    React.useLayoutEffect(() => {
+      mounts.push(name);
+    }, [name]);
+    return <span>{name}</span>;
+  }
+  function show(name: string, requested = false) {
+    act(() =>
+      root.render(
+        <ExplorerContent persistenceKey={name} defer requested={requested}>
+          <Tree name={name} />
+        </ExplorerContent>,
+      ),
+    );
+  }
+  async function waitForIdle() {
+    await new Promise<void>((resolve) => requestIdleCallback(() => resolve()));
+  }
+  try {
+    show("A");
+    expect(mounts).toEqual([]);
+    await expect
+      .poll(async () => {
+        await act(waitForIdle);
+        return mounts;
+      })
+      .toEqual(["A"]);
+    show("B");
+    expect(host.textContent).toBe("");
+    expect(mounts).toEqual(["A"]);
+    show("C", true);
+    expect(mounts).toEqual(["A", "C"]);
+  } finally {
+    act(() => root.unmount());
   }
 });

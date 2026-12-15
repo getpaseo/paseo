@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import * as Clipboard from "expo-clipboard";
-import { useMutation } from "@tanstack/react-query";
+import { useScopeActive, useScopedState } from "@/hooks/use-scoped-state";
+import { useScopedMutation } from "@/hooks/use-scoped-mutation";
 import { useTranslation } from "react-i18next";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -51,6 +52,7 @@ export interface UseWorkspaceScriptActionsInput {
   > | null;
   serverId: string;
   workspaceId: string;
+  cwd: string | null;
   scripts: WorkspaceDescriptor["scripts"];
   onScriptTerminalStarted?: (terminalId: string) => void;
 }
@@ -69,6 +71,7 @@ export function useWorkspaceScriptActions({
   client,
   serverId,
   workspaceId,
+  cwd,
   scripts,
   onScriptTerminalStarted,
 }: UseWorkspaceScriptActionsInput): WorkspaceScriptActions {
@@ -79,11 +82,21 @@ export function useWorkspaceScriptActions({
   const supportsTunnels = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceScriptTunnels === true,
   );
-  const pendingRestartRef = useRef<Set<string>>(new Set());
-  const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
-  const [openingTunnels, setOpeningTunnels] = useState<ReadonlySet<string>>(() => new Set());
-  const [closingTunnels, setClosingTunnels] = useState<ReadonlySet<string>>(() => new Set());
-  const [tunnelErrors, setTunnelErrors] = useState<Record<string, string>>({});
+  const owner = useMemo(
+    () => ({ serverId, workspaceId, cwd, pendingRestart: new Set<string>() }),
+    [serverId, workspaceId, cwd],
+  );
+  const isCurrentWorkspace = useScopeActive(owner);
+  const [tunnelProvidersRequested, setTunnelProvidersRequested] = useScopedState(owner, false);
+  const [openingTunnels, setOpeningTunnels] = useScopedState<ReadonlySet<string>>(
+    owner,
+    () => new Set(),
+  );
+  const [closingTunnels, setClosingTunnels] = useScopedState<ReadonlySet<string>>(
+    owner,
+    () => new Set(),
+  );
+  const [tunnelErrors, setTunnelErrors] = useScopedState<Record<string, string>>(owner, {});
 
   const tunnelProvidersQuery = useFetchQuery({
     queryKey: ["tunnel-providers", serverId],
@@ -99,27 +112,26 @@ export function useWorkspaceScriptActions({
     staleTimeMs: TUNNEL_PROVIDERS_STALE_MS,
   });
 
-  const tunnelProvidersRequestedRef = useRef(false);
-  const tunnelProvidersFetchingRef = useRef(false);
-  tunnelProvidersFetchingRef.current = tunnelProvidersQuery.isFetching;
-  const tunnelProvidersNeedsRefreshRef = useRef(false);
-  tunnelProvidersNeedsRefreshRef.current =
-    tunnelProvidersQuery.isStale || tunnelProvidersQuery.isError;
-
-  const refetchTunnelProviders = tunnelProvidersQuery.refetch;
+  const { refetch, isFetching, isStale, isError } = tunnelProvidersQuery;
   const loadTunnelProviders = useCallback(() => {
     if (!supportsTunnels || !client) return;
-    if (!tunnelProvidersRequestedRef.current) {
-      tunnelProvidersRequestedRef.current = true;
+    if (!tunnelProvidersRequested) {
       setTunnelProvidersRequested(true);
-      return;
+    } else if (!isFetching && (isStale || isError)) {
+      void refetch();
     }
-    if (!tunnelProvidersFetchingRef.current && tunnelProvidersNeedsRefreshRef.current) {
-      void refetchTunnelProviders();
-    }
-  }, [client, refetchTunnelProviders, supportsTunnels]);
+  }, [
+    client,
+    refetch,
+    supportsTunnels,
+    tunnelProvidersRequested,
+    setTunnelProvidersRequested,
+    isFetching,
+    isStale,
+    isError,
+  ]);
 
-  const startScriptMutation = useMutation({
+  const startScriptMutation = useScopedMutation(owner, {
     mutationFn: async (scriptName: string) => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -131,6 +143,7 @@ export function useWorkspaceScriptActions({
       return result;
     },
     onError: (error, scriptName) => {
+      if (!isCurrentWorkspace()) return;
       toast.show(
         error instanceof Error
           ? error.message
@@ -148,7 +161,7 @@ export function useWorkspaceScriptActions({
   });
   const startScript = startScriptMutation.mutate;
 
-  const stopScriptMutation = useMutation({
+  const stopScriptMutation = useScopedMutation(owner, {
     mutationFn: async (scriptName: string) => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -163,7 +176,8 @@ export function useWorkspaceScriptActions({
       }
     },
     onError: (error, scriptName) => {
-      pendingRestartRef.current.delete(scriptName);
+      owner.pendingRestart.delete(scriptName);
+      if (!isCurrentWorkspace()) return;
       toast.show(
         error instanceof Error
           ? error.message
@@ -176,7 +190,7 @@ export function useWorkspaceScriptActions({
   });
   const stopScript = stopScriptMutation.mutate;
 
-  const openTunnelMutation = useMutation({
+  const openTunnelMutation = useScopedMutation(owner, {
     mutationFn: async ({ script, providerId }: { script: WorkspaceScript; providerId: string }) => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -205,6 +219,7 @@ export function useWorkspaceScriptActions({
           ? error.message
           : t("workspace.scripts.tunnel.openFailed", { scriptName: script.scriptName });
       setTunnelErrors((prev) => ({ ...prev, [script.scriptName]: message }));
+      if (!isCurrentWorkspace()) return;
       toast.show(message, { variant: "error" });
     },
     onSettled: (_data, _error, { script }) => {
@@ -218,7 +233,7 @@ export function useWorkspaceScriptActions({
   });
   const mutateOpenTunnel = openTunnelMutation.mutate;
 
-  const closeTunnelMutation = useMutation({
+  const closeTunnelMutation = useScopedMutation(owner, {
     mutationFn: async (script: WorkspaceScript) => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
@@ -246,6 +261,7 @@ export function useWorkspaceScriptActions({
           ? error.message
           : t("workspace.scripts.tunnel.stopFailed", { scriptName: script.scriptName });
       setTunnelErrors((prev) => ({ ...prev, [script.scriptName]: message }));
+      if (!isCurrentWorkspace()) return;
       toast.show(message, { variant: "error" });
     },
     onSettled: (_data, _error, script) => {
@@ -262,14 +278,14 @@ export function useWorkspaceScriptActions({
   // Restart = kill the script terminal, then start again once the daemon
   // reports the script as stopped (it tears the runtime entry down on exit).
   useEffect(() => {
-    const pending = pendingRestartRef.current;
+    const pending = owner.pendingRestart;
     if (pending.size === 0) return;
     for (const script of scripts) {
       if (!pending.has(script.scriptName) || script.lifecycle === "running") continue;
       pending.delete(script.scriptName);
       startScript(script.scriptName);
     }
-  }, [scripts, startScript]);
+  }, [scripts, startScript, owner]);
 
   // Clear inline tunnel errors once a script stops or its tunnel recovers.
   useEffect(() => {
@@ -287,14 +303,14 @@ export function useWorkspaceScriptActions({
       }
       return changed ? next : prev;
     });
-  }, [scripts]);
+  }, [scripts, setTunnelErrors]);
 
   const restart = useCallback(
     (scriptName: string) => {
-      pendingRestartRef.current.add(scriptName);
+      owner.pendingRestart.add(scriptName);
       stopScript(scriptName);
     },
-    [stopScript],
+    [stopScript, owner],
   );
 
   const copyUrl = useCallback(

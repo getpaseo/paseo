@@ -1,3 +1,4 @@
+import { useScopedState } from "@/hooks/use-scoped-state";
 import { ComposerDockBackground } from "./internal/background";
 export { ComposerDockBackground } from "./internal/background";
 export { ComposerFullscreenBody, ComposerFullscreenFooter } from "./internal/fullscreen";
@@ -184,13 +185,16 @@ function useCenteredClearance(safeAreaBottom: number, fullscreen: boolean) {
  * scroll position from JS a few frames after the layout, so leaving fullscreen would
  * paint the conversation at a stale offset first.
  */
-function useInlineSlotReservation(fullscreen: boolean) {
-  const [height, setHeight] = useState(0);
+function useInlineSlotReservation(
+  fullscreen: boolean,
+  session: ComposerDockProps["editingSession"],
+) {
+  const [height, setHeight] = useScopedState(session, 0);
   const measureSlot = useCallback(
     (event: LayoutChangeEvent) => {
       if (!fullscreen) setHeight(event.nativeEvent.layout.height);
     },
-    [fullscreen],
+    [fullscreen, setHeight],
   );
   const spacerStyle = useMemo(() => ({ height }), [height]);
   return {
@@ -200,6 +204,7 @@ function useInlineSlotReservation(fullscreen: boolean) {
 }
 
 interface ComposerDockProps {
+  editingSession?: import("@/composer/editing-session").ComposerEditingSession;
   children: [ReactNode, ReactNode, ReactNode?];
   centered?: boolean;
   /**
@@ -213,6 +218,7 @@ interface ComposerDockProps {
 /** The stationary viewport, translated surface, and bounded composer are one owner. */
 export function ComposerDock({
   children: [content, composer, overlay],
+  editingSession,
   centered = false,
   fullscreen = false,
 }: ComposerDockProps) {
@@ -225,7 +231,7 @@ export function ComposerDock({
   });
   // Preserve the existing centered form's visual balance on tablets.
   const bottomInset = centered ? HEADER_INNER_HEIGHT + 24 : 0;
-  const conversationReservation = useInlineSlotReservation(fullscreen);
+  const conversationReservation = useInlineSlotReservation(fullscreen, editingSession);
   const fullscreenSurface = [
     themedStyles.fullscreenComposer,
     {
@@ -313,7 +319,6 @@ export function ComposerDock({
         >
           <ComposerViewportContent
             style={fullscreen ? dockStyles.fullscreenSurface : dockStyles.composer}
-            onLayout={conversationReservation.measureSlot}
           >
             <View
               style={
@@ -322,6 +327,13 @@ export function ComposerDock({
                   : [dockStyles.composer, { paddingBottom: placement.restingPadding }]
               }
             >
+              {/* The stable slot can have identical bounds in two sessions. */}
+              <View
+                key={editingSession?.key}
+                pointerEvents="none"
+                style={StyleSheet.absoluteFill}
+                onLayout={conversationReservation.measureSlot}
+              />
               {composer}
             </View>
           </ComposerViewportContent>

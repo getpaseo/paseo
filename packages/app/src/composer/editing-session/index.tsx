@@ -37,7 +37,10 @@ export class ComposerEditingSession {
   } | null = null;
   private retained: ComposerRetainedEditor | null = null;
   private listeners = new Set<() => void>();
-  constructor(private readonly onChange?: () => void) {}
+  constructor(
+    private readonly onChange?: () => void,
+    readonly key?: string,
+  ) {}
   getFullscreen = () => this.fullscreen;
   attachEditor(editor: NonNullable<ComposerEditingSession["editor"]>) {
     this.editor = editor;
@@ -109,7 +112,10 @@ export class ComposerEditingSessions {
     }
     let session = tab.sessions.get(purpose);
     if (!session) {
-      session = new ComposerEditingSession(this.notify);
+      session = new ComposerEditingSession(
+        this.notify,
+        JSON.stringify([workspaceKey, tabId, targetKey, purpose]),
+      );
       tab.sessions.set(purpose, session);
     }
     return session;

@@ -88,6 +88,7 @@ export function buildWorkspacePaneContentModel({
 
 export interface WorkspacePaneContentProps {
   content: WorkspacePaneContentModel;
+  slotKey?: number;
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   onFocusPane?: () => void;
@@ -120,19 +121,23 @@ function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => vo
  */
 export function WorkspacePaneContent({
   content,
+  slotKey,
   isWorkspaceFocused,
   isPaneFocused,
   onFocusPane,
 }: WorkspacePaneContentProps) {
   const { Component, key, paneContextValue } = content;
-  const openTab = useStableEvent(paneContextValue.openTab);
-  const openPreferredTarget = useStableEvent(paneContextValue.openPreferredTarget);
-  const openTargetToSide = useStableEvent(paneContextValue.openTargetToSide ?? (() => undefined));
-  const closeCurrentTab = useStableEvent(paneContextValue.closeCurrentTab);
-  const retargetCurrentTab = useStableEvent(paneContextValue.retargetCurrentTab);
-  const setCurrentTabState = useStableEvent(paneContextValue.setCurrentTabState);
-  const openFileInWorkspace = useStableEvent(paneContextValue.openFileInWorkspace);
-  const openImportSheet = useStableEvent(paneContextValue.openImportSheet);
+  const openTab = useStableEvent(paneContextValue.openTab, key);
+  const openPreferredTarget = useStableEvent(paneContextValue.openPreferredTarget, key);
+  const openTargetToSide = useStableEvent(
+    paneContextValue.openTargetToSide ?? (() => undefined),
+    key,
+  );
+  const closeCurrentTab = useStableEvent(paneContextValue.closeCurrentTab, key);
+  const retargetCurrentTab = useStableEvent(paneContextValue.retargetCurrentTab, key);
+  const setCurrentTabState = useStableEvent(paneContextValue.setCurrentTabState, key);
+  const openFileInWorkspace = useStableEvent(paneContextValue.openFileInWorkspace, key);
+  const openImportSheet = useStableEvent(paneContextValue.openImportSheet, key);
   const stablePaneContextValue = useMemo(
     () => ({
       serverId: paneContextValue.serverId,
@@ -195,7 +200,7 @@ export function WorkspacePaneContent({
               onError={logPanelRenderError}
               renderError={renderPanelError}
             >
-              <Component key={key} />
+              <Component key={slotKey ?? key} />
             </RenderErrorBoundary>
           </ComposerEditingScope>
         </PaneFocusProvider>

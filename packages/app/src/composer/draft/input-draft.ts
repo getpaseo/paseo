@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useScopeActive, useScopedState } from "@/hooks/use-scoped-state";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { TextReplacement } from "@/composer/types";
@@ -120,10 +121,10 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const attachmentFocusRequestId = useDraftStore(
     (state) => state.attachmentFocusRequestByDraftKey[draftKey] ?? 0,
   );
-  const [hydratedDraftKey, setHydratedDraftKey] = useState<string | null>(null);
-  const isHydrated = hydratedDraftKey === draftKey;
+  const isCurrentDraft = useScopeActive(draftKey);
+  const [isHydrated, setHydrated] = useScopedState(draftKey, false);
   const textReplacementRevisionRef = useRef(0);
-  const [textReplacement, setTextReplacement] = useState<TextReplacement>(() => ({
+  const [textReplacement, setTextReplacement] = useScopedState<TextReplacement>(draftKey, () => ({
     kind: "initial",
     key: `${draftKey}:0`,
     text: textSource.getSnapshot(),
@@ -138,7 +139,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         text: nextText,
       });
     },
-    [draftKey],
+    [draftKey, setTextReplacement],
   );
 
   const saveDraft = useCallback(
@@ -162,21 +163,23 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   const editText = useCallback(
     (nextText: string) => {
+      if (!isCurrentDraft()) return;
       if (isWeb) {
         useDraftStore.getState().stageDraftText({ draftKey, text: nextText });
       } else {
         useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       }
     },
-    [draftKey],
+    [draftKey, isCurrentDraft],
   );
 
   const replaceText = useCallback(
     (nextText: string) => {
+      if (!isCurrentDraft()) return;
       useDraftStore.getState().editDraftText({ draftKey, text: nextText });
       publishTextReplacement("replace", nextText);
     },
-    [draftKey, publishTextReplacement],
+    [draftKey, publishTextReplacement, isCurrentDraft],
   );
 
   const setAttachments = useCallback(
@@ -203,10 +206,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   const clear = useCallback(
     (lifecycle: "sent" | "abandoned") => {
+      if (!isCurrentDraft()) return;
       useDraftStore.getState().clearDraftInput({ draftKey, lifecycle });
       if (lifecycle === "sent") useDraftStore.getState().clearDraftMetadata({ draftKey });
     },
-    [draftKey],
+    [draftKey, isCurrentDraft],
   );
 
   useEffect(() => {
@@ -240,14 +244,14 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (!cancelled) {
         const hydratedText = useDraftStore.getState().getDraftInput(draftKey)?.text ?? "";
         publishTextReplacement("hydrated", hydratedText);
-        setHydratedDraftKey(draftKey);
+        setHydrated(true);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [draftKey, publishTextReplacement]);
+  }, [draftKey, publishTextReplacement, setHydrated]);
 
   const providerSelection = useMemo<ProviderSelectionState>(
     () => ({

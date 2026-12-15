@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
   createPostUnarchiveRevealHolds,
   type PostUnarchiveRevealHolds,
@@ -200,7 +200,7 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
   const scopeKey = `${serverId}:${workspaceId}`;
   const [handoff, setHandoff] = useState<PostUnarchiveHandoffState | null>(null);
   const [mountedHandoff, setMountedHandoff] = useState<PostUnarchiveHandoffState | null>(null);
-  const [revealHolds] = useState(createPostUnarchiveRevealHolds);
+  const revealHolds = useMemo(createPostUnarchiveRevealHolds, [scopeKey]);
   const isRevealHeld = usePostUnarchiveRevealHeld(revealHolds);
 
   const reconciledHandoff = nextPostUnarchiveHandoff({ current: handoff, scopeKey, routeState });
@@ -308,7 +308,7 @@ export function usePostUnarchiveWorkspaceRouteState(input: {
       setHandoff(null);
     }, POST_UNARCHIVE_HANDOFF_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [isHandoffReadyToRelease, isWaitingForHandoffReveal]);
+  }, [isHandoffReadyToRelease, isWaitingForHandoffReveal, reconciledHandoff]);
 
   return {
     displayedRouteState,

@@ -1,5 +1,7 @@
 import {
   createContext,
+  useCallback,
+  useSyncExternalStore,
   useContext,
   useLayoutEffect,
   useState,
@@ -167,24 +169,43 @@ export function WorkspaceSwitchProvider({ children }: { children: ReactNode }) {
   }, [controller, settled, navigation]);
   return <SwitchContext value={controller}>{children}</SwitchContext>;
 }
-// The route state event can precede the native view and its loading indicator.
-// Only the destination root can hand off to the initial-history placement gate.
-export function useWorkspaceSwitchLayout(serverId: string, workspaceId: string) {
+// A retained root can have identical bounds in both workspaces. Mount a fresh
+// layout target for this switch, even when the destination is a loading gate.
+export function WorkspaceSwitchLayout({ serverId, workspaceId }: ActiveWorkspaceSelection) {
   const controller = useContext(SwitchContext);
-  if (!controller) return undefined;
-  return () => {
-    const pending = controller.getSnapshot();
-    if (!pending || pending.serverId !== serverId || pending.workspaceId !== workspaceId) return;
-    // Android can dispatch layout while the indicator still has no painted arc.
-    // Let the mounted view draw before handing off the already visible spinner.
-    const handoff = () => {
-      if (controller.getSnapshot() === pending) controller.laidOut(pending);
-    };
+  return controller ? (
+    <DestinationMarker controller={controller} serverId={serverId} workspaceId={workspaceId} />
+  ) : null;
+}
+function DestinationMarker({
+  controller,
+  serverId,
+  workspaceId,
+}: ActiveWorkspaceSelection & { controller: ReturnType<typeof createController> }) {
+  const pending = useSyncExternalStore(
+    controller.subscribe,
+    controller.getOpening,
+    controller.getOpening,
+  );
+  const onLayout = useCallback(() => {
+    if (!pending) return;
+    const handoff = () => controller.laidOut(pending);
+    // Android can dispatch layout before the indicator has painted an arc.
     scheduleOnUI(() => {
       "worklet";
       requestAnimationFrame(() => scheduleOnRN(handoff));
     });
-  };
+  }, [controller, pending]);
+  if (!pending || pending.serverId !== serverId || pending.workspaceId !== workspaceId) return null;
+  return (
+    <View
+      key={pending.token}
+      collapsable={false}
+      pointerEvents="none"
+      style={rnStyles.marker}
+      onLayout={onLayout}
+    />
+  );
 }
 export function WorkspaceSwitchDeck({ children }: { children: ReactNode }) {
   const controller = useContext(SwitchContext);
@@ -268,6 +289,7 @@ function SwitchDeck({
   );
 }
 const rnStyles = RNStyleSheet.create({
+  marker: { position: "absolute", width: 1, height: 1 },
   deck: { flex: 1 },
   cover: {
     ...RNStyleSheet.absoluteFill,

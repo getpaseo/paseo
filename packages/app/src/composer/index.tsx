@@ -1,3 +1,4 @@
+import { useScopedValue } from "@/hooks/use-scoped-state";
 import {
   useComposerEditingSession,
   useComposerFullscreen,
@@ -40,6 +41,7 @@ import {
   useLayoutEffect,
   useRef,
   useCallback,
+  createRef,
   useMemo,
   useSyncExternalStore,
   useImperativeHandle,
@@ -96,6 +98,7 @@ import { useFileDrop } from "@/components/file-drop/use-file-drop";
 import type { DroppedItem } from "@/components/file-drop/types";
 import {
   MessageInput,
+  useComposerToolbarLayout,
   type AttachmentMenuItem,
   type ComposerKeyPressEvent,
   type MessageInputRef,
@@ -862,7 +865,8 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   // not when its motion settles, so the exit action and autocomplete never race it.
   // Pane focus stays put, so the keyboard the panel dismisses is a blur in the
   // user's own pane: closing the panel does not bring focus back.
-  const isCompact = useIsCompactFormFactor();
+  const toolbarLayout = useComposerToolbarLayout(props.inputMode ?? "chat");
+  const { isCompact } = toolbarLayout;
   const paneHost = usePaneHost();
   const mobilePanelTarget = usePanelStore(selectPresentedMobilePanel);
   const coveredByOverlayPanel = isCompact && isMobilePanelCoveringHost(mobilePanelTarget, paneHost);
@@ -873,27 +877,84 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   // Desktop Settings covers the workspace, which stays mounted beneath it.
   const coveredBySettings = useSettingsCoversWorkspace();
   const isActiveComposer = isPaneFocused && !coveredByOverlayPanel && !coveredBySettings;
+  const editingSession = useComposerEditingSession(props.inputMode ?? "chat", props.editingSession);
+  const isFullscreen = useComposerFullscreen(editingSession);
+  const isComposerLocked = resolveIsComposerLocked(
+    props.submitBehavior ?? "clear",
+    props.isSubmitLoading ?? false,
+  );
+  const { onComposerHeightChange } = props;
+  const lastDockHeightRef = useScopedValue(editingSession, createRef<number>);
+  // Fullscreen fills the dock slot: the chain down to the input stretches and drops
+  // the inline padding, which the fullscreen presentation supplies itself.
+  const inputAreaContainerStyle = useMemo(
+    () => [
+      styles.inputAreaContainer,
+      isComposerLocked && styles.inputAreaLocked,
+      isFullscreen && styles.inputAreaFullscreen,
+    ],
+    [isComposerLocked, isFullscreen],
+  );
+  const inputAreaContentStyle = useMemo(
+    () => [styles.inputAreaContent, isFullscreen && styles.fullscreenFill],
+    [isFullscreen],
+  );
+  const handleDockLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (isFullscreen) return;
+      const height = Math.round(event.nativeEvent.layout.height);
+      if (height === lastDockHeightRef.current) return;
+      lastDockHeightRef.current = height;
+      onComposerHeightChange?.(event.nativeEvent.layout.height);
+    },
+    [isFullscreen, onComposerHeightChange, lastDockHeightRef],
+  );
+
   return (
-    <ComposerKeyboardScopeProvider
-      isPaneFocused={isPaneFocused}
-      isActiveComposer={isActiveComposer}
-      isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
+    <View
+      style={
+        isFullscreen ? animatedStaticStyles.fullscreenContainer : animatedStaticStyles.container
+      }
     >
-      <OverlayDismissalScope>
-        <RenderProfile id="ComposerContent">
-          <ComposerContent {...props} />
-        </RenderProfile>
-      </OverlayDismissalScope>
-    </ComposerKeyboardScopeProvider>
+      {/* Input area */}
+      <View
+        style={inputAreaContainerStyle}
+        dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
+        onLayout={handleDockLayout}
+      >
+        <View style={inputAreaContentStyle}>
+          <ComposerKeyboardScopeProvider
+            key={editingSession.key}
+            isPaneFocused={isPaneFocused}
+            isActiveComposer={isActiveComposer}
+            isCommandCenterTarget={isPaneFocused && !coveredForCommandCenter}
+          >
+            <OverlayDismissalScope>
+              <RenderProfile id="ComposerContent">
+                <ComposerContent
+                  {...props}
+                  toolbarLayout={toolbarLayout}
+                  editingSession={editingSession}
+                />
+              </RenderProfile>
+            </OverlayDismissalScope>
+          </ComposerKeyboardScopeProvider>
+        </View>
+      </View>
+    </View>
   );
 }
 
-type ComposerContentProps = Omit<ComposerProps, "isPaneFocused">;
+type ComposerContentProps = Omit<ComposerProps, "isPaneFocused" | "editingSession"> & {
+  editingSession: ComposerEditingSession;
+  toolbarLayout: ReturnType<typeof useComposerToolbarLayout>;
+};
 
 const ComposerContent = memo(ComposerContentImpl);
 
 // oxlint-disable-next-line complexity
 function ComposerContentImpl({
+  toolbarLayout,
   agentId,
   serverId,
   workspaceId,
@@ -926,14 +987,13 @@ function ComposerContentImpl({
   onFocusInput,
   commandDraft,
   onMessageSent,
-  onComposerHeightChange,
   onAttentionInputFocus,
   onAttentionPromptSend,
   agentControls,
   inputWrapperStyle,
   isCompactLayout: isCompactLayoutOverride,
   inputMode = "chat",
-  editingSession: providedEditingSession,
+  editingSession,
   error: externalError,
   readOnly = false,
   submitLabel,
@@ -947,7 +1007,7 @@ function ComposerContentImpl({
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
-  const lastDockHeightRef = useRef<number | null>(null);
+
   const voice = useVoiceOptional();
   const voiceToggleKeys = useShortcutKeys("paseo/message-input.voice-toggle");
   const agentInterruptKeys = useShortcutKeys("paseo/agent.interrupt");
@@ -1086,7 +1146,7 @@ function ComposerContentImpl({
   const nextPendingFileId = useRef(0);
   const isUploadingFile = pendingFiles.length > 0;
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
-  const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
+
   const isFullscreen = useComposerFullscreen(editingSession);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -2118,20 +2178,6 @@ function ComposerContentImpl({
     [setGithubSearchQuery],
   );
 
-  // Fullscreen fills the dock slot: the chain down to the input stretches and drops
-  // the inline padding, which the fullscreen presentation supplies itself.
-  const inputAreaContainerStyle = useMemo(
-    () => [
-      styles.inputAreaContainer,
-      isComposerLocked && styles.inputAreaLocked,
-      isFullscreen && styles.inputAreaFullscreen,
-    ],
-    [isComposerLocked, isFullscreen],
-  );
-  const inputAreaContentStyle = useMemo(
-    () => [styles.inputAreaContent, isFullscreen && styles.fullscreenFill],
-    [isFullscreen],
-  );
   const messageInputContainerStyle = useMemo(
     () => [styles.messageInputContainer, isFullscreen && styles.fullscreenFill],
     [isFullscreen],
@@ -2286,6 +2332,7 @@ function ComposerContentImpl({
   const messageInputNode = (
     <RenderProfile id="MessageInput">
       <StableMessageInput
+        toolbarLayout={toolbarLayout}
         ref={messageInputRef}
         editingSession={editingSession}
         submissionError={sendErrorNode}
@@ -2337,17 +2384,6 @@ function ComposerContentImpl({
     </RenderProfile>
   );
 
-  const handleDockLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      if (isFullscreen) return;
-      const height = Math.round(event.nativeEvent.layout.height);
-      if (height === lastDockHeightRef.current) return;
-      lastDockHeightRef.current = height;
-      onComposerHeightChange?.(event.nativeEvent.layout.height);
-    },
-    [isFullscreen, onComposerHeightChange],
-  );
-
   return (
     <>
       <ComposerKeyboardRegistration
@@ -2357,76 +2393,60 @@ function ComposerContentImpl({
         handleCancelAgent={handleCancelAgent}
         focusMessageInputForKeyboardAction={focusMessageInputForKeyboardAction}
       />
-      <View
-        style={
-          isFullscreen ? animatedStaticStyles.fullscreenContainer : animatedStaticStyles.container
-        }
-      >
-        <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
-        {/* Input area */}
-        <View
-          style={inputAreaContainerStyle}
-          dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
-          onLayout={handleDockLayout}
+      <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
+      {!isFullscreen && hasAgent && supportsQueue ? (
+        <ComposerQueueTrack
+          serverId={serverId}
+          agentId={agentId}
+          sendBehavior={appSettings.sendBehavior}
+          providerLabel={providerLabel}
+          onMessageSent={onMessageSent}
+          onRestore={handleRestoreQueuedMessage}
+          onAlreadySending={handleQueuedMessageAlreadySending}
+          onError={handleQueueError}
+        />
+      ) : null}
+      {isFullscreen ? null : stagedSwitchBannerNode}
+      {!isFullscreen && sendErrorNode}
+
+      <ComposerInputCap fullscreen={isFullscreen}>
+        <ComposerAutocompleteBinding
+          text={textSource}
+          cursor={cursor}
+          recall={recall}
+          inputRef={messageInputRef}
+          anchorStyle={messageInputContainerStyle}
+          show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
+          ref={autocompleteRef}
+          configuration={autocompleteConfiguration}
         >
-          <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
-              <ComposerQueueTrack
-                serverId={serverId}
-                agentId={agentId}
-                sendBehavior={appSettings.sendBehavior}
-                providerLabel={providerLabel}
-                onMessageSent={onMessageSent}
-                onRestore={handleRestoreQueuedMessage}
-                onAlreadySending={handleQueuedMessageAlreadySending}
-                onError={handleQueueError}
-              />
-            ) : null}
-            {isFullscreen ? null : stagedSwitchBannerNode}
-            {!isFullscreen && sendErrorNode}
+          <ComposerForgeBinding
+            text={textSource}
+            configuration={forgeConfiguration}
+            ref={forgeAutoAttachRef}
+            onResolvingChange={setIsForgeResolving}
+          />
 
-            <ComposerInputCap fullscreen={isFullscreen}>
-              <ComposerAutocompleteBinding
-                text={textSource}
-                cursor={cursor}
-                recall={recall}
-                inputRef={messageInputRef}
-                anchorStyle={messageInputContainerStyle}
-                show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                ref={autocompleteRef}
-                configuration={autocompleteConfiguration}
-              >
-                <ComposerForgeBinding
-                  text={textSource}
-                  configuration={forgeConfiguration}
-                  ref={forgeAutoAttachRef}
-                  onResolvingChange={setIsForgeResolving}
-                />
-
-                {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
-                {messageInputNode}
-                <ComposerGithubPicker
-                  items={githubSearchItems}
-                  searchQuery={githubSearchQuery}
-                  searchPending={
-                    githubSearchResultsQuery.isPlaceholderData ||
-                    githubSearchResultsQuery.isFetching
-                  }
-                  emptyText={githubEmptyText}
-                  selectedAttachments={selectedAttachments}
-                  open={isGithubPickerOpen}
-                  anchorRef={attachButtonRef}
-                  changeRequestContext={forgePresentation.changeRequestContext}
-                  onOpenChange={handleGithubPickerOpenChange}
-                  onSearchQueryChange={setGithubSearchQuery}
-                  onToggleItem={handleToggleGithubItem}
-                />
-                {pluginAttachments.picker}
-              </ComposerAutocompleteBinding>
-            </ComposerInputCap>
-          </View>
-        </View>
-      </View>
+          {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
+          {messageInputNode}
+          <ComposerGithubPicker
+            items={githubSearchItems}
+            searchQuery={githubSearchQuery}
+            searchPending={
+              githubSearchResultsQuery.isPlaceholderData || githubSearchResultsQuery.isFetching
+            }
+            emptyText={githubEmptyText}
+            selectedAttachments={selectedAttachments}
+            open={isGithubPickerOpen}
+            anchorRef={attachButtonRef}
+            changeRequestContext={forgePresentation.changeRequestContext}
+            onOpenChange={handleGithubPickerOpenChange}
+            onSearchQueryChange={setGithubSearchQuery}
+            onToggleItem={handleToggleGithubItem}
+          />
+          {pluginAttachments.picker}
+        </ComposerAutocompleteBinding>
+      </ComposerInputCap>
     </>
   );
 }

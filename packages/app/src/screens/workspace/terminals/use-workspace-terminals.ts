@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useScopeActive, useScopedState } from "@/hooks/use-scoped-state";
+import { useScopedMutation } from "@/hooks/use-scoped-mutation";
+import { useCallback, useEffect, useMemo } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
@@ -64,9 +66,17 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   } = input;
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [pendingCreateInput, setPendingCreateInput] = useState<PendingTerminalCreateInput | null>(
-    null,
+  // A directory still loading can resolve for this workspace. A known path
+  // changing under an already queued request invalidates that request.
+  const owner = useMemo(
+    () => ({ normalizedServerId, normalizedWorkspaceId }),
+    [normalizedServerId, normalizedWorkspaceId],
   );
+  const [queued, setQueued] = useScopedState<{
+    input: PendingTerminalCreateInput;
+    cwd: string | null;
+  } | null>(owner, null);
+  const pendingCreateInput = queued?.input ?? null;
   const canCreateNow = useMemo(
     () => canCreateWorkspaceTerminal({ isRouteFocused, client, isConnected, workspaceDirectory }),
     [isRouteFocused, client, isConnected, workspaceDirectory],
@@ -102,18 +112,14 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   });
   const terminals = useMemo(() => query.data?.terminals ?? [], [query.data]);
   const liveTerminalIds = useMemo(() => terminals.map((terminal) => terminal.id), [terminals]);
-  const [pendingScriptTerminalIds, setPendingScriptTerminalIds] = useState<Map<string, number>>(
-    () => new Map(),
-  );
-
-  useEffect(() => {
-    setPendingScriptTerminalIds(new Map());
-  }, [normalizedServerId, normalizedWorkspaceId]);
+  const [pendingScriptTerminalIds, setPendingScriptTerminalIds] = useScopedState<
+    Map<string, number>
+  >(queryKey, () => new Map());
 
   const dataUpdatedAt = query.dataUpdatedAt;
   useEffect(() => {
     setPendingScriptTerminalIds(reconcilePendingScriptTerminals(liveTerminalIds, dataUpdatedAt));
-  }, [liveTerminalIds, dataUpdatedAt]);
+  }, [liveTerminalIds, dataUpdatedAt, setPendingScriptTerminalIds]);
 
   const knownTerminalIds = useMemo(
     () => collectKnownTerminalIds({ liveTerminalIds, pendingScriptTerminalIds }),
@@ -128,7 +134,8 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     [scriptTerminalIds, terminals],
   );
 
-  const createMutation = useMutation({
+  const isCurrentWorkspace = useScopeActive(queryKey);
+  const createMutation = useScopedMutation(queryKey, {
     mutationFn: async (_input: PendingTerminalCreateInput) => {
       if (!client || !workspaceDirectory) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -175,6 +182,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       }
     },
     onError: (error: unknown) => {
+      if (!isCurrentWorkspace()) return;
       onTerminalCreateFailed(error instanceof Error ? error.message : String(error));
     },
   });
@@ -186,15 +194,19 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       return;
     }
 
+    if (queued?.cwd && queued.cwd !== workspaceDirectory) {
+      setQueued(null);
+      return;
+    }
     if (canCreateNow && !isCreatePending) {
       const pendingInput = pendingCreateInput;
-      setPendingCreateInput(null);
+      setQueued(null);
       mutateCreate(pendingInput);
       return;
     }
 
     if (hasHydratedWorkspaces && isMissingWorkspaceDirectory) {
-      setPendingCreateInput(null);
+      setQueued(null);
       onWorkspacePathUnavailable();
     }
   }, [
@@ -205,6 +217,9 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     mutateCreate,
     onWorkspacePathUnavailable,
     pendingCreateInput,
+    queued,
+    setQueued,
+    workspaceDirectory,
   ]);
 
   const createTerminal = useCallback(
@@ -223,7 +238,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
         return;
       }
 
-      setPendingCreateInput(createInput);
+      setQueued({ input: createInput, cwd: workspaceDirectory });
       onTerminalCreateQueued();
     },
     [
@@ -235,6 +250,8 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       onTerminalCreateQueued,
       onWorkspacePathUnavailable,
       pendingCreateInput,
+      setQueued,
+      workspaceDirectory,
     ],
   );
 
@@ -251,7 +268,13 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
       onScriptTerminalSelected(terminalId);
       void queryClient.invalidateQueries({ queryKey });
     },
-    [onScriptTerminalSelected, query.dataUpdatedAt, queryClient, queryKey],
+    [
+      onScriptTerminalSelected,
+      query.dataUpdatedAt,
+      queryClient,
+      queryKey,
+      setPendingScriptTerminalIds,
+    ],
   );
 
   const handleViewScriptTerminal = useCallback(

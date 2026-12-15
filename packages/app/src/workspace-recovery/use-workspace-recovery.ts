@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useScopedMutation } from "@/hooks/use-scoped-mutation";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -49,7 +49,7 @@ export function useWorkspaceRecovery(input: {
     retry: false,
   });
 
-  const unarchiveMutation = useMutation({
+  const unarchiveMutation = useScopedMutation(`${input.serverId}:${input.workspaceId}`, {
     mutationFn: async () => {
       if (!client || !isConnected) {
         throw new Error("The host disconnected before the workspace could be unarchived.");

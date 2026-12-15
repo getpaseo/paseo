@@ -1,5 +1,6 @@
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
-import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
+import { useScopedState } from "@/hooks/use-scoped-state";
+import { memo, useCallback, useMemo, useRef, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import SquarePen from "lucide-react-native/icons/square-pen";
@@ -385,7 +386,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     ],
     [iconStrokeWidth],
   );
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useScopedState(normalizedWorkspaceId, false);
   const anchorRef = useRef<View>(null);
   const tabIndexByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -398,17 +399,17 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
   const handleOpenSwitcher = useCallback(() => {
     Keyboard.dismiss();
     setIsOpen(true);
-  }, []);
+  }, [setIsOpen]);
 
   const handleNewAgent = useCallback(() => {
     setIsOpen(false);
     onCreateDraftTab({ paneId });
-  }, [onCreateDraftTab, paneId]);
+  }, [onCreateDraftTab, paneId, setIsOpen]);
 
   const handleNewTerminal = useCallback(() => {
     setIsOpen(false);
     onCreateTerminal({ paneId });
-  }, [onCreateTerminal, paneId]);
+  }, [onCreateTerminal, paneId, setIsOpen]);
 
   const footer = useMemo(
     () => (
@@ -437,7 +438,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
     [createTerminalDisabled, handleNewAgent, handleNewTerminal, t],
   );
 
-  const dismissSwitcher = useCallback(() => setIsOpen(false), []);
+  const dismissSwitcher = useCallback(() => setIsOpen(false), [setIsOpen]);
 
   const renderTabOption = useCallback(
     ({
@@ -518,6 +519,7 @@ export const MobileWorkspaceTabSwitcher = memo(function MobileWorkspaceTabSwitch
       </Pressable>
 
       <Combobox
+        key={normalizedWorkspaceId}
         {...workspaceTabSwitcherPopoverLayout}
         options={tabSwitcherOptions}
         value={activeTabKey}

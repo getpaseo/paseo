@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import {
+  getWorkspaceDeckEntryKey,
   getNextWorkspaceDeckExpirationDelay,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
@@ -29,6 +30,17 @@ function retainedWorkspaceIds(
 }
 
 describe("reconcileRetainedWorkspaceSelections", () => {
+  it("rebinds only a native single-entry deck, never across hosts", () => {
+    const key = (id: string, server = "host", limit = 1, native = true) =>
+      getWorkspaceDeckEntryKey(workspace(id, server), native, limit);
+    expect(key("A")).toBe(key("B"));
+    expect(key("A")).not.toBe(key("A", "other"));
+    for (const limit of [1, 3, 10]) {
+      expect(key("A", "host", limit, false)).not.toBe(key("B", "host", limit, false));
+    }
+    expect(key("A", "host", 3)).not.toBe(key("B", "host", 3));
+  });
+
   it("retains only the active workspace when limited to one mounted workspace", () => {
     const entries = reconcileRetainedWorkspaceSelections({
       currentEntries: [retained("A", null)],

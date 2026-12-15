@@ -1,6 +1,8 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
 
 interface UseMountedTabSetInput {
+  workspaceKey?: string;
+  activeChat?: boolean;
   activeTabId: string | null;
   allTabIds: string[];
   cap: number;
@@ -9,6 +11,7 @@ interface UseMountedTabSetInput {
 
 interface UseMountedTabSetResult {
   mountedTabIds: Set<string>;
+  slotKeys: Map<string, number>;
 }
 
 interface DeriveMountedTabLruInput {
@@ -17,13 +20,6 @@ interface DeriveMountedTabLruInput {
   cap: number;
   previousLru: string[];
   retainedTabIds: Set<string>;
-}
-
-function createInitialMountedTabLru(input: UseMountedTabSetInput): string[] {
-  if (!input.activeTabId || !input.allTabIds.includes(input.activeTabId)) {
-    return [];
-  }
-  return [input.activeTabId];
 }
 
 function deriveMountedTabLru(input: DeriveMountedTabLruInput): string[] {
@@ -41,37 +37,49 @@ function deriveMountedTabLru(input: DeriveMountedTabLruInput): string[] {
 
   for (const tabId of previousLru) {
     if (next.length >= maxSize) break;
-    if (tabId !== activeTabId && availableTabIds.has(tabId)) {
+    if (tabId !== activeTabId && !retainedTabIds.has(tabId) && availableTabIds.has(tabId)) {
       next.push(tabId);
     }
   }
   return next;
 }
 
+interface MountedTabs extends UseMountedTabSetResult {
+  workspaceKey?: string;
+  activeChatKey?: number;
+  nextKey: number;
+}
+
 export function useMountedTabSet(input: UseMountedTabSetInput): UseMountedTabSetResult {
-  const { activeTabId, allTabIds, cap } = input;
-  const allTabIdsKey = allTabIds.join("\u0000");
-  const availableTabIds = useMemo(() => {
-    void allTabIdsKey;
-    return new Set(allTabIds);
-  }, [allTabIds, allTabIdsKey]);
-  const committedLruRef = useRef(createInitialMountedTabLru(input));
-  const mountedTabLru = useMemo(
-    () =>
+  const { activeTabId, allTabIds, cap, retainedTabIds, workspaceKey, activeChat } = input;
+  const committed = useRef<MountedTabs | null>(null);
+  const mounted = useMemo((): MountedTabs => {
+    const previous = committed.current;
+    const sameWorkspace = previous?.workspaceKey === workspaceKey;
+    const mountedTabIds = new Set(
       deriveMountedTabLru({
         activeTabId,
-        availableTabIds,
+        availableTabIds: new Set(allTabIds),
         cap,
-        previousLru: committedLruRef.current,
-        retainedTabIds: input.retainedTabIds ?? new Set(),
+        previousLru: sameWorkspace && previous ? [...previous.mountedTabIds] : [],
+        retainedTabIds: retainedTabIds ?? new Set(),
       }),
-    [activeTabId, availableTabIds, cap, input.retainedTabIds],
-  );
-  const mountedTabIds = useMemo(() => new Set<string>(mountedTabLru), [mountedTabLru]);
+    );
 
+    // A tab owns its slot until eviction. Only a workspace change can
+    // transfer the outgoing active chat's slot to a different tab.
+    let nextKey = previous?.nextKey ?? 0;
+    const slotKeys = new Map<string, number>();
+    for (const id of mountedTabIds) {
+      const transfer = activeChat && id === activeTabId ? previous?.activeChatKey : undefined;
+      const key = sameWorkspace ? previous?.slotKeys.get(id) : transfer;
+      slotKeys.set(id, key ?? nextKey++);
+    }
+    const activeChatKey = activeChat && activeTabId ? slotKeys.get(activeTabId) : undefined;
+    return { workspaceKey, mountedTabIds, slotKeys, nextKey, activeChatKey };
+  }, [activeTabId, allTabIds, cap, retainedTabIds, workspaceKey, activeChat]);
   useLayoutEffect(() => {
-    committedLruRef.current = mountedTabLru;
-  }, [mountedTabLru]);
-
-  return { mountedTabIds };
+    committed.current = mounted;
+  }, [mounted]);
+  return mounted;
 }

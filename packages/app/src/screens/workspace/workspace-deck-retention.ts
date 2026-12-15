@@ -42,6 +42,14 @@ export function getWorkspaceSelectionKey(selection: ActiveWorkspaceSelection): s
   return `${selection.serverId}:${selection.workspaceId}`;
 }
 
+export function getWorkspaceDeckEntryKey(
+  selection: ActiveWorkspaceSelection,
+  native: boolean,
+  retentionLimit: number,
+): string {
+  return native && retentionLimit === 1 ? selection.serverId : getWorkspaceSelectionKey(selection);
+}
+
 export function areWorkspaceSelectionsEqual(
   left: ActiveWorkspaceSelection | null,
   right: ActiveWorkspaceSelection | null,

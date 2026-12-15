@@ -160,7 +160,36 @@ export interface ComposerKeyPressEvent {
   input: ComposerInputSnapshot;
 }
 
+// Geometry belongs to the mounted frame. The controls inside it own gestures,
+// pickers, dictation and send handlers, and follow the editing session.
+export function useComposerToolbarLayout(inputMode: ComposerInputMode) {
+  const isCompact = useIsCompactFormFactor();
+  const mode = resolveComposerInputMode(inputMode);
+  return useMemo(() => {
+    const controlSizing = controlSizingForLayout(isCompact);
+    const leadingEdge = resolveComposerLeadingEdge({
+      showsAttach: mode.showAttachments,
+      showsAgentControls: mode.showAgentControls,
+    });
+    return {
+      isCompact,
+      controlSizing,
+      toolbarGlyph: toolbarGlyphsFor(controlSizing).icon,
+      discGlyphSize: TOOLBAR_DISC_GLYPH_SIZES[controlSizing],
+      buttonRowStyle: [
+        styles.buttonRow,
+        {
+          marginLeft: -composerToolbarOverhang(leadingEdge, controlSizing),
+          // The trailing control is always a disc: voice mode, Send or Stop.
+          marginRight: -composerToolbarOverhang("disc", controlSizing),
+        },
+      ],
+    };
+  }, [isCompact, mode]);
+}
+
 export interface MessageInputProps {
+  toolbarLayout: ReturnType<typeof useComposerToolbarLayout>;
   editingSession?: ComposerEditingSession;
   submissionError?: React.ReactNode;
   value: string;
@@ -1395,15 +1424,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const { isPaneFocused } = useComposerKeyboardScope();
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
-    const isCompact = useIsCompactFormFactor();
+    const { isCompact, controlSizing, toolbarGlyph, discGlyphSize, buttonRowStyle } =
+      props.toolbarLayout;
     const { height: windowHeight } = useWindowDimensions();
     const editingSession = useComposerEditingSession(inputMode, props.editingSession);
     const isFullscreen = useComposerFullscreen(editingSession);
     const [renderedLines, setRenderedLines] = useState(1);
     const maxInputHeight = resolveMaxInputHeight(windowHeight, isCompact);
-    const controlSizing = controlSizingForLayout(isCompact);
-    const toolbarGlyph = toolbarGlyphsFor(controlSizing).icon;
-    const discGlyphSize = TOOLBAR_DISC_GLYPH_SIZES[controlSizing];
     const toast = useToast();
     const voice = useVoiceOptional();
     const voiceMuteToggleKeys = useShortcutKeys("paseo/message-input.voice-mute-toggle");
@@ -2305,22 +2332,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         value,
         focusInputKeys,
       ],
-    );
-    const leadingEdge = resolveComposerLeadingEdge({
-      showsAttach: mode.showAttachments,
-      showsAgentControls: leftContent != null,
-    });
-    // The trailing control is always a disc: voice mode, then Send or Stop.
-    const trailingEdge = "disc";
-    const buttonRowStyle = useMemo(
-      () => [
-        styles.buttonRow,
-        {
-          marginLeft: -composerToolbarOverhang(leadingEdge, controlSizing),
-          marginRight: -composerToolbarOverhang(trailingEdge, controlSizing),
-        },
-      ],
-      [controlSizing, leadingEdge, trailingEdge],
     );
     const toolbar = useMemo(
       () => (

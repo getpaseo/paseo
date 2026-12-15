@@ -9,8 +9,11 @@ export function createWorkspaceSwitch(deps: {
   exists(destination: Destination): boolean;
   navigate(destination: Destination): void;
 }) {
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach((listener) => listener());
+  let token = 0;
   let pending: {
-    destination: Destination;
+    destination: Destination & { token: number };
     revision: number;
     release: () => void;
     opening: boolean;
@@ -21,6 +24,7 @@ export function createWorkspaceSwitch(deps: {
     pending = null;
     deps.present(null);
     release();
+    notify();
   }
   function select(selection: MobilePanelSelection) {
     if (
@@ -31,6 +35,13 @@ export function createWorkspaceSwitch(deps: {
       cancel();
   }
   return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getOpening: () => (pending?.opening ? pending.destination : null),
     getSnapshot: () => pending?.destination ?? null,
     cancel,
     select,
@@ -39,7 +50,12 @@ export function createWorkspaceSwitch(deps: {
       deps.present(next.name);
       try {
         const revision = close();
-        pending = { destination: next, revision, opening: false, release: deps.prepare(next) };
+        pending = {
+          destination: { ...next, token: ++token },
+          revision,
+          opening: false,
+          release: deps.prepare(next),
+        };
       } catch (error) {
         deps.present(null);
         throw error;
@@ -53,19 +69,15 @@ export function createWorkspaceSwitch(deps: {
       if (!deps.exists(next)) return cancel();
       pending.opening = true;
       try {
+        notify();
         deps.navigate(next);
       } catch (error) {
         cancel();
         throw error;
       }
     },
-    laidOut({ serverId, workspaceId }: ActiveWorkspaceSelection) {
-      if (
-        pending?.opening &&
-        pending.destination.serverId === serverId &&
-        pending.destination.workspaceId === workspaceId
-      )
-        cancel();
+    laidOut(destination: Destination & { token: number }) {
+      if (pending?.opening && pending.destination === destination) cancel();
     },
     routeAction(noop: boolean) {
       if (pending?.opening && noop) cancel();

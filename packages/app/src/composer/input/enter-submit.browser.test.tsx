@@ -15,7 +15,7 @@ import type { SendShortcut } from "@/hooks/use-settings";
 import { HardwareKeyboardPresenceProvider, type HardwareKeyboardPresenceSource } from "@/keyboard";
 import { createHardwareKeyboardPresence } from "@/keyboard/internal/hardware-presence";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { MessageInput } from "./input";
+import { MessageInput, useComposerToolbarLayout } from "./input";
 
 vi.stubGlobal("React", React);
 
@@ -55,6 +55,7 @@ function renderComposer(options: {
   onSubmit: (payload: MessagePayload) => void;
 }) {
   const Harness = () => {
+    const toolbarLayout = useComposerToolbarLayout("chat");
     const [value, setValue] = React.useState("");
     const handleSubmit = React.useCallback((payload: MessagePayload) => {
       options.onSubmit(payload);
@@ -67,6 +68,7 @@ function renderComposer(options: {
             <PointerCapabilitiesProvider value={options.pointer ?? FINE_POINTER_SOURCE}>
               <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
                 <MessageInput
+                  toolbarLayout={toolbarLayout}
                   value={value}
                   onChangeText={setValue}
                   onSubmit={handleSubmit}

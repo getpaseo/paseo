@@ -1,8 +1,10 @@
+import { useScopedState, useScopedValue } from "@/hooks/use-scoped-state";
 import {
   FloatingHeaderOverlay,
   useFloatingHeaderOverlayClearance,
 } from "@/components/floating-header";
 import {
+  createRef,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -201,29 +203,32 @@ const successIcon = (theme: Theme) => ({ color: theme.colors.primary });
 const warningIcon = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
 const errorIcon = (theme: Theme) => ({ color: theme.colors.destructive });
 
-export function useToastHost(): {
+export function useToastHost(scope?: string): {
   api: ToastApi;
   toast: ToastState | null;
   dismiss: DismissToastById;
 } {
   const { t } = useTranslation();
-  const [toast, setToastState] = useState<ToastState | null>(null);
-  const toastRef = useRef<ToastState | null>(null);
+  const [toast, setToastState] = useScopedState<ToastState | null>(scope, null);
+  const toastRef = useScopedValue(scope, createRef<ToastState>);
   const idRef = useRef(0);
 
-  const setToast = useCallback((next: ToastState | null) => {
-    const previous = toastRef.current;
-    if (previous === next) return;
-    toastRef.current = next;
-    setToastState(next);
-    previous?.onDismiss?.();
-  }, []);
+  const setToast = useCallback(
+    (next: ToastState | null) => {
+      const previous = toastRef.current;
+      if (previous === next) return;
+      toastRef.current = next;
+      setToastState(next);
+      previous?.onDismiss?.();
+    },
+    [setToastState, toastRef],
+  );
 
   const dismiss = useCallback<DismissToastById>(
     (id) => {
       if (id === undefined || toastRef.current?.id === id) setToast(null);
     },
-    [setToast],
+    [setToast, toastRef],
   );
 
   const show = useCallback(

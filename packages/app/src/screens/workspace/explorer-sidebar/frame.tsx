@@ -1,7 +1,7 @@
 import { shouldMountExplorerContent } from "@/mobile-panels/model";
 import { isNative } from "@/constants/platform";
 import { usePanelStore } from "@/stores/panel-store";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -29,12 +29,7 @@ function ExplorerFrameBase({
   const dockOpen = trailing.placement === "dock";
   const settledOpen = useIsMobilePanelActive("file-explorer");
   const requested = usePanelStore((state) => state.mobilePanel.target === "file-explorer");
-  const [previewReady, setPreviewReady] = useState(false);
-  useEffect(() => {
-    if (!isNative || !overlay || previewReady) return;
-    const task = requestIdleCallback(() => setPreviewReady(true));
-    return () => cancelIdleCallback(task);
-  }, [overlay, previewReady]);
+
   const active = isWorkspaceActive && (overlay ? settledOpen : dockOpen);
   const resizeEnabled = isWorkspaceActive && dockOpen;
   const { gesture, gestureRef } = useCloseFileExplorerGesture(isWorkspaceActive && overlay);
@@ -74,11 +69,13 @@ function ExplorerFrameBase({
           >
             <View style={styles.content}>
               {resizeEnabled ? geometry.resizeHandle : null}
-              {shouldMountExplorerContent({
-                defer: isNative && overlay,
-                requested,
-                previewReady,
-              }) && children}
+              <ExplorerContent
+                persistenceKey={persistenceKey}
+                defer={isNative && overlay}
+                requested={requested}
+              >
+                {children}
+              </ExplorerContent>
             </View>
           </ResizableDockFrame>
         </MobilePanelOverlay>
@@ -86,6 +83,30 @@ function ExplorerFrameBase({
     </RetainedPanelActivity>
   );
 }
+interface ExplorerContentProps {
+  defer: boolean;
+  requested: boolean;
+  children: ReactNode;
+}
+
+// Keep Fabric's gesture and resize roots stationary. Only the tree and its
+// permission to mount in the background belong to the previous workspace.
+export function ExplorerContent({
+  persistenceKey,
+  ...props
+}: ExplorerContentProps & { persistenceKey: string }) {
+  return <ExplorerPreview key={persistenceKey} {...props} />;
+}
+function ExplorerPreview({ defer, requested, children }: ExplorerContentProps) {
+  const [previewReady, setPreviewReady] = useState(false);
+  useEffect(() => {
+    if (!defer || previewReady) return;
+    const task = requestIdleCallback(() => setPreviewReady(true));
+    return () => cancelIdleCallback(task);
+  }, [defer, previewReady]);
+  return shouldMountExplorerContent({ defer, requested, previewReady }) ? children : null;
+}
+
 export const ExplorerFrame = withUnistyles(ExplorerFrameBase, (theme) => ({
   surfaceColor: theme.colors.surfaceSidebar,
 }));

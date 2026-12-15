@@ -18,7 +18,7 @@ import {
   areRetainedWorkspaceSelectionListsEqual,
   areWorkspaceSelectionsEqual,
   getNextWorkspaceDeckExpirationDelay,
-  getWorkspaceSelectionKey,
+  getWorkspaceDeckEntryKey,
   orderWorkspaceSelectionsForStableRender,
   reconcileRetainedWorkspaceSelections,
   type RetainedWorkspaceSelection,
@@ -36,7 +36,7 @@ import {
   stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit,
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { RenderProfile } from "@/utils/render-profiler";
 
@@ -220,7 +220,7 @@ function WorkspaceDeck() {
           {renderedEntries.map(({ selection, active }) => {
             return (
               <WorkspaceDeckEntry
-                key={getWorkspaceSelectionKey(selection)}
+                key={getWorkspaceDeckEntryKey(selection, isNative, workspaceDeckRetentionLimit)}
                 selection={selection}
                 active={active}
                 onUnmountInactive={unmountWorkspaceSelection}

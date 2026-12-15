@@ -313,10 +313,12 @@ const scriptClient = {
 };
 
 function ScriptsOwner({
+  workspaceId,
   scripts,
   hideLabels,
   includeSheetPages,
 }: {
+  workspaceId: string;
   scripts: WorkspaceScriptPayload[];
   hideLabels?: boolean;
   includeSheetPages?: boolean;
@@ -324,7 +326,8 @@ function ScriptsOwner({
   const actions = useWorkspaceScriptActions({
     client: scriptClient,
     serverId: "test-server",
-    workspaceId: "workspace-1",
+    workspaceId,
+    cwd: "/test",
     scripts,
   });
   const sheet = useWorkspaceScriptsMenuPages({
@@ -360,7 +363,7 @@ function renderScripts(
   scripts: WorkspaceScriptPayload[],
   options: RenderScriptsOptions = {},
 ): {
-  rerender: (nextScripts: WorkspaceScriptPayload[]) => Promise<void>;
+  rerender: (nextScripts: WorkspaceScriptPayload[], workspaceId?: string) => Promise<void>;
   unmount: () => void;
 } {
   const container = document.createElement("div");
@@ -373,11 +376,15 @@ function renderScripts(
     },
   });
 
-  function element(nextScripts: WorkspaceScriptPayload[]): ReactElement {
+  function element(
+    nextScripts: WorkspaceScriptPayload[],
+    workspaceId = "workspace-1",
+  ): ReactElement {
     return (
       <QueryClientProvider client={queryClient}>
         <ToastApiProvider api={testToast}>
           <ScriptsOwner
+            workspaceId={workspaceId}
             scripts={nextScripts}
             hideLabels={options.hideLabels}
             includeSheetPages={options.includeSheetPages}
@@ -392,9 +399,9 @@ function renderScripts(
   });
 
   return {
-    rerender: async (nextScripts) => {
+    rerender: async (nextScripts, workspaceId) => {
       await act(async () => {
-        root.render(element(nextScripts));
+        root.render(element(nextScripts, workspaceId));
       });
     },
     unmount: () => {
@@ -1008,6 +1015,20 @@ describe("WorkspaceScriptsButton", () => {
     expect(
       document.querySelector('[data-testid="workspace-scripts-copy-dev-tooltip"]')?.textContent,
     ).toBe("Copy URL");
+  });
+
+  it("does not restart a same-named service in another workspace", async () => {
+    current = renderScripts([
+      script({ scriptName: "dev", lifecycle: "running", terminalId: "terminal-script-1" }),
+    ]);
+    fireEvent.click(
+      requireRow("dev").querySelector<HTMLElement>(
+        '[data-testid="workspace-scripts-restart-dev"]',
+      )!,
+    );
+    await act(async () => {});
+    await current.rerender([script({ scriptName: "dev", lifecycle: "stopped" })], "workspace-2");
+    expect(startWorkspaceScriptMock).not.toHaveBeenCalled();
   });
 
   it("restarts a script once its stopped lifecycle arrives", async () => {

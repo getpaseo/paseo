@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import React, { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import invariant from "tiny-invariant";
 import { buildDiffDocumentModel, retainReusableModels, reviewGeometryKey } from "./model";
 import type {
@@ -174,8 +174,14 @@ export function useDiffDocumentWorkspaceCacheBridge() {
   );
 }
 
-export function DiffDocumentWorkspaceCacheProvider({ children }: { children: ReactNode }) {
-  const [cache] = useState(createDiffDocumentWorkspaceCache);
+export function DiffDocumentWorkspaceCacheProvider({
+  workspaceKey,
+  children,
+}: {
+  workspaceKey?: string | null;
+  children: ReactNode;
+}) {
+  const cache = useMemo(createDiffDocumentWorkspaceCache, [workspaceKey]);
   return <WorkspaceCacheContext.Provider value={cache}>{children}</WorkspaceCacheContext.Provider>;
 }
 
