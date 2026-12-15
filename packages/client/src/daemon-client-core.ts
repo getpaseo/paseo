@@ -3822,6 +3822,9 @@ export class DaemonClientCore {
   ): Promise<
     Extract<SessionOutboundMessage, { type: "workspace.archive.inspect.response" }>["payload"]
   > {
+    if (this.lastServerInfoMessage?.features?.workspaceArchiveWarnings !== true) {
+      throw new Error("Update the host to inspect workspace archive warnings");
+    }
     return this.sendNamespacedCorrelatedSessionRequest<"workspace.archive.inspect.response">({
       requestId,
       message: {

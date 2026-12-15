@@ -48,25 +48,30 @@ export interface WorkspaceArchiveInspectEntry {
   error: string | null;
 }
 
-export type WorkspaceArchiveRunResult =
-  | {
-      status: "archived";
-      archivedAt: string;
-      archivedAgentIds: string[];
-      archivedWorkspaceIds: string[];
-      removedDirectory: boolean;
-      directoryLeftBehind?: { path: string; reason: string };
-    }
-  | {
-      status: "blocked";
-      warnings: WorkspaceArchiveWarning[];
-    };
+export interface ArchivedWorkspaceResult {
+  status: "archived";
+  archivedAt: string;
+  archivedAgentIds: string[];
+  archivedWorkspaceIds: string[];
+  removedDirectory: boolean;
+  // The path and reason when post-archive disposal failed.
+  directoryLeftBehind?: { path: string; reason: string };
+}
+
+export interface BlockedWorkspaceArchiveResult {
+  status: "blocked";
+  warnings: WorkspaceArchiveWarning[];
+}
+
+export type WorkspaceArchiveRunResult = ArchivedWorkspaceResult | BlockedWorkspaceArchiveResult;
 
 export interface WorkspaceArchiveRequest {
   scope: ArchiveScope;
   force?: boolean;
   requestId: string;
   actorAgentId?: string;
+  // Aborting cancels the archive at its next checkpoint. Removing the backing directory is the
+  // point of no return: once it starts the archive completes.
   signal?: AbortSignal;
   // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
   // Clients without workspace_archive_warnings skip built-in checks and rely on non-forced backing.dispose.

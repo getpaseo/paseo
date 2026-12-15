@@ -452,4 +452,50 @@ describe("WorkspaceArchive safety engine", () => {
     });
     expect(existsSync(worktree.worktreePath)).toBe(true);
   });
+
+  test("does not forward archive cancellation signal into plugin worktree disposal once past checkpoint", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "plugin-dispose-signal",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "plugin-dispose-signal", baseBranch: "main" },
+    });
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_plugin_dispose",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+      worktreeManagerPluginId: "plugin.worktree",
+    };
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    deps.worktreeManagers = {
+      removeWorktree: vi.fn(async (_request, options) => {
+        seenSignal = options?.signal;
+        // Simulate an Undo aborting the archive signal while plugin removal is already underway.
+        controller.abort();
+        rmSync(worktree.worktreePath, { recursive: true, force: true });
+        return { pluginId: "plugin.worktree" };
+      }),
+    };
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_plugin_dispose" },
+      requestId: "req-plugin-dispose",
+      signal: controller.signal,
+    });
+
+    expect(seenSignal).toBeUndefined();
+    expect(result).toMatchObject({
+      status: "archived",
+      archivedWorkspaceIds: ["wks_plugin_dispose"],
+      removedDirectory: true,
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(false);
+  });
 });

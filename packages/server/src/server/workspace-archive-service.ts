@@ -1,4 +1,3 @@
-import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 
 import type { ForgeService } from "../services/forge-service.js";
@@ -13,6 +12,10 @@ import type { WorkspaceArchiveOperations } from "./workspace-archive-operations.
 import {
   createWorkspaceArchive,
   resolveWorkspaceBackingDirectoryPath,
+  type ArchivedWorkspaceResult,
+  type BlockedWorkspaceArchiveResult,
+  type WorkspaceArchiveRequest,
+  type WorkspaceArchiveRunResult,
 } from "./workspace-archive/index.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type {
@@ -73,34 +76,9 @@ export type ArchiveScope =
   | { kind: "workspace"; workspaceId: string }
   | { kind: "worktree"; targetPath: string };
 
-export interface ArchivedWorkspaceResult {
-  status: "archived";
-  archivedAt: string;
-  archivedAgentIds: string[];
-  archivedWorkspaceIds: string[];
-  removedDirectory: boolean;
-  // The path and reason when post-archive disposal failed.
-  directoryLeftBehind?: { path: string; reason: string };
-}
-
-export interface BlockedWorkspaceArchiveResult {
-  status: "blocked";
-  warnings: WorkspaceArchiveWarning[];
-}
-
-export type ArchiveResult = ArchivedWorkspaceResult | BlockedWorkspaceArchiveResult;
-
-export interface ArchiveByScopeRequest {
-  scope: ArchiveScope;
-  force?: boolean;
-  requestId: string;
-  actorAgentId?: string;
-  // Aborting cancels the archive at its next checkpoint. Removing the backing directory is the
-  // point of no return: once it starts the archive completes.
-  signal?: AbortSignal;
-  // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
-  skipBuiltInChecks?: boolean;
-}
+export type { ArchivedWorkspaceResult, BlockedWorkspaceArchiveResult };
+export type ArchiveResult = WorkspaceArchiveRunResult;
+export type ArchiveByScopeRequest = WorkspaceArchiveRequest;
 
 // Cancellation carries the operation stamp even before the workspace record is archived.
 export class WorkspaceArchiveCanceledError extends Error {

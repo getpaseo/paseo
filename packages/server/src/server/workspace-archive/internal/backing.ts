@@ -153,6 +153,9 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
 
   async dispose(options: WorkspaceBackingDisposeOptions): Promise<WorkspaceBackingDisposeResult> {
     try {
+      // Disposal runs past the final Undo checkpoint: do not forward the archive cancellation
+      // signal into deletion so an Undo cannot release the backing gate while a plugin worktree
+      // manager is still removing files on disk.
       await deletePaseoWorktree({
         cwd: this.descriptor.mainRepoRoot,
         worktreePath: this.path,
@@ -166,7 +169,6 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         removeReason: "archive",
         force: options.force,
         untrusted: options.untrusted,
-        signal: options.signal,
       });
       this.dependencies.workspaceGitService.invalidateWorktrees();
       this.dependencies.github.invalidate({ cwd: this.path });

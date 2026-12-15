@@ -698,4 +698,29 @@ describe("archiveIfSafe", () => {
     expect(existsSync(worktree.worktreePath)).toBe(false);
     expect(existsSync(marker)).toBe(false);
   });
+
+  test("leaves the workspace active and logs warnings when archiveByScope is blocked", async () => {
+    const warnings = [
+      {
+        code: "agents.running",
+        params: { count: 1 },
+        message: "1 agent is still running and will be stopped.",
+      },
+    ];
+    const harness = createHarness({
+      archiveByScope: async () => ({ status: "blocked", warnings }),
+    });
+
+    await runArchiveIfSafe(harness);
+
+    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-auto-archive", warnings }),
+      "Skipped auto-archive after PR merge because archive checks returned warnings",
+    );
+    expect(harness.log.info).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "Auto-archived worktree after PR merge",
+    );
+  });
 });
