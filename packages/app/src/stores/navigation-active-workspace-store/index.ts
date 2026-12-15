@@ -36,8 +36,28 @@ const lastWorkspaceSelectionStore = createLastWorkspaceSelectionStore(
   lastWorkspaceSelectionStorage,
 );
 
+const beforeNavigateListeners = new Set<() => void>();
+
+/**
+ * Runs synchronously at the entry of `navigateToWorkspace`, before layout, focus, or route state
+ * is touched, so a pending sidebar workspace switch can cancel if an external navigation wins.
+ */
+export function registerBeforeNavigateToWorkspaceListener(listener: () => void): () => void {
+  beforeNavigateListeners.add(listener);
+  return () => {
+    beforeNavigateListeners.delete(listener);
+  };
+}
+
+function notifyBeforeNavigateToWorkspace(): void {
+  for (const listener of beforeNavigateListeners) {
+    listener();
+  }
+}
+
 function navigateDeps(): NavigateToWorkspaceDeps {
   return {
+    beforeNavigate: notifyBeforeNavigateToWorkspace,
     revealTab: revealWorkspaceTab,
     clearSettingsSidebarReturn: clearSettingsSidebarVisit,
     revealWorkspace: (workspaceKey, surface) => {

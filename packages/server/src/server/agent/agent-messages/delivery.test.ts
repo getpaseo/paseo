@@ -4172,7 +4172,7 @@ test("hasReadyFollowUp ignores collecting notifications, notifyTurnEnded preserv
   });
   expect(delivery.hasReadyFollowUp("clear-agent")).toBe(true);
   cleared.length = 0;
-  await delivery.clearRecipient("clear-agent");
+  await delivery.clearRecipient("clear-agent", "archived");
   expect(delivery.hasReadyFollowUp("clear-agent")).toBe(false);
   expect(cleared).toContain("clear-agent");
 
@@ -4328,4 +4328,72 @@ test("promote resolves dispatched: [] and holds the row queued when Stop or fail
   });
   expect(errors.length).toBeGreaterThanOrEqual(1);
   await failDelivery.close();
+});
+
+test("clearRecipient still announces in-memory removals without stale replay when storage fails, and withdrawPending emits withdrawn", async () => {
+  const baseStore = createMemoryAgentMessageQueueStore();
+  let failClear = false;
+  const store: AgentMessageQueueStore = {
+    ...baseStore,
+    async clearRecipient(recipientId) {
+      if (failClear) throw new Error("SQLITE_BUSY");
+      return baseStore.clearRecipient(recipientId);
+    },
+  };
+  let running = true;
+  const dispatched: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store,
+    isRunning: () => running,
+    dispatch: async (request) => {
+      if (!request.admit()) throw new Error("not admitted");
+      dispatched.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: () => {},
+  });
+  const events: Array<{ recipientId: string; id: string; reason: string }> = [];
+  delivery.onWithdrawn((event) => {
+    events.push({
+      recipientId: event.recipientId,
+      id: event.id,
+      reason: event.reason,
+    });
+  });
+
+  await delivery.enqueue({
+    recipientId: "agent-a",
+    messageId: "m-pending",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Pending filter",
+    activeTurnBehavior: "queue",
+  });
+  expect(
+    delivery.withdrawPending(
+      "agent-a",
+      (source) => source.kind === "agent-message" && source.agentId === "sender",
+    ),
+  ).toBe(1);
+
+  const clearedReceipt = await delivery.enqueue({
+    recipientId: "agent-a",
+    messageId: "m-clear-fail",
+    source: { kind: "agent-message", agentId: "sender" },
+    text: "Must not replay after failed clear",
+    activeTurnBehavior: "queue",
+  });
+  failClear = true;
+  await expect(delivery.clearRecipient("agent-a", "archived")).rejects.toThrow("SQLITE_BUSY");
+  await expect(clearedReceipt.dispatched).rejects.toMatchObject({ name: "AbortError" });
+  expect(events).toEqual([
+    { recipientId: "agent-a", id: "m-pending", reason: "withdrawn" },
+    { recipientId: "agent-a", id: "m-clear-fail", reason: "archived" },
+  ]);
+
+  // Even after the turn settles, the cleared in-memory message is never replayed.
+  running = false;
+  delivery.notifyTurnEnded("agent-a");
+  expect(delivery.hasPending("agent-a")).toBe(false);
+  expect(dispatched).toEqual([]);
+  await delivery.close();
 });

@@ -107,6 +107,38 @@ test("checkout status stays valid without pull and push remotes and retains them
   });
 });
 
+test("checkout status stays valid without worktreeRelativeCwd and retains string or null values", () => {
+  const olderDaemonPayload = {
+    cwd: "/symlink/repo",
+    requestId: "status",
+    error: null,
+    isGit: true,
+    isPaseoOwnedWorktree: false,
+    repoRoot: "/real/repo",
+    currentBranch: "main",
+    isDirty: false,
+    baseRef: "main",
+    aheadBehind: null,
+    aheadOfOrigin: 0,
+    behindOfOrigin: 0,
+    hasRemote: false,
+    remoteUrl: null,
+  };
+  const parse = (payload: Record<string, unknown>) =>
+    CheckoutStatusResponseSchema.parse({ type: "checkout_status_response", payload }).payload;
+
+  expect(parse(olderDaemonPayload).worktreeRelativeCwd).toBeUndefined();
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "" })).toMatchObject({
+    worktreeRelativeCwd: "",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "packages/foo" })).toMatchObject({
+    worktreeRelativeCwd: "packages/foo",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: null })).toMatchObject({
+    worktreeRelativeCwd: null,
+  });
+});
+
 test("terminal listings accept older rows and retain new per-terminal directories", () => {
   const response = {
     type: "list_terminals_response",

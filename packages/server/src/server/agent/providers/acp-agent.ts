@@ -16,7 +16,7 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 
-import type { ProviderCatalogRefreshMode } from "@getpaseo/plugin/server/provider";
+import type { ProviderCatalogRefreshMode, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { resolveDaemonVersion } from "../../daemon-version.js";
 import { terminateWithTreeKill } from "../../../utils/tree-kill.js";
 import type { ProcessTerminator } from "../../../utils/tree-kill.js";
@@ -602,7 +602,10 @@ class ACPImportHistoryCollector {
     if (!state) return;
     const update = params.update;
     if (isACPConversationUpdate(update)) state.hasConversation = true;
-    if (update.sessionUpdate !== "user_message_chunk") {
+    if (
+      update.sessionUpdate !== "user_message_chunk" ||
+      update._meta?.hideFromScrollback === true
+    ) {
       this.flushCurrent(state);
       return;
     }
@@ -2021,6 +2024,22 @@ export class ACPAgentClient implements AgentClient {
     return {
       command: prefix.command,
       args: [...prefix.args, ...this.defaultCommand.slice(1)],
+    };
+  }
+
+  async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
+    const prefix = await resolveProviderLaunch({
+      commandConfig: this.runtimeSettings?.command,
+      defaultBinary: this.defaultCommand[0],
+    });
+    const args =
+      prefix.source === "override"
+        ? prefix.args
+        : [...prefix.args, ...this.defaultCommand.slice(1)];
+    return {
+      command: prefix.command,
+      args,
+      env: createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings }),
     };
   }
 
@@ -3906,6 +3925,9 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     update: Extract<SessionUpdate, { sessionUpdate: "user_message_chunk" }>,
   ): AgentStreamEvent[] {
     this.fallbackAssistantMessageId = null;
+    if (update._meta?.hideFromScrollback === true) {
+      return this.flushPendingUserMessage();
+    }
     if (
       this.activeForegroundTurnId &&
       this.submittedUserMessageTurnId === this.activeForegroundTurnId

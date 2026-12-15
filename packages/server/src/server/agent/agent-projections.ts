@@ -106,6 +106,7 @@ export function toStoredAgentRecord(
     persistence,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
+    ...(agent.lastSettledTurnId ? { lastSettledTurnId: agent.lastSettledTurnId } : {}),
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
     attentionTimestamp: agent.attention.requiresAttention
@@ -286,13 +287,14 @@ function buildStoredOptionControls(
 /** Internal and archived records report no live activity. */
 function visibleStoredActivity(
   record: StoredAgentRecord,
-  activity: Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn">,
-): Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn"> {
+  activity: Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn" | "localWaitingOn">,
+): Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn" | "localWaitingOn"> {
   if (record.internal || record.archivedAt) return {};
-  const { backgroundWork, waitingOn } = activity;
+  const { backgroundWork, waitingOn, localWaitingOn } = activity;
   return {
     ...(backgroundWork ? { backgroundWork } : {}),
     ...(waitingOn === undefined ? {} : { waitingOn }),
+    ...(localWaitingOn === undefined ? {} : { localWaitingOn }),
   };
 }
 
@@ -302,6 +304,7 @@ export function buildStoredAgentPayload(
   effectiveOptionsFor: EffectiveOptionsResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
+  localWaitingOn?: number,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -343,7 +346,7 @@ export function buildStoredAgentPayload(
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    ...visibleStoredActivity(record, { backgroundWork, waitingOn }),
+    ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
@@ -559,6 +562,7 @@ function projectPersistenceHandleForWire(
   delete projected.metadata.pluginAppendSystemPrompt;
   delete projected.metadata.daemonAppendSystemPrompt;
   delete projected.metadata.paseoInstructionReceipt;
+  delete projected.metadata.claudePromptSnapshot;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }

@@ -22,6 +22,12 @@ interface DiffDocumentBaseProps {
   };
 }
 
+export interface WorkingDiffWorkspaceFileDragScope {
+  serverId: string;
+  workspaceId: string;
+  resolvePath: (path: string) => string;
+}
+
 export interface WorkingDiffMode {
   kind: "working";
   reviewActions?: InlineReviewActions;
@@ -29,7 +35,7 @@ export interface WorkingDiffMode {
   focusPath?: string;
   focusRequestId?: number;
   onFocusConsumed?: (requestKey: string) => void;
-  workspaceFileDragScope?: { serverId: string; workspaceId: string };
+  workspaceFileDragScope?: WorkingDiffWorkspaceFileDragScope;
   onOpenFile?: (path: string) => void;
   onOpenToSide?: (path: string) => void;
   onAddToChat?: (path: string) => void;

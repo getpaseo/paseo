@@ -49,11 +49,28 @@ interface WebOverlayEntry {
   restoreFocus: FocusTarget | null;
   openerElement: Element | null;
   manageFocus: boolean;
+  initialFocus: "first-control" | "container";
+}
+
+const MAX_FOCUS_TRAP_BOUNCES = 4;
+
+interface ExternalFocusModal {
+  overlay: WebOverlayEntry;
+  modal: Element;
+}
+
+interface FocusTrapBurst {
+  overlay: WebOverlayEntry;
+  count: number;
 }
 
 const focusEntries = new WeakMap<OverlayEntry, WebOverlayEntry>();
+const activeWebEntries = new Set<WebOverlayEntry>();
 let webOverlayListenersAttached = false;
 let webOverlayFocusCheckQueued = false;
+let isEnforcingWebOverlayFocus = false;
+let yieldedExternalModal: ExternalFocusModal | null = null;
+let focusTrapBurst: FocusTrapBurst | null = null;
 
 interface RemoveWebOverlayOptions {
   restoreFocus?: boolean;
@@ -107,23 +124,116 @@ function focusFirstElement(scope: HTMLElement): void {
   (first ?? scope).focus();
 }
 
+function clearExternalFocusYield(entry?: WebOverlayEntry): void {
+  if (!entry || yieldedExternalModal?.overlay === entry) {
+    yieldedExternalModal = null;
+  }
+  if (!entry || focusTrapBurst?.overlay === entry) {
+    focusTrapBurst = null;
+  }
+}
+
+function isRegisteredOverlayModal(modal: Element): boolean {
+  for (const entry of activeWebEntries) {
+    const scope = entry.getScope();
+    if (scope && (modal === scope || modal.contains(scope) || scope.contains(modal))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findExternalAriaModal(target: EventTarget | null): Element | null {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return null;
+  const modal = target.closest('[aria-modal="true"], dialog[open]');
+  if (!modal || isRegisteredOverlayModal(modal)) return null;
+  return modal;
+}
+
+function shouldYieldWebOverlayFocus(entry: WebOverlayEntry, target: EventTarget | null): boolean {
+  if (yieldedExternalModal?.overlay === entry) {
+    const { modal } = yieldedExternalModal;
+    if (
+      typeof document !== "undefined" &&
+      document.contains(modal) &&
+      target instanceof Node &&
+      modal.contains(target)
+    ) {
+      return true;
+    }
+    yieldedExternalModal = null;
+  }
+  return focusTrapBurst?.overlay === entry && focusTrapBurst.count >= MAX_FOCUS_TRAP_BOUNCES;
+}
+
+function recordFocusTrapAttempt(entry: WebOverlayEntry): void {
+  if (focusTrapBurst?.overlay === entry) {
+    focusTrapBurst.count += 1;
+    return;
+  }
+  const burst: FocusTrapBurst = { overlay: entry, count: 1 };
+  focusTrapBurst = burst;
+  window.setTimeout(() => {
+    if (focusTrapBurst === burst) {
+      focusTrapBurst = null;
+    }
+  }, 0);
+}
+
+function enforceFocusWithinOverlay(entry: WebOverlayEntry, scope: HTMLElement): void {
+  isEnforcingWebOverlayFocus = true;
+  try {
+    if (entry.initialFocus === "container") scope.focus();
+    else focusFirstElement(scope);
+  } finally {
+    isEnforcingWebOverlayFocus = false;
+  }
+  if (scope.contains(document.activeElement)) {
+    if (yieldedExternalModal?.overlay === entry) {
+      yieldedExternalModal = null;
+    }
+    return;
+  }
+  // An active external focus trap (e.g. a plugin's react-native-web Modal) synchronously moved
+  // focus back outside this scope; yield to that modal while it stays mounted and holds focus.
+  const externalModal = findExternalAriaModal(document.activeElement);
+  if (externalModal) {
+    yieldedExternalModal = { overlay: entry, modal: externalModal };
+  }
+}
+
 function handleWebOverlayFocus(event: FocusEvent): void {
+  if (isEnforcingWebOverlayFocus) return;
   const top = getTopWebOverlay();
   const scope = top?.getScope();
-  if (!top?.manageFocus || !scope || scope.contains(event.target as Node)) return;
-  if (webOverlayFocusCheckQueued) return;
+  if (!top?.manageFocus || !scope) return;
+  if (scope.contains(event.target as Node)) {
+    clearExternalFocusYield(top);
+    return;
+  }
+  if (shouldYieldWebOverlayFocus(top, event.target) || webOverlayFocusCheckQueued) return;
 
   // React can autofocus a child before its parent scope ref attaches. Defer
   // enforcement until the commit finishes so a newly mounted higher overlay
   // can register without the previous scope stealing the requested focus.
   webOverlayFocusCheckQueued = true;
   queueMicrotask(() => {
-    webOverlayFocusCheckQueued = false;
-    const currentTop = getTopWebOverlay();
-    const currentScope = currentTop?.getScope();
-    if (!currentTop?.manageFocus || !currentScope || currentScope.contains(document.activeElement))
-      return;
-    focusFirstElement(currentScope);
+    try {
+      const currentTop = getTopWebOverlay();
+      const currentScope = currentTop?.getScope();
+      if (
+        !currentTop?.manageFocus ||
+        !currentScope ||
+        currentScope.contains(document.activeElement)
+      ) {
+        return;
+      }
+      if (shouldYieldWebOverlayFocus(currentTop, document.activeElement)) return;
+      recordFocusTrapAttempt(currentTop);
+      enforceFocusWithinOverlay(currentTop, currentScope);
+    } finally {
+      webOverlayFocusCheckQueued = false;
+    }
   });
 }
 
@@ -190,6 +300,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),
   };
   focusEntries.set(registration, entry);
+  activeWebEntries.add(entry);
   const remove = overlays.register(registration);
   attachWebOverlayListeners();
 
@@ -201,7 +312,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       scope &&
       !scope.contains(document.activeElement)
     ) {
-      focusFirstElement(scope);
+      enforceFocusWithinOverlay(entry, scope);
     }
   });
 
@@ -216,6 +327,8 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       removed = true;
       removedScope = entry.getScope();
       activeAtRemove = typeof document !== "undefined" ? document.activeElement : null;
+      activeWebEntries.delete(entry);
+      clearExternalFocusYield(entry);
       remove();
       topAfterRemove = overlays.getTop();
       detachWebOverlayListeners();
@@ -262,6 +375,7 @@ export function useOverlayKeys({
   keys,
   onKeyDown,
   manageFocus = true,
+  initialFocus = "first-control",
   restoreFocusRef: preferredRestoreFocusRef,
 }: OverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -269,31 +383,32 @@ export function useOverlayKeys({
   keysRef.current = keys;
   const layerRef = useRef(layer);
   const keyHandlerRef = useRef(onKeyDown);
-  const capturedRestoreFocusRef = useRef<FocusTarget | null>(null);
-  const capturedOpenerElementRef = useRef<Element | null>(null);
+  const capturedFocusRef = useRef<Pick<WebOverlayEntry, "restoreFocus" | "openerElement"> | null>(
+    null,
+  );
   const removeEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const detachedRemoveEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const registeredRef = useRef(false);
   const activeRef = useRef(active);
-  const wasActiveRef = useRef(false);
 
   activeRef.current = active;
   layerRef.current = layer;
   keyHandlerRef.current = onKeyDown;
-  if (active && !wasActiveRef.current && typeof document !== "undefined") {
+  // The registered entry owns its copy through focus restoration, even after scope detach.
+  // A persistent trigger must not keep the previous workspace alive between openings.
+  if (!active || !manageFocus) {
+    capturedFocusRef.current = null;
+  } else if (!capturedFocusRef.current && typeof document !== "undefined") {
     const activeElement =
       typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    capturedOpenerElementRef.current = activeElement;
     const requestedRestoreTarget = preferredRestoreFocusRef?.current;
-    if (isFocusTarget(requestedRestoreTarget)) {
-      capturedRestoreFocusRef.current = requestedRestoreTarget;
-    } else {
-      capturedRestoreFocusRef.current = activeElement;
-    }
+    capturedFocusRef.current = {
+      openerElement: activeElement,
+      restoreFocus: isFocusTarget(requestedRestoreTarget) ? requestedRestoreTarget : activeElement,
+    };
   }
-  wasActiveRef.current = active;
 
   const syncRegistration = useCallback(() => {
     const shouldRegister =
@@ -319,13 +434,14 @@ export function useOverlayKeys({
       getKeys: () => keysRef.current,
       getScope: () => scopeRef.current,
       getKeyHandler: () => keyHandlerRef.current,
-      restoreFocus: capturedRestoreFocusRef.current,
-      openerElement: capturedOpenerElementRef.current,
+      restoreFocus: capturedFocusRef.current?.restoreFocus ?? null,
+      openerElement: capturedFocusRef.current?.openerElement ?? null,
       manageFocus,
+      initialFocus,
     };
     removeEntryRef.current = addWebOverlay(entry);
     registeredRef.current = true;
-  }, [manageFocus]);
+  }, [initialFocus, manageFocus]);
 
   const setScope = useCallback(
     (node: unknown) => {

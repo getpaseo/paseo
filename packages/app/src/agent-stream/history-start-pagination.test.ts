@@ -2,6 +2,7 @@ import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { describe, expect, it, vi } from "vitest";
 import {
   createHistoryStartPagination,
+  isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
 
@@ -308,3 +309,9 @@ it.each([null, { ...initial, isReady: false }])(
     }
   },
 );
+
+it("holds even cached history through placement and pagination visibility", () => {
+  expect(isNativeHistoryVisible(false, true)).toBe(false);
+  expect(isNativeHistoryVisible(true, false)).toBe(false);
+  expect(isNativeHistoryVisible(true, true)).toBe(true);
+});

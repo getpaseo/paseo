@@ -102,7 +102,6 @@ function createFakeVoiceSpeechService(spokenTexts: string[]): SpeechService {
 
 test("real Pi agent gets the speak tool when voice mode is armed on an existing session", async () => {
   const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-pi-home-"));
-  const staticDir = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-pi-static-"));
   const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-voice-pi-cwd-"));
   const port = await getAvailablePort();
   const spokenTexts: string[] = [];
@@ -115,7 +114,6 @@ test("real Pi agent gets the speak tool when voice mode is armed on an existing 
       hostnames: true,
       mcpEnabled: true,
       mcpInjectIntoAgents: true,
-      staticDir,
       mcpDebug: false,
       agentClients: createRealProviderClients(["pi"], logger),
       agentStoragePath: path.join(paseoHome, "agents"),
@@ -153,7 +151,6 @@ test("real Pi agent gets the speak tool when voice mode is armed on an existing 
     await wsClient.close();
     await daemon.stop();
     await rm(paseoHome, { recursive: true, force: true });
-    await rm(staticDir, { recursive: true, force: true });
     await rm(agentCwd, { recursive: true, force: true });
   }
 }, 240_000);

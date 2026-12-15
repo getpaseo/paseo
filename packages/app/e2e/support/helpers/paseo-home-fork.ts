@@ -75,7 +75,8 @@ async function copyProjectRegistryFiles(
   const targetProjectsDir = path.join(targetHome, "projects");
   await mkdir(targetProjectsDir, { recursive: true });
 
-  for (const fileName of ["projects.json", "workspaces.json"]) {
+  // `workspaces.v2.json` is authoritative once it exists; `workspaces.json` seeds it before then.
+  for (const fileName of ["projects.json", "workspaces.json", "workspaces.v2.json"]) {
     const sourcePath = path.join(sourceProjectsDir, fileName);
     const targetPath = path.join(targetProjectsDir, fileName);
     if (!existsSync(sourcePath)) {
@@ -110,6 +111,7 @@ export async function forkPaseoHomeMetadata(input: {
   await rm(path.join(targetHome, "agents"), { recursive: true, force: true });
   await rm(path.join(targetHome, "projects", "projects.json"), { force: true });
   await rm(path.join(targetHome, "projects", "workspaces.json"), { force: true });
+  await rm(path.join(targetHome, "projects", "workspaces.v2.json"), { force: true });
 
   const agents = await copyJsonTree(
     path.join(sourceHome, "agents"),

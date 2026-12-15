@@ -10,6 +10,14 @@ import {
 } from "../support/helpers/command-center";
 import { buildSeededHost } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
+import { seedArchivedAgents } from "../support/helpers/archived-agents";
+import {
+  describeRows,
+  expectFirstResultIsFinal,
+  recordCommandCenterFrames,
+  type CommandCenterFrame,
+} from "../support/helpers/command-center-frames";
 import { openArchivedFromPhoneMore } from "../support/helpers/phone-sidebar";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -27,14 +35,32 @@ import {
   failArchiveLookup,
   failArchiveSearch,
   forgetArchivedWorkspaces,
+  holdArchivedListAnswers,
   liveRow,
   openArchivedTabFromSidebarFooter,
   refuseFirstUnarchiveAndHoldSecond,
   seedRepo,
   unarchiveResultButton,
+  type HeldArchiveAnswers,
   type SeededRepo,
 } from "../support/helpers/sidebar-archived";
 import { archivedWorkspaceName, unarchiveButton } from "../support/helpers/workspace-recovery";
+
+function rowId(row: string): string {
+  return row.split("@")[0];
+}
+
+function isArchivedAgentRow(row: string): boolean {
+  return row.includes("command-center-archived-agent-");
+}
+
+function isBlank(frame: CommandCenterFrame): boolean {
+  return frame.rows.length === 0;
+}
+
+function rowCount(frame: CommandCenterFrame): number {
+  return frame.rows.length;
+}
 
 test.describe("Archived Command Center tab and sidebar footer entry", () => {
   test.describe.configure({ timeout: 180_000 });
@@ -59,7 +85,6 @@ test.describe("Archived Command Center tab and sidebar footer entry", () => {
     const billing = await repo.addWorkspace("Billing cleanup", { agentTitle: "Audit invoices" });
     const receipts = await repo.addWorkspace("Receipt export");
     const answerHeldUnarchive = await refuseFirstUnarchiveAndHoldSecond(page);
-    await failArchiveSearch(page, "wombat");
     await gotoAppShell(page);
 
     await test.step("no bottom sidebar archived group renders; footer button opens empty Archived tab", async () => {
@@ -97,25 +122,10 @@ test.describe("Archived Command Center tab and sidebar footer entry", () => {
       await liveRow(page, repo.workspaceId).click();
     });
 
-    await test.step("filters archived workspaces and reports host search errors", async () => {
+    await test.step("filters archived workspaces", async () => {
       const panel = await openArchivedTabFromSidebarFooter(page);
       await panel.getByTestId("command-center-input").fill("Billing");
       await expectArchivedList(panel, ["Billing cleanup"]);
-
-      await panel.getByTestId("command-center-input").fill("wombat");
-      await expect(panel.getByTestId("command-center-search-error")).toHaveText(
-        "Error: Test archive search failure.",
-        { timeout: 30_000 },
-      );
-      await expect(panel.getByText("No matches", { exact: true })).toHaveCount(0);
-
-      await page.keyboard.press("Escape");
-      await openCommandCenter(page);
-      await panel.getByTestId("command-center-input").fill("wombat");
-      await expect(panel.getByTestId("command-center-search-error")).toHaveText(
-        "Error: Test archive search failure.",
-        { timeout: 30_000 },
-      );
       await page.keyboard.press("Escape");
     });
 
@@ -140,6 +150,44 @@ test.describe("Archived Command Center tab and sidebar footer entry", () => {
         timeout: 30_000,
       });
     });
+  });
+
+  test("a search past a cut archive head asks the host, and reports when it fails", async ({
+    page,
+  }) => {
+    const repo = await seedCleanRepo("Still working");
+    const crowded = await repo.addWorkspace("Crowded archive");
+    // A head row carries 50 of a workspace's chats; one more cuts the head.
+    await Promise.all(
+      Array.from({ length: 51 }, (_, index) =>
+        createMockIdleAgent(repo.client, {
+          cwd: repo.repoPath,
+          workspaceId: crowded,
+          title: `Chat ${index}`,
+        }),
+      ),
+    );
+    await archiveInOrder(repo.client, [crowded]);
+    await failArchiveSearch(page, "wombat");
+    await gotoAppShell(page);
+    await expect(liveRow(page, repo.workspaceId)).toBeVisible({ timeout: 30_000 });
+
+    const panel = await openArchivedTabFromSidebarFooter(page);
+    await expectArchivedList(panel, ["Crowded archive"]);
+    await panel.getByTestId("command-center-input").fill("wombat");
+    await expect(panel.getByTestId("command-center-search-error")).toHaveText(
+      "Error: Test archive search failure.",
+      { timeout: 30_000 },
+    );
+    await expect(panel.getByText("No matches", { exact: true })).toHaveCount(0);
+
+    await page.keyboard.press("Escape");
+    await openCommandCenter(page);
+    await panel.getByTestId("command-center-input").fill("wombat");
+    await expect(panel.getByTestId("command-center-search-error")).toHaveText(
+      "Error: Test archive search failure.",
+      { timeout: 30_000 },
+    );
   });
 
   test("Enter unarchives from the archived screen, never with the press that opened it", async ({
@@ -177,6 +225,139 @@ test.describe("Archived Command Center tab and sidebar footer entry", () => {
       await expect(archivedWorkspaceName(page)).toHaveText("Billing cleanup", { timeout: 30_000 });
       await page.keyboard.press("Enter");
       await expect(liveRow(page, billing)).toBeVisible({ timeout: 30_000 });
+    });
+  });
+
+  test("the Archived tab lands whole: one list, at its final place, however late each host list answers", async ({
+    page,
+  }) => {
+    const repo = await seedCleanRepo("Still working");
+    const workspace = { cwd: repo.repoPath, workspaceId: repo.workspaceId };
+    await createMockIdleAgent(repo.client, { ...workspace, title: "Live agent" });
+    await seedArchivedAgents(repo.client, { ...workspace, titles: ["Archived alpha"] });
+    const archivedWorkspaces = [
+      await repo.addWorkspace("Billing cleanup"),
+      await repo.addWorkspace("Receipt export"),
+    ];
+    await archiveInOrder(repo.client, archivedWorkspaces);
+    const other = await repo.addWorkspace("Other active");
+    const otherWorkspace = { cwd: repo.repoPath, workspaceId: other };
+    await createMockIdleAgent(repo.client, { ...otherWorkspace, title: "Other live" });
+    const [otherArchived] = await seedArchivedAgents(repo.client, {
+      ...otherWorkspace,
+      titles: ["Other archived"],
+    });
+    const agents = await holdArchivedListAnswers(page, "archived-agents");
+    const workspaces = await holdArchivedListAnswers(page, "archived-workspaces");
+    // Cold: neither archive head has arrived when Archived first opens.
+    workspaces.hold();
+    agents.hold();
+    await page.goto(buildHostWorkspaceRoute(getServerId(), repo.workspaceId));
+    await expect(liveRow(page, repo.workspaceId)).toBeVisible({ timeout: 60_000 });
+    const panel = page.getByTestId("command-center-panel");
+    let settled: string[] = [];
+
+    /**
+     * Opens Archived with `lateAnswers` held, then lets each answer in order, checking the tab still
+     * shows its skeleton until the last one lands.
+     */
+    async function openArchived(lateAnswers: readonly HeldArchiveAnswers[] = []) {
+      for (const list of lateAnswers) list.hold();
+      const stop = await recordCommandCenterFrames(page);
+      await openArchivedTabFromSidebarFooter(page);
+      for (const list of lateAnswers) {
+        await page.waitForTimeout(400);
+        await expect(panel.getByTestId("command-center-archived-skeleton")).toBeVisible();
+        list.release();
+      }
+      await expect(panel.getByTestId("command-center-archived-skeleton")).toHaveCount(0, {
+        timeout: 30_000,
+      });
+      await expect(archivedResult(page, archivedWorkspaces[0])).toBeVisible({ timeout: 30_000 });
+      // Every late answer has landed and painted.
+      await page.waitForTimeout(500);
+      return expectFirstResultIsFinal(await stop(), "Archived");
+    }
+
+    async function closeArchived() {
+      await page.keyboard.press("Escape");
+      await expect(panel).not.toBeVisible();
+    }
+
+    await test.step("cold: the workspaces answer first, and still wait for the agents", async () => {
+      const { final } = await openArchived([workspaces, agents]);
+      expect(final.map(rowId)).toEqual([
+        expect.stringContaining("command-center-archived-agent-"),
+        `command-center-workspace-${getServerId()}:${archivedWorkspaces[1]}`,
+        `command-center-workspace-${getServerId()}:${archivedWorkspaces[0]}`,
+      ]);
+      settled = final;
+      await closeArchived();
+    });
+
+    await test.step("warm: opens on the list it showed last, with no skeleton", async () => {
+      const { final, skeletonFrames } = await openArchived();
+      expect(skeletonFrames).toBe(0);
+      expect(final).toEqual(settled);
+    });
+
+    await test.step("clearing a query returns to the whole list in one step", async () => {
+      const stop = await recordCommandCenterFrames(page);
+      await panel.getByTestId("command-center-input").fill("Receipt");
+      await expect(archivedResult(page, archivedWorkspaces[0])).toBeHidden();
+      await panel.getByTestId("command-center-input").fill("");
+      await expect(archivedResult(page, archivedWorkspaces[0])).toBeVisible();
+      await page.waitForTimeout(500);
+      const frames = await stop();
+      // Typing narrows the list it shows; no frame goes blank on the way.
+      expect(frames.filter(isBlank)).toEqual([]);
+      const lastFiltered = frames.map(rowCount).lastIndexOf(1);
+      const cleared = frames.slice(lastFiltered + 1);
+      expect(cleared.length).toBeGreaterThan(0);
+      for (const frame of cleared) {
+        expect(describeRows(frame)).toEqual(settled);
+      }
+      await closeArchived();
+    });
+
+    await test.step("a new agent leaves the archive as it was, so it still opens warm", async () => {
+      await createMockIdleAgent(repo.client, { ...workspace, title: "Another live agent" });
+      await page.waitForTimeout(500);
+      const { final, skeletonFrames } = await openArchived();
+      expect(skeletonFrames).toBe(0);
+      expect(final).toEqual(settled);
+      await closeArchived();
+    });
+
+    await test.step("an agent archived while closed is in the list it opens on", async () => {
+      await seedArchivedAgents(repo.client, { ...workspace, titles: ["Archived beta"] });
+      await page.waitForTimeout(500);
+      const { final, skeletonFrames } = await openArchived();
+      expect(skeletonFrames).toBe(0);
+      expect(final).toHaveLength(settled.length + 1);
+      await closeArchived();
+    });
+
+    await test.step("a workspace archived while closed is in the list it opens on", async () => {
+      const fresh = await repo.addWorkspace("Fresh archive");
+      await archiveInOrder(repo.client, [fresh]);
+      await page.waitForTimeout(500);
+      const { final, skeletonFrames } = await openArchived();
+      expect(skeletonFrames).toBe(0);
+      expect(final).toContainEqual(
+        expect.stringContaining(`command-center-workspace-${getServerId()}:${fresh}@`),
+      );
+      await closeArchived();
+    });
+
+    await test.step("another workspace never shows the last workspace's archived agents", async () => {
+      // Its archived agents have not arrived when Archived opens.
+      agents.hold();
+      await liveRow(page, other).click();
+      await expect(liveRow(page, other)).toHaveAttribute("aria-selected", "true");
+      const { final } = await openArchived([agents]);
+      expect(final[0]).toContain(`command-center-archived-agent-${otherArchived.id}@`);
+      expect(final.filter(isArchivedAgentRow)).toHaveLength(1);
     });
   });
 
