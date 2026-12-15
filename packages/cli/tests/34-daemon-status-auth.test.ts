@@ -19,7 +19,7 @@ const daemon = await startTestDaemon({
 
 try {
   {
-    console.log("Test 1: local status uses the daemon's local credential");
+    console.log("Test 1: local status uses the owner socket");
     const result = await runLocalPaseo(["daemon", "status", "--json"], {
       PASEO_HOME: daemon.paseoHome,
       PASEO_HOST: "",
@@ -34,43 +34,31 @@ try {
     assert(!("runningAgents" in status), "status should not fetch agent counts");
     assert(!("idleAgents" in status), "status should not fetch agent counts");
     assert.doesNotMatch(status.note ?? "", /Password required|not reachable/i);
-    console.log("✓ missing password uses local credential\n");
+    console.log("✓ missing password uses local IPC\n");
   }
 
   {
-    console.log("Test 2: status reports rejected supplied password separately");
+    console.log("Test 2: local IPC ignores stale network credentials");
     const result = await runLocalPaseo(["daemon", "status", "--json"], {
       PASEO_HOME: daemon.paseoHome,
-      PASEO_HOST: "",
       PASEO_PASSWORD: "wrong-secret",
     });
-
-    assert.strictEqual(result.exitCode, 0, "status should still succeed");
-    const status = JSON.parse(result.stdout);
-
-    assert.strictEqual(status.localDaemon, "running");
-    assert.strictEqual(status.connectedDaemon, "auth_failed");
-    assert.match(status.note, /Incorrect password/i);
-    assert.doesNotMatch(status.note, /not reachable/i);
-    console.log("✓ wrong password reports auth_failed\n");
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+    assert.strictEqual(JSON.parse(result.stdout).connectedDaemon, "reachable");
   }
-
   {
-    console.log("Test 3: status reaches the same daemon when password is supplied");
-    const result = await runLocalPaseo(["daemon", "status", "--json"], {
-      PASEO_HOME: daemon.paseoHome,
-      PASEO_HOST: "",
-      PASEO_PASSWORD: "shared-secret",
-    });
-
-    assert.strictEqual(result.exitCode, 0, "status should succeed with password");
-    const status = JSON.parse(result.stdout);
-
-    assert.strictEqual(status.localDaemon, "running");
-    assert.strictEqual(status.connectedDaemon, "reachable");
-    assert(!("runningAgents" in status), "status should not fetch agent counts");
-    assert(!("idleAgents" in status), "status should not fetch agent counts");
-    console.log("✓ password-authenticated status remains reachable\n");
+    console.log("Test 3: explicit TCP uses network authentication even with the same home");
+    const args = ["daemon", "status", "--json", "--host", `127.0.0.1:${daemon.port}`];
+    const env = { PASEO_HOME: daemon.paseoHome };
+    const denied = await runLocalPaseo(args, { ...env, PASEO_PASSWORD: "wrong-secret" });
+    assert.strictEqual(denied.exitCode, 1);
+    const { error } = JSON.parse(denied.stderr);
+    assert.strictEqual(error.code, "AUTH_FAILED");
+    assert.match(error.message, /Incorrect password/i);
+    assert.doesNotMatch(error.message, /not reachable/i);
+    const accepted = await runLocalPaseo(args, { ...env, PASEO_PASSWORD: "shared-secret" });
+    assert.strictEqual(accepted.exitCode, 0, accepted.stderr);
+    assert.strictEqual(JSON.parse(accepted.stdout).connectedDaemon, "reachable");
   }
 
   {
@@ -85,7 +73,7 @@ try {
         : `unix://${join(daemon.workDir, "missing.sock")}`;
     const cases = [
       {
-        args: [],
+        args: ["--host", `127.0.0.1:${daemon.port}`],
         code: "AUTH_FAILED",
         message: /: Incorrect password$/,
         remedy: "The daemon rejected the password. Check PASEO_PASSWORD and retry.",

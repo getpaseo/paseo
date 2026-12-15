@@ -40,7 +40,7 @@ import { HostInstructionInbox } from "../host-instructions/inbox.js";
 import * as privateFiles from "../private-files.js";
 import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "../connection-offer.js";
 import { generateLocalPairingOffer } from "../pairing-offer.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
@@ -64,13 +64,12 @@ import { WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
 const nodeMajor = Number((process.versions.node ?? "0").split(".")[0] ?? "0");
 const shouldRunRelayE2e = process.env.FORCE_RELAY_E2E === "1" || nodeMajor < 25;
 
-function instructionMcpTransport(host: { port: number; paseoHome: string }) {
-  const token = readLocalCredential(host.paseoHome);
-  if (!token) throw new Error("Expected isolated daemon credential");
+function instructionMcpTransport(host: { port: number; ownerEndpoint: string | undefined }) {
+  if (!host.ownerEndpoint) throw new Error("Expected isolated daemon owner endpoint");
   return new StreamableHTTPClientTransport(
     new URL(`http://127.0.0.1:${host.port}/_internal/mcp/agents`),
     {
-      requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      requestInit: ownerRequest(host.ownerEndpoint),
     },
   );
 }

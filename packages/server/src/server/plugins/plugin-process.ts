@@ -258,6 +258,14 @@ export function createPluginWorker(options: {
     providers.set(id, { ...provider, id });
   }
 
+  function isOptionalStringList(values: unknown): boolean {
+    return (
+      values === undefined ||
+      (Array.isArray(values) &&
+        values.every((entry) => typeof entry === "string" && entry.trim().length > 0))
+    );
+  }
+
   function registerUsageSource(source: UsageSourceRegistration): void {
     const id = source.id.trim();
     if (
@@ -274,9 +282,8 @@ export function createPluginWorker(options: {
         (typeof source.cacheTtlMs !== "number" ||
           !Number.isFinite(source.cacheTtlMs) ||
           source.cacheTtlMs <= 0)) ||
-      (source.providers !== undefined &&
-        (!Array.isArray(source.providers) ||
-          source.providers.some((provider) => typeof provider !== "string" || !provider.trim())))
+      !isOptionalStringList(source.providers) ||
+      !isOptionalStringList(source.locatorEnvKeys)
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -627,7 +634,8 @@ export function createPluginWorker(options: {
           id: source.id,
           label: source.label,
           provider: source.provider,
-          providers: source.providers ? [...source.providers] : undefined,
+          providers: source.providers?.map((provider) => provider.trim()),
+          locatorEnvKeys: source.locatorEnvKeys?.map((key) => key.trim()),
           refresh: source.refresh,
           cacheTtlMs: source.cacheTtlMs,
           icon: source.icon

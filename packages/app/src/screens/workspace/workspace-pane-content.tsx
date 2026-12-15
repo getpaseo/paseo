@@ -5,6 +5,11 @@ import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
+import {
+  useSwitchDestination,
+  useSwitchDestinationReport,
+  type FirstContent,
+} from "@/mobile-panels/switch-cover";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -101,8 +106,12 @@ function renderPanelError(error: string, retry: () => void) {
   return <PanelRenderError error={error} onRetry={retry} />;
 }
 
+const PANEL_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
+
 function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, PANEL_ERROR_CONTENT);
   return (
     <View style={styles.renderError} testID="panel-render-error">
       <Alert variant="error" title={t("panels.renderError.title")} description={error}>

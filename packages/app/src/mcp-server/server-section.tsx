@@ -185,10 +185,15 @@ export function NetworkSection({
   );
 }
 
-/** What the tunnel row says under its label: tokens-required notice, saved-while-stopped, live URL, or progress. */
+/** Whether tokens or sign-in is on. A tunnel needs one of them. */
+function isAuthenticated(status: McpServerStatus): boolean {
+  return status.auth.bearerTokens || status.auth.oauth === true;
+}
+
+/** What the tunnel row says under its label: auth-required notice, saved-while-stopped, live URL, or progress. */
 function tunnelHint(status: McpServerStatus, t: TFunction): string {
-  if (!status.auth.bearerTokens) {
-    return t("mcpServer.server.tunnelRequiresTokens");
+  if (!isAuthenticated(status)) {
+    return t("mcpServer.server.tunnelRequiresAuth");
   }
   const { tunnel } = status;
   if (!tunnel || tunnel.state === "error") {
@@ -218,22 +223,22 @@ function TunnelRow({
       model.configure({ tunnelProviderId: providerId === NO_TUNNEL ? null : providerId }),
   });
   const current = status.tunnel?.providerId ?? NO_TUNNEL;
-  const tokensOff = !status.auth.bearerTokens;
-  const blockedByNoAuth = tokensOff && current === NO_TUNNEL;
+  const open = !isAuthenticated(status);
+  const blockedByNoAuth = open && current === NO_TUNNEL;
   const options = useMemo(() => {
     const list = [{ value: NO_TUNNEL, label: t("mcpServer.server.tunnelNone") }];
-    if (!tokensOff) {
+    if (!open) {
       for (const provider of providers.data ?? []) {
         list.push({ value: provider.id, label: provider.label });
       }
     }
-    // A provider that is saved while loading, while tokens are off, or from an unloaded plugin
+    // A provider that is saved while loading, while auth is off, or from an unloaded plugin
     // stays selectable so it remains visible and can be cleared.
     if (!list.some((option) => option.value === current)) {
       list.push({ value: current, label: current });
     }
     return list;
-  }, [current, providers.data, t, tokensOff]);
+  }, [current, open, providers.data, t]);
   const tunnelError =
     status.tunnel?.state === "error" && status.tunnel.error
       ? t("mcpServer.server.tunnelError", { message: status.tunnel.error })

@@ -494,9 +494,10 @@ test("image paste stays attached to the active editor across fullscreen entry an
     await enterComposerFullscreen(page);
     expect(await pasteComposerTestImage(page)).toBe(true);
     await exitComposerFullscreen(page);
-    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(2);
+    // On a phone, several attachments are one summary line rather than a pill each.
+    await expect(page.getByTestId("attachment-summary")).toContainText("2 attachments");
     expect(await pasteComposerTestImage(page)).toBe(true);
-    await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(3);
+    await expect(page.getByTestId("attachment-summary")).toContainText("3 attachments");
   } finally {
     await agent.cleanup();
   }

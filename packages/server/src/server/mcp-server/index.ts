@@ -1,4 +1,4 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import type express from "express";
@@ -7,7 +7,6 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type {
   DaemonPermission,
   McpServerAccess,
-  McpServerAuthSettings,
   McpServerConfigureAuthPatch,
   McpServerCredential,
   McpServerStatus,
@@ -17,20 +16,34 @@ import type {
 import type { DaemonDatabase } from "../database/index.js";
 import type { DaemonMcpServerAuthConfig, DaemonMcpServerConfig } from "../persisted-config.js";
 import type { TunnelManager } from "../tunnels/manager.js";
+import { ApprovalLimitError, Approvals } from "./internal/approvals.js";
 import { CredentialLimitError, CredentialStore } from "./internal/credential-store.js";
 import {
-  createMcpServerHttpHandler,
+  createMcpServerRoutes,
   createMcpServerTunnelListener,
+  type McpServerAuth,
+  type McpServerHttpDependencies,
+  type OAuthAvailability,
 } from "./internal/http-server.js";
+import { OAuthServer } from "./internal/oauth.js";
+import { isHttpsOrLoopback, knownOrigins, resolveRequestOrigin } from "./internal/origins.js";
+import { loadSigningKey, SigningKeyError } from "./internal/signing-key.js";
 
-export { mcpServerSchema } from "./internal/credential-store.js";
+export { mcpServerSchema } from "./internal/schema.js";
 
 const TUNNEL_EXPOSURE_ID = "mcp-server";
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
-const LOOPBACK_URL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const TUNNEL_REQUIRES_TOKENS_MESSAGE = "Require tokens must stay on while a tunnel is configured.";
+const TUNNEL_REQUIRES_AUTH_MESSAGE = "Keep tokens or sign-in on while a tunnel is configured.";
+/** Paths that serve MCP on the daemon port. */
+// COMPAT(legacyExternalMcpPath): added in v0.21.4, remove `/mcp/agents` after 2027-06-14.
+const DAEMON_MCP_PATHS = ["/mcp", "/mcp/agents"];
 
-export type McpServerErrorCode = "invalid_config" | "permission_denied" | "limit_reached";
+export type McpServerErrorCode =
+  | "invalid_config"
+  | "permission_denied"
+  | "limit_reached"
+  | "approval_not_found"
+  | "unavailable";
 
 export class McpServerError extends Error {
   constructor(
@@ -48,6 +61,10 @@ export interface McpServerConfigPatch {
   publicUrl?: string | null;
   auth?: McpServerConfigureAuthPatch;
 }
+
+export type ApprovalDecision =
+  | { kind: "approve"; permissions: DaemonPermission[] }
+  | { kind: "deny" };
 
 export interface McpServerDaemonAddress {
   host: string;
@@ -74,6 +91,11 @@ export interface McpServerOptions {
 type TunnelListenerState =
   | { kind: "stopped" }
   | { kind: "listening"; server: Server; port: number };
+
+function firstHeader(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name];
+  return Array.isArray(value) ? value[0] : value;
+}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -103,8 +125,7 @@ function normalizePublicUrl(value: string): string {
   } catch {
     throw new McpServerError("invalid_config", "The public URL is not a valid URL.");
   }
-  const isLoopbackHttp = url.protocol === "http:" && LOOPBACK_URL_HOSTNAMES.has(url.hostname);
-  if (url.protocol !== "https:" && !isLoopbackHttp) {
+  if (!isHttpsOrLoopback(url)) {
     throw new McpServerError(
       "invalid_config",
       "The public URL must start with https://, or http:// for localhost.",
@@ -132,11 +153,17 @@ function assertSubset(
   }
 }
 
-function resolveAuth(config: DaemonMcpServerConfig): McpServerAuthSettings {
+function resolveAuth(config: DaemonMcpServerConfig): McpServerAuth {
   return {
     bearerTokens: config.auth?.bearerTokens ?? true,
+    oauth: config.auth?.oauth ?? false,
     defaultPermissions: [...(config.auth?.defaultPermissions ?? [])],
   };
+}
+
+/** With every auth method off, each request gets the default permissions. */
+function isOpen(auth: McpServerAuth): boolean {
+  return !auth.bearerTokens && !auth.oauth;
 }
 
 /** Network settings need `tunnel.manage`. Who may connect needs `access.manage`. */
@@ -174,15 +201,15 @@ function widensExposure(current: DaemonMcpServerConfig, next: DaemonMcpServerCon
 }
 
 /**
- * Whether `next` hands the default permissions to anyone new: either it turns tokens off, or it
- * opens another address while they are off. Whoever does that must hold those permissions.
+ * Whether `next` hands the default permissions to anyone new: either it turns the last auth method
+ * off, or it opens another address while all are off. Whoever does that must hold those permissions.
  */
 function exposesDefaultPermissions(
   current: DaemonMcpServerConfig,
   next: DaemonMcpServerConfig,
 ): boolean {
-  if (next.enabled !== true || resolveAuth(next).bearerTokens) return false;
-  if (resolveAuth(current).bearerTokens) return true;
+  if (next.enabled !== true || !isOpen(resolveAuth(next))) return false;
+  if (!isOpen(resolveAuth(current))) return true;
   return widensExposure(current, next);
 }
 
@@ -204,6 +231,7 @@ function mergeConfig(
   if (patch.auth !== undefined) {
     const nextAuth: DaemonMcpServerAuthConfig = { ...current.auth };
     if (patch.auth.bearerTokens !== undefined) nextAuth.bearerTokens = patch.auth.bearerTokens;
+    if (patch.auth.oauth !== undefined) nextAuth.oauth = patch.auth.oauth;
     if (patch.auth.defaultPermissions !== undefined) {
       nextAuth.defaultPermissions = [...new Set(patch.auth.defaultPermissions)];
     }
@@ -214,19 +242,26 @@ function mergeConfig(
 
 /**
  * MCP Server: Paseo's top-level tools over HTTP at `/mcp` on the daemon's main server.
- * Each client uses a revocable Bearer token with explicit permissions, or the owner turns tokens
- * off and picks default permissions. When a tunnel is configured, an internal loopback-only
- * listener (`127.0.0.1:0`) mounts only `/mcp` so the tunnel never exposes the rest of the daemon.
+ * Each client uses a revocable Bearer token with explicit permissions: one the owner created, or
+ * one issued over OAuth to an app the owner approved from a connected device. With both off, every
+ * client gets the default permissions. When a tunnel is configured, an internal loopback-only
+ * listener (`127.0.0.1:0`) mounts only these routes so the tunnel never exposes the rest of the
+ * daemon.
  */
 export class PaseoMcpServer {
-  readonly httpHandler: express.RequestHandler;
+  /** MCP and OAuth routes for the daemon port. Other paths fall through. */
+  readonly routes: express.RequestHandler;
 
   private readonly now: () => Date;
   private readonly credentials: CredentialStore;
+  private readonly approvals: Approvals;
+  private readonly httpDependencies: McpServerHttpDependencies;
+  /** Built on first use, so a daemon that never signs an app in stores no key. */
+  private oauthServer: OAuthServer | null = null;
   /** Whether `/mcp` accepts requests. False until `start()` reconciles enabled config, and immediately false on `stop()`. */
   private active = false;
   /** The auth settings requests use. `reconcile` updates them once removed tunnels are closed. */
-  private auth: McpServerAuthSettings;
+  private auth: McpServerAuth;
   private tunnelListener: TunnelListenerState = { kind: "stopped" };
   private tunnel: McpServerTunnelStatus | null = null;
   private readonly statusListeners = new Set<(status: McpServerStatus) => void>();
@@ -243,18 +278,26 @@ export class PaseoMcpServer {
       now: this.now,
       logger: options.logger,
     });
-    this.httpHandler = createMcpServerHttpHandler({
+    this.approvals = new Approvals(this.now);
+    this.httpDependencies = {
       isEnabled: () => this.active,
       credentials: this.credentials,
       auth: () => this.auth,
+      oauth: () => this.oauthAvailability(),
+      approvals: this.approvals,
       createMcpServer: async (permissions) => this.options.createMcpServer(permissions),
       logger: this.options.logger,
+    };
+    this.routes = createMcpServerRoutes(this.httpDependencies, {
+      mcpPaths: DAEMON_MCP_PATHS,
+      origin: (req) => this.daemonOrigin(req),
     });
   }
 
   async start(): Promise<void> {
     this.cleanups.push(
       this.credentials.subscribe(() => this.emitAccess()),
+      this.approvals.subscribe(() => this.emitAccess()),
       this.options.tunnels.subscribe((event) => {
         if (event.type === "providers.changed") {
           void this.apply();
@@ -273,6 +316,7 @@ export class PaseoMcpServer {
     await this.applying;
     await this.options.tunnels.close(TUNNEL_EXPOSURE_ID).catch(() => undefined);
     await this.closeTunnelListener();
+    this.approvals.clear();
   }
 
   getStatus(): McpServerStatus {
@@ -301,8 +345,8 @@ export class PaseoMcpServer {
       typeof patch.publicUrl === "string" ? normalizePublicUrl(patch.publicUrl) : patch.publicUrl;
     await this.options.config.update((current) => {
       const next = mergeConfig(current, patch, publicUrl);
-      if (next.tunnelProviderId && !resolveAuth(next).bearerTokens) {
-        throw new McpServerError("invalid_config", TUNNEL_REQUIRES_TOKENS_MESSAGE);
+      if (next.tunnelProviderId && isOpen(resolveAuth(next))) {
+        throw new McpServerError("invalid_config", TUNNEL_REQUIRES_AUTH_MESSAGE);
       }
       if (exposesDefaultPermissions(current, next)) {
         assertSubset(resolveAuth(next).defaultPermissions, grantor);
@@ -314,7 +358,7 @@ export class PaseoMcpServer {
   }
 
   getAccess(): McpServerAccess {
-    return { credentials: this.credentials.list() };
+    return { credentials: this.credentials.list(), approvals: this.approvals.list() };
   }
 
   subscribeAccess(listener: (access: McpServerAccess) => void): () => void {
@@ -343,8 +387,10 @@ export class PaseoMcpServer {
     try {
       return this.credentials.issue({
         label: input.label,
+        authKind: "token",
         permissions: input.permissions,
         expiresAt: input.expiresAt === null ? null : new Date(input.expiresAt).toISOString(),
+        redirectHost: null,
       });
     } catch (error) {
       if (error instanceof CredentialLimitError) {
@@ -356,6 +402,78 @@ export class PaseoMcpServer {
 
   async revoke(credentialId: string): Promise<boolean> {
     return this.credentials.revoke(credentialId);
+  }
+
+  /** Settles an app's waiting sign-in. `grantor` holds the permissions of whoever decides. */
+  decideApproval(
+    approvalId: string,
+    decision: ApprovalDecision,
+    grantor: ReadonlySet<DaemonPermission>,
+  ): void {
+    if (decision.kind === "approve") assertSubset(decision.permissions, grantor);
+    if (!this.approvals.decide(approvalId, decision)) {
+      throw new McpServerError(
+        "approval_not_found",
+        "This sign-in is no longer waiting. Ask the app to start again.",
+      );
+    }
+  }
+
+  /** A one-time code that approves one sign-in. `grantor` holds the permissions of whoever asks. */
+  createApprovalCode(
+    permissions: DaemonPermission[],
+    grantor: ReadonlySet<DaemonPermission>,
+  ): { code: string; expiresAt: string } {
+    assertSubset(permissions, grantor);
+    if (!resolveAuth(this.options.config.read()).oauth) {
+      throw new McpServerError("unavailable", "Turn on sign-in before creating an approval code.");
+    }
+    const oauth = this.oauthAvailability();
+    if (oauth.kind === "unavailable") {
+      throw new McpServerError("unavailable", oauth.reason);
+    }
+    try {
+      return this.approvals.createCode(permissions);
+    } catch (error) {
+      if (error instanceof ApprovalLimitError) {
+        throw new McpServerError("limit_reached", error.message);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The sign-in server. Its signing key lives in the daemon database; a damaged key keeps sign-in
+   * unavailable instead of being replaced, which would sign every registered app out.
+   */
+  private oauthAvailability(): OAuthAvailability {
+    if (this.oauthServer) return { kind: "ready", server: this.oauthServer };
+    try {
+      const key = loadSigningKey(this.options.database, this.now);
+      this.oauthServer = new OAuthServer(key, this.now);
+      return { kind: "ready", server: this.oauthServer };
+    } catch (error) {
+      if (!(error instanceof SigningKeyError)) {
+        this.options.logger.error(
+          { err: error },
+          "MCP Server could not load its OAuth signing key",
+        );
+        return { kind: "unavailable", reason: "Sign-in is unavailable. See the daemon log." };
+      }
+      this.options.logger.error({ err: error }, "MCP Server refuses a damaged OAuth signing key");
+      return { kind: "unavailable", reason: error.message };
+    }
+  }
+
+  /** The owner's address a request on the daemon port reached, for OAuth metadata. */
+  private daemonOrigin(req: IncomingMessage): string | null {
+    return resolveRequestOrigin(
+      knownOrigins({ daemon: this.options.getDaemonAddress(), publicUrl: this.publicUrl() }),
+      {
+        host: firstHeader(req, "host"),
+        forwardedHost: firstHeader(req, "x-forwarded-host"),
+      },
+    );
   }
 
   /** Brings runtime state and tunnel exposure in line with the config. Runs one at a time. */
@@ -373,10 +491,14 @@ export class PaseoMcpServer {
     const enabled = config.enabled === true;
     const nextAuth = resolveAuth(config);
     const savedProviderId = config.tunnelProviderId ?? null;
-    const canOpenTunnel = enabled && savedProviderId !== null && nextAuth.bearerTokens;
+    const canOpenTunnel = enabled && savedProviderId !== null && !isOpen(nextAuth);
 
     if (!enabled) {
       this.active = false;
+    }
+    if (!enabled || !nextAuth.oauth) {
+      // Sign-ins in progress cannot finish once sign-in is off, so the owner is not asked about them.
+      this.approvals.clear();
     }
 
     const currentExposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
@@ -402,7 +524,7 @@ export class PaseoMcpServer {
     await this.reconcileTunnel({
       enabled: this.active,
       savedProviderId,
-      bearerTokens: nextAuth.bearerTokens,
+      authenticated: !isOpen(nextAuth),
       keepCurrentTunnel,
     });
 
@@ -416,7 +538,13 @@ export class PaseoMcpServer {
   }
 
   private async startTunnelListener(): Promise<number> {
-    const server = createServer(createMcpServerTunnelListener(this.httpHandler));
+    // A tunnel may rewrite Host to the address it forwards to, so a request arriving here answers
+    // as the tunnel whatever its headers say.
+    const routes = createMcpServerRoutes(this.httpDependencies, {
+      mcpPaths: ["/mcp"],
+      origin: () => this.tunnelOrigin(),
+    });
+    const server = createServer(createMcpServerTunnelListener(routes));
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", () => {
@@ -449,18 +577,18 @@ export class PaseoMcpServer {
   private async reconcileTunnel(input: {
     enabled: boolean;
     savedProviderId: string | null;
-    bearerTokens: boolean;
+    authenticated: boolean;
     keepCurrentTunnel: boolean;
   }): Promise<void> {
-    const { enabled, savedProviderId, bearerTokens, keepCurrentTunnel } = input;
+    const { enabled, savedProviderId, authenticated, keepCurrentTunnel } = input;
     if (!savedProviderId) {
       this.tunnel = null;
       return;
     }
-    if (!bearerTokens) {
+    if (!authenticated) {
       this.options.logger.warn(
         { providerId: savedProviderId },
-        "MCP Server refuses to open a tunnel while Bearer tokens are off",
+        "MCP Server refuses to open a tunnel while tokens and sign-in are off",
       );
       this.tunnel = {
         providerId: savedProviderId,
@@ -468,7 +596,7 @@ export class PaseoMcpServer {
         url: null,
         stability: null,
         detail: null,
-        error: TUNNEL_REQUIRES_TOKENS_MESSAGE,
+        error: TUNNEL_REQUIRES_AUTH_MESSAGE,
       };
       return;
     }
@@ -518,7 +646,7 @@ export class PaseoMcpServer {
 
   private trackExposure(exposure: TunnelExposure): void {
     if (exposure.providerId !== this.options.config.read().tunnelProviderId) return;
-    if (!this.active || !this.auth.bearerTokens) return;
+    if (!this.active || isOpen(this.auth)) return;
     this.tunnel = {
       providerId: exposure.providerId,
       state: exposure.state,

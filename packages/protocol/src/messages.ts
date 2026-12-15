@@ -54,6 +54,10 @@ import {
   McpServerAccessChangedSchema,
   McpServerAccessListRequestSchema,
   McpServerAccessListResponseSchema,
+  McpServerApprovalCodesCreateRequestSchema,
+  McpServerApprovalCodesCreateResponseSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalsDecideResponseSchema,
   McpServerConfigureRequestSchema,
   McpServerConfigureResponseSchema,
   McpServerCredentialsRevokeRequestSchema,
@@ -4149,6 +4153,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   McpServerAccessListRequestSchema,
   McpServerTokensCreateRequestSchema,
   McpServerCredentialsRevokeRequestSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalCodesCreateRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -4689,6 +4695,8 @@ export const ServerInfoStatusPayloadSchema = z
         tunnelProviders: z.boolean().optional(),
         // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
         mcpServer: z.boolean().optional(),
+        // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+        mcpServerOAuth: z.boolean().optional(),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         // Daemons with tunnelProviders but not this flag neither report a script's tunnel
         // nor close it when the service stops.
@@ -8637,6 +8645,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   McpServerAccessChangedSchema,
   McpServerTokensCreateResponseSchema,
   McpServerCredentialsRevokeResponseSchema,
+  McpServerApprovalsDecideResponseSchema,
+  McpServerApprovalCodesCreateResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,
