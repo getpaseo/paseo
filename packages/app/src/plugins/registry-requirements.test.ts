@@ -18,7 +18,8 @@ function registry(version: string) {
     createRuntime(installation) {
       starts++;
       return {
-        hosts: createPluginHosts(
+        hosts: () => [],
+        appHosts: createPluginHosts(
           {
             getHosts: () => [],
             getSnapshot: () => null,

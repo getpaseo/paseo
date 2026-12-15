@@ -53,7 +53,8 @@ function createTestPlugin(): InstalledPlugin {
       subscribe: (() => ({ close: () => {} })) as never,
       addComposerPill: () => ({ update: () => {}, remove: () => {} }),
       addHeaderButton: () => ({ update: () => {}, remove: () => {} }),
-      hosts: {} as never,
+      hosts: () => [],
+      appHosts: {} as never,
     },
   );
   return {
