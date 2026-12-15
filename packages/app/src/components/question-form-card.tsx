@@ -583,9 +583,11 @@ export function QuestionFormCard({
           onSelect={handleSelectQuestion}
         />
         <ScrollView
+          key={resolvedActiveQuestionIndex}
           style={styles.body}
           contentContainerStyle={styles.bodyContent}
           nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
           testID="question-form-body"
         >
           <View style={styles.questionHeader}>
