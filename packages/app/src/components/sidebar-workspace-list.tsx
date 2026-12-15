@@ -4,6 +4,7 @@ import {
   SIDEBAR_ROW_PADDING,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { useWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
   View,
@@ -1274,12 +1275,15 @@ function WorkspaceRowItem({
   isDragging = false,
   dragHandleProps,
 }: WorkspaceRowItemProps) {
+  const transition = useWorkspaceSwitch();
+  const compact = useIsCompactFormFactor();
   const handlePress = useCallback(() => {
     if (!workspace.serverId) {
       return;
     }
+    if (platformIsNative && compact && transition(workspace)) return;
     navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
-  }, [workspace.serverId, workspace.workspaceId]);
+  }, [workspace, compact, transition]);
 
   return (
     <WorkspaceRow

@@ -1,9 +1,11 @@
+import { createWorkspaceSwitch } from "./workspace-switch";
 import { describe, expect, it } from "vitest";
 import type { MobilePanelView } from "@/stores/panel-store";
 import {
   canBeginMobilePanelGesture,
   createMobilePanelMotionState,
   getMobilePanelFrame,
+  shouldMountExplorerContent,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
   transitionMobilePanel,
@@ -399,4 +401,79 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   expect(snappedClosed.state.settledRevision).toBe(4);
   expect(snappedClosed.state.motionTarget).toBe("agent");
   expect(snappedClosed.state.gesture).toBeNull();
+});
+
+describe("mobile workspace switch", () => {
+  function scenario() {
+    const events: string[] = [];
+    let exists = true;
+    const controller = createWorkspaceSwitch({
+      present: () => {},
+      prepare: ({ workspaceId }) => {
+        events.push("prepare " + workspaceId);
+        return () => events.push("release " + workspaceId);
+      },
+      exists: () => exists,
+      navigate: ({ workspaceId }) => events.push("open " + workspaceId),
+    });
+    const begin = (workspaceId: string) =>
+      controller.begin({ serverId: "local", workspaceId, name: workspaceId }, () => 5);
+    return {
+      controller,
+      events,
+      begin,
+      remove: () => {
+        exists = false;
+      },
+    };
+  }
+
+  it("starts history now and opens only the last row on matching settlement", () => {
+    const { controller, events, begin } = scenario();
+    begin("alpha");
+    begin("bravo");
+    controller.settle({ target: "agent", revision: 4 });
+    expect(events).toEqual(["prepare alpha", "release alpha", "prepare bravo"]);
+    controller.settle({ target: "agent", revision: 5 });
+    controller.settle({ target: "agent", revision: 5 });
+    expect(events.slice(3)).toEqual(["open bravo"]);
+    expect(controller.getSnapshot()?.name).toBe("bravo");
+    controller.laidOut({ serverId: "local", workspaceId: "alpha" });
+    expect(controller.getSnapshot()?.name).toBe("bravo");
+    controller.laidOut({ serverId: "local", workspaceId: "bravo" });
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events.at(-1)).toBe("release bravo");
+  });
+  it("drops a workspace that disappears before settlement", () => {
+    const { begin, controller, remove, events } = scenario();
+    begin("alpha");
+    remove();
+    controller.settle({ target: "agent", revision: 5 });
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events).toEqual(["prepare alpha", "release alpha"]);
+  });
+  it("drops a switch when a newer panel selection supersedes it", () => {
+    const { begin, controller, events } = scenario();
+    begin("alpha");
+    controller.select({ target: "agent-list", revision: 6 });
+    controller.settle({ target: "agent", revision: 5 });
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events).toEqual(["prepare alpha", "release alpha"]);
+  });
+  it("clears the title and history demand on rejected navigation", () => {
+    const { begin, controller, events } = scenario();
+    begin("alpha");
+    controller.settle({ target: "agent", revision: 5 });
+    controller.routeAction(true);
+    expect(controller.getSnapshot()).toBeNull();
+    expect(events.at(-1)).toBe("release alpha");
+  });
+});
+
+it("prepares the first compact explorer swipe without waiting for a settled open", () => {
+  const overlay = { defer: true, requested: false, previewReady: false };
+  expect(shouldMountExplorerContent(overlay)).toBe(false);
+  expect(shouldMountExplorerContent({ ...overlay, previewReady: true })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, requested: true })).toBe(true);
+  expect(shouldMountExplorerContent({ ...overlay, defer: false })).toBe(true);
 });

@@ -57,7 +57,7 @@ import {
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { COMPACT_CONTENT_WIDTH, useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
@@ -732,6 +732,18 @@ function AgentLoadingView(props: { serverId: string; agentId: string }) {
   );
 }
 
+function shouldCoverHistorySync(
+  viewState: AgentScreenViewState,
+  hasImmediatelyRevealableHistory: boolean,
+) {
+  return (
+    viewState.tag === "ready" &&
+    viewState.sync.status === "catching_up" &&
+    viewState.sync.ui === "overlay" &&
+    !(isNative && hasImmediatelyRevealableHistory)
+  );
+}
+
 function ChatAgentContent({
   serverId,
   workspaceId,
@@ -792,7 +804,8 @@ function ChatAgentContent({
         replicaTimelineStatus: timeline.status,
         hasImmediatelyRevealableHistory:
           timeline.status === "painted" ||
-          (timeline.status === "synced" && timeline.older === "none"),
+          (timeline.status === "synced" &&
+            (timeline.older === "none" || (isNative && timeline.items.length > 0))),
       };
     }),
   );
@@ -1071,10 +1084,7 @@ function ChatAgentContent({
     onRetryLoad: retryAgentLoad,
   });
   if (nonReadyView) return nonReadyView;
-  const showHistorySyncOverlay =
-    viewState.tag === "ready" &&
-    viewState.sync.status === "catching_up" &&
-    viewState.sync.ui === "overlay";
+  const showHistorySyncOverlay = shouldCoverHistorySync(viewState, hasImmediatelyRevealableHistory);
   const showHistorySyncError = viewState.tag === "ready" && viewState.sync.status === "sync_error";
   const isRetryingHistorySync =
     viewState.tag === "ready" &&
@@ -1295,7 +1305,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const {
     isHidden: isInitialHistoryHidden,
     onVisibilityChange: handleInitialHistoryVisibilityChange,
-  } = useInitialHistoryOverlay(agentId, isInitialHistoryLoading);
+  } = useInitialHistoryOverlay(agentId, { isInitialHistoryLoading, draft, showHistorySyncError });
   const handleAttentionInteraction = useCallback(() => {
     onAttentionInputFocus();
     return false;
@@ -1409,7 +1419,20 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   });
 });
 
-function useInitialHistoryOverlay(agentId: string, isInitialHistoryLoading: boolean) {
+function useInitialHistoryOverlay(
+  agentId: string,
+  {
+    isInitialHistoryLoading,
+    draft,
+    showHistorySyncError,
+  }: {
+    isInitialHistoryLoading: boolean;
+    draft: DraftConversation | null;
+    showHistorySyncError: boolean;
+  },
+) {
+  // Native lists are transparent until placed, even when the replica is already warm.
+  const waitForVisibility = isNative ? !draft && !showHistorySyncError : isInitialHistoryLoading;
   const [revealedAgentId, setRevealedAgentId] = useState<string | null>(null);
   const onVisibilityChange = useCallback(
     (visible: boolean) => {
@@ -1421,7 +1444,7 @@ function useInitialHistoryOverlay(agentId: string, isInitialHistoryLoading: bool
     [agentId],
   );
   return {
-    isHidden: isInitialHistoryLoading && revealedAgentId !== agentId,
+    isHidden: waitForVisibility && revealedAgentId !== agentId,
     onVisibilityChange,
   };
 }
