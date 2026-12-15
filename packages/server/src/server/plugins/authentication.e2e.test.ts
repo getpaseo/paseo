@@ -90,7 +90,18 @@ test("separate workers share credentials; remote clients own challenges and reco
     const sourceObservation = api.authentication.observeSources();
     observations.push(sourceObservation);
     const sourceSnapshot = await sourceObservation.ready;
-    expect(JSON.stringify(sourceSnapshot)).not.toContain("SECRET_CHALLENGE");
+    expect(sourceSnapshot.sources[0]).toMatchObject({
+      id: "synthetic-auth",
+      status: { status: "sign_in_required", reason: "missing" },
+    });
+    expect(Object.keys(sourceSnapshot.sources[0]!).sort()).toEqual([
+      "credentialType",
+      "id",
+      "label",
+      "methods",
+      "status",
+      "supportsRevoke",
+    ]);
     const { attempt } = await api.authentication.start("synthetic-auth", "sequential");
     const flow = await observe(client, attempt.id);
     const namePrompt = await flow.prompt("Name");
@@ -135,7 +146,18 @@ test("separate workers share credentials; remote clients own challenges and reco
     expect(resumedFlow.get().prompt?.id).toBe(keyPrompt);
     await resumed.authentication.input(attempt.id, keyPrompt, "RAW_CREDENTIAL_SECRET");
     await resumedFlow.wait("succeeded");
-    expect(JSON.stringify(resumedFlow.get())).not.toContain("RAW_CREDENTIAL_SECRET");
+    const succeededAttempt = resumedFlow.get();
+    expect(succeededAttempt.state).toBe("succeeded");
+    expect(succeededAttempt.step).toBeUndefined();
+    expect(succeededAttempt.prompt).toBeUndefined();
+    expect(succeededAttempt.error).toBeUndefined();
+    expect(Object.keys(succeededAttempt).sort()).toEqual([
+      "deadline",
+      "id",
+      "methodId",
+      "sourceId",
+      "state",
+    ]);
     expect(await consume()).toMatchObject({ status: "available", greeting: "Hello, Ada" });
     expect(await second({ retain: true })).toMatchObject({ status: "available", name: "Ada" });
     await expect(second({ mismatch: "id" })).rejects.toThrow();
@@ -214,8 +236,18 @@ test("separate workers share credentials; remote clients own challenges and reco
     const rawError = await api.authentication.start("synthetic-auth", "raw-error");
     const rawFlow = await observe(client, rawError.attempt.id);
     await rawFlow.wait("failed");
-    expect(rawFlow.get().error).toBe("Authentication failed; check source status and retry");
-    expect(JSON.stringify(rawFlow.get())).not.toContain("SECRET_RAW_AUTHENTICATION_ERROR");
+    const failedRawAttempt = rawFlow.get();
+    expect(failedRawAttempt.error).toBe("Authentication failed; check source status and retry");
+    expect(failedRawAttempt.step).toBeUndefined();
+    expect(failedRawAttempt.prompt).toBeUndefined();
+    expect(Object.keys(failedRawAttempt).sort()).toEqual([
+      "deadline",
+      "error",
+      "id",
+      "methodId",
+      "sourceId",
+      "state",
+    ]);
     const failed = await api.authentication.start("synthetic-auth", "failed-save");
     const failFlow = await observe(client, failed.attempt.id);
     await api.authentication.input(failed.attempt.id, await failFlow.prompt("Name"), "Failed");

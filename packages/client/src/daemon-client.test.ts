@@ -12800,8 +12800,31 @@ test("listProviderSubagents passes includeArchived and archiveProviderSubagents 
   });
 });
 
-test("authentication.start enforces isLocalClient: false when transport.local === false", async () => {
-  for (const local of [false, true]) {
+test.each([
+  {
+    local: false,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+      isLocalClient: false,
+    },
+    expectDefaultHasKey: true,
+    expectedForced: { isLocalClient: false },
+  },
+  {
+    local: true,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+    },
+    expectDefaultHasKey: false,
+    expectedForced: { isLocalClient: true },
+  },
+])(
+  "authentication.start forwards locality correctly when transport.local=$local",
+  async ({ local, expectedDefault, expectDefaultHasKey, expectedForced }) => {
     const mock = createMockTransport();
     mock.transport.local = local;
     const client = new DaemonClient({
@@ -12821,18 +12844,12 @@ test("authentication.start enforces isLocalClient: false when transport.local ==
     await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeDefault));
     const defaultPayload = parseSentFrame(mock.sent[sentBeforeDefault]) as {
       type?: string;
+      sourceId?: string;
+      methodId?: string;
       isLocalClient?: boolean;
     };
-    expect(defaultPayload).toMatchObject({
-      type: "authentication.start.request",
-      sourceId: "demo-source",
-      methodId: "default",
-    });
-    if (local) {
-      expect("isLocalClient" in defaultPayload).toBe(false);
-    } else {
-      expect(defaultPayload.isLocalClient).toBe(false);
-    }
+    expect(defaultPayload).toMatchObject(expectedDefault);
+    expect("isLocalClient" in defaultPayload).toBe(expectDefaultHasKey);
 
     // Even if a caller passes { isLocalClient: true } on a non-local transport, client still sends false.
     const sentBeforeForced = mock.sent.length;
@@ -12843,6 +12860,6 @@ test("authentication.start enforces isLocalClient: false when transport.local ==
     const forcedPayload = parseSentFrame(mock.sent[sentBeforeForced]) as {
       isLocalClient?: boolean;
     };
-    expect(forcedPayload.isLocalClient).toBe(local);
-  }
-});
+    expect(forcedPayload).toMatchObject(expectedForced);
+  },
+);

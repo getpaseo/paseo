@@ -134,9 +134,20 @@ test("only the current prompt accepts input, and replacement rejects the previou
     }),
   ).toThrow("stale");
   await expect(second).resolves.toBe("secret");
-  expect(JSON.stringify(host.get({ owner: "principal-a/client", id: attempt.id }))).not.toContain(
-    "secret",
-  );
+  const settled = host.get({ owner: "principal-a/client", id: attempt.id });
+  expect(settled.state).toBe("waiting");
+  expect(settled.prompt).toBeUndefined();
+  expect(settled.step).toEqual({ message: "Second", actions: [] });
+  expect(settled.error).toBeUndefined();
+  expect(Object.keys(settled).sort()).toEqual([
+    "deadline",
+    "id",
+    "methodId",
+    "prompt",
+    "sourceId",
+    "state",
+    "step",
+  ]);
   host.close();
 });
 
@@ -221,7 +232,16 @@ test("metadata excludes challenges; source formats are checked and duplicate IDs
     actions: [{ type: "show_code", code: "CHALLENGE_SECRET", instruction: "Compare" }],
   };
   host.publish({ pluginId: "plugin", id: attempt.id, raw: step });
-  expect(JSON.stringify(host.list())).not.toContain("CHALLENGE_SECRET");
+  expect(host.list()).toEqual([
+    {
+      id: "fixture",
+      label: "Fixture",
+      credentialType: "fixture.v1",
+      methods: [{ id: "key", label: "Key" }],
+      supportsRevoke: true,
+      status: { status: "unavailable", message: "Checking authentication" },
+    },
+  ]);
   expect(() => host.publish({ pluginId: "other-plugin", id: attempt.id, raw: step })).toThrow(
     "not active",
   );
