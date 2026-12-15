@@ -196,7 +196,7 @@ test("stale input cannot submit and a lost acknowledgement is never blindly resu
   h.update({ ...waiting, prompt: { id: "second", label: "Key", secret: true } });
   await returned.submit("second", "secret-value");
   expect(h.submitted).toEqual(["second"]);
-  expect(JSON.stringify(h.stored)).not.toContain("secret-value");
+  expect(h.stored).toEqual({ id: "attempt", submittedPrompt: "second" });
   returned.close();
 });
 test("late input acknowledgement cannot overwrite a newer prompt or terminal observation", async () => {
@@ -258,18 +258,34 @@ test("safe errors remain visible while raw client failures are generic; link/cop
     throw new Error("RAW");
   };
   await model.openUrl("https://example.com");
-  expect(model.getState().notice?.message).toContain("Unable to open link");
+  expect(model.getState().notice).toEqual({
+    kind: "error",
+    message:
+      "Unable to open link. Copy the displayed URL into your browser, or check whether opening links is blocked and retry.",
+  });
   h.ports.copy = async () => false;
   await model.copy("code");
-  expect(model.getState().notice?.message).toContain("Unable to copy");
+  expect(model.getState().notice).toEqual({
+    kind: "error",
+    message:
+      "Unable to copy. Check clipboard access, or select and copy the displayed value manually.",
+  });
   h.client.authentication.revoke = async () => {
     throw new Error("RAW");
   };
   await model.revoke();
+  expect(model.getState().notice?.kind).toBe("error");
   expect(model.getState().notice?.message).toContain("Unable to revoke");
+  expect(model.getState().notice?.message).not.toContain("RAW");
   await model.disconnect();
-  expect(model.getState().notice?.message).toContain("Disconnected");
-  expect(JSON.stringify(model.getState())).not.toContain("RAW");
+  expect(model.getState()).toMatchObject({
+    attempt: { error: "Team policy forbids API keys." },
+    notice: {
+      kind: "success",
+      message: "Disconnected. Running sessions can retain credentials already issued to them.",
+    },
+    pending: null,
+  });
   model.close();
 });
 test("readiness cannot replace a newer observation and expired recovery leaves a clear restart path", async () => {

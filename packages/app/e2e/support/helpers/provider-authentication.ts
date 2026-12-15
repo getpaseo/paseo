@@ -178,10 +178,15 @@ export async function assertNoStoredChallenges(journey: AuthenticationJourney) {
       .filter((key) => key.startsWith("@paseo:authentication-attempt:"))
       .map((key) => localStorage.getItem(key)),
   );
-  expect(JSON.stringify(stored)).not.toMatch(
-    /SECRET_CHALLENGE|SECRET_CODE|synthetic-secret|late-secret/,
-  );
   expect(stored).toHaveLength(1);
+  const raw = stored[0]!;
+  expect(raw).not.toMatch(/SECRET_CHALLENGE|SECRET_CODE|synthetic-secret|late-secret/);
+  const receipt = JSON.parse(raw) as Record<string, unknown>;
+  expect(Object.keys(receipt).sort()).toEqual(["id", "submittedPrompt"]);
+  expect(typeof receipt.id).toBe("string");
+  expect(receipt.submittedPrompt === null || typeof receipt.submittedPrompt === "string").toBe(
+    true,
+  );
 }
 export async function revoke(journey: AuthenticationJourney) {
   journey.page.once("dialog", (dialog) => {
