@@ -77,6 +77,8 @@ async function waitForServer(
   published: boolean,
 ): Promise<void> {
   const deadline = Date.now() + 90_000;
+  // Published fixtures predate owner IPC and expose passwordless TCP.
+  const request = published ? {} : ownerRequest(identity.paseoHome);
   let lastError: unknown = null;
 
   while (Date.now() < deadline) {
@@ -86,7 +88,7 @@ async function waitForServer(
       );
     }
     try {
-      const serverId = await readServerId(port, identity.paseoHome);
+      const serverId = await readServerId(port, request);
       if (serverId === identity.serverId) {
         if (published) await checkWebSocketUpgrade(port);
         return;
@@ -111,9 +113,9 @@ async function checkWebSocketUpgrade(port: number): Promise<void> {
   socket.close();
 }
 
-async function readServerId(port: number, paseoHome: string): Promise<string> {
+async function readServerId(port: number, request: RequestInit): Promise<string> {
   const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
-    ...ownerRequest(paseoHome),
+    ...request,
     signal: AbortSignal.timeout(1_000),
   });
   if (!response.ok) throw new Error(`Status request to port ${port} returned ${response.status}`);
