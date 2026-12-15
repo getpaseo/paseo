@@ -1,6 +1,6 @@
 import type { ReactNode, RefObject } from "react";
 import type {
-  FlatList,
+  VirtualizedList,
   LayoutChangeEvent,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -18,8 +18,8 @@ const ignoreContentSize = () => {};
 const ignoreLayout = (_event: LayoutChangeEvent) => {};
 const ignoreScroll = (_event: NativeSyntheticEvent<NativeScrollEvent>) => {};
 
-export function useOverlayFlatListScrollbar<ItemT>(
-  _listRef: RefObject<FlatList<ItemT> | null>,
+export function useOverlayFlatListScrollbar(
+  _listRef: RefObject<Pick<VirtualizedList<unknown>, "scrollToOffset"> | null>,
   _options: { enabled: boolean },
 ): OverlayFlatListScrollbar {
   return {

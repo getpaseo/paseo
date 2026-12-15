@@ -11,7 +11,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
-  FlatList,
+  VirtualizedList,
   Keyboard,
   type LayoutChangeEvent,
   ListRenderItemInfo,
@@ -84,7 +84,7 @@ import {
 } from "@/file-explorer/directory-listings";
 import { isHiddenExplorerPath } from "@/file-explorer/visibility";
 import {
-  flattenExplorerTree,
+  indexExplorerTree,
   reconcileRestoredExpandedPaths,
   refreshExplorerDirectories,
   restoreExpandedDirectories,
@@ -198,10 +198,15 @@ type ExplorerPendingEdit =
   | { type: "create"; parentPath: string; kind: "file" | "directory" }
   | { type: "rename"; entry: ExplorerEntryRef };
 
-function listRowPath(row: ExplorerListRow): string | null {
-  if (row.type === "entry") return row.row.entry.path;
-  return row.type === "rename" ? row.entry.path : null;
+interface ExplorerListRows {
+  length: number;
+  at(index: number): ExplorerListRow;
+  indexOfPath(path: string): number;
 }
+
+const listEntryRows = new WeakMap<ExplorerTreeRow, ExplorerListRow>();
+const getExplorerListRow = (rows: ExplorerListRows, index: number) => rows.at(index);
+const getExplorerListRowCount = (rows: ExplorerListRows) => rows.length;
 
 function listRowKeyExtractor(row: ExplorerListRow) {
   if (row.type === "entry") {
@@ -566,7 +571,7 @@ export function FileExplorerPane({
     [isExplorerLoading, pendingRequest],
   );
 
-  const treeListRef = useRef<FlatList<ExplorerListRow>>(null);
+  const treeListRef = useRef<VirtualizedList<ExplorerListRow>>(null);
   const scrollbar = useOverlayFlatListScrollbar(treeListRef, { enabled: !isCompact });
 
   const client = useHostRuntimeClient(serverId);
@@ -991,41 +996,51 @@ export function FileExplorerPane({
   const currentSortLabel = resolveCurrentSortLabel(sortOption, sortLabels);
 
   const treeRows = useMemo(
-    () => flattenExplorerTree({ directories, expandedPaths, sortOption, showHiddenFiles }),
+    () => indexExplorerTree({ directories, expandedPaths, sortOption, showHiddenFiles }),
     [directories, expandedPaths, showHiddenFiles, sortOption],
   );
 
-  const listRows = useMemo<ExplorerListRow[]>(() => {
-    const rows: ExplorerListRow[] = treeRows.map((row) =>
-      pendingEdit?.type === "rename" && pendingEdit.entry.path === row.entry.path
-        ? { type: "rename", entry: row.entry, depth: row.depth }
-        : { type: "entry", row },
-    );
-    if (pendingEdit?.type !== "create") {
-      return rows;
-    }
-    let insertionIndex = 0;
-    let depth = 0;
-    if (pendingEdit.parentPath !== ".") {
-      const parentIndex = treeRows.findIndex((row) => row.entry.path === pendingEdit.parentPath);
-      if (parentIndex >= 0) {
-        insertionIndex = parentIndex + 1;
-        depth = treeRows[parentIndex].depth + 1;
-      }
-    }
-    rows.splice(insertionIndex, 0, {
-      type: "draft",
-      parentPath: pendingEdit.parentPath,
-      kind: pendingEdit.kind,
-      depth,
-    });
-    return rows;
+  const listRows = useMemo<ExplorerListRows>(() => {
+    const parentIndex =
+      pendingEdit?.type === "create" && pendingEdit.parentPath !== "."
+        ? treeRows.indexOfPath(pendingEdit.parentPath)
+        : -1;
+    const insertionIndex = parentIndex + 1;
+    const draft: ExplorerListRow | null =
+      pendingEdit?.type === "create"
+        ? {
+            type: "draft",
+            parentPath: pendingEdit.parentPath,
+            kind: pendingEdit.kind,
+            depth: parentIndex < 0 ? 0 : treeRows.at(parentIndex).depth + 1,
+          }
+        : null;
+    return {
+      length: treeRows.length + Number(draft !== null),
+      at(index) {
+        if (draft && index === insertionIndex) return draft;
+        const row = treeRows.at(draft && index > insertionIndex ? index - 1 : index);
+        if (pendingEdit?.type === "rename" && pendingEdit.entry.path === row.entry.path) {
+          return { type: "rename", entry: row.entry, depth: row.depth };
+        }
+        let entryRow = listEntryRows.get(row);
+        if (!entryRow) {
+          entryRow = { type: "entry", row };
+          listEntryRows.set(row, entryRow);
+        }
+        return entryRow;
+      },
+      indexOfPath(path) {
+        const index = treeRows.indexOfPath(path);
+        return draft && index >= insertionIndex ? index + 1 : index;
+      },
+    };
   }, [pendingEdit, treeRows]);
 
   const revealScroll = useScrollToRevealedEntry({
     stateKey: workspaceStateKey,
     listRef: treeListRef,
-    rowPaths: useMemo(() => listRows.map(listRowPath), [listRows]),
+    indexOfPath: listRows.indexOfPath,
     onLayout: scrollbar.onLayout,
   });
 
@@ -1301,11 +1316,11 @@ interface FileExplorerPaneContentProps {
   renderMatch: (match: FileFilterMatch, index: number) => ReactElement;
   showInitialLoading: boolean;
   showBackFromError: boolean;
-  listRows: ExplorerListRow[];
+  listRows: ExplorerListRows;
   onNewEntryAtRoot?: (parentPath: string, kind: "file" | "directory") => void;
   currentSortLabel: string;
   isRefreshFetching: boolean;
-  treeListRef: RefObject<FlatList<ExplorerListRow> | null>;
+  treeListRef: RefObject<VirtualizedList<ExplorerListRow> | null>;
   scrollbar: OverlayFlatListScrollbar;
   onListLayout: (event: LayoutChangeEvent) => void;
   onScrollToIndexFailed: (info: { index: number; averageItemLength: number }) => void;
@@ -1508,10 +1523,12 @@ function FileExplorerPaneContent(props: FileExplorerPaneContentProps) {
                 <Text style={styles.emptyText}>{emptyLabel}</Text>
               </View>
             ) : (
-              <FlatList
+              <VirtualizedList<ExplorerListRow>
                 ref={treeListRef}
                 style={styles.treeList}
                 data={listRows}
+                getItem={getExplorerListRow}
+                getItemCount={getExplorerListRowCount}
                 renderItem={renderTreeRow}
                 keyExtractor={listRowKeyExtractor}
                 testID="file-explorer-tree-scroll"

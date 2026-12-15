@@ -1,3 +1,4 @@
+import { WorkspaceExplorerCache } from "@/file-explorer/workspace-cache";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -747,7 +748,7 @@ export interface SessionState {
   pendingPermissions: Map<string, PendingPermission>;
 
   // File explorer
-  fileExplorer: Map<string, AgentFileExplorerState>;
+  fileExplorer: WorkspaceExplorerCache;
 }
 
 // Global store state
@@ -930,9 +931,7 @@ interface SessionStoreActions {
   // File explorer
   setFileExplorer: (
     serverId: string,
-    state:
-      | Map<string, AgentFileExplorerState>
-      | ((prev: Map<string, AgentFileExplorerState>) => Map<string, AgentFileExplorerState>),
+    state: WorkspaceExplorerCache | ((prev: WorkspaceExplorerCache) => WorkspaceExplorerCache),
   ) => void;
 
   // Hydration
@@ -994,7 +993,7 @@ function createInitialSessionState(
     projects: new Map(),
     restoringWorkspaces: new Map(),
     pendingPermissions: new Map(),
-    fileExplorer: new Map(),
+    fileExplorer: new WorkspaceExplorerCache(),
   };
 }
 
