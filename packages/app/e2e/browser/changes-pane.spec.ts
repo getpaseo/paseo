@@ -1085,7 +1085,9 @@ async function addTreeFileToChat(
   await chooseChangesMenuAction(page, treeHeader, "Add to chat");
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText(fileName);
-  await expect(attachment).toContainText(expectedTarget);
+  await attachment.click();
+  await expect(page.getByTestId("attachment-list")).toContainText(expectedTarget);
+  await page.keyboard.press("Escape");
 }
 
 async function openChangedFile(

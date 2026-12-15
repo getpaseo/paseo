@@ -42,13 +42,16 @@ Stable releases are what most users should run.
 
 A new Nightly is published each night when `main` has changed. Things may break. Choose Stable if you rely on Paseo for everyday work.
 
-| Platform        | How to get Nightly                                                                                |
-| --------------- | ------------------------------------------------------------------------------------------------- |
-| Desktop         | Open **Settings → About**, select **Nightly** under **Release channel**, and confirm.             |
-| CLI             | Run `npm install -g @getpaseo/cli@nightly`. Plain `npm install -g @getpaseo/cli` stays on Stable. |
-| iOS and Android | Not available yet. The mobile apps stay on Stable.                                                |
+| Platform | How to get Nightly                                                                                                                                                                                        |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Desktop  | Open **Settings → About**, select **Nightly** under **Release channel**, and confirm.                                                                                                                     |
+| CLI      | Run `npm install -g @getpaseo/cli@nightly`. Plain `npm install -g @getpaseo/cli` stays on Stable.                                                                                                         |
+| Android  | Download the Nightly APK from the [download page](https://paseo.sh/download?channel=nightly). It installs side-by-side as **Paseo Nightly** (`sh.paseo.nightly`) alongside Stable **Paseo** (`sh.paseo`). |
+| iOS      | Join the [Paseo Beta TestFlight group](https://testflight.apple.com/join/Y5HpSQjJ). TestFlight builds replace App Store Paseo in place.                                                                   |
 
 You can also download the newest Nightly for each platform from the [download page](https://paseo.sh/download?channel=nightly).
+
+In TestFlight, iOS Nightlies appear under version `0.999.0` with a daily build number (such as `2026121501`). Open **Settings → About** in the app or check **What to Test** in TestFlight to see the exact Nightly version.
 
 Choosing Nightly changes where updates come from, not how they install. Your **Automatic updates** setting still applies:
 
@@ -68,18 +71,23 @@ On desktop, select **Stable** under **Release channel**. No more Nightlies arriv
 
 For the CLI, run `npm install -g @getpaseo/cli@latest`. npm installs Stable even when it is older than your Nightly.
 
+On Android, **Paseo Nightly** installs separately from Stable **Paseo**, so you can keep using Stable or uninstall Paseo Nightly at any time.
+
+On iOS, install **Paseo** from the App Store to replace the TestFlight build with Stable right away.
+
 ### Coming from Beta
 
-Nightly replaces the Beta channel for desktop and the CLI.
+Nightly replaces the Beta channel for desktop, the CLI, and iOS.
 
 - **Desktop:** a Beta setting now reads as Stable. Select **Nightly** to keep getting early builds.
 - **CLI:** the `beta` tag on npm no longer moves. Reinstall with `@latest` or `@nightly`.
+- **iOS:** the existing **Paseo Beta** TestFlight group now receives Nightly builds automatically alongside Stable releases. You do not need a new invite link.
 
 ## App stores
 
 Desktop releases and the CLI are usually available first. App Store and Play Store releases can lag behind because they go through review.
 
-The App Store and Play Store listings carry stable builds only. The [Paseo TestFlight beta](https://testflight.apple.com/join/Y5HpSQjJ) also receives every stable release.
+The App Store and Play Store listings carry stable builds only. The [Paseo Beta TestFlight group](https://testflight.apple.com/join/Y5HpSQjJ) receives both Nightly builds and stable releases.
 
 ## What to do if something breaks
 

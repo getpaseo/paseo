@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -1069,13 +1070,13 @@ async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId 
   if (callerAgentId) {
     url.searchParams.set("callerAgentId", callerAgentId);
   }
-  const token =
-    password ??
-    (paseoHome ? fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim() : null);
-  const transport = new StreamableHTTPClientTransport(
-    url,
-    token ? { requestInit: { headers: { Authorization: `Bearer ${token}` } } } : undefined,
-  );
+  let requestInit;
+  if (password) requestInit = { headers: { Authorization: `Bearer ${password}` } };
+  else if (paseoHome) {
+    const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+    requestInit = { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
+  }
+  const transport = new StreamableHTTPClientTransport(url, { requestInit });
   return await experimental_createMCPClient({ transport });
 }
 

@@ -1,11 +1,3 @@
-import { useWorkspaceRowPress } from "../../modules/paseo-press-feedback";
-import {
-  SIDEBAR_CONTENT_END_INSET,
-  SIDEBAR_ROW_PADDING,
-  sidebarScale,
-  scaleSidebarMetric,
-  scaleSidebarLayout,
-} from "@/components/sidebar/sidebar-metrics";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import {
@@ -31,22 +23,15 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { router, usePathname, type Href } from "expo-router";
-import {
-  navigateToWorkspace,
-  type ActiveWorkspaceSelection,
-} from "@/stores/navigation-active-workspace-store";
+import type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import { type GestureType } from "react-native-gesture-handler";
-import { useSidebarWorkspaceRename } from "@/workspace-rename";
-import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Settings from "lucide-react-native/icons/settings";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -66,7 +51,6 @@ import {
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { showsSidebarServiceStatus } from "@/constants/presentation";
 import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { projectIconForViewKey, useProjectIcons } from "@/projects/icons";
 import { buildNewWorkspaceRoute, buildProjectSettingsRoute } from "@/utils/host-routes";
@@ -112,10 +96,8 @@ import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
-import {
-  SidebarWorkspaceContextMenu,
-  SidebarWorkspaceMenu,
-} from "@/components/sidebar/sidebar-workspace-menu";
+import { SidebarWorkspaceRow } from "@/components/sidebar/sidebar-workspace-row";
+import { SidebarWorkspaceSwitchProvider } from "@/components/sidebar/sidebar-workspace-switch-context";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
   SidebarSectionBody,
@@ -128,38 +110,15 @@ import {
   selectCollapsedRow,
   selectSidebarGroupVisibility,
 } from "@/components/sidebar/sidebar-group-visibility";
-import {
-  registerSidebarVisibleWorkspaceKeysReader,
-  useIsSidebarSelectionMode,
-  useIsWorkspaceBulkSelected,
-  useSidebarSelectionStore,
-  useWorkspaceSelectionPress,
-} from "@/sidebar-selection";
+import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { useLimitedSidebarGroup } from "@/components/sidebar/use-limited-sidebar-group";
-import {
-  SidebarWorkspaceRowFrame,
-  SidebarWorkspaceRowContent,
-  SidebarWorkspaceShortcutBadge,
-  resolveTrailingActionVisibility,
-  SidebarWorkspaceTrailingActionBase,
-  SidebarWorkspaceTrailingActionOverlay,
-  SidebarWorkspaceTrailingActionSlot,
-} from "@/components/sidebar/sidebar-workspace-row-content";
-import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
+import { SidebarWorkspaceShortcutBadge } from "@/components/sidebar/sidebar-workspace-row-content";
 import {
   SidebarFilterEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
-import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
-import {
-  SidebarWorkspaceTrailingContent,
-  useSidebarWorkspaceTrailing,
-} from "@/components/sidebar/workspace-trailing";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isHoverPointer } from "@/components/ui/menu/menu-pointer";
-import type { ShortcutKey } from "@/utils/format-shortcut";
-import { useShortcutKeys } from "@/keyboard";
-import { useWorkspaceReadState } from "@/hooks/use-workspace-read-state";
 import type { PrHint } from "@/git/use-pr-status-query";
 import {
   buildSidebarProjectRowModel,
@@ -168,9 +127,7 @@ import {
   type SidebarProjectHostTarget,
   type SidebarProjectIconTarget,
 } from "@/utils/sidebar-project-row-model";
-import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useRemoveProject } from "@/projects/use-remove-project";
 import { isNative as platformIsNative, getIsElectron } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
@@ -186,7 +143,6 @@ const workspaceKeyExtractor = (workspace: SidebarWorkspacePlacement) => workspac
 
 const projectViewKeyExtractor = (project: SidebarProjectEntry) => project.viewKey;
 
-const WORKSPACE_STATUS_DOT_WIDTH = 14;
 const ThemedExternalLink = withUnistyles(ExternalLink);
 const ThemedTrash2 = withUnistyles(Trash2);
 const ThemedSettings = withUnistyles(Settings);
@@ -230,13 +186,6 @@ function activeWorkspaceSelectionKey(selection: ActiveWorkspaceSelection | null)
   return selection ? `${selection.serverId}:${selection.workspaceId}` : "";
 }
 
-function selectionForSelectedWorkspace(
-  selected: boolean,
-  workspace: SidebarWorkspaceEntry,
-): ActiveWorkspaceSelection | null {
-  return selected ? { serverId: workspace.serverId, workspaceId: workspace.workspaceId } : null;
-}
-
 interface SidebarWorkspaceListProps {
   workspaceGroups: SidebarWorkspaceGroup[];
   /** What `useProjectIcons` is asked for, straight from the projection. See `SidebarProjection`. */
@@ -276,7 +225,6 @@ interface ProjectHeaderRowProps {
   onPress: () => void;
   worktreeTarget: SidebarProjectHostTarget | null;
   onWorkspacePress?: () => void;
-  onWorktreeCreated?: (workspaceId: string) => void;
   shortcutNumber?: number | null;
   showShortcutBadge?: boolean;
   drag: () => void;
@@ -286,40 +234,6 @@ interface ProjectHeaderRowProps {
   onRemoveProject?: () => void;
   removeProjectStatus?: "idle" | "pending";
   dragHandleProps?: DraggableListDragHandleProps;
-}
-
-interface WorkspaceRowInnerProps {
-  workspace: SidebarWorkspaceEntry;
-  hostBadge?: HostBadgeModel | null;
-  leadingProjectName?: string | null;
-  leadingProjectIconDataUri?: string | null;
-  selected: boolean;
-  shortcutNumber: number | null;
-  showShortcutBadge: boolean;
-  onPress: () => void;
-  drag?: () => void;
-  isDragging: boolean;
-  isArchiving: boolean;
-  showArchiveIndicator: boolean;
-  isCreating?: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
-  menuController: ReturnType<typeof useContextMenu> | null;
-  archiveLabel?: string;
-  archiveStatus?: "idle" | "pending" | "success";
-  archivePendingLabel?: string;
-  onSelectWorkspace?: () => void;
-  onArchive?: () => void;
-  onCopyBranchName?: () => void;
-  onCopyPath?: () => void;
-  onRename?: () => void;
-  /** Present while the row is renamed in place: the row stops pressing, dragging and hovering. */
-  titleEditor?: ReactNode;
-  onMarkAsRead?: () => void;
-  onMarkAsUnread?: () => void;
-  archiveShortcutKeys?: ShortcutKey[][] | null;
-  isPinned?: boolean;
-  onTogglePin?: () => void;
-  reserveIdleStatusIndicatorSpace?: boolean;
 }
 
 export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewStyle> }) {
@@ -382,23 +296,6 @@ export function PrBadge({ hint, style }: { hint: PrHint; style?: StyleProp<ViewS
       </Text>
     </Pressable>
   );
-}
-
-function getProjectWorkspaceRowStyle({
-  isDragging,
-  selected,
-  isHovered,
-}: {
-  isDragging: boolean;
-  selected: boolean;
-  isHovered: boolean;
-}) {
-  return [
-    styles.workspaceRow,
-    isHovered && styles.workspaceRowHovered,
-    selected && styles.sidebarRowSelected,
-    isDragging && styles.workspaceRowDragging,
-  ];
 }
 
 const prBadgeStyles = StyleSheet.create((theme) => ({
@@ -542,128 +439,6 @@ function ProjectMenuItems({
   );
 }
 
-function WorkspaceRowRightGroup({
-  workspace,
-  backdrop,
-  isHovered,
-  isTouchPlatform,
-  isCreating,
-  showArchiveIndicator,
-  isSelectionMode,
-  showShortcutBadge,
-  shortcutNumber,
-  archiveLabel,
-  archiveStatus,
-  archivePendingLabel,
-  archiveShortcutKeys,
-  onSelectWorkspace,
-  onArchive,
-  onMarkAsRead,
-  onMarkAsUnread,
-  onCopyBranchName,
-  onCopyPath,
-  onRename,
-  isPinned,
-  onTogglePin,
-}: {
-  workspace: SidebarWorkspaceEntry;
-  backdrop: SidebarSurfaceBackdrop;
-  isHovered: boolean;
-  isTouchPlatform: boolean;
-  isCreating: boolean;
-  showArchiveIndicator: boolean;
-  isSelectionMode: boolean;
-  showShortcutBadge: boolean;
-  shortcutNumber: number | null;
-  archiveLabel?: string;
-  archiveStatus?: "idle" | "pending" | "success";
-  archivePendingLabel?: string;
-  archiveShortcutKeys?: ShortcutKey[][] | null;
-  onSelectWorkspace?: () => void;
-  onArchive?: () => void;
-  onMarkAsRead?: () => void;
-  onMarkAsUnread?: () => void;
-  onCopyBranchName?: () => void;
-  onCopyPath?: () => void;
-  onRename?: () => void;
-  isPinned?: boolean;
-  onTogglePin?: () => void;
-}) {
-  const workspacePath = workspace.workspaceDirectory ?? workspace.projectRootPath;
-  const { t } = useTranslation();
-  const trailing = useSidebarWorkspaceTrailing();
-  const showShortcut = showShortcutBadge && shortcutNumber !== null;
-  const {
-    trailingPresentation,
-    showKebab: showKebabInSlot,
-    showArchiveButton,
-    showArchivingSpinner,
-    showScrim,
-    renderSlot,
-    reserveSlotWidth,
-  } = resolveTrailingActionVisibility({
-    workspace,
-    trailing,
-    hasArchiveAction: Boolean(onArchive),
-    isHovered,
-    isTouchPlatform,
-    showShortcut,
-    isSelectionMode,
-    showArchiveIndicator,
-  });
-  const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
-
-  return (
-    <>
-      {isCreating ? (
-        <Text style={styles.workspaceCreatingText}>{t("sidebar.workspace.status.creating")}</Text>
-      ) : null}
-      {renderSlot ? (
-        <SidebarWorkspaceTrailingActionSlot reserveWidth={reserveSlotWidth}>
-          <SidebarWorkspaceTrailingActionBase presentation={trailingPresentation}>
-            <SidebarWorkspaceTrailingContent
-              workspace={workspace}
-              trailing={trailing}
-              backdrop={backdrop}
-            />
-          </SidebarWorkspaceTrailingActionBase>
-          <SidebarWorkspaceTrailingActionOverlay
-            visible={kebab.showKebab}
-            scrimBackdrop={showScrim ? backdrop : undefined}
-            workspaceKey={workspace.workspaceKey}
-            onArchiveButtonPress={showArchiveButton ? onArchive : undefined}
-            showArchiveIndicator={showArchivingSpinner}
-          >
-            {onArchive ? (
-              <SidebarWorkspaceMenu
-                {...kebab.menuProps}
-                workspaceKey={workspace.workspaceKey}
-                serverId={workspace.serverId}
-                workspaceId={workspace.workspaceId}
-                workspaceLabels={workspace.labels}
-                onCopyPath={onCopyPath}
-                onCopyBranchName={onCopyBranchName}
-                onRename={onRename}
-                onMarkAsRead={onMarkAsRead}
-                onMarkAsUnread={onMarkAsUnread}
-                onSelectWorkspace={onSelectWorkspace}
-                onArchive={onArchive}
-                archiveLabel={archiveLabel}
-                archiveStatus={archiveStatus}
-                archivePendingLabel={archivePendingLabel}
-                archiveShortcutKeys={archiveShortcutKeys}
-                isPinned={isPinned}
-                onTogglePin={onTogglePin}
-                openInFileManagerPath={workspacePath}
-              />
-            ) : null}
-          </SidebarWorkspaceTrailingActionOverlay>
-        </SidebarWorkspaceTrailingActionSlot>
-      ) : null}
-    </>
-  );
-}
-
 function NewWorkspaceGhostRow({
   project,
   displayName,
@@ -710,7 +485,6 @@ function ProjectHeaderRow({
   onPress,
   worktreeTarget,
   onWorkspacePress,
-  onWorktreeCreated: _onWorktreeCreated,
   shortcutNumber = null,
   showShortcutBadge = false,
   drag,
@@ -900,462 +674,6 @@ function ProjectHeaderRow({
   );
 }
 
-function WorkspaceRowInner({
-  workspace,
-  hostBadge,
-  leadingProjectName,
-  leadingProjectIconDataUri,
-  selected,
-  shortcutNumber,
-  showShortcutBadge,
-  onPress,
-  drag,
-  isDragging,
-  isArchiving,
-  showArchiveIndicator,
-  isCreating = false,
-  dragHandleProps,
-  menuController,
-  archiveLabel,
-  archiveStatus = "idle",
-  archivePendingLabel,
-  onSelectWorkspace,
-  onArchive,
-  onCopyBranchName,
-  onCopyPath,
-  onRename,
-  titleEditor = null,
-  onMarkAsRead,
-  onMarkAsUnread,
-  archiveShortcutKeys,
-  isPinned,
-  onTogglePin,
-  reserveIdleStatusIndicatorSpace = true,
-}: WorkspaceRowInnerProps) {
-  const [isHighlighted, setIsHighlighted] = useState(false);
-  const isSelectionMode = useIsSidebarSelectionMode();
-  const isBulkSelected = useIsWorkspaceBulkSelected(workspace.workspaceKey);
-  const isTouchPlatform = useRevealsWithoutHover();
-  // Service status is row metadata, not a hover control: it follows the layout, not the pointer.
-  const isCompact = useIsCompactFormFactor();
-  const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
-  const interaction = useLongPressDragInteraction({
-    drag,
-    menuController,
-  });
-  const {
-    role: _dragRole,
-    tabIndex: _dragTabIndex,
-    "aria-roledescription": _dragRoleDescription,
-    ...dragAttributes
-  } = dragHandleProps?.attributes ?? {};
-
-  const {
-    onPress: handleNavigatePress,
-    onPressIn: handleNavigatePressIn,
-    delayPressIn,
-    feedback,
-  } = useWorkspaceRowPress({
-    didLongPressRef: interaction.didLongPressRef,
-    onPress,
-    selected,
-  });
-
-  const { onPress: handleRowPress, onPressIn: handleRowPressIn } = useWorkspaceSelectionPress({
-    workspaceKey: workspace.workspaceKey,
-    onNavigate: handleNavigatePress,
-    onNavigatePressIn: handleNavigatePressIn,
-    onPressIn: interaction.handlePressIn,
-  });
-
-  const rowSelected = isSelectionMode ? isBulkSelected : selected;
-  const accessibilityState = useMemo(
-    () => (isSelectionMode ? { checked: isBulkSelected } : { selected }),
-    [isSelectionMode, isBulkSelected, selected],
-  );
-  const isEditingTitle = titleEditor !== null;
-  const disableDrag = isEditingTitle || isSelectionMode;
-
-  return (
-    <SidebarWorkspaceRowFrame
-      workspace={workspace}
-      isDragging={isDragging}
-      isEditingTitle={isEditingTitle}
-      isSelectionMode={isSelectionMode}
-      showArchiveIndicator={showArchiveIndicator}
-    >
-      {({ isHovered, contextMenuOpen, onContextMenuOpenChange, hoverHandlers }) => {
-        const serviceSummary = showsServiceStatus
-          ? selectWorkspaceServiceSummary(workspace.scripts)
-          : null;
-        const workspaceRowStyle = getProjectWorkspaceRowStyle({
-          isDragging,
-          selected: rowSelected,
-          isHovered,
-        });
-        const backdrop = getSidebarRowBackdrop({
-          isDragging,
-          isHighlighted,
-          selected: rowSelected,
-          isHovered,
-        });
-        return (
-          <View
-            {...dragAttributes}
-            {...(disableDrag ? null : dragHandleProps?.listeners)}
-            ref={dragHandleProps?.setActivatorNodeRef as unknown as Ref<View>}
-            style={styles.workspaceRowContainer}
-            {...hoverHandlers}
-          >
-            <SidebarWorkspaceContextMenu
-              contextMenuOpen={contextMenuOpen}
-              onContextMenuOpenChange={onContextMenuOpenChange}
-              workspace={workspace}
-              leadingProjectName={leadingProjectName}
-              hostBadgeLabel={hostBadge?.label}
-              workspaceKey={workspace.workspaceKey}
-              onCopyPath={onCopyPath}
-              onCopyBranchName={onCopyBranchName}
-              onRename={onRename}
-              onMarkAsRead={onMarkAsRead}
-              onMarkAsUnread={onMarkAsUnread}
-              onSelectWorkspace={onSelectWorkspace}
-              onArchive={onArchive}
-              archiveLabel={archiveLabel}
-              archiveStatus={archiveStatus}
-              archivePendingLabel={archivePendingLabel}
-              archiveShortcutKeys={archiveShortcutKeys}
-              isPinned={isPinned}
-              onTogglePin={onTogglePin}
-              openInFileManagerPath={workspace.workspaceDirectory}
-              disabled={isArchiving}
-              enabled={!isEditingTitle && !isSelectionMode}
-              aria-selected={isSelectionMode ? undefined : selected}
-              aria-checked={isSelectionMode ? isBulkSelected : undefined}
-              accessibilityRole={isSelectionMode ? "checkbox" : "button"}
-              accessibilityState={accessibilityState}
-              style={workspaceRowStyle}
-              highlightStyle={isEditingTitle ? undefined : styles.workspaceRowPressed}
-              onHighlightChange={setIsHighlighted}
-              delayPressIn={delayPressIn}
-              onPressIn={isEditingTitle ? undefined : handleRowPressIn}
-              onTouchMove={disableDrag ? undefined : interaction.handleTouchMove}
-              onPressOut={disableDrag ? undefined : interaction.handlePressOut}
-              onPress={isEditingTitle ? undefined : handleRowPress}
-              testID={`sidebar-workspace-row-${workspace.workspaceKey}`}
-            >
-              <SidebarWorkspaceRowContent
-                workspace={workspace}
-                hostBadge={hostBadge}
-                leadingProjectName={leadingProjectName}
-                leadingProjectIconDataUri={leadingProjectIconDataUri}
-                serviceSummary={serviceSummary}
-                backdrop={backdrop}
-                isHovered={isHovered}
-                isLoading={isCreating}
-                isCreating={isCreating}
-                showArchiveIndicator={showArchiveIndicator}
-                isSelectionMode={isSelectionMode}
-                isBulkSelected={isBulkSelected}
-                shortcutNumber={shortcutNumber}
-                showShortcutBadge={showShortcutBadge}
-                reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-                titleEditor={titleEditor}
-              >
-                <WorkspaceRowRightGroup
-                  workspace={workspace}
-                  backdrop={backdrop}
-                  isHovered={isHovered}
-                  isTouchPlatform={isTouchPlatform}
-                  isCreating={isCreating}
-                  showArchiveIndicator={showArchiveIndicator}
-                  isSelectionMode={isSelectionMode}
-                  showShortcutBadge={showShortcutBadge}
-                  shortcutNumber={shortcutNumber}
-                  archiveLabel={archiveLabel}
-                  archiveStatus={archiveStatus}
-                  archivePendingLabel={archivePendingLabel}
-                  archiveShortcutKeys={archiveShortcutKeys}
-                  onSelectWorkspace={onSelectWorkspace}
-                  onArchive={onArchive}
-                  onCopyBranchName={onCopyBranchName}
-                  onCopyPath={onCopyPath}
-                  onRename={onRename}
-                  onMarkAsRead={onMarkAsRead}
-                  onMarkAsUnread={onMarkAsUnread}
-                  isPinned={isPinned}
-                  onTogglePin={onTogglePin}
-                />
-              </SidebarWorkspaceRowContent>
-              {feedback}
-            </SidebarWorkspaceContextMenu>
-          </View>
-        );
-      }}
-    </SidebarWorkspaceRowFrame>
-  );
-}
-
-function WorkspaceRowWithMenu({
-  workspace,
-  hostBadge,
-  leadingProjectName,
-  leadingProjectIconDataUri,
-  selected,
-  shortcutNumber,
-  showShortcutBadge,
-  onPress,
-  drag,
-  isDragging,
-  dragHandleProps,
-  canPin,
-  onToggleWorkspacePin,
-  reserveIdleStatusIndicatorSpace = true,
-  isCreating = false,
-}: {
-  workspace: SidebarWorkspaceEntry;
-  hostBadge?: HostBadgeModel | null;
-  leadingProjectName?: string | null;
-  leadingProjectIconDataUri?: string | null;
-  selected: boolean;
-  shortcutNumber: number | null;
-  showShortcutBadge: boolean;
-  onPress: () => void;
-  drag?: () => void;
-  isDragging: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
-  canPin: boolean;
-  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
-  reserveIdleStatusIndicatorSpace?: boolean;
-  isCreating?: boolean;
-}) {
-  const { t } = useTranslation();
-  const toast = useToast();
-  const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
-  const rename = useSidebarWorkspaceRename(workspace);
-  const redirectAfterArchive = useCallback(() => {
-    redirectIfArchivingActiveWorkspace({
-      serverId: workspace.serverId,
-      workspaceId: workspace.workspaceId,
-      activeWorkspaceSelection: selectionForSelectedWorkspace(selected, workspace),
-    });
-  }, [selected, workspace]);
-
-  const archiveController = useWorkspaceArchive({
-    serverId: workspace.serverId,
-    workspaceId: workspace.workspaceId,
-    workspaceKind: workspace.workspaceKind,
-    workspaceDirectory: workspace.workspaceDirectory,
-    name: workspace.name,
-    diffStat: workspace.diffStat,
-    onArchiveStarted: redirectAfterArchive,
-    onSetHiding: setIsHidingWorkspace,
-  });
-  const isArchiving =
-    workspace.archivingAt !== null || isHidingWorkspace || archiveController.isConfirming;
-  const showArchiveIndicator =
-    workspace.archivingAt !== null || archiveController.isShowingArchiveIndicator;
-
-  const handleArchive = useCallback(() => {
-    if (isArchiving) {
-      return;
-    }
-    archiveController.archive();
-  }, [archiveController, isArchiving]);
-
-  const handleSelectWorkspace = useCallback(() => {
-    useSidebarSelectionStore.getState().enter(workspace.workspaceKey);
-  }, [workspace.workspaceKey]);
-
-  const clipboard = useWorkspaceClipboardActions();
-  const handleCopyPath = useCallback(() => {
-    clipboard.copyPath(workspace);
-  }, [clipboard, workspace]);
-
-  const handleCopyBranchName = useCallback(() => {
-    clipboard.copyBranchName(workspace);
-  }, [clipboard, workspace]);
-
-  const isPinned = workspace.pinnedAt != null;
-  const handleTogglePin = useCallback(() => {
-    onToggleWorkspacePin(workspace);
-  }, [onToggleWorkspacePin, workspace]);
-  const onTogglePin = canPin ? handleTogglePin : undefined;
-
-  const archiveShortcutKeys = useShortcutKeys("paseo/workspace.archive");
-  const { hasClearableAttention, canMarkUnread, clearAttention, markUnread } =
-    useWorkspaceReadState({
-      serverId: workspace.serverId,
-      workspaceId: workspace.workspaceId,
-      statusBucket: workspace.statusBucket,
-    });
-  const handleMarkAsRead = useCallback(() => {
-    void clearAttention().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as read");
-    });
-  }, [clearAttention, toast]);
-  const handleMarkAsUnread = useCallback(() => {
-    void markUnread().catch((error) => {
-      toast.error(error instanceof Error ? error.message : "Failed to mark workspace as unread");
-    });
-  }, [markUnread, toast]);
-
-  return (
-    <>
-      <WorkspaceRowInner
-        workspace={workspace}
-        hostBadge={hostBadge}
-        leadingProjectName={leadingProjectName}
-        leadingProjectIconDataUri={leadingProjectIconDataUri}
-        selected={selected}
-        shortcutNumber={shortcutNumber}
-        showShortcutBadge={showShortcutBadge}
-        onPress={onPress}
-        drag={drag}
-        isDragging={isDragging}
-        isArchiving={isArchiving}
-        showArchiveIndicator={showArchiveIndicator}
-        isCreating={isCreating}
-        dragHandleProps={dragHandleProps}
-        menuController={null}
-        archiveLabel={t("sidebar.workspace.actions.archive")}
-        archiveStatus={showArchiveIndicator ? "pending" : "idle"}
-        archivePendingLabel={t("sidebar.workspace.actions.archiving")}
-        onSelectWorkspace={handleSelectWorkspace}
-        onArchive={handleArchive}
-        onCopyBranchName={workspace.currentBranch ? handleCopyBranchName : undefined}
-        onCopyPath={handleCopyPath}
-        onRename={rename.begin}
-        titleEditor={rename.titleEditor}
-        onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
-        onMarkAsUnread={canMarkUnread ? handleMarkAsUnread : undefined}
-        archiveShortcutKeys={selected ? archiveShortcutKeys : null}
-        isPinned={isPinned}
-        onTogglePin={onTogglePin}
-        reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-      />
-      {rename.modal}
-    </>
-  );
-}
-
-interface WorkspaceRowItemProps {
-  workspace: SidebarWorkspacePlacement;
-  workspaceEntry: SidebarWorkspaceEntry | null;
-  hostBadge?: HostBadgeModel | null;
-  leadingProjectName?: string | null;
-  leadingProjectIconDataUri?: string | null;
-  shortcutNumber: number | null;
-  showShortcutBadge: boolean;
-  canPin: boolean;
-  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
-  reserveIdleStatusIndicatorSpace?: boolean;
-  isCreating?: boolean;
-  selectionEnabled: boolean;
-  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
-  onWorkspacePress?: () => void;
-  drag?: () => void;
-  isDragging?: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
-}
-
-function WorkspaceRowItem({
-  workspace,
-  workspaceEntry,
-  hostBadge,
-  leadingProjectName,
-  leadingProjectIconDataUri,
-  shortcutNumber,
-  showShortcutBadge,
-  canPin,
-  onToggleWorkspacePin,
-  reserveIdleStatusIndicatorSpace = true,
-  isCreating = false,
-  selectionEnabled,
-  activeWorkspaceSelection,
-  drag,
-  isDragging = false,
-  dragHandleProps,
-}: WorkspaceRowItemProps) {
-  const handlePress = useCallback(() => {
-    if (!workspace.serverId) {
-      return;
-    }
-    navigateToWorkspace({ serverId: workspace.serverId, workspaceId: workspace.workspaceId });
-  }, [workspace.serverId, workspace.workspaceId]);
-
-  return (
-    <WorkspaceRow
-      workspaceEntry={workspaceEntry}
-      hostBadge={hostBadge}
-      leadingProjectName={leadingProjectName}
-      leadingProjectIconDataUri={leadingProjectIconDataUri}
-      shortcutNumber={shortcutNumber}
-      showShortcutBadge={showShortcutBadge}
-      canPin={canPin}
-      onToggleWorkspacePin={onToggleWorkspacePin}
-      reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-      isCreating={isCreating}
-      selected={isWorkspaceSelected({
-        selection: activeWorkspaceSelection,
-        serverId: workspace.serverId,
-        workspaceId: workspace.workspaceId,
-        enabled: selectionEnabled,
-      })}
-      onPress={handlePress}
-      drag={drag}
-      isDragging={isDragging}
-      dragHandleProps={dragHandleProps}
-    />
-  );
-}
-
-function areRowItemSharedPropsEqual(
-  previous: Omit<WorkspaceRowItemProps, "workspaceEntry">,
-  next: Omit<WorkspaceRowItemProps, "workspaceEntry">,
-): boolean {
-  const previousSelected = isWorkspaceSelected({
-    selection: previous.activeWorkspaceSelection,
-    serverId: previous.workspace.serverId,
-    workspaceId: previous.workspace.workspaceId,
-    enabled: previous.selectionEnabled,
-  });
-  const nextSelected = isWorkspaceSelected({
-    selection: next.activeWorkspaceSelection,
-    serverId: next.workspace.serverId,
-    workspaceId: next.workspace.workspaceId,
-    enabled: next.selectionEnabled,
-  });
-  return (
-    previous.workspace === next.workspace &&
-    previous.hostBadge === next.hostBadge &&
-    previous.leadingProjectName === next.leadingProjectName &&
-    previous.leadingProjectIconDataUri === next.leadingProjectIconDataUri &&
-    (!next.showShortcutBadge || previous.shortcutNumber === next.shortcutNumber) &&
-    previous.showShortcutBadge === next.showShortcutBadge &&
-    previous.canPin === next.canPin &&
-    previous.onToggleWorkspacePin === next.onToggleWorkspacePin &&
-    previous.reserveIdleStatusIndicatorSpace === next.reserveIdleStatusIndicatorSpace &&
-    previous.isCreating === next.isCreating &&
-    previous.onWorkspacePress === next.onWorkspacePress &&
-    previous.drag === next.drag &&
-    previous.isDragging === next.isDragging &&
-    previous.dragHandleProps === next.dragHandleProps &&
-    previousSelected === nextSelected
-  );
-}
-
-function areWorkspaceRowItemPropsEqual(
-  previous: WorkspaceRowItemProps,
-  next: WorkspaceRowItemProps,
-): boolean {
-  return (
-    previous.workspaceEntry === next.workspaceEntry && areRowItemSharedPropsEqual(previous, next)
-  );
-}
-
-const MemoWorkspaceRowItem = memo(WorkspaceRowItem, areWorkspaceRowItemPropsEqual);
-
 function useSidebarWorkspaceEntry(
   workspaceKey: string,
   entriesStore: SidebarEntriesStore,
@@ -1414,70 +732,43 @@ function useSidebarProjectEntries(
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-type LabelledWorkspaceRowItemProps = Omit<WorkspaceRowItemProps, "workspaceEntry"> & {
+interface LabelledWorkspaceRowItemProps {
+  workspace: SidebarWorkspacePlacement;
   entriesStore: SidebarEntriesStore;
-};
+  hostBadge?: HostBadgeModel | null;
+  leadingProjectName?: string | null;
+  leadingProjectIconDataUri?: string | null;
+  selected: boolean;
+  shortcutNumber: number | null;
+  showShortcutBadge: boolean;
+  canPin: boolean;
+  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
+  drag?: () => void;
+  isDragging?: boolean;
+  dragHandleProps?: DraggableListDragHandleProps;
+}
 
 function LabelledWorkspaceRowItem({
   entriesStore,
   workspace,
-  ...rest
-}: LabelledWorkspaceRowItemProps) {
-  const workspaceEntry = useSidebarWorkspaceEntry(workspace.workspaceKey, entriesStore);
-  return <WorkspaceRowItem workspace={workspace} workspaceEntry={workspaceEntry} {...rest} />;
-}
-
-function areLabelledWorkspaceRowItemPropsEqual(
-  previous: LabelledWorkspaceRowItemProps,
-  next: LabelledWorkspaceRowItemProps,
-): boolean {
-  return previous.entriesStore === next.entriesStore && areRowItemSharedPropsEqual(previous, next);
-}
-
-const MemoLabelledWorkspaceRowItem = memo(
-  LabelledWorkspaceRowItem,
-  areLabelledWorkspaceRowItemPropsEqual,
-);
-
-function WorkspaceRow({
-  workspaceEntry,
   hostBadge,
   leadingProjectName,
   leadingProjectIconDataUri,
+  selected,
   shortcutNumber,
   showShortcutBadge,
-  onPress,
+  canPin,
+  onToggleWorkspacePin,
   drag,
   isDragging,
   dragHandleProps,
-  canPin,
-  onToggleWorkspacePin,
-  reserveIdleStatusIndicatorSpace = true,
-  isCreating = false,
-  selected,
-}: {
-  workspaceEntry: SidebarWorkspaceEntry | null;
-  hostBadge?: HostBadgeModel | null;
-  leadingProjectName?: string | null;
-  leadingProjectIconDataUri?: string | null;
-  shortcutNumber: number | null;
-  showShortcutBadge: boolean;
-  onPress: () => void;
-  drag?: () => void;
-  isDragging: boolean;
-  dragHandleProps?: DraggableListDragHandleProps;
-  canPin: boolean;
-  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
-  reserveIdleStatusIndicatorSpace?: boolean;
-  isCreating?: boolean;
-  selected: boolean;
-}) {
+}: LabelledWorkspaceRowItemProps) {
+  const workspaceEntry = useSidebarWorkspaceEntry(workspace.workspaceKey, entriesStore);
   if (!workspaceEntry) {
     return null;
   }
-
   return (
-    <WorkspaceRowWithMenu
+    <SidebarWorkspaceRow
       workspace={workspaceEntry}
       hostBadge={hostBadge}
       leadingProjectName={leadingProjectName}
@@ -1485,17 +776,60 @@ function WorkspaceRow({
       selected={selected}
       shortcutNumber={shortcutNumber}
       showShortcutBadge={showShortcutBadge}
-      onPress={onPress}
+      canPin={canPin}
+      onToggleWorkspacePin={onToggleWorkspacePin}
       drag={drag}
       isDragging={isDragging}
       dragHandleProps={dragHandleProps}
-      canPin={canPin}
-      onToggleWorkspacePin={onToggleWorkspacePin}
-      reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-      isCreating={isCreating}
     />
   );
 }
+
+const MemoLabelledWorkspaceRowItem = memo(LabelledWorkspaceRowItem);
+
+function OptionalSidebarWorkspaceRow({
+  workspaceEntry,
+  hostBadge,
+  selected,
+  shortcutNumber,
+  showShortcutBadge,
+  canPin,
+  onToggleWorkspacePin,
+  drag,
+  isDragging,
+  dragHandleProps,
+}: {
+  workspaceEntry: SidebarWorkspaceEntry | null;
+  hostBadge: HostBadgeModel | null;
+  selected: boolean;
+  shortcutNumber: number | null;
+  showShortcutBadge: boolean;
+  canPin: boolean;
+  onToggleWorkspacePin: ToggleSidebarWorkspacePin;
+  drag?: () => void;
+  isDragging?: boolean;
+  dragHandleProps?: DraggableListDragHandleProps;
+}) {
+  if (!workspaceEntry) {
+    return null;
+  }
+  return (
+    <SidebarWorkspaceRow
+      workspace={workspaceEntry}
+      hostBadge={hostBadge}
+      selected={selected}
+      shortcutNumber={shortcutNumber}
+      showShortcutBadge={showShortcutBadge}
+      canPin={canPin}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+      drag={drag}
+      isDragging={isDragging}
+      dragHandleProps={dragHandleProps}
+    />
+  );
+}
+
+const MemoOptionalSidebarWorkspaceRow = memo(OptionalSidebarWorkspaceRow);
 
 function ProjectBlock({
   project,
@@ -1515,11 +849,9 @@ function ProjectBlock({
   useNestable,
   dragGestureHostActive,
   manualSort,
-  onWorktreeCreated,
   drag,
   isDragging,
   dragHandleProps,
-  creatingWorkspaceIds,
   activeWorkspaceSelection,
   hostBadgeByServerId,
   supportsMultiplicityByServerId,
@@ -1544,11 +876,9 @@ function ProjectBlock({
   useNestable: boolean;
   dragGestureHostActive?: boolean;
   manualSort: boolean;
-  onWorktreeCreated?: (workspaceId: string) => void;
   drag: () => void;
   isDragging: boolean;
   dragHandleProps?: DraggableListDragHandleProps;
-  creatingWorkspaceIds: ReadonlySet<string>;
   activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
@@ -1604,19 +934,20 @@ function ProjectBlock({
       },
     ) => {
       return (
-        <MemoWorkspaceRowItem
+        <MemoOptionalSidebarWorkspaceRow
           key={item.workspaceKey}
-          workspace={item}
           workspaceEntry={workspaceEntriesByKey.get(item.workspaceKey) ?? null}
           hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
+          selected={isWorkspaceSelected({
+            selection: activeWorkspaceSelection,
+            serverId: item.serverId,
+            workspaceId: item.workspaceId,
+            enabled: selectionEnabled,
+          })}
           shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
           showShortcutBadge={showShortcutBadges}
           canPin={supportsPinningByServerId.get(item.serverId) === true}
           onToggleWorkspacePin={onToggleWorkspacePin}
-          isCreating={creatingWorkspaceIds.has(item.workspaceId)}
-          selectionEnabled={selectionEnabled}
-          activeWorkspaceSelection={activeWorkspaceSelection}
-          onWorkspacePress={onWorkspacePress}
           drag={input?.drag}
           isDragging={input?.isDragging}
           dragHandleProps={input?.dragHandleProps}
@@ -1627,9 +958,7 @@ function ProjectBlock({
       onToggleWorkspacePin,
       supportsPinningByServerId,
       activeWorkspaceSelection,
-      creatingWorkspaceIds,
       hostBadgeByServerId,
-      onWorkspacePress,
       selectionEnabled,
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
@@ -1759,7 +1088,6 @@ function ProjectBlock({
           rowModel.trailingAction.kind === "new_workspace" ? rowModel.trailingAction.target : null
         }
         onWorkspacePress={onWorkspacePress}
-        onWorktreeCreated={onWorktreeCreated}
         drag={drag}
         isDragging={isDragging}
         isArchiving={isRemovingProject}
@@ -1862,21 +1190,29 @@ function NoProjectBlock({
     );
   }, [newWorkspaceServerId, onWorkspacePress]);
 
-  const renderWorkspaceRow = (item: SidebarWorkspacePlacement) => (
-    <MemoWorkspaceRowItem
-      key={item.workspaceKey}
-      workspace={item}
-      workspaceEntry={workspaceEntriesByKey.get(item.workspaceKey) ?? null}
-      hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
-      shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
-      showShortcutBadge={showShortcutBadges}
-      canPin={supportsPinningByServerId.get(item.serverId) === true}
-      onToggleWorkspacePin={onToggleWorkspacePin}
-      selectionEnabled={selectionEnabled}
-      activeWorkspaceSelection={activeWorkspaceSelection}
-      onWorkspacePress={onWorkspacePress}
-    />
-  );
+  const renderWorkspaceRow = (item: SidebarWorkspacePlacement) => {
+    const workspaceEntry = workspaceEntriesByKey.get(item.workspaceKey) ?? null;
+    if (!workspaceEntry) {
+      return null;
+    }
+    return (
+      <SidebarWorkspaceRow
+        key={item.workspaceKey}
+        workspace={workspaceEntry}
+        hostBadge={hostBadgeByServerId.get(item.serverId) ?? null}
+        selected={isWorkspaceSelected({
+          selection: activeWorkspaceSelection,
+          serverId: item.serverId,
+          workspaceId: item.workspaceId,
+          enabled: selectionEnabled,
+        })}
+        shortcutNumber={shortcutIndexByWorkspaceKey.get(item.workspaceKey) ?? null}
+        showShortcutBadge={showShortcutBadges}
+        canPin={supportsPinningByServerId.get(item.serverId) === true}
+        onToggleWorkspacePin={onToggleWorkspacePin}
+      />
+    );
+  };
 
   return (
     <View
@@ -1939,11 +1275,9 @@ function areProjectBlockPropsEqual(previous: ProjectBlockProps, next: ProjectBlo
     previous.useNestable === next.useNestable &&
     previous.dragGestureHostActive === next.dragGestureHostActive &&
     previous.manualSort === next.manualSort &&
-    previous.onWorktreeCreated === next.onWorktreeCreated &&
     previous.drag === next.drag &&
     previous.isDragging === next.isDragging &&
     previous.dragHandleProps === next.dragHandleProps &&
-    previous.creatingWorkspaceIds === next.creatingWorkspaceIds &&
     previous.activeWorkspaceSelection?.serverId === next.activeWorkspaceSelection?.serverId &&
     areProjectBlockSelectionsEqual(previous, next)
   );
@@ -2014,6 +1348,8 @@ export function SidebarWorkspaceList({
   leading,
 }: SidebarWorkspaceListProps) {
   const pathname = usePathname();
+  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
+  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const hosts = useHosts();
   const rowItems = useSidebarRowItems();
   const { toasts: toastsEnd } = useSidebarListBottomInsets();
@@ -2079,7 +1415,7 @@ export function SidebarWorkspaceList({
         workspaceEntriesByKey={workspaceEntriesByKey}
         projectIconByProjectViewKey={projectIconByProjectViewKey}
         shortcutIndexByWorkspaceKey={shortcutIndexByWorkspaceKey}
-        onWorkspacePress={onWorkspacePress}
+        activeWorkspaceSelection={activeWorkspaceSelection}
         hostBadgeByServerId={hostBadgeByServerId}
         supportsPinningByServerId={supportsPinningByServerId}
         onToggleWorkspacePin={onToggleWorkspacePin}
@@ -2105,7 +1441,8 @@ export function SidebarWorkspaceList({
         hasActiveProjectFilter={hasActiveProjectFilter}
         parentGestureRef={parentGestureRef}
         dragGestureHostActive={dragGestureHostActive}
-        pathname={pathname}
+        selectionEnabled={selectionEnabled}
+        activeWorkspaceSelection={activeWorkspaceSelection}
         hostBadgeByServerId={hostBadgeByServerId}
         supportsMultiplicityByServerId={supportsMultiplicityByServerId}
         supportsPinningByServerId={supportsPinningByServerId}
@@ -2118,12 +1455,14 @@ export function SidebarWorkspaceList({
   // Archived lives in Command Center's Archived tab (opened from the sidebar footer on desktop
   // and the More sheet on a phone); the toast stage sits over the bottom edge of the list.
   return (
-    <View style={styles.container}>
-      <View style={styles.listArea}>{content}</View>
-      <View style={toastAreaStyle} pointerEvents="box-none">
-        <SidebarToastStage />
+    <SidebarWorkspaceSwitchProvider>
+      <View style={styles.container}>
+        <View style={styles.listArea}>{content}</View>
+        <View style={toastAreaStyle} pointerEvents="box-none">
+          <SidebarToastStage />
+        </View>
       </View>
-    </View>
+    </SidebarWorkspaceSwitchProvider>
   );
 }
 
@@ -2139,7 +1478,7 @@ function SidebarGroupedModeList({
   workspaceEntriesByKey,
   projectIconByProjectViewKey,
   shortcutIndexByWorkspaceKey: _projectShortcutIndex,
-  onWorkspacePress,
+  activeWorkspaceSelection,
   hostBadgeByServerId,
   supportsPinningByServerId,
   onToggleWorkspacePin,
@@ -2154,7 +1493,7 @@ function SidebarGroupedModeList({
   workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
   shortcutIndexByWorkspaceKey: Map<string, number>;
-  onWorkspacePress?: () => void;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
@@ -2181,7 +1520,7 @@ function SidebarGroupedModeList({
       projectIconByProjectViewKey={projectIconByProjectViewKey}
       shortcutIndexByWorkspaceKey={_projectShortcutIndex}
       showShortcutBadges={showShortcutBadges}
-      onWorkspacePress={onWorkspacePress}
+      activeWorkspaceSelection={activeWorkspaceSelection}
       hostBadgeByServerId={hostBadgeByServerId}
       supportsPinningByServerId={supportsPinningByServerId}
       onToggleWorkspacePin={onToggleWorkspacePin}
@@ -2234,7 +1573,8 @@ function ProjectModeList({
   hasActiveProjectFilter,
   parentGestureRef,
   dragGestureHostActive,
-  pathname,
+  selectionEnabled,
+  activeWorkspaceSelection,
   hostBadgeByServerId,
   supportsMultiplicityByServerId,
   supportsPinningByServerId,
@@ -2255,7 +1595,8 @@ function ProjectModeList({
   /** Swaps the list body for the label filter's empty state. Never the header above it. */
   sidebarFilterEmpty: boolean;
   projectIconByProjectViewKey: ReadonlyMap<string, string | null>;
-  pathname: string;
+  selectionEnabled: boolean;
+  activeWorkspaceSelection: ActiveWorkspaceSelection | null;
   hostBadgeByServerId: ReadonlyMap<string, HostBadgeModel>;
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>;
   supportsPinningByServerId: ReadonlyMap<string, boolean>;
@@ -2266,10 +1607,6 @@ function ProjectModeList({
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const hasActiveLabelFilter = useSidebarViewStore((state) =>
     hasActiveSidebarLabelFilter(state.labelFilter),
-  );
-  const [creatingWorkspaceIds, setCreatingWorkspaceIds] = useState<Set<string>>(() => new Set());
-  const creatingWorkspaceTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(
-    new Map(),
   );
   const showShortcutBadges = useShowShortcutBadges();
   const pinnedCollapsed = useSidebarCollapsedSectionsStore((state) => state.collapsedPinned);
@@ -2286,8 +1623,6 @@ function ProjectModeList({
   const getProjectOrder = useSidebarOrderStore((state) => state.getProjectOrder);
   const setProjectOrder = useSidebarOrderStore((state) => state.setProjectOrder);
 
-  const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
-  const activeWorkspaceSelection = useSidebarSelectedWorkspace();
   const { pinnedChats, unpinnedProjects, unpinnedUnownedWorkspaces } = pinnedGroups;
   const noProjectCollapsed = useSidebarCollapsedSectionsStore((state) =>
     state.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY),
@@ -2417,51 +1752,6 @@ function ProjectModeList({
       return keys;
     });
   }, []);
-  useEffect(() => {
-    const timeouts = creatingWorkspaceTimeoutsRef.current;
-    return () => {
-      for (const timeout of timeouts.values()) {
-        clearTimeout(timeout);
-      }
-      timeouts.clear();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (creatingWorkspaceIds.size === 0) {
-      return;
-    }
-
-    const visibleWorkspaceIds = new Set<string>();
-    for (const project of projects) {
-      for (const workspace of project.workspaces) {
-        visibleWorkspaceIds.add(workspace.workspaceId);
-      }
-    }
-
-    const removedWorkspaceIds = Array.from(creatingWorkspaceIds).filter(
-      (workspaceId) => !visibleWorkspaceIds.has(workspaceId),
-    );
-    if (removedWorkspaceIds.length === 0) {
-      return;
-    }
-
-    for (const workspaceId of removedWorkspaceIds) {
-      const timeout = creatingWorkspaceTimeoutsRef.current.get(workspaceId);
-      if (timeout) {
-        clearTimeout(timeout);
-        creatingWorkspaceTimeoutsRef.current.delete(workspaceId);
-      }
-    }
-
-    setCreatingWorkspaceIds((current) => {
-      const next = new Set(current);
-      for (const workspaceId of removedWorkspaceIds) {
-        next.delete(workspaceId);
-      }
-      return next;
-    });
-  }, [creatingWorkspaceIds, projects]);
 
   const handleProjectDragEnd = useCallback(
     (reorderedProjects: SidebarProjectEntry[]) => {
@@ -2510,32 +1800,6 @@ function ProjectModeList({
     [getWorkspaceOrder, setWorkspaceOrder],
   );
 
-  const handleWorktreeCreated = useCallback((workspaceId: string) => {
-    setCreatingWorkspaceIds((current) => {
-      const next = new Set(current);
-      next.add(workspaceId);
-      return next;
-    });
-    const existingTimeout = creatingWorkspaceTimeoutsRef.current.get(workspaceId);
-    if (existingTimeout) {
-      clearTimeout(existingTimeout);
-    }
-    creatingWorkspaceTimeoutsRef.current.set(
-      workspaceId,
-      setTimeout(() => {
-        creatingWorkspaceTimeoutsRef.current.delete(workspaceId);
-        setCreatingWorkspaceIds((current) => {
-          if (!current.has(workspaceId)) {
-            return current;
-          }
-          const next = new Set(current);
-          next.delete(workspaceId);
-          return next;
-        });
-      }, 3000),
-    );
-  }, []);
-
   const renderProjectBlock = useCallback(
     (
       item: SidebarProjectEntry,
@@ -2565,11 +1829,9 @@ function ProjectModeList({
           onWorkspaceReorder={handleWorkspaceReorder}
           useNestable={platformIsNative}
           dragGestureHostActive={dragGestureHostActive}
-          onWorktreeCreated={handleWorktreeCreated}
           drag={dragState.drag}
           isDragging={dragState.isDragging}
           dragHandleProps={dragState.dragHandleProps}
-          creatingWorkspaceIds={creatingWorkspaceIds}
           activeWorkspaceSelection={activeWorkspaceSelection}
           hostBadgeByServerId={hostBadgeByServerId}
           supportsMultiplicityByServerId={supportsMultiplicityByServerId}
@@ -2583,7 +1845,6 @@ function ProjectModeList({
       expandedProjectKeys,
       toggleProjectWorkspacesExpanded,
       activeWorkspaceSelection,
-      handleWorktreeCreated,
       manualSort,
       parentGestureRef,
       dragGestureHostActive,
@@ -2599,7 +1860,6 @@ function ProjectModeList({
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
       entriesStore,
-      creatingWorkspaceIds,
     ],
   );
 
@@ -2629,14 +1889,16 @@ function ProjectModeList({
           projectIconByProjectViewKey,
           workspace.projectViewKey,
         )}
+        selected={isWorkspaceSelected({
+          selection: activeWorkspaceSelection,
+          serverId: workspace.serverId,
+          workspaceId: workspace.workspaceId,
+          enabled: selectionEnabled,
+        })}
         shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
         showShortcutBadge={showShortcutBadges}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
-        isCreating={creatingWorkspaceIds.has(workspace.workspaceId)}
-        selectionEnabled={selectionEnabled}
-        activeWorkspaceSelection={activeWorkspaceSelection}
-        onWorkspacePress={onWorkspacePress}
         drag={input?.drag}
         isDragging={input?.isDragging}
         dragHandleProps={input?.dragHandleProps}
@@ -2644,9 +1906,7 @@ function ProjectModeList({
     ),
     [
       activeWorkspaceSelection,
-      creatingWorkspaceIds,
       hostBadgeByServerId,
-      onWorkspacePress,
       selectionEnabled,
       shortcutIndexByWorkspaceKey,
       showShortcutBadges,
@@ -2864,115 +2124,7 @@ const styles = StyleSheet.create((theme) => ({
     top: theme.spacing[2] + 1,
     right: theme.spacing[2],
   },
-  workspaceRow: {
-    minHeight: scaleSidebarLayout(density.rowHeight, sidebarScale(theme.fontSize.base)),
-    marginBottom: scaleSidebarMetric(theme.spacing[0.5], sidebarScale(theme.fontSize.base)),
-    paddingVertical: scaleSidebarMetric(SIDEBAR_ROW_PADDING, sidebarScale(theme.fontSize.base)),
-    paddingLeft: theme.spacing[2],
-    paddingRight: SIDEBAR_CONTENT_END_INSET,
-    borderRadius: theme.borderRadius.lg,
-    flexDirection: "column",
-    alignItems: "stretch",
-    justifyContent: "center",
-    gap: theme.spacing[1],
-    userSelect: "none",
-  },
-  workspaceRowMain: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    width: "100%",
-  },
-  workspaceRowLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flex: 1,
-    minWidth: 0,
-  },
-  workspaceRowRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    flexShrink: 0,
-  },
-  workspaceRowHovered: {
-    backgroundColor: theme.colors.surfaceSidebarHover,
-  },
-  workspaceRowPressed: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  workspaceRowDragging: {
-    backgroundColor: theme.colors.surfaceSidebarSelected,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    transform: [{ scale: 1.02 }],
-    zIndex: 3,
-    ...theme.shadow.md,
-  },
   sidebarRowSelected: {
     backgroundColor: theme.colors.surfaceSidebarSelected,
-  },
-  workspaceRowContainer: {
-    position: "relative",
-  },
-  workspaceStatusDot: {
-    position: "relative",
-    width: WORKSPACE_STATUS_DOT_WIDTH,
-    height: 16,
-    borderRadius: theme.borderRadius.full,
-    flexShrink: 0,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  workspaceArchivingOverlay: {
-    ...StyleSheet.absoluteFill,
-    borderRadius: theme.borderRadius.lg,
-    backgroundColor: `${theme.colors.surface0}cc`,
-    alignItems: "center",
-    justifyContent: "center",
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    zIndex: 1,
-  },
-  workspaceArchivingText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    fontWeight: "600",
-  },
-  workspaceBranchText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    fontWeight: "400",
-    lineHeight: 20,
-    opacity: 0.76,
-    flex: 1,
-    minWidth: 0,
-  },
-  workspaceBranchTextCreating: {
-    opacity: 0.92,
-  },
-  workspaceBranchTextHovered: {
-    opacity: 1,
-  },
-  workspacePrBadgeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingLeft: WORKSPACE_STATUS_DOT_WIDTH + theme.spacing[2],
-  },
-  workspaceCreatingText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    flexShrink: 0,
-  },
-  kebabButton: {
-    padding: 2,
-    borderRadius: 4,
-    marginLeft: 2,
-  },
-  kebabButtonHovered: {
-    backgroundColor: theme.colors.interactionHighlight,
   },
 }));

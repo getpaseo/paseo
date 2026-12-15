@@ -1,5 +1,7 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
-import { BrowserWindow } from "electron";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-files";
+import { connect } from "node:net";
+import type { WebContents } from "electron";
 import { WebSocket, type RawData } from "ws";
 import {
   buildSshProxyArgs,
@@ -11,6 +13,7 @@ import {
 export interface LocalTransportTarget {
   transportType: "socket" | "pipe";
   transportPath: string;
+  serverId?: string;
 }
 
 export interface SshTransportTarget {
@@ -47,6 +50,7 @@ interface OpenTransportSessionInput {
 }
 
 export interface TransportEndpoint {
+  socketPath?: string;
   url: string;
   close: () => void;
   failureDetail: () => string | null;
@@ -65,7 +69,7 @@ export interface TransportWebSocket {
 
 export interface LocalTransportManagerDependencies {
   resolveEndpoint(target: TransportTarget): Promise<TransportEndpoint>;
-  createWebSocket(url: string): TransportWebSocket;
+  createWebSocket(url: string, socketPath?: string): TransportWebSocket;
   scheduleTimeout(callback: () => void, delayMs: number): () => void;
   emitEvent(payload: TransportEventPayload): void;
 }
@@ -79,27 +83,6 @@ export interface LocalTransportManager {
 
 const WS_ENDPOINT_PATH = "/ws";
 export const LOCAL_TRANSPORT_SETUP_TIMEOUT_MS = 30_000;
-
-function emitTransportEvent(payload: TransportEventPayload): void {
-  for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send("paseo:event:local-daemon-transport-event", payload);
-  }
-}
-
-/**
- * Build a WebSocket URL that connects through a Unix domain socket or Windows
- * named pipe.  The `ws` library supports these via the `ws+unix://` scheme:
- *
- *   ws+unix:///path/to/socket:/ws
- *   ws+unix://./pipe/paseo:/ws        (Windows named pipe)
- *
- * The part before `:` is the IPC path, the part after is the HTTP request
- * path used during the WebSocket upgrade handshake.
- */
-function buildLocalWebSocketUrl(target: LocalTransportTarget): string {
-  const ipcPath = target.transportPath;
-  return `ws+unix://${ipcPath}:${WS_ENDPOINT_PATH}`;
-}
 
 function describeTransportTarget(target: TransportTarget): string {
   if (target.transportType === "ssh") {
@@ -122,7 +105,15 @@ export function parseTransportTarget(value: unknown): TransportTarget {
     if (!transportPath) {
       throw new Error("Local transport path is required.");
     }
-    return { transportType: value.transportType, transportPath };
+    const serverId =
+      typeof value.serverId === "string" && value.serverId.trim().length > 0
+        ? value.serverId.trim()
+        : undefined;
+    return {
+      transportType: value.transportType,
+      transportPath,
+      ...(serverId ? { serverId } : {}),
+    };
   }
 
   if (value.transportType === "ssh") return parseSshTransportTarget(value);
@@ -174,12 +165,45 @@ export function buildSshArgs(target: SshTransportTarget): string[] {
 
 export { buildSshSpawnEnv, resolveSshFailureDetail };
 
+const WINDOWS_OWNER_PIPE_PREFIX = "\\\\.\\pipe\\paseo-owner-";
+
+/**
+ * Windows workers allocate a fresh random owner pipe on each start. When a
+ * Desktop client reconnects to a saved owner pipe for this home's daemon,
+ * follow the live `ownerEndpoint` published in `paseo.pid` without falling back
+ * to TCP. Custom pipes and other daemon identities dial `transportPath` as-is.
+ */
+export async function resolveLocalTransportSocketPath(
+  target: LocalTransportTarget,
+  readCurrentInstance: () => Promise<{
+    serverId?: string | null;
+    ownerEndpoint?: string;
+  } | null> = () => readDaemonInstance(resolvePaseoHome(process.env)),
+): Promise<string> {
+  if (
+    target.transportType !== "pipe" ||
+    !target.transportPath.startsWith(WINDOWS_OWNER_PIPE_PREFIX)
+  ) {
+    return target.transportPath;
+  }
+  const instance = await readCurrentInstance().catch(() => null);
+  if (!instance?.ownerEndpoint?.startsWith(WINDOWS_OWNER_PIPE_PREFIX)) {
+    return target.transportPath;
+  }
+  if (target.serverId && instance.serverId && instance.serverId !== target.serverId) {
+    return target.transportPath;
+  }
+  return instance.ownerEndpoint;
+}
+
 async function resolveTransportEndpoint(target: TransportTarget): Promise<TransportEndpoint> {
   if (target.transportType === "ssh") {
     return createSshProxy(target);
   }
+  const socketPath = await resolveLocalTransportSocketPath(target);
   return {
-    url: buildLocalWebSocketUrl(target),
+    url: `ws://localhost${WS_ENDPOINT_PATH}`,
+    socketPath,
     close: () => undefined,
     failureDetail: () => null,
   };
@@ -214,7 +238,7 @@ export function createLocalTransportManager(
     try {
       deps.emitEvent(payload);
     } catch {
-      // A renderer may disappear while the main process is broadcasting an event.
+      // A renderer may disappear before its event is delivered.
     }
   }
 
@@ -297,7 +321,7 @@ export function createLocalTransportManager(
 
     let ws: TransportWebSocket;
     try {
-      ws = deps.createWebSocket(endpoint.url);
+      ws = deps.createWebSocket(endpoint.url, endpoint.socketPath);
     } catch (error) {
       failOpeningSession(
         session,
@@ -450,33 +474,40 @@ export function createLocalTransportManager(
   return { open, send, close, closeAll };
 }
 
-const localTransportManager = createLocalTransportManager({
-  resolveEndpoint: resolveTransportEndpoint,
-  createWebSocket: (url) => new WebSocket(url),
-  scheduleTimeout: (callback, delayMs) => {
-    const timeout = setTimeout(callback, delayMs);
-    timeout.unref();
-    return () => clearTimeout(timeout);
-  },
-  emitEvent: emitTransportEvent,
-});
+const windowTransports = new Map<number, LocalTransportManager>();
 
-export function openLocalTransportSession(rawInput: unknown): void {
-  localTransportManager.open(rawInput);
+export function registerTransportWindow(contents: WebContents): void {
+  const { id } = contents;
+  const manager = createLocalTransportManager({
+    resolveEndpoint: resolveTransportEndpoint,
+    createWebSocket: (url, path) =>
+      new WebSocket(url, path ? { createConnection: () => connect(path) } : {}),
+    scheduleTimeout: (callback, delayMs) => {
+      const timeout = setTimeout(callback, delayMs);
+      timeout.unref();
+      return () => clearTimeout(timeout);
+    },
+    emitEvent: (payload) => contents.send("paseo:event:local-daemon-transport-event", payload),
+  });
+  windowTransports.set(id, manager);
+
+  // The main process owns the sockets, but their client lives only as long as this document.
+  contents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
+    if (isMainFrame && !isSameDocument) manager.closeAll();
+  });
+  contents.on("render-process-gone", manager.closeAll);
+  contents.once("destroyed", () => {
+    windowTransports.delete(id);
+    manager.closeAll();
+  });
 }
 
-export async function sendLocalTransportMessage(input: {
-  sessionId: string;
-  text?: string;
-  binaryBase64?: string;
-}): Promise<void> {
-  await localTransportManager.send(input);
-}
-
-export function closeLocalTransportSession(sessionId: string): void {
-  localTransportManager.close(sessionId);
+export function windowTransport(id: number | undefined): LocalTransportManager {
+  const manager = id === undefined ? undefined : windowTransports.get(id);
+  if (!manager) throw new Error("Missing desktop transport window.");
+  return manager;
 }
 
 export function closeAllTransportSessions(): void {
-  localTransportManager.closeAll();
+  for (const manager of windowTransports.values()) manager.closeAll();
 }

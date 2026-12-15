@@ -38,6 +38,7 @@ export interface NavigateToWorkspaceDeps extends PrepareWorkspaceTabDeps {
   revealTab: (workspaceKey: string, tabId: string | null) => void;
   revealWorkspace: (workspaceKey: string, surface?: "sidebar") => void;
   clearSettingsSidebarReturn?: () => void;
+  beforeNavigate?: () => void;
 }
 
 export interface NavigateToLastWorkspaceDeps extends NavigateToWorkspaceDeps {
@@ -87,6 +88,7 @@ export function navigateToWorkspace(
   input: NavigateToWorkspaceInput,
   deps: NavigateToWorkspaceDeps,
 ): string {
+  deps.beforeNavigate?.();
   if (input.surface !== "sidebar") {
     deps.clearSettingsSidebarReturn?.();
   }

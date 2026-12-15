@@ -661,7 +661,8 @@
     "nightlyWarning": "main 有更改的日子会构建新的 Nightly，可能会出问题。如果你日常工作依赖 Paseo，请选择稳定版。",
     "nightlySettings": "已经在使用桌面应用？前往 <setting>设置 → 关于 → 发布通道 → Nightly</setting>。何时安装 Nightly 仍由你的自动更新设置决定。",
     "nightlyUnavailable": "暂无 Nightly",
-    "nightlyMobile": "Nightly 包含桌面应用和 npm 服务端。移动应用跟随稳定版。",
+    "nightlyAndroidNote": "作为 Paseo Nightly 并行安装",
+    "nightlyIosNote": "会覆盖 App Store 版 Paseo。可随时从 App Store 重新安装以切回稳定版。",
     "reportIssue": "报告问题",
     "viewChanges": "查看更改"
   },

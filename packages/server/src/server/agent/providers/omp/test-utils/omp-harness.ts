@@ -99,6 +99,20 @@ export class OmpHarness {
     this.omp.failNextSubagentSubscription("events", error);
   }
 
+  failEventFilter(error: Error): void {
+    this.omp.queueSessionSetup((session) => {
+      session.eventFilterError = error;
+    });
+  }
+
+  eventFilterRequests() {
+    return this.omp.latestSession().eventFilterRequests;
+  }
+
+  waitForEventFilters(count: number): Promise<void> {
+    return this.omp.latestSession().waitForEventFilters(count);
+  }
+
   async start(
     config: Partial<AgentSessionConfig> = {},
     paseoTools?: PaseoToolCatalog,

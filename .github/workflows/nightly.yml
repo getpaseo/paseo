@@ -42,6 +42,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       commit: ${{ steps.plan.outputs.commit }}
       platforms: ${{ steps.plan.outputs.platforms }}
+      has_pending_ios: ${{ steps.plan.outputs.has_pending_ios }}
       publish: ${{ steps.mode.outputs.publish }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -156,7 +157,12 @@ jobs:
             exit 0
           fi
 
-          read -ra missing <<<"${PLATFORMS//npm/}"
+          missing=()
+          for candidate in $PLATFORMS; do
+            case "$candidate" in
+              macos|windows|linux) missing+=("$candidate") ;;
+            esac
+          done
           platform=all
           if [[ "${#missing[@]}" -eq 1 ]]; then
             platform="${missing[0]}"
@@ -191,9 +197,113 @@ jobs:
           scripts/run-workflow-and-wait.sh npm-release.yml "NPM Nightly $VERSION" \
             -f nightly_version="$VERSION" -f nightly_commit="$COMMIT"
 
+  android:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.platforms, 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.build.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Build Android Nightly APK
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          previous="$(node scripts/nightly-release.mjs find-android-run --repository "$GH_REPO" --version "$VERSION")"
+          if [[ -n "$previous" ]]; then
+            echo "Reusing the Android APK from run $previous."
+            echo "run_id=$previous" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          run_id="$(scripts/run-workflow-and-wait.sh android-apk-release.yml "Android Nightly $VERSION" \
+            -f tag="$NIGHTLY_TAG" -f checkout_ref="$COMMIT" -f nightly_version="$VERSION")" || true
+          test -n "$run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  ios:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' && ((needs.plan.outputs.action == 'build' && contains(needs.plan.outputs.platforms, 'ios')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      result_json: ${{ steps.build.outputs.result_json }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.commit || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Expo and EAS
+        uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Run iOS Nightly TestFlight workflow
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTION: ${{ needs.plan.outputs.action }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTION" == "skip" ]]; then
+            inputs_json='{"check_only":true,"replace_pending_review":false}'
+          else
+            mkdir -p nightly
+            gh release download "$NIGHTLY_TAG" --pattern nightly.json --dir nightly
+            changelog="$(node scripts/nightly-release.mjs testflight-changelog --state nightly/nightly.json --version "$VERSION")"
+            inputs_json="$(node -e 'process.stdout.write(JSON.stringify({ nightly_version: process.argv[1], nightly_commit: process.argv[2], changelog: process.argv[3], replace_pending_review: false, check_only: false }))' "$VERSION" "$COMMIT" "$changelog")"
+          fi
+
+          eas_output="$RUNNER_TEMP/eas-ios-workflow.json"
+          eas_status=0
+          (
+            cd packages/app
+            printf '%s' "$inputs_json" | npx eas workflow:run .eas/workflows/nightly-ios.yml --ref "$COMMIT" --non-interactive --wait --json > "$eas_output"
+          ) || eas_status=$?
+
+          result_json="$(node scripts/nightly-release.mjs parse-ios-result --file "$eas_output")"
+          echo "result_json=$result_json" >> "$GITHUB_OUTPUT"
+          exit "$eas_status"
+
   publish:
-    needs: [plan, desktop, npm]
-    if: ${{ !cancelled() && needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' }}
+    needs: [plan, desktop, npm, android, ios]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -202,6 +312,8 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.plan.outputs.version }}
       DESKTOP_RUN: ${{ needs.desktop.outputs.run_id }}
+      ANDROID_RUN: ${{ needs.android.outputs.run_id }}
+      IOS_RESULT_JSON: ${{ needs.ios.outputs.result_json }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -230,4 +342,6 @@ jobs:
             --version "$VERSION" \
             --platforms "$PLATFORMS" \
             --desktop-run "$DESKTOP_RUN" \
+            --android-run "$ANDROID_RUN" \
+            --ios-result-json "$IOS_RESULT_JSON" \
             --npm-result "$NPM_RESULT"
