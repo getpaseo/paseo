@@ -1,9 +1,13 @@
-import { access } from "node:fs/promises";
+import { access, readdir, rm, rmdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
-import { resolveManagedWorkspaceScope } from "../../../utils/managed-workspace.js";
+import {
+  recreateManagedWorkspaceRoot,
+  resolveManagedWorkspaceScopeAsync,
+  resolveOwnedManagedWorkspaceRoot,
+} from "../../../utils/managed-workspace.js";
 import {
   createRealpathAwarePathMatcher,
   isRealpathInsideRoot,
@@ -60,6 +64,9 @@ export interface WorkspaceBacking {
 export interface BackingDescriptor {
   path: string;
   isPaseoOwnedWorktree: boolean;
+  // True only for the exact `$PASEO_HOME/workspaces/<id>` directory of a Paseo-created
+  // projectless workspace. Nested, outside, and symlinked paths never qualify.
+  isPaseoOwnedDirectory: boolean;
   // True when the directory backs a worktree workspace (or a worktree-scope
   // archive), so a failed ownership proof means a Paseo worktree directory
   // is being left behind rather than a user's local checkout being ignored.
@@ -124,6 +131,95 @@ class ExternalDirectoryBacking implements WorkspaceBacking {
   async restore(): Promise<void> {
     throw new Error("External workspace directories cannot be recreated.");
   }
+}
+
+class ManagedDirectoryBacking implements WorkspaceBacking {
+  readonly key: string;
+  readonly path: string;
+  readonly ownedByPaseo = true;
+
+  constructor(
+    path: string,
+    private readonly dependencies: Pick<ArchiveDependencies, "paseoHome" | "sessionLogger">,
+  ) {
+    this.path = resolve(path);
+    this.key = normalizePathForIdentity(this.path);
+  }
+
+  async inspectDisposal(): Promise<WorkspaceArchiveWarning[]> {
+    let entries: number;
+    try {
+      entries = (await readdir(this.path)).length;
+    } catch (error) {
+      if (isErrnoException(error, "ENOENT")) {
+        return [];
+      }
+      throw error;
+    }
+    if (entries === 0) {
+      return [];
+    }
+    return [
+      {
+        code: "directory.not_empty",
+        params: { entries },
+        message:
+          entries === 1
+            ? "This workspace's folder contains 1 item that will be permanently deleted."
+            : `This workspace's folder contains ${entries} items that will be permanently deleted.`,
+      },
+    ];
+  }
+
+  async dispose(options: WorkspaceBackingDisposeOptions): Promise<WorkspaceBackingDisposeResult> {
+    try {
+      // Checked again here, not only when the backing was resolved: this is the call that deletes.
+      if (!(await resolveOwnedManagedWorkspaceRoot(this.path, this.dependencies.paseoHome))) {
+        return { status: "retained", reason: "Not a Paseo managed workspace directory." };
+      }
+      if (options.force) {
+        await rm(this.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } else {
+        // rmdir is the atomic emptiness check: it refuses if anything was written after inspect.
+        await rmdir(this.path);
+      }
+      return { status: "disposed" };
+    } catch (error) {
+      if (isErrnoException(error, "ENOENT")) {
+        return { status: "disposed" };
+      }
+      this.dependencies.sessionLogger?.warn(
+        { err: error, targetPath: this.path },
+        "Managed directory removal failed during archive; workspace already archived",
+      );
+      return {
+        status: "retained",
+        reason: describeManagedDisposalFailure(error),
+      };
+    }
+  }
+
+  async inspectRestore(): Promise<WorkspaceBackingRestoreInspection> {
+    if (await isDirectoryPresent(this.path)) {
+      return { status: "present" };
+    }
+    return { status: "restorable", action: "recreate_directory" };
+  }
+
+  async restore(): Promise<void> {
+    await recreateManagedWorkspaceRoot(this.path, this.dependencies.paseoHome);
+  }
+}
+
+function describeManagedDisposalFailure(error: unknown): string {
+  if (isErrnoException(error, "ENOTEMPTY") || isErrnoException(error, "EEXIST")) {
+    return "The workspace folder is not empty.";
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isErrnoException(error: unknown, code: string): boolean {
+  return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
 }
 
 class PaseoWorktreeBacking implements WorkspaceBacking {
@@ -229,6 +325,12 @@ export function createBackingFromDescriptor(
       descriptor,
     };
   }
+  if (descriptor.isPaseoOwnedDirectory) {
+    return {
+      backing: new ManagedDirectoryBacking(descriptor.path, dependencies),
+      descriptor,
+    };
+  }
   return {
     backing: new ExternalDirectoryBacking(descriptor.path),
     descriptor,
@@ -241,14 +343,21 @@ export async function resolveWorkspaceBackingDescriptor(
 ): Promise<BackingDescriptor> {
   const worktreeManagerPluginId = workspace.worktreeManagerPluginId ?? null;
   const untrustedSource = workspace.untrustedSource ?? null;
-  // Managed directories remain non-disposing in Phase 1; Phase 3 adds ManagedDirectoryBacking here.
-  if (
-    workspace.isPaseoOwnedDirectory ||
-    resolveManagedWorkspaceScope(workspace.cwd, dependencies.paseoHome)
-  ) {
+  const insideManagedWorkspaces = await resolveManagedWorkspaceScopeAsync(
+    workspace.cwd,
+    dependencies.paseoHome,
+  );
+  if (workspace.isPaseoOwnedDirectory || insideManagedWorkspaces) {
+    // Only a record Paseo created, sitting exactly on its managed root, is disposed. A record
+    // that claims a managed directory without that proof, or only lives inside one, is kept.
+    const managedRoot = await resolveOwnedManagedWorkspaceRoot(
+      workspace.cwd,
+      dependencies.paseoHome,
+    );
     return {
       path: resolve(workspace.cwd),
       isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: workspace.isPaseoOwnedDirectory === true && managedRoot !== null,
       expectsPaseoOwnership: false,
       registryProven: false,
       mainRepoRoot: null,
@@ -261,6 +370,7 @@ export async function resolveWorkspaceBackingDescriptor(
     return {
       path: resolve(workspace.worktreeRoot ?? workspace.cwd),
       isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: false,
       expectsPaseoOwnership: false,
       registryProven: false,
       mainRepoRoot: workspace.mainRepoRoot ?? null,
@@ -273,6 +383,7 @@ export async function resolveWorkspaceBackingDescriptor(
     return {
       path: resolve(workspace.worktreeRoot),
       isPaseoOwnedWorktree: true,
+      isPaseoOwnedDirectory: false,
       expectsPaseoOwnership: true,
       registryProven: true,
       mainRepoRoot: workspace.mainRepoRoot,
@@ -285,6 +396,7 @@ export async function resolveWorkspaceBackingDescriptor(
     return {
       path: resolve(workspace.cwd),
       isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: false,
       expectsPaseoOwnership: false,
       registryProven: false,
       mainRepoRoot: workspace.mainRepoRoot ?? null,
@@ -312,10 +424,12 @@ export async function resolveBackingDescriptorByPath(
   cwd: string,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
 ): Promise<BackingDescriptor> {
-  if (resolveManagedWorkspaceScope(cwd, dependencies.paseoHome)) {
+  if (await resolveManagedWorkspaceScopeAsync(cwd, dependencies.paseoHome)) {
+    // Resolved by path alone there is no record proving who created it: never disposed here.
     return {
       path: resolve(cwd),
       isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: false,
       expectsPaseoOwnership: false,
       registryProven: false,
       mainRepoRoot: null,
@@ -332,6 +446,7 @@ export async function resolveBackingDescriptorByPath(
   return {
     path: resolve(ownership.allowed && ownership.worktreePath ? ownership.worktreePath : cwd),
     isPaseoOwnedWorktree: ownership.allowed,
+    isPaseoOwnedDirectory: false,
     expectsPaseoOwnership: true,
     registryProven: false,
     mainRepoRoot: ownership.repoRoot ?? null,
@@ -402,47 +517,24 @@ export async function runBackingTeardownAndDisposal(input: {
   }
 
   const archivedWorkspaceIdSet = new Set(input.archivedWorkspaceIds);
-  const teardownTargets = input.teardownTargets.filter((target) =>
-    archivedWorkspaceIdSet.has(target.workspaceId),
-  );
-  const teardownPlan = await resolveCheckoutTeardownPlan(
-    dependencies,
-    descriptor,
-    teardownTargets,
-    input.checkoutWorkspaceIds,
-  );
-  const untrustedBacking =
-    teardownPlan.untrustedBacking || Boolean(await dependencies.isCheckoutUntrusted(backing.path));
-
-  try {
-    for (const teardownTarget of uniqueTeardownTargets(teardownPlan.allowedTargets)) {
-      checkpoint();
-      await runWorktreeTeardownCommands({
-        worktreePath: backing.path,
-        teardownCwd: teardownTarget.cwd,
-        repoRootPath: descriptor.mainRepoRoot ?? undefined,
-        prepareCommand: commandRunHook(dependencies.lifecycle, {
-          workspaceId: teardownTarget.workspaceId,
-          cwd: teardownTarget.cwd,
-          purpose: "teardown",
-        }),
-      });
+  let untrustedBacking = false;
+  if (descriptor.isPaseoOwnedWorktree) {
+    // Teardown commands and the untrusted marker belong to checkouts. A managed directory runs
+    // nothing and gets no marker file, so an empty one stays empty and rmdir can remove it.
+    const teardown = await runCheckoutTeardown({
+      dependencies,
+      resolved,
+      teardownTargets: input.teardownTargets.filter((target) =>
+        archivedWorkspaceIdSet.has(target.workspaceId),
+      ),
+      checkoutWorkspaceIds: input.checkoutWorkspaceIds,
+      requestId,
+      checkpoint,
+    });
+    if (teardown.status === "failed") {
+      return { removedDirectory: false, directoryLeftBehind: teardown.directoryLeftBehind };
     }
-  } catch (error) {
-    if (error instanceof WorktreeTeardownError) {
-      dependencies.sessionLogger?.warn(
-        { err: error, targetPath: backing.path, requestId },
-        "Worktree teardown failed during archive; workspace already archived",
-      );
-      return {
-        removedDirectory: false,
-        directoryLeftBehind: {
-          path: backing.path,
-          reason: error.message,
-        },
-      };
-    }
-    throw error;
+    untrustedBacking = teardown.untrustedBacking;
   }
 
   const remainingActive = await dependencies.listActiveWorkspaces();
@@ -474,6 +566,58 @@ export async function runBackingTeardownAndDisposal(input: {
       reason: disposal.reason,
     },
   };
+}
+
+async function runCheckoutTeardown(input: {
+  dependencies: ArchiveDependencies;
+  resolved: ResolvedWorkspaceBacking;
+  teardownTargets: Array<{ workspaceId: string; cwd: string }>;
+  checkoutWorkspaceIds: string[];
+  requestId: string;
+  checkpoint: () => void;
+}): Promise<
+  | { status: "completed"; untrustedBacking: boolean }
+  | { status: "failed"; directoryLeftBehind: { path: string; reason: string } }
+> {
+  const { dependencies, resolved, requestId, checkpoint } = input;
+  const { backing, descriptor } = resolved;
+  const teardownPlan = await resolveCheckoutTeardownPlan(
+    dependencies,
+    descriptor,
+    input.teardownTargets,
+    input.checkoutWorkspaceIds,
+  );
+  const untrustedBacking =
+    teardownPlan.untrustedBacking || Boolean(await dependencies.isCheckoutUntrusted(backing.path));
+
+  try {
+    for (const teardownTarget of uniqueTeardownTargets(teardownPlan.allowedTargets)) {
+      checkpoint();
+      await runWorktreeTeardownCommands({
+        worktreePath: backing.path,
+        teardownCwd: teardownTarget.cwd,
+        repoRootPath: descriptor.mainRepoRoot ?? undefined,
+        prepareCommand: commandRunHook(dependencies.lifecycle, {
+          workspaceId: teardownTarget.workspaceId,
+          cwd: teardownTarget.cwd,
+          purpose: "teardown",
+        }),
+      });
+    }
+  } catch (error) {
+    if (error instanceof WorktreeTeardownError) {
+      dependencies.sessionLogger?.warn(
+        { err: error, targetPath: backing.path, requestId },
+        "Worktree teardown failed during archive; workspace already archived",
+      );
+      return {
+        status: "failed",
+        directoryLeftBehind: { path: backing.path, reason: error.message },
+      };
+    }
+    throw error;
+  }
+  return { status: "completed", untrustedBacking };
 }
 
 async function resolveCheckoutTeardownPlan(

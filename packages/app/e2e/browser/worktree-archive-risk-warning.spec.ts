@@ -2,7 +2,7 @@ import { execSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Dialog, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -26,6 +26,7 @@ import {
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
+  answerArchiveWarning,
   pressArchiveShortcut,
   rowArchiveButton,
   undoButton,
@@ -51,22 +52,6 @@ async function refreshCheckout(client: DaemonClient, directory: string): Promise
   if (!refreshed.success) {
     throw new Error(`Failed to refresh checkout for ${directory}`);
   }
-}
-
-// The archive confirmation is a synchronous web `window.confirm()` that opens once the host has
-// listed what archiving would lose. Wait for the dialog itself: on web the click does
-// not resolve until it is answered, so answer it from the event.
-async function answerArchiveWarning(
-  page: Page,
-  answer: "accept" | "dismiss",
-  openArchive: () => Promise<void>,
-): Promise<Dialog> {
-  const warning = page.waitForEvent("dialog", { timeout: 10_000 }).then(async (dialog) => {
-    await (answer === "accept" ? dialog.accept() : dialog.dismiss());
-    return dialog;
-  });
-  await openArchive();
-  return await warning;
 }
 
 // A clean Paseo worktree's primary git action in the workspace header is Archive.

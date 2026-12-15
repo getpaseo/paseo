@@ -1869,7 +1869,7 @@ test.each(["outer", "inner"])(
   },
 );
 
-test("never deletes an enclosing Paseo worktree when archiving a managed directory record inside it", async () => {
+test("removes only the empty managed directory, never the enclosing Paseo worktree around it", async () => {
   const { repoDir } = createGitRepo();
   const outerHome = path.dirname(repoDir);
   const enclosing = await createWorktree({
@@ -1906,9 +1906,10 @@ test("never deletes an enclosing Paseo worktree when archiving a managed directo
   });
 
   expect(result.archivedWorkspaceIds).toEqual(["wks_1111111111111111"]);
-  expect(result.removedDirectory).toBe(false);
+  expect(result.removedDirectory).toBe(true);
   expect(existsSync(enclosing.worktreePath)).toBe(true);
-  expect(existsSync(managedDir)).toBe(true);
+  expect(existsSync(managedDir)).toBe(false);
+  expect(existsSync(path.join(nestedHome, "workspaces"))).toBe(true);
   expect(readFileSync(path.join(enclosing.worktreePath, "keep.txt"), "utf8")).toBe(
     "enclosing-worktree",
   );

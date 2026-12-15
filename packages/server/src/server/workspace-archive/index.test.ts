@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -513,5 +522,224 @@ describe("WorkspaceArchive safety engine", () => {
       removedDirectory: true,
     });
     expect(existsSync(worktree.worktreePath)).toBe(false);
+  });
+
+  describe("managed directory backing", () => {
+    function createManagedWorkspace(workspaceId = "wks_aaaaaaaaaaaaaaaa"): {
+      paseoHome: string;
+      managedDir: string;
+      workspace: ActiveWorkspaceRef;
+    } {
+      const { paseoHome } = createGitRepo();
+      const managedDir = path.join(paseoHome, "workspaces", workspaceId);
+      mkdirSync(managedDir, { recursive: true });
+      return {
+        paseoHome,
+        managedDir,
+        workspace: {
+          workspaceId,
+          cwd: managedDir,
+          kind: "directory",
+          worktreeRoot: null,
+          isPaseoOwnedWorktree: false,
+          isPaseoOwnedDirectory: true,
+          mainRepoRoot: null,
+        },
+      };
+    }
+
+    test("archives an empty managed directory silently and removes it", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+      const archive = createWorkspaceArchive(deps);
+
+      expect(await archive.inspect([workspace.workspaceId])).toEqual([
+        { workspaceId: workspace.workspaceId, warnings: [], error: null },
+      ]);
+      const result = await archive.archive({
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+        requestId: "req-empty",
+      });
+
+      expect(result).toMatchObject({
+        status: "archived",
+        archivedWorkspaceIds: [workspace.workspaceId],
+        removedDirectory: true,
+      });
+      expect(result).not.toHaveProperty("directoryLeftBehind");
+      expect(existsSync(managedDir)).toBe(false);
+      expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
+    });
+
+    test.each([
+      {
+        name: "a file",
+        populate: (dir: string) => writeFileSync(path.join(dir, "notes.txt"), "keep me\n"),
+        file: "notes.txt",
+      },
+      {
+        name: "a git init",
+        populate: (dir: string) =>
+          execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "pipe" }),
+        file: ".git/HEAD",
+      },
+    ])(
+      "blocks a non-empty managed directory ($name) with zero mutations",
+      async ({ populate, file }) => {
+        const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+        populate(managedDir);
+        const { deps, spies } = createDeps({
+          paseoHome,
+          activeWorkspaces: [workspace],
+          liveAgents: [{ id: "agent-idle", workspaceId: workspace.workspaceId, lifecycle: "idle" }],
+        });
+        const archive = createWorkspaceArchive(deps);
+        const message = "This workspace's folder contains 1 item that will be permanently deleted.";
+        const warning = { code: "directory.not_empty", params: { entries: 1 }, message };
+
+        expect(await archive.inspect([workspace.workspaceId])).toEqual([
+          { workspaceId: workspace.workspaceId, warnings: [warning], error: null },
+        ]);
+        const result = await archive.archive({
+          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+          requestId: "req-nonempty",
+        });
+
+        expect(result).toEqual({ status: "blocked", warnings: [warning] });
+        expect(spies.markWorkspaceArchiving).not.toHaveBeenCalled();
+        expect(spies.archiveAgent).not.toHaveBeenCalled();
+        expect(spies.archiveWorkspaceRecord).not.toHaveBeenCalled();
+        expect(existsSync(path.join(managedDir, file))).toBe(true);
+      },
+    );
+
+    test("pluralizes the entry count", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      writeFileSync(path.join(managedDir, "a.txt"), "a");
+      mkdirSync(path.join(managedDir, "sub"));
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+
+      const [entry] = await createWorkspaceArchive(deps).inspect([workspace.workspaceId]);
+
+      expect(entry?.warnings).toEqual([
+        {
+          code: "directory.not_empty",
+          params: { entries: 2 },
+          message: "This workspace's folder contains 2 items that will be permanently deleted.",
+        },
+      ]);
+    });
+
+    test("force deletes a non-empty managed directory including .git", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      execFileSync("git", ["init", "-b", "main"], { cwd: managedDir, stdio: "pipe" });
+      writeFileSync(path.join(managedDir, "work.txt"), "x");
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+
+      const result = await createWorkspaceArchive(deps).archive({
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+        force: true,
+        requestId: "req-force",
+      });
+
+      expect(result).toMatchObject({ status: "archived", removedDirectory: true });
+      expect(existsSync(managedDir)).toBe(false);
+    });
+
+    test("a file written between the check and a non-forced disposal survives", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      const { deps, spies } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+      const lateFile = path.join(managedDir, "late.txt");
+      // The record is archived after the check and before disposal: write the file there.
+      const writeLateFile = async () => writeFileSync(lateFile, "written mid-archive\n");
+      spies.archiveWorkspaceRecord.mockImplementationOnce(writeLateFile);
+
+      const result = await createWorkspaceArchive(deps).archive({
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+        requestId: "req-toctou",
+      });
+
+      expect(result).toMatchObject({
+        status: "archived",
+        removedDirectory: false,
+        directoryLeftBehind: { path: managedDir },
+      });
+      expect(readFileSync(lateFile, "utf8")).toBe("written mid-archive\n");
+    });
+
+    test("compat skipBuiltInChecks keeps a non-empty managed directory on disk", async () => {
+      const { paseoHome, managedDir, workspace } = createManagedWorkspace();
+      writeFileSync(path.join(managedDir, "legacy.txt"), "keep\n");
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+
+      const result = await createWorkspaceArchive(deps).archive({
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+        skipBuiltInChecks: true,
+        requestId: "req-legacy",
+      });
+
+      expect(result).toMatchObject({
+        status: "archived",
+        removedDirectory: false,
+        directoryLeftBehind: { path: managedDir },
+      });
+      expect(readFileSync(path.join(managedDir, "legacy.txt"), "utf8")).toBe("keep\n");
+    });
+
+    test("never disposes a path outside its own managed workspace root", async () => {
+      const { paseoHome } = createManagedWorkspace();
+      const outside = path.join(path.dirname(paseoHome), "outside");
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(path.join(outside, "precious.txt"), "x");
+      const symlinked = path.join(paseoHome, "workspaces", "wks_bbbbbbbbbbbbbbbb");
+      symlinkSync(outside, symlinked);
+      const nested = path.join(paseoHome, "workspaces", "wks_aaaaaaaaaaaaaaaa", "project");
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(path.join(nested, "kept.txt"), "x");
+      const workspaces: ActiveWorkspaceRef[] = [
+        {
+          workspaceId: "wks_bbbbbbbbbbbbbbbb",
+          cwd: symlinked,
+          kind: "directory",
+          worktreeRoot: null,
+          isPaseoOwnedWorktree: false,
+          isPaseoOwnedDirectory: true,
+          mainRepoRoot: null,
+        },
+        {
+          workspaceId: "wks_nested",
+          cwd: nested,
+          kind: "directory",
+          worktreeRoot: null,
+          isPaseoOwnedWorktree: false,
+          isPaseoOwnedDirectory: true,
+          mainRepoRoot: null,
+        },
+        {
+          workspaceId: "wks_outside",
+          cwd: outside,
+          kind: "directory",
+          worktreeRoot: null,
+          isPaseoOwnedWorktree: false,
+          isPaseoOwnedDirectory: true,
+          mainRepoRoot: null,
+        },
+      ];
+      const { deps } = createDeps({ paseoHome, activeWorkspaces: workspaces });
+      const archive = createWorkspaceArchive(deps);
+
+      for (const workspace of workspaces) {
+        const result = await archive.archive({
+          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+          force: true,
+          requestId: `req-${workspace.workspaceId}`,
+        });
+        expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+      }
+
+      expect(readFileSync(path.join(outside, "precious.txt"), "utf8")).toBe("x");
+      expect(readFileSync(path.join(nested, "kept.txt"), "utf8")).toBe("x");
+      expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
+    });
   });
 });

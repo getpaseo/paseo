@@ -1,5 +1,13 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +61,10 @@ function createGitRepo(): string {
 async function connectCapableClient(): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
-    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
+    capabilities: {
+      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+    },
   });
   await client.connect();
   return client;
@@ -305,3 +316,116 @@ test("CLI workspace archive and worktree archive exit 1 with *_ARCHIVE_BLOCKED a
     await capable.close();
   }
 }, 60_000);
+
+async function createProjectlessWorkspace(
+  client: DaemonClient,
+  title: string,
+): Promise<{ workspaceId: string; directory: string }> {
+  const created = await client.createWorkspace({ source: { kind: "managed_directory" }, title });
+  return { workspaceId: created.workspace!.id, directory: created.workspace!.workspaceDirectory };
+}
+
+async function activeWorkspaceIds(client: DaemonClient): Promise<string[]> {
+  return (await client.fetchWorkspaces()).entries.map((entry) => entry.id);
+}
+
+test("an empty projectless workspace archives silently, and Undo and Restore recreate its folder", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, directory } = await createProjectlessWorkspace(capable, "Empty chat");
+    expect(readdirSync(directory)).toEqual([]);
+
+    const inspected = await capable.inspectWorkspaceArchive([workspaceId]);
+    expect(inspected.results).toEqual([{ workspaceId, warnings: [], error: null }]);
+
+    const archived = await capable.archiveWorkspace(workspaceId);
+    expect(archived.error).toBeNull();
+    expect(archived.warnings ?? []).toEqual([]);
+    expect(archived.removedDirectory).toBe(true);
+    expect(archived.directoryLeftBehind).toBeUndefined();
+    expect(existsSync(directory)).toBe(false);
+    expect(await activeWorkspaceIds(capable)).not.toContain(workspaceId);
+
+    await capable.undoWorkspaceArchive(workspaceId);
+    expect(existsSync(directory)).toBe(true);
+    expect(readdirSync(directory)).toEqual([]);
+    expect(await activeWorkspaceIds(capable)).toContain(workspaceId);
+
+    await capable.archiveWorkspace(workspaceId);
+    expect(existsSync(directory)).toBe(false);
+    await expect(capable.inspectWorkspaceRecovery(workspaceId)).resolves.toMatchObject({
+      kind: "recoverable",
+      action: "recreate_directory",
+    });
+    await capable.restoreWorkspace(workspaceId);
+    expect(readdirSync(directory)).toEqual([]);
+    expect(await activeWorkspaceIds(capable)).toContain(workspaceId);
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("a non-empty projectless workspace blocks until forced, then Restore recreates it empty", async () => {
+  const capable = await connectCapableClient();
+  try {
+    const { workspaceId, directory } = await createProjectlessWorkspace(capable, "Has work");
+    writeFileSync(path.join(directory, "notes.txt"), "do not lose\n");
+    execFileSync("git", ["init", "-b", "main"], { cwd: directory, stdio: "pipe" });
+    const message = "This workspace's folder contains 2 items that will be permanently deleted.";
+
+    // The app asks first and only archives once the host has listed what it would delete.
+    const inspected = await capable.inspectWorkspaceArchive([workspaceId]);
+    expect(inspected.results).toEqual([
+      {
+        workspaceId,
+        warnings: [{ code: "directory.not_empty", params: { entries: 2 }, message }],
+        error: null,
+      },
+    ]);
+
+    const blocked = await capable.archiveWorkspace(workspaceId);
+    expect(blocked.archivedAt).toBeNull();
+    expect(blocked.warnings).toEqual([
+      { code: "directory.not_empty", params: { entries: 2 }, message },
+    ]);
+    expect(readFileSync(path.join(directory, "notes.txt"), "utf8")).toBe("do not lose\n");
+    expect(await activeWorkspaceIds(capable)).toContain(workspaceId);
+
+    const forced = await capable.archiveWorkspace(workspaceId, undefined, { force: true });
+    expect(forced.error).toBeNull();
+    expect(forced.removedDirectory).toBe(true);
+    expect(existsSync(directory)).toBe(false);
+
+    await capable.restoreWorkspace(workspaceId);
+    expect(readdirSync(directory)).toEqual([]);
+    expect(await activeWorkspaceIds(capable)).toContain(workspaceId);
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("a client without workspace_archive_warnings never loses a non-empty projectless folder", async () => {
+  const projectless = await connectCapableClient();
+  try {
+    const { workspaceId, directory } = await createProjectlessWorkspace(projectless, "Legacy");
+    mkdirSync(path.join(directory, "src"));
+    writeFileSync(path.join(directory, "src", "app.ts"), "keep\n");
+    const legacy = new DaemonClient({
+      url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+      capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    });
+    await legacy.connect();
+    try {
+      const archived = await legacy.archiveWorkspace(workspaceId);
+      expect(archived.error).toBeNull();
+      expect(archived.archivedAt).toBeTruthy();
+      expect(archived.removedDirectory).toBe(false);
+      expect(archived.directoryLeftBehind?.path).toBe(directory);
+      expect(readFileSync(path.join(directory, "src", "app.ts"), "utf8")).toBe("keep\n");
+    } finally {
+      await legacy.close();
+    }
+  } finally {
+    await projectless.close();
+  }
+}, 30_000);
