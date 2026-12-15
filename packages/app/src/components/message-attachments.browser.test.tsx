@@ -145,3 +145,18 @@ it("shows a short pair as chips in a roomy chat and as a summary in a narrow one
   expectInsideColumn("user-message");
   expectInsideColumn("attachment-summary");
 });
+
+it("names a sent workspace file without an extension by its name, not its path", async () => {
+  const path = "src/config/nested/deployment/Dockerfile";
+  const dockerfile: AgentAttachment = {
+    type: "text",
+    mimeType: "text/plain",
+    title: "Dockerfile",
+    text: `Workspace file: ${path}`,
+  };
+  await mountSent([dockerfile], { viewportWidth: 1000, columnWidth: 700 });
+
+  await expect.poll(() => container?.textContent ?? "").toContain("Dockerfile");
+  expect(container?.textContent).not.toContain("src/config");
+  expect(bounds("attachment-line").height).toBe(28);
+});

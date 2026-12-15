@@ -70,7 +70,7 @@ function sentAttachmentEntry(
   const path = attachment.type === "text" ? getSentWorkspaceFileSubtitle(attachment) : null;
   if (path) {
     const kind = fileKind(pill.title);
-    const type = kind.type === "file" ? kind.fileType : undefined;
+    const type = kind.type === "file" ? kind.fileType : "";
     return contentEntry({ key, content: { ...pill, subtitle: path }, type, kind, ...closed });
   }
   if (attachment.type === "text") {
