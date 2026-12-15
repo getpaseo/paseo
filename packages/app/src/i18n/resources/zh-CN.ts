@@ -2553,6 +2553,14 @@ export const zhCN: TranslationResources = {
     },
     and: "并",
   },
+  browserLogin: {
+    title: "登录 {{host}}",
+    realm: "网站提示：“{{realm}}”",
+    insecure: "此连接未加密。网络中的其他人可能会读取你的密码。",
+    username: "用户名",
+    password: "密码",
+    submit: "登录",
+  },
   renameModal: {
     rename: "重命名",
     saving: "正在保存...",

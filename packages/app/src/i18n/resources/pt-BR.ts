@@ -2622,6 +2622,14 @@ export const ptBR: TranslationResources = {
     },
     and: "e",
   },
+  browserLogin: {
+    title: "Entrar em {{host}}",
+    realm: "O site diz: “{{realm}}”",
+    insecure: "Esta conexão não é criptografada. Outras pessoas na rede podem ler sua senha.",
+    username: "Usuário",
+    password: "Senha",
+    submit: "Entrar",
+  },
   renameModal: {
     rename: "Renomear",
     saving: "Salvando...",

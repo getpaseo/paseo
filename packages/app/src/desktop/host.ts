@@ -145,6 +145,14 @@ export interface DesktopBrowserNewTabRequestEvent {
   url: string;
 }
 
+export interface DesktopBrowserLoginRequestEvent {
+  requestId: string;
+  browserId: string;
+  host: string;
+  realm: string;
+  url: string;
+}
+
 export interface DesktopAttachedBrowserRegistration {
   partition: string;
   browserId: string;
@@ -213,6 +221,11 @@ export interface DesktopBrowserBridge {
   removeProfile?: (input: { slug: string }) => Promise<BrowserProfileRemoveResult>;
   setShortcutPolicy?: (input: BrowserKeyboardPolicy) => Promise<void>;
   registerAttachedBrowser?: (input: DesktopAttachedBrowserRegistration) => Promise<void>;
+  // `credentials: null` means the user cancelled the HTTP sign-in prompt.
+  answerLogin?: (input: {
+    requestId: string;
+    credentials: { username: string; password: string } | null;
+  }) => void;
   unregisterWorkspaceBrowser?: (browserId: string) => Promise<void>;
   setWorkspaceActiveBrowser?: (input: {
     serverId: string;

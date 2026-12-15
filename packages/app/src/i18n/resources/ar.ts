@@ -2605,6 +2605,14 @@ export const ar: TranslationResources = {
     },
     and: "و",
   },
+  browserLogin: {
+    title: "تسجيل الدخول إلى {{host}}",
+    realm: "الموقع يقول: “{{realm}}”",
+    insecure: "هذا الاتصال غير مشفّر. قد يتمكن آخرون على الشبكة من قراءة كلمة المرور.",
+    username: "اسم المستخدم",
+    password: "كلمة المرور",
+    submit: "تسجيل الدخول",
+  },
   renameModal: {
     rename: "إعادة تسمية",
     saving: "جارٍ الحفظ...",

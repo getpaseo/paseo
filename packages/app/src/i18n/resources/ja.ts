@@ -2607,6 +2607,15 @@ export const ja: TranslationResources = {
     },
     and: "および",
   },
+  browserLogin: {
+    title: "{{host}} にサインイン",
+    realm: "サイトからのメッセージ: 「{{realm}}」",
+    insecure:
+      "この接続は暗号化されていません。ネットワーク上の他の人にパスワードを読み取られる可能性があります。",
+    username: "ユーザー名",
+    password: "パスワード",
+    submit: "サインイン",
+  },
   renameModal: {
     rename: "名前を変更",
     saving: "保存中...",

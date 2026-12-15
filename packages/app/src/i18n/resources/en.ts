@@ -2613,6 +2613,14 @@ export const en = {
     },
     and: "and",
   },
+  browserLogin: {
+    title: "Sign in to {{host}}",
+    realm: "The site says: “{{realm}}”",
+    insecure: "This connection is not encrypted. Others on the network could read your password.",
+    username: "Username",
+    password: "Password",
+    submit: "Sign in",
+  },
   renameModal: {
     rename: "Rename",
     saving: "Saving...",

@@ -80,6 +80,16 @@ import {
   setWorkspaceActivePaseoBrowserId,
   unregisterPaseoBrowserHost,
 } from "./features/browser-webviews/index.js";
+import { createBrowserLoginHandler } from "./features/browser-webviews/auth.js";
+import {
+  buildHttpErrorPageScript,
+  shouldShowHttpErrorPage,
+} from "./features/browser-webviews/auth-error-page.js";
+import {
+  BROWSER_LOGIN_ANSWER_CHANNEL,
+  BrowserLoginBroker,
+  waitForBrowserId,
+} from "./features/browser-webviews/auth-broker.js";
 import { isNamedBrowserProfileSlug, parseBrowserPartition } from "./features/browser-partition.js";
 import {
   clearPaseoBrowserProfile,
@@ -602,6 +612,17 @@ ipcMain.handle("paseo:browser:set-workspace-active-browser", (event, rawInput: u
   }
 });
 
+const browserLoginBroker = new BrowserLoginBroker();
+
+ipcMain.on(BROWSER_LOGIN_ANSWER_CHANNEL, (event, rawInput: unknown) => {
+  const input = (rawInput ?? {}) as { requestId?: unknown; credentials?: unknown };
+  browserLoginBroker.answer({
+    senderId: event.sender.id,
+    requestId: input.requestId,
+    credentials: input.credentials,
+  });
+});
+
 ipcMain.handle("paseo:browser:focus", (event, browserId: unknown): boolean => {
   if (typeof browserId !== "string" || browserId.trim().length === 0) {
     return false;
@@ -1033,6 +1054,43 @@ async function createWindow(
       showBrowserWebviewContextMenu(mainWindow, contents, params);
     });
     registerBrowserWebviewNavigationGuards(contents);
+    // Without a login handler Electron cancels HTTP Basic auth, so protected pages just fail.
+    const loginAbort = new AbortController();
+    contents.once("destroyed", () => loginAbort.abort());
+    contents.on(
+      "login",
+      createBrowserLoginHandler({
+        signal: loginAbort.signal,
+        prompt: async (request, signal) => {
+          const browserId = await waitForBrowserId({
+            getBrowserId: () => getPaseoBrowserIdForWebContents(contents),
+            signal,
+          });
+          if (!browserId) {
+            return null;
+          }
+          return browserLoginBroker.prompt({
+            host: mainWindow.webContents,
+            browserId,
+            request,
+            signal,
+          });
+        },
+      }),
+    );
+    // A cancelled sign-in leaves the server's empty 401, which would show a blank tab.
+    contents.on("did-navigate", (_navigateEvent, url, httpResponseCode, httpStatusText) => {
+      if (!shouldShowHttpErrorPage({ httpResponseCode })) {
+        return;
+      }
+      contents
+        .executeJavaScript(
+          buildHttpErrorPageScript({ url, httpResponseCode, statusText: httpStatusText }),
+        )
+        .catch((error: unknown) => {
+          log.warn("[browser-webview] failed to show the HTTP error page", error);
+        });
+    });
   });
 
   showWindowWhenReady(mainWindow, {

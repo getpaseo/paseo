@@ -34,7 +34,7 @@ function readDesktopBrowserNewTabRequest(payload: unknown): BrowserNewTabRequest
   };
 }
 
-function workspaceContainsBrowser(input: {
+export function workspaceContainsBrowser(input: {
   workspaceLayout: WorkspaceLayout | null | undefined;
   browserId: string;
 }): boolean {

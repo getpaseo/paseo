@@ -2611,6 +2611,14 @@ export const ko: TranslationResources = {
     },
     and: "그리고",
   },
+  browserLogin: {
+    title: "{{host}}에 로그인",
+    realm: "사이트 메시지: “{{realm}}”",
+    insecure: "이 연결은 암호화되지 않았습니다. 네트워크의 다른 사람이 비밀번호를 볼 수 있습니다.",
+    username: "사용자 이름",
+    password: "비밀번호",
+    submit: "로그인",
+  },
   renameModal: {
     rename: "이름 변경",
     saving: "저장하는 중...",
