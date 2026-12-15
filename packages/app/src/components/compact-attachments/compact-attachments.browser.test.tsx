@@ -141,3 +141,26 @@ it("offers no remove on a sent message's attachments", () => {
   expect(find("attachment-list")).toBeTruthy();
   expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
 });
+
+it("does not reopen the list when attachments grow again after dropping to one", () => {
+  mount(<CompactAttachments entries={sixFiles(noop).slice(0, 2)} />);
+  press(find("attachment-summary"));
+  expect(find("attachment-list")).toBeTruthy();
+
+  act(() =>
+    root?.render(
+      <CoreRegistriesProvider>
+        <CompactAttachments entries={sixFiles(noop).slice(0, 1)} />
+      </CoreRegistriesProvider>,
+    ),
+  );
+  act(() =>
+    root?.render(
+      <CoreRegistriesProvider>
+        <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />
+      </CoreRegistriesProvider>,
+    ),
+  );
+
+  expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
+});

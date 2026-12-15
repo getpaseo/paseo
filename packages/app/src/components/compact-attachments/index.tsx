@@ -28,13 +28,68 @@ export function CompactAttachments({
   /** Fill the width of the surface, as in the composer, rather than hug the content. */
   fill?: boolean;
 }) {
-  const { t } = useTranslation();
-  const [isListOpen, setIsListOpen] = useState(false);
   const [viewedImage, setViewedImage] = useState<AttachmentMetadata | null>(null);
   const viewedImageSource = useMemo<ImageLightboxSource | null>(
     () => (viewedImage ? { type: "attachment", metadata: viewedImage } : null),
     [viewedImage],
   );
+  const closeViewer = useCallback(() => setViewedImage(null), []);
+  const openEntry = useCallback((entry: AttachmentEntry) => {
+    openAttachmentEntry(entry, setViewedImage);
+  }, []);
+
+  const [only] = entries;
+  if (!only) return null;
+  return (
+    <>
+      {entries.length === 1 ? (
+        <AttachmentChip entry={only} disabled={disabled} onOpen={openEntry} />
+      ) : (
+        <AttachmentSummaryWithList
+          entries={entries}
+          disabled={disabled}
+          fill={fill}
+          onViewImage={setViewedImage}
+        />
+      )}
+      <AttachmentLightbox source={viewedImageSource} onClose={closeViewer} />
+    </>
+  );
+}
+
+/** Opens what an entry points at: an image in the viewer, anything else by its own action. */
+function openAttachmentEntry(
+  entry: AttachmentEntry,
+  viewImage: (metadata: AttachmentMetadata) => void,
+  beforeRun?: () => void,
+) {
+  const { open } = entry;
+  if (open === null) return;
+  if (open.type === "image") {
+    viewImage(open.metadata);
+    return;
+  }
+  beforeRun?.();
+  open.run();
+}
+
+/**
+ * The summary line and the sheet it opens. It exists only while there are several attachments,
+ * so the sheet's open state ends with them rather than reopening when more arrive.
+ */
+function AttachmentSummaryWithList({
+  entries,
+  disabled,
+  fill,
+  onViewImage,
+}: {
+  entries: readonly AttachmentEntry[];
+  disabled: boolean;
+  fill: boolean;
+  onViewImage: (metadata: AttachmentMetadata) => void;
+}) {
+  const { t } = useTranslation();
+  const [isListOpen, setIsListOpen] = useState(false);
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
     () => describeKinds(entries, (count) => t("composer.attachments.kindImage", { count })),
@@ -44,37 +99,26 @@ export function CompactAttachments({
 
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
-  const closeViewer = useCallback(() => setViewedImage(null), []);
-  const openEntry = useCallback((entry: AttachmentEntry) => {
-    const { open } = entry;
-    if (open === null) return;
-    if (open.type === "image") {
-      // The list stays open beneath the viewer, so closing the image returns to it.
-      setViewedImage(open.metadata);
-      return;
-    }
-    // Whatever the attachment opens belongs to the screen beneath the list.
-    setIsListOpen(false);
-    open.run();
-  }, []);
+  const openEntry = useCallback(
+    (entry: AttachmentEntry) => {
+      // The list stays open beneath the viewer, so closing the image returns to it. Whatever else
+      // an attachment opens belongs to the screen beneath the list.
+      openAttachmentEntry(entry, onViewImage, closeList);
+    },
+    [closeList, onViewImage],
+  );
 
-  if (entries.length === 0) return null;
-  const [only] = entries;
   return (
     <>
-      {entries.length === 1 && only ? (
-        <AttachmentChip entry={only} disabled={disabled} onOpen={openEntry} />
-      ) : (
-        <AttachmentSummary
-          entries={entries}
-          countLabel={countLabel}
-          kindsLabel={kindsLabel}
-          fill={fill}
-          onPress={openList}
-        />
-      )}
+      <AttachmentSummary
+        entries={entries}
+        countLabel={countLabel}
+        kindsLabel={kindsLabel}
+        fill={fill}
+        onPress={openList}
+      />
       <AdaptiveModalSheet
-        visible={isListOpen && entries.length > 1}
+        visible={isListOpen}
         onClose={closeList}
         header={header}
         contentStyle={SHEET_CONTENT}
@@ -82,7 +126,6 @@ export function CompactAttachments({
       >
         <AttachmentList entries={entries} disabled={disabled} onOpen={openEntry} />
       </AdaptiveModalSheet>
-      <AttachmentLightbox source={viewedImageSource} onClose={closeViewer} />
     </>
   );
 }
