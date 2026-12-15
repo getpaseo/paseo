@@ -11,7 +11,7 @@ import { parseAgentMessage } from "../agent/agent-messages/index.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { canRunRealProvider, createRealProviderClients } from "./real-provider-test-config.js";
 
 const CallToolResultSchema = z.object({
@@ -27,12 +27,12 @@ async function callAgentTool(
 ) {
   const url = new URL(`http://127.0.0.1:${port}/_internal/mcp/agents`);
   url.searchParams.set("callerAgentId", callerAgentId);
-  const token = readLocalCredential(paseoHome)!;
+  const requestInit = ownerRequest(paseoHome);
   const mcp = new Client({ name: "claude-steer-finish-test", version: "1.0.0" });
   try {
     await mcp.connect(
       new StreamableHTTPClientTransport(url, {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        requestInit,
       }),
     );
     return await mcp.callTool({ name, arguments: args });

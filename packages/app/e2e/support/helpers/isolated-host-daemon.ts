@@ -8,7 +8,8 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { ownerRequest } from "../../../../server/src/server/test-utils/owner-request";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -110,18 +111,9 @@ async function checkWebSocketUpgrade(port: number): Promise<void> {
   socket.close();
 }
 
-/**
- * Reads the server id from the daemon's status route. The route needs a bearer
- * on a password-protected daemon; the daemon accepts the local credential it
- * writes into its home before listening, as the CLI does for local status.
- */
 async function readServerId(port: number, paseoHome: string): Promise<string> {
-  const localCredential = await readFile(path.join(paseoHome, "local-credential"), "utf8").then(
-    (token) => token.trim(),
-    () => null,
-  );
   const response = await fetch(`http://127.0.0.1:${port}/api/status`, {
-    headers: localCredential ? { authorization: `Bearer ${localCredential}` } : {},
+    ...ownerRequest(paseoHome),
     signal: AbortSignal.timeout(1_000),
   });
   if (!response.ok) throw new Error(`Status request to port ${port} returned ${response.status}`);

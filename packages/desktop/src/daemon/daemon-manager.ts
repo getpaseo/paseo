@@ -9,7 +9,7 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
   isSameDaemonInstance,
-  readLocalCredentialForTarget,
+  ownerEndpoint,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
 import {
@@ -128,13 +128,6 @@ function getPaseoHome(): string {
   return resolvePaseoHome(process.env);
 }
 
-/** The local credential, only when `listen` is the daemon this desktop app manages. */
-export async function readDesktopManagedLocalCredential(listen: string): Promise<string | null> {
-  const instance = await readDaemonInstance(getPaseoHome());
-  if (!instance?.desktopManaged) return null;
-  return readLocalCredentialForTarget(getPaseoHome(), listen);
-}
-
 function logFilePath(): string {
   return path.join(getPaseoHome(), DAEMON_LOG_FILENAME);
 }
@@ -186,7 +179,7 @@ function statusFromDaemonProbe(
   return {
     serverId: typeof payload.serverId === "string" ? payload.serverId : "",
     status,
-    listen: typeof payload.listen === "string" ? payload.listen : null,
+    listen: processAlive ? ownerEndpoint(home) : null,
     hostname:
       status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
     pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
@@ -407,12 +400,12 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
       instance: input.instance,
       timeoutMs: 15_000,
       keepTerminals: keep,
-      requestShutdown: async (ready) => {
+      requestShutdown: async () => {
         await runCliJson([
           "daemon",
           "stop",
           "--host",
-          ready.listen,
+          ownerEndpoint(input.home),
           ...(keep ? ["--keep-terminals"] : []),
           "--json",
         ]);
@@ -512,10 +505,6 @@ export function createDaemonCommandHandlers(options?: {
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    desktop_local_credential: async (args) =>
-      typeof args?.listen === "string"
-        ? await readDesktopManagedLocalCredential(args.listen)
-        : null,
     start_desktop_daemon: () => startDaemon(),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(

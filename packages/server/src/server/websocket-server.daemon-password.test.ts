@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { WebSocket } from "ws";
 import { DaemonRpcError } from "@getpaseo/client";
 import { createTestPaseoDaemon, DaemonClient, type TestPaseoDaemon } from "./test-utils/index.js";
@@ -9,10 +7,7 @@ import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "./auth/password-attempt-limiter.js";
 import { readPersistedConfig, savePersistedConfig } from "./persisted-config.js";
 
-async function readLocalCredential(paseoHome: string): Promise<string> {
-  return (await readFile(path.join(paseoHome, "local-credential"), "utf8")).trim();
-}
-
+import { ownerEndpoint } from "./owner-endpoint.js";
 function waitForClose(ws: WebSocket, timeoutMs = 5_000): Promise<{ code: number; reason: string }> {
   return new Promise((resolve, reject) => {
     if (ws.readyState === WebSocket.CLOSED) {
@@ -78,7 +73,7 @@ describe("live daemon password management and session eviction", () => {
     }
   });
 
-  test("sets, changes, and removes password live with targeted eviction, tunnel revocation, HTTP/MCP enforcement, and local-credential recovery", async () => {
+  test("sets, changes, and removes password live with targeted eviction, tunnel revocation, HTTP/MCP enforcement, and IPC recovery", async () => {
     const testDaemon = await createTestPaseoDaemon({
       relayEnabled: false,
       mcpEnabled: true,
@@ -87,13 +82,12 @@ describe("live daemon password management and session eviction", () => {
     daemons.push(testDaemon);
     const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
     const httpBase = `http://127.0.0.1:${testDaemon.port}`;
-    const localToken = await readLocalCredential(testDaemon.paseoHome);
 
-    // 1. Connect local-credential client BEFORE any password exists.
+    // 1. Connect IPC client BEFORE any password exists.
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-desktop",
-      localCredential: () => localToken,
+      socketPath: ownerEndpoint(testDaemon.paseoHome),
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -274,7 +268,7 @@ describe("live daemon password management and session eviction", () => {
     expect(changeResult.disconnectedSessionCount).toBe(1);
     expect(await clientB2Close).toEqual({ code: 4401, reason: "Incorrect password" });
 
-    // 6. Local-credential client can recover (change and remove) without currentPassword!
+    // 6. IPC client can recover (change and remove) without currentPassword!
     const recoverResult = await localClient.setDaemonPassword({
       password: "local-recovered-789",
     });
@@ -345,12 +339,11 @@ describe("live daemon password management and session eviction", () => {
     });
     daemons.push(testDaemon);
     const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
-    const localToken = await readLocalCredential(testDaemon.paseoHome);
 
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-cli",
-      localCredential: () => localToken,
+      socketPath: ownerEndpoint(testDaemon.paseoHome),
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -400,12 +393,11 @@ describe("live daemon password management and session eviction", () => {
     });
     daemons.push(testDaemon);
     const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
-    const localToken = await readLocalCredential(testDaemon.paseoHome);
 
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: "local-env-check",
-      localCredential: () => localToken,
+      socketPath: ownerEndpoint(testDaemon.paseoHome),
       reconnect: { enabled: false },
     });
     await localClient.connect();
@@ -429,7 +421,6 @@ describe("live daemon password management and session eviction", () => {
     });
     daemons.push(testDaemon);
     const wsUrl = `ws://127.0.0.1:${testDaemon.port}/ws`;
-    const localToken = await readLocalCredential(testDaemon.paseoHome);
     const sharedClientId = "shared-client-id";
 
     // Remote password-authenticated client connects first with sharedClientId.
@@ -446,7 +437,7 @@ describe("live daemon password management and session eviction", () => {
     const localClient = new DaemonClient({
       url: wsUrl,
       clientId: sharedClientId,
-      localCredential: () => localToken,
+      socketPath: ownerEndpoint(testDaemon.paseoHome),
       reconnect: { enabled: false },
     });
     await localClient.connect();

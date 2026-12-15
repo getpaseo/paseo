@@ -255,7 +255,7 @@ function createServer(options?: {
   speechReadiness?: SpeechReadinessSnapshot | null;
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
-  auth?: { password: string; localCredential: () => string | null };
+  auth?: { password: string };
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -547,7 +547,6 @@ describe("relay external socket reconnect behavior", () => {
     const server = createServer({
       auth: {
         password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
-        localCredential: () => "local-token",
       },
     });
     try {
@@ -590,17 +589,15 @@ describe("relay external socket reconnect behavior", () => {
     }
   });
 
-  test("admits matching localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
+  test("rejects localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
     const protectedServer = createServer({
       auth: {
         password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
-        localCredential: () => "local-token",
       },
     });
     const passwordlessServer = createServer({
       auth: {
         password: "",
-        localCredential: () => "local-token",
       },
     });
     try {
@@ -625,12 +622,8 @@ describe("relay external socket reconnect behavior", () => {
           auth: { kind: "localCredential", token: "local-token" },
         }),
       );
-      await vi.waitFor(() => expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(1));
-      expect(
-        parseServerInfoStatusPayload(sentServerInfoEnvelopes(protectedSocket)[0]?.message?.payload)
-          ?.localCredentialAuth,
-      ).toBe(true);
-
+      await vi.waitFor(() => expect(protectedSocket.readyState).toBe(3));
+      expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(0);
       const passwordlessStaleSocket = new MockSocket();
       await asInternals<WebSocketServerInternals>(passwordlessServer).attachSocket(
         passwordlessStaleSocket,

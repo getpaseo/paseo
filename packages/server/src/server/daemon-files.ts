@@ -12,7 +12,7 @@ import {
 // Keep persisted-config schemas, daemon bootstrap, and terminal-worker reaping out of this graph.
 export { resolvePaseoHome } from "./paseo-home.js";
 export { ensurePrivateDirectory } from "./private-files.js";
-export { readLocalCredentialForTarget } from "./local-credential.js";
+export { ownerEndpoint } from "./owner-endpoint.js";
 export {
   isSamePidLock as isSameDaemonInstance,
   type PidLockInfo as DaemonInstance,

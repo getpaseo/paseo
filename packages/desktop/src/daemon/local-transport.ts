@@ -1,4 +1,5 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
+import { connect } from "node:net";
 import { BrowserWindow } from "electron";
 import { WebSocket, type RawData } from "ws";
 import {
@@ -47,6 +48,7 @@ interface OpenTransportSessionInput {
 }
 
 export interface TransportEndpoint {
+  socketPath?: string;
   url: string;
   close: () => void;
   failureDetail: () => string | null;
@@ -65,7 +67,7 @@ export interface TransportWebSocket {
 
 export interface LocalTransportManagerDependencies {
   resolveEndpoint(target: TransportTarget): Promise<TransportEndpoint>;
-  createWebSocket(url: string): TransportWebSocket;
+  createWebSocket(url: string, socketPath?: string): TransportWebSocket;
   scheduleTimeout(callback: () => void, delayMs: number): () => void;
   emitEvent(payload: TransportEventPayload): void;
 }
@@ -84,21 +86,6 @@ function emitTransportEvent(payload: TransportEventPayload): void {
   for (const win of BrowserWindow.getAllWindows()) {
     win.webContents.send("paseo:event:local-daemon-transport-event", payload);
   }
-}
-
-/**
- * Build a WebSocket URL that connects through a Unix domain socket or Windows
- * named pipe.  The `ws` library supports these via the `ws+unix://` scheme:
- *
- *   ws+unix:///path/to/socket:/ws
- *   ws+unix://./pipe/paseo:/ws        (Windows named pipe)
- *
- * The part before `:` is the IPC path, the part after is the HTTP request
- * path used during the WebSocket upgrade handshake.
- */
-function buildLocalWebSocketUrl(target: LocalTransportTarget): string {
-  const ipcPath = target.transportPath;
-  return `ws+unix://${ipcPath}:${WS_ENDPOINT_PATH}`;
 }
 
 function describeTransportTarget(target: TransportTarget): string {
@@ -179,7 +166,8 @@ async function resolveTransportEndpoint(target: TransportTarget): Promise<Transp
     return createSshProxy(target);
   }
   return {
-    url: buildLocalWebSocketUrl(target),
+    url: `ws://localhost${WS_ENDPOINT_PATH}`,
+    socketPath: target.transportPath,
     close: () => undefined,
     failureDetail: () => null,
   };
@@ -297,7 +285,7 @@ export function createLocalTransportManager(
 
     let ws: TransportWebSocket;
     try {
-      ws = deps.createWebSocket(endpoint.url);
+      ws = deps.createWebSocket(endpoint.url, endpoint.socketPath);
     } catch (error) {
       failOpeningSession(
         session,
@@ -452,7 +440,8 @@ export function createLocalTransportManager(
 
 const localTransportManager = createLocalTransportManager({
   resolveEndpoint: resolveTransportEndpoint,
-  createWebSocket: (url) => new WebSocket(url),
+  createWebSocket: (url, path) =>
+    new WebSocket(url, path ? { createConnection: () => connect(path) } : {}),
   scheduleTimeout: (callback, delayMs) => {
     const timeout = setTimeout(callback, delayMs);
     timeout.unref();

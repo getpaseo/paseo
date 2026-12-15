@@ -6,7 +6,7 @@ import path from "node:path";
 import type { Command } from "commander";
 import { WebSocketServer } from "ws";
 import { readPersistedConfig } from "@getpaseo/server/configuration";
-import { readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { ownerEndpoint, readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { isBearerTokenValidAsync } from "@getpaseo/server/auth";
 import {
   persistDaemonPasswordHash,
@@ -24,15 +24,13 @@ function promptSequence(values: string[]): PromptPassword {
   };
 }
 
-async function startFakeSetPasswordServer(options: { expectedToken: string }) {
+async function startFakeSetPasswordServer(home: string) {
   const seenHellos: Array<{ auth?: { kind?: string; token?: string; password?: string } }> = [];
   const seenSetRequests: Array<{ password: string | null; currentPassword?: string }> = [];
-  let acceptLocalCredential = false;
 
   const server = http.createServer();
   const wss = new WebSocketServer({ server, path: "/ws" });
   wss.on("connection", (ws) => {
-    let localAuth = false;
     ws.on("message", (raw) => {
       const frame = JSON.parse(raw.toString()) as {
         type: string;
@@ -46,30 +44,6 @@ async function startFakeSetPasswordServer(options: { expectedToken: string }) {
       };
       if (frame.type === "hello") {
         seenHellos.push({ auth: frame.auth });
-        if (frame.auth?.kind === "localCredential") {
-          if (!acceptLocalCredential || frame.auth.token !== options.expectedToken) {
-            ws.send(
-              JSON.stringify({
-                type: "hello.rejected",
-                reason: "incorrect_password",
-                accepts: ["password"],
-              }),
-            );
-            ws.close(4401, "Incorrect password");
-            return;
-          }
-          localAuth = true;
-        } else if (frame.auth?.kind !== "password" || frame.auth.password !== "old-secret") {
-          ws.send(
-            JSON.stringify({
-              type: "hello.rejected",
-              reason: "incorrect_password",
-              accepts: ["password"],
-            }),
-          );
-          ws.close(4401, "Incorrect password");
-          return;
-        }
         ws.send(
           JSON.stringify({
             type: "session",
@@ -84,7 +58,7 @@ async function startFakeSetPasswordServer(options: { expectedToken: string }) {
                 permissions: ["workspace.read", "workspace.write"],
                 passwordConfigured: true,
                 passwordManagedByEnv: false,
-                localCredentialAuth: localAuth,
+                localCredentialAuth: true,
                 features: { daemonPasswordManagement: true },
               },
             },
@@ -120,18 +94,11 @@ async function startFakeSetPasswordServer(options: { expectedToken: string }) {
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
+  await new Promise<void>((resolve) => server.listen(ownerEndpoint(home), resolve));
   return {
-    listen: `127.0.0.1:${address.port}`,
+    listen: "127.0.0.1:6767",
     seenHellos,
     seenSetRequests,
-    setAcceptLocalCredential: (value: boolean) => {
-      acceptLocalCredential = value;
-    },
     close: async () => {
       wss.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -300,12 +267,11 @@ describe("daemon set-password command", () => {
     expect(readPersistedConfig(home).daemon?.auth?.password).toBeUndefined();
   });
 
-  test("falls back to PASEO_PASSWORD when daemon rejects localCredential on set-password", async () => {
+  test("sets the password over IPC without sending PASEO_PASSWORD", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-cli-pw-fallback-"));
     homes.push(home);
     const previousPassword = process.env.PASEO_PASSWORD;
-    const token = "b".repeat(43);
-    const fakeServer = await startFakeSetPasswordServer({ expectedToken: token });
+    const fakeServer = await startFakeSetPasswordServer(home);
     await writeFile(
       path.join(home, "paseo.pid"),
       JSON.stringify({
@@ -316,7 +282,6 @@ describe("daemon set-password command", () => {
         listen: fakeServer.listen,
       }),
     );
-    await writeFile(path.join(home, "local-credential"), `${token}\n`);
 
     try {
       process.env.PASEO_PASSWORD = "old-secret";
@@ -330,44 +295,8 @@ describe("daemon set-password command", () => {
       );
       expect(okRes.data.appliedLive).toBe(true);
       expect(okRes.data.action).toBe("password_set");
-      expect(fakeServer.seenHellos).toEqual([
-        { auth: { kind: "localCredential", token } },
-        { auth: { kind: "password", password: "old-secret" } },
-      ]);
-      expect(fakeServer.seenSetRequests).toEqual([
-        { password: "new-secret", currentPassword: "old-secret" },
-      ]);
-
-      process.env.PASEO_PASSWORD = "wrong-secret";
-      await expect(
-        runSetPasswordCommand(
-          {
-            home,
-            daemonTarget: { kind: "instance", home },
-            promptPassword: promptSequence(["new-secret", "new-secret"]),
-          },
-          {} as Command,
-        ),
-      ).rejects.toMatchObject({
-        code: "AUTH_FAILED",
-        message: expect.stringContaining("Incorrect password"),
-      });
-
-      // Happy path: when localCredential is accepted, password is not needed or sent.
-      fakeServer.seenHellos.length = 0;
-      fakeServer.seenSetRequests.length = 0;
-      fakeServer.setAcceptLocalCredential(true);
-      const localRes = await runSetPasswordCommand(
-        {
-          home,
-          daemonTarget: { kind: "instance", home },
-          promptPassword: promptSequence(["local-secret", "local-secret"]),
-        },
-        {} as Command,
-      );
-      expect(localRes.data.appliedLive).toBe(true);
-      expect(fakeServer.seenHellos).toEqual([{ auth: { kind: "localCredential", token } }]);
-      expect(fakeServer.seenSetRequests).toEqual([{ password: "local-secret" }]);
+      expect(fakeServer.seenHellos).toEqual([{ auth: undefined }]);
+      expect(fakeServer.seenSetRequests).toEqual([{ password: "new-secret" }]);
     } finally {
       if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
       else process.env.PASEO_PASSWORD = previousPassword;

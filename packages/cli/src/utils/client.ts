@@ -10,7 +10,7 @@ import {
   waitForDaemonReady,
   resolvePaseoHome,
   type DaemonInstance,
-  readLocalCredentialForTarget,
+  ownerEndpoint,
 } from "@getpaseo/server/daemon-files";
 import { describeDaemonTarget, type DaemonTarget } from "./daemon-target.js";
 export type { DaemonTarget } from "./daemon-target.js";
@@ -28,7 +28,6 @@ export interface ConnectOptions {
   target: DaemonTarget;
   timeout?: number;
   instance?: DaemonInstance;
-  preferLocalCredential?: boolean;
 }
 export function resolveClientPaseoHome(
   target: DaemonTarget,
@@ -202,23 +201,6 @@ export function resolveDaemonPassword(host: string): string | undefined {
   return fromEnv && fromEnv.length > 0 ? fromEnv : undefined;
 }
 
-export function resolveDaemonCredential(
-  host: string,
-  home: string,
-  options?: { preferLocalCredential?: boolean },
-): { kind: "password"; password: string } | { kind: "localCredential"; token: string } | null {
-  if (options?.preferLocalCredential) {
-    const token = readLocalCredentialForTarget(home, host);
-    if (token) return { kind: "localCredential", token };
-    const password = resolveDaemonPassword(host);
-    return password ? { kind: "password", password } : null;
-  }
-  const password = resolveDaemonPassword(host);
-  if (password) return { kind: "password", password };
-  const token = readLocalCredentialForTarget(home, host);
-  return token ? { kind: "localCredential", token } : null;
-}
-
 function mapNodePlatform(platform: NodeJS.Platform): HelloClientPlatform {
   if (platform === "darwin") return "macos";
   if (platform === "linux") return "linux";
@@ -249,32 +231,18 @@ function resolveCliClientInfo(): HelloClientInfo {
 
 async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonClient> {
   const timeout = options.timeout ?? defaultConnectTimeout(options.target);
-  const host =
-    options.target.kind === "endpoint"
-      ? options.target.host
-      : (
-          await waitForDaemonReady(options.target.home, {
-            timeoutMs: timeout,
-            instance: options.instance,
-          })
-        ).listen;
   const home = resolveClientPaseoHome(options.target);
-  const password = resolveDaemonPassword(host);
-  const credential = resolveDaemonCredential(host, home, {
-    preferLocalCredential: options.preferLocalCredential,
-  });
-  const effectivePassword =
-    password ?? (credential?.kind === "password" ? credential.password : undefined);
+  if (options.target.kind === "instance")
+    await waitForDaemonReady(home, { timeoutMs: timeout, instance: options.instance });
+  const host = options.target.kind === "instance" ? ownerEndpoint(home) : options.target.host;
+  const password = options.target.kind === "endpoint" ? resolveDaemonPassword(host) : undefined;
   const client = createLeanHostClient(host, {
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),
     appVersion: resolveCliVersion(),
     capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
-    ...(effectivePassword ? { password: effectivePassword } : {}),
-    ...(credential?.kind === "localCredential"
-      ? { localCredential: () => readLocalCredentialForTarget(home, host) ?? undefined }
-      : {}),
+    ...(password ? { password } : {}),
     connectTimeoutMs: timeout,
     reconnect: { enabled: false },
   });

@@ -1,7 +1,6 @@
 import {
   createHostTransportFactory,
   type DaemonTransport,
-  type HostTransportOptions,
   type HostTransportSpec,
 } from "@getpaseo/client/node/lean";
 import {
@@ -34,14 +33,10 @@ export class TunnelHandshakeError extends Error {
   }
 }
 
-/** Returns the desktop-managed daemon's local credential when `listen` is that daemon. */
-export type LocalCredentialReader = NonNullable<HostTransportOptions["localCredential"]>;
-
 export interface OpenTunnelWireInput {
   target: HostTransportSpec;
   ticket: string;
   timeoutMs?: number;
-  localCredential?: LocalCredentialReader;
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
@@ -203,7 +198,6 @@ export async function openTunnelWireConnection(
   const transport = createHostTransportFactory(input.target, undefined, {
     sshEnv: buildSshSpawnEnv(),
     connectTimeoutMs: timeoutMs,
-    ...(input.localCredential ? { localCredential: input.localCredential } : {}),
   })({ url: TRANSPORT_URL });
   return await openTunnelOnTransport(transport, { ticket: input.ticket, timeoutMs });
 }

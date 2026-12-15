@@ -29,14 +29,18 @@ export async function upsertDesktopDaemonConnection(
   if (!serverId) {
     return { ok: false, error: "Desktop daemon did not return a server id." };
   }
-  if (store.getHosts().some((host) => host.serverId === serverId)) {
-    return { ok: true };
-  }
   const listenAddress = daemon.listen?.trim() ?? "";
+  const existing = store.getHosts().find((host) => host.serverId === serverId);
+  const connection = connectionFromListen(listenAddress);
+  if (existing) {
+    if (connection?.type !== "directSocket" && connection?.type !== "directPipe")
+      return { ok: true };
+    if (existing.connections.some((c) => c.id === connection.id)) return { ok: true };
+  }
   if (!listenAddress) {
     return { ok: false, error: "Desktop daemon did not return a listen address." };
   }
-  if (!connectionFromListen(listenAddress)) {
+  if (!connection) {
     return {
       ok: false,
       error: `Desktop daemon returned an unsupported listen address: ${listenAddress}`,

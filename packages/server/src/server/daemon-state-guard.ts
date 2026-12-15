@@ -39,6 +39,7 @@ const SECRET_TOP_LEVEL_DIRECTORIES = new Set(["terminal-worker"]);
  */
 const SECRET_TOP_LEVEL_PREFIXES = [
   "local-credential",
+  "owner.sock",
   "daemon-keypair.json",
   "hub-relationship",
   "hub-credentials.json",
