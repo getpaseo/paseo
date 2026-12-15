@@ -35,7 +35,7 @@ import {
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
-import { closeAllTransportSessions } from "./daemon/local-transport.js";
+import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
@@ -910,6 +910,7 @@ async function createWindow(
 
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
+  registerTransportWindow(mainWindow.webContents);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (

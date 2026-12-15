@@ -27,11 +27,7 @@ import {
   installCli,
   uninstallCli,
 } from "../integrations/cli-install/index.js";
-import {
-  openLocalTransportSession,
-  sendLocalTransportMessage,
-  closeLocalTransportSession,
-} from "./local-transport.js";
+import { windowTransport } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
   ExternalCliCommandError,
@@ -539,18 +535,19 @@ export function createDaemonCommandHandlers(options?: {
       attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     garbage_collect_attachment_files: (args, context) =>
       attachments.garbageCollectManagedAttachmentFiles(args ?? {}, context?.senderWebContentsId),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
-    send_local_daemon_transport_message: async (args) => {
-      await sendLocalTransportMessage(
+    open_local_daemon_transport: (args, context) =>
+      windowTransport(context?.senderWebContentsId).open(args),
+    send_local_daemon_transport_message: (args, context) => {
+      return windowTransport(context?.senderWebContentsId).send(
         args as { sessionId: string; text?: string; binaryBase64?: string },
       );
     },
-    close_local_daemon_transport: (args) => {
+    close_local_daemon_transport: (args, context) => {
       const sessionId =
         typeof args === "object" && args !== null && "sessionId" in args
           ? (args as { sessionId: string }).sessionId
           : "";
-      if (sessionId) closeLocalTransportSession(sessionId);
+      if (sessionId) windowTransport(context?.senderWebContentsId).close(sessionId);
     },
     check_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();
