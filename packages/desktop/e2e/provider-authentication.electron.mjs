@@ -78,6 +78,9 @@ export async function runAuthenticationRegression({
     await expect(page.getByText("Sign-in complete", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in again", exact: true })).toBeVisible();
     await page.screenshot({ path: path.join(artifactDir, "authentication-connected.png") });
+    await page.getByTestId("provider-detail-back").click();
+    await page.locator('[data-testid="settings-back-to-workspace"]:visible').click();
+    await page.waitForFunction(() => !location.pathname.startsWith("/settings"));
     return { externalUrl: url, electronPopups: popups.length, completed: true };
   } finally {
     await client.close();

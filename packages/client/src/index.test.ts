@@ -266,6 +266,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
 
   expect(Object.keys(paseo).sort()).toEqual([
     "agents",
+    "authentication",
     "config",
     "dispose",
     "hosts",

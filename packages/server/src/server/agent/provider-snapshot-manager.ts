@@ -412,6 +412,10 @@ export class ProviderSnapshotManager {
     for (const provider of providers) {
       this.catalogCache?.deleteProvider(provider);
     }
+    this.clearProviderSnapshots(providers);
+  }
+
+  private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
     for (const [key, catalogs] of this.catalogs) {
       for (const provider of providers) catalogs.delete(provider);
       if (catalogs.size === 0) this.catalogs.delete(key);
@@ -1101,7 +1105,7 @@ export class ProviderSnapshotManager {
     this.generation = generation;
     this.providerClients = clients;
     this.warnUnknownProviderOverrides();
-    this.invalidateProviders([...changed]);
+    this.clearProviderSnapshots([...changed]);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]);
