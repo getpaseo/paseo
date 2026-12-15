@@ -1,11 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile as writeFileAsync } from "fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { capturePrCheckoutState, createPullRequest, getCurrentBranch } from "./checkout-git.js";
+import {
+  capturePrCheckoutState,
+  createPullRequest,
+  getCurrentBranch,
+  resolveCheckoutDiffBase,
+} from "./checkout-git.js";
 import { createGitHubService } from "../services/github-service.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
 
@@ -163,6 +168,86 @@ it("pushes the approved SHA to a home-relative destination, not a checkout-relat
     expect(featureAt(lookalike)).toBe("");
   } finally {
     vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "preserves origin hooks when TMPDIR is symlinked",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "paseo-pr-hook-symlink-"));
+    try {
+      const { repo, remote } = initializeRepo(root, "parent");
+      const scratchTarget = join(root, "scratch");
+      const scratchAlias = join(root, "scratch-alias");
+      mkdirSync(scratchTarget);
+      symlinkSync(scratchTarget, scratchAlias);
+      vi.stubEnv("TMPDIR", scratchAlias);
+      git(repo, "switch", "-c", "feature");
+      git(repo, "commit", "--allow-empty", "-m", "Approved");
+      const approved = await capturePrCheckoutState(repo, "main");
+      git(repo, "commit", "--allow-empty", "-m", "Later local commit");
+      writeFileSync(
+        join(repo, ".git", "hooks", "pre-push"),
+        '#!/bin/sh\nprintf "%s\\n%s\\n" "$1" "$2" > hook-args\n',
+        { mode: 0o755 },
+      );
+      await createPullRequest(
+        repo,
+        {
+          title: "Approved",
+          head: approved.head,
+          base: approved.base,
+          approvedHeadSha: approved.headSha,
+          approvedPushUrls: approved.pushUrls,
+          approvedOriginConfig: approved.originConfig,
+        },
+        {
+          ...createGitHubService(),
+          createPullRequest: async () => ({ url: "https://example.com/pull/1", number: 1 }),
+        },
+      );
+      expect(readFileSync(join(repo, "hook-args"), "utf8")).toBe(`origin\n${remote}\n`);
+      expect(git(root, "--git-dir", remote, "rev-parse", "refs/heads/feature")).toBe(
+        approved.headSha,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it("snapshots the same exact default ref as the preview diff, even when local main tracks origin", async () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-pr-comparison-base-"));
+  try {
+    const { repo } = initializeRepo(root, "parent");
+    const upstream = join(root, "upstream.git");
+    git(root, "init", "--bare", upstream);
+    git(repo, "remote", "add", "upstream", upstream);
+    git(repo, "push", "upstream", "main");
+    git(repo, "fetch", "upstream", "main");
+    git(repo, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/main");
+    const originMain = git(repo, "rev-parse", "origin/main");
+    git(repo, "commit", "--allow-empty", "-m", "Initial upstream divergence");
+    git(repo, "push", "upstream", "main");
+    git(repo, "switch", "-c", "feature");
+    git(repo, "commit", "--allow-empty", "-m", "Feature");
+    const approved = await capturePrCheckoutState(repo);
+    expect(approved.base).toBe("main");
+    const comparisonRef = await resolveCheckoutDiffBase(repo, {
+      mode: "base",
+      baseRef: approved.base,
+    });
+    expect(comparisonRef).toBe("refs/remotes/upstream/main");
+    expect(approved.baseSha).toBe(git(repo, "rev-parse", "refs/remotes/upstream/main"));
+
+    git(repo, "push", "upstream", "HEAD:refs/heads/main");
+    const current = await capturePrCheckoutState(repo);
+    expect(git(repo, "rev-parse", "origin/main")).toBe(originMain);
+    expect(current).toEqual({ ...approved, baseSha: git(repo, "rev-parse", "upstream/main") });
+    expect(current.baseSha).not.toBe(approved.baseSha);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

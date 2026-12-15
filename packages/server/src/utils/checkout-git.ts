@@ -4974,8 +4974,10 @@ async function pushApprovedPullRequest(
       : null;
   const recursive =
     recurse === "on-demand" || recurse === "only" || implicitRecursion?.stdout.trim() === "true";
-  const scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-push-"));
+  let scratch = await mkdtemp(resolve(tmpdir(), "paseo-approved-push-"));
   try {
+    // Git resolves symlinks when reporting the absolute hook path.
+    scratch = await realpath(scratch);
     const gitDir = parseGitRevParsePath(
       (await runGitCommand(["rev-parse", "--absolute-git-dir"], { cwd })).stdout,
     );
@@ -5085,9 +5087,13 @@ export async function capturePrCheckoutState(
   if (!headRef.startsWith("refs/heads/"))
     throw new Error("Finish the rebase or attach a branch before preparing a PR");
   const head = headRef.slice("refs/heads/".length);
-  const { storedBaseRef, resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
-  const base = resolveOperationBaseRef({ storedBaseRef, resolvedBaseRef, requestedBaseRef });
+  const resolution = await resolveBaseRefForCwd(cwd, context);
+  const base = resolveOperationBaseRef({ ...resolution, requestedBaseRef });
   if (!head || !base) throw new Error("Unable to determine PR head and base");
+  const comparisonBase = await resolveBestComparisonBaseRef(
+    cwd,
+    exactComparisonBaseRef(resolution, base),
+  );
   const git = async (...args: string[]) => (await runGitCommand(args, { cwd })).stdout.trim();
   const originConfig = (await readPrRemoteConfig(cwd, "origin")).filter(
     ([key]) => key !== "url" && key !== "pushurl",
@@ -5096,7 +5102,7 @@ export async function capturePrCheckoutState(
     head,
     base,
     headSha: await git("rev-parse", "HEAD"),
-    baseSha: await git("rev-parse", await resolveBestComparisonBaseRef(cwd, base)),
+    baseSha: await git("rev-parse", comparisonBase),
     origin: await git("remote", "get-url", "origin"),
     pushUrls: (await git("remote", "get-url", "--push", "--all", "origin")).split("\n"),
     originConfig,
