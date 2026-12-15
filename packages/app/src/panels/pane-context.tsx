@@ -96,6 +96,10 @@ export function PaneFocusProvider({
   return <PaneFocusContext.Provider value={value}>{children}</PaneFocusContext.Provider>;
 }
 
+export function useEnclosingPane(): PaneContextValue | null {
+  return useContext(PaneContext);
+}
+
 export function usePaneContext(): PaneContextValue {
   const value = useContext(PaneContext);
   invariant(value, "PaneContext is required");

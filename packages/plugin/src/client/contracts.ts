@@ -559,6 +559,8 @@ export type PluginTimelineTransformerContribution<
   : never;
 
 export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps {
+  /** Electron only. Opens an HTTP(S) link beside the conversation in its own workspace. */
+  readonly openBrowserBeside?: (url: string) => void;
   agentId: string;
   item: {
     type: "plugin";
