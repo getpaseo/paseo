@@ -4394,7 +4394,7 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     },
   });
   try {
-    const envs = manager.listProviderEnvironments();
+    const envs = await manager.listProviderEnvironments();
     expect(
       envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
         provider,
@@ -4437,6 +4437,66 @@ test("listProviderEnvironments returns enabled env-configured providers with bas
     expect(envs[0]!.env.CLAUDE_CONFIG_DIR).toBe("/tmp/claude-work");
     expect(envs[0]!.env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe("/tmp/claude-work-secure");
     expect(envs[1]!.env.CODEX_HOME).toBe("/tmp/codex-work");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("listProviderEnvironments resolves registration.command asynchronously for plugin providers without override.command", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "resolved-plugin": {
+        env: { HOME: "/tmp/resolved-plugin" },
+      },
+      "missing-plugin": {
+        env: { HOME: "/tmp/missing-plugin" },
+      },
+    },
+  });
+  try {
+    manager.replacePluginProviders([
+      {
+        id: "resolved-plugin",
+        label: "Resolved Plugin",
+        command: [process.execPath, "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+      {
+        id: "missing-plugin",
+        label: "Missing Plugin",
+        command: ["paseo-nonexistent-plugin-cli-binary", "acp"],
+        async connect() {
+          throw new Error("must not connect");
+        },
+      },
+    ]);
+    const envs = await manager.listProviderEnvironments();
+    expect(
+      envs.map(({ provider, label, configuredEnvKeys, launch }) => ({
+        provider,
+        label,
+        configuredEnvKeys,
+        launch,
+      })),
+    ).toEqual([
+      {
+        provider: "resolved-plugin",
+        label: "Resolved Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: { command: expect.any(String), args: ["acp"] },
+      },
+      {
+        provider: "missing-plugin",
+        label: "Missing Plugin",
+        configuredEnvKeys: ["HOME"],
+        launch: undefined,
+      },
+    ]);
+    expect(envs[0]!.launch!.command).not.toBe("resolved-plugin");
   } finally {
     await manager.shutdown();
     manager.destroy();

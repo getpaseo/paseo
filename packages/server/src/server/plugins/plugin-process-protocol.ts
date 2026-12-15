@@ -55,6 +55,7 @@ export interface PluginUsageSourceMetadata {
   label: string;
   provider?: string;
   providers?: string[];
+  locatorEnvKeys?: string[];
   icon?: string;
   refresh?: "automatic" | "manual";
   cacheTtlMs?: number;
@@ -312,6 +313,7 @@ const usageSourceMetadataSchema = z
     label: z.string().min(1),
     provider: z.string().min(1).optional(),
     providers: z.array(z.string().min(1)).optional(),
+    locatorEnvKeys: z.array(z.string().min(1)).optional(),
     icon: z.string().optional(),
     refresh: z.enum(["automatic", "manual"]).optional(),
     cacheTtlMs: z.number().finite().positive().optional(),
