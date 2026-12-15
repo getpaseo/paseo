@@ -9,6 +9,7 @@ import {
   createProviderEnvSpec,
   migrateProviderSettings,
   ProviderOverrideSchema,
+  ProviderOverridesSchema,
   resolveProviderLaunch,
   resolveProviderCommandPrefix,
   sanitizeProviderEnvOverlay,
@@ -556,6 +557,22 @@ describe("migrateProviderSettings", () => {
           PATH: "/custom/bin",
         },
       },
+    });
+  });
+
+  test("loads overrides for providers pruned from this build", () => {
+    const providers = ProviderOverridesSchema.parse({
+      copilot: { enabled: false },
+      opencode: { extends: "acp", command: ["opencode", "acp"] },
+      pi: { enabled: false },
+      omp: { enabled: false },
+    });
+
+    expect(providers).toEqual({
+      copilot: { enabled: false },
+      opencode: { extends: "acp", command: ["opencode", "acp"] },
+      pi: { enabled: false },
+      omp: { enabled: false },
     });
   });
 });

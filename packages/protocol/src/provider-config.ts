@@ -78,6 +78,7 @@ export const ProviderOverridesSchema = z
   .record(z.string(), ProviderOverrideSchema)
   .superRefine((providers, ctx) => {
     const builtinProviderIdSet = new Set<string>(BUILTIN_PROVIDER_IDS);
+    const legacyBuiltinProviderIdSet = new Set<string>(LEGACY_BUILTIN_PROVIDER_IDS);
     const validExtendsValues = new Set<string>([
       ...BUILTIN_PROVIDER_IDS,
       ...LEGACY_BUILTIN_PROVIDER_IDS,
@@ -97,7 +98,12 @@ export const ProviderOverridesSchema = z
       // Config loads before plugin registration. An entry without extends is an override;
       // registry construction decides whether its provider exists. Configurable plugin IDs
       // use this existing config alphabet; dots/underscores remain registration-only.
-      if (!isBuiltinProvider && provider.extends && !provider.label) {
+      if (
+        !isBuiltinProvider &&
+        !legacyBuiltinProviderIdSet.has(providerId) &&
+        provider.extends &&
+        !provider.label
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [providerId, "label"],
