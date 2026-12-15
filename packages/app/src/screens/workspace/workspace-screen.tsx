@@ -2071,8 +2071,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   );
 
   const fileActions = useWorkspaceFileActions({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     workspaceRoot: workspaceDirectory ?? "",
   });
 
@@ -3489,8 +3488,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   ]);
 
   const { revealDirectory } = useFileExplorerActions({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     workspaceRoot: workspaceDirectory,
   });
   const openMarkdownFile = useStableEvent((location: WorkspaceFileLocation) => {

@@ -3,6 +3,7 @@ import type {
   AssistantFileLinkPath,
   AssistantFileLinkSource,
 } from "@/assistant-file-links";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface Point {
   x: number;
@@ -16,7 +17,7 @@ export interface LinkMenuLink {
 
 export interface LinkMenuWorkspace {
   serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef | null;
   workspaceRoot: string;
 }
 

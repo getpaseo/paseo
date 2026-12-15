@@ -8,6 +8,7 @@ import {
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
@@ -301,7 +302,13 @@ const MarkdownPart = memo(function MarkdownPart({
     const link = readLink(pressed);
     const { serverId, workspaceId, workspaceRoot } = environment;
     const workspace =
-      !httpsOnly && serverId && workspaceRoot ? { serverId, workspaceId, workspaceRoot } : null;
+      !httpsOnly && serverId && workspaceRoot
+        ? {
+            serverId,
+            workspace: parseWorkspaceRef({ serverId, workspaceId }),
+            workspaceRoot,
+          }
+        : null;
     const describeUrl = (url: string): LinkMenuSubject | null => {
       const classified = classifyLink(url);
       if (classified.kind === "block") return null;
