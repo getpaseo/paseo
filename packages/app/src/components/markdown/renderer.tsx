@@ -8,7 +8,6 @@ import {
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { parseWorkspaceRef } from "@/workspace/ref";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
@@ -300,26 +299,31 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
     const link = readLink(pressed);
-    const { serverId, workspaceId, workspaceRoot } = environment;
-    const workspace =
+    const { serverId, workspace, workspaceRoot } = environment;
+    const linkWorkspace =
       !httpsOnly && serverId && workspaceRoot
         ? {
             serverId,
-            workspace: parseWorkspaceRef({ serverId, workspaceId }),
+            workspace: workspace ?? null,
             workspaceRoot,
           }
         : null;
     const describeUrl = (url: string): LinkMenuSubject | null => {
       const classified = classifyLink(url);
       if (classified.kind === "block") return null;
-      return { kind: "link", linkKind: classified.kind, url: classified.url, workspace };
+      return {
+        kind: "link",
+        linkKind: classified.kind,
+        url: classified.url,
+        workspace: linkWorkspace,
+      };
     };
     if (link.kind === "web") return describeUrl(link.url);
     if (link.kind !== "source") return null;
     const inspection = actions.inspect(link.source);
     if (inspection?.kind === "url") return describeUrl(inspection.url);
-    if (!inspection || !workspace) return null;
-    return { kind: "path", source: link.source, inspection, workspace };
+    if (!inspection || !linkWorkspace) return null;
+    return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
   });
   const pressImage = useStableEvent(({ url }: { url: string }) => {
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });

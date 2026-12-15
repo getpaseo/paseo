@@ -1,14 +1,16 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useFileFilterStore } from "@/file-explorer/filter/internal/store";
 import { selectRevealedExplorerPath, useExplorerRevealStore } from "@/file-explorer/reveal-request";
 import {
   expandWorkspaceExplorerPaths,
+  openWorkspaceExplorerDirectory,
   revealWorkspaceExplorerDirectory,
   revealWorkspaceExplorerEntry,
 } from "@/file-explorer/workspace-tree";
 import { selectExpandedPathsForWorkspace, usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
+import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { workspaceRef } from "@/workspace/ref";
 
 type DirectoryEntries = Record<
@@ -39,6 +41,12 @@ describe("workspace file explorer cross-host isolation", () => {
     usePanelStore.setState({ expandedPathsByWorkspace: {} });
     useExplorerRevealStore.setState({ pathByWorkspaceKey: {} });
     useFileFilterStore.setState({ queryByWorkspaceKey: {} });
+    useWorkspaceLayoutStore.setState({
+      layoutByWorkspace: {},
+      explorerSidebarPaneIdByWorkspace: {},
+      sidePaneIdByWorkspace: {},
+      splitSizesByWorkspace: {},
+    });
 
     const sessions = useSessionStore.getState();
     sessions.initializeSession(
@@ -120,5 +128,32 @@ describe("workspace file explorer cross-host isolation", () => {
     expect(usePanelStore.getState().expandedPathsByWorkspace).toEqual({
       "host-a:ws-shared": [".", "legacy", "src"],
     });
+  });
+
+  it("opens the Files view and reveals a directory only for the target host workspace", async () => {
+    useFileFilterStore.getState().setQuery(hostA, "query-a");
+    useFileFilterStore.getState().setQuery(hostB, "query-b");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      workspaceRoot: "/repo-a",
+      directoryPath: "src",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
+        ".",
+        "src",
+      ]),
+    );
+    expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostB)).toBeUndefined();
+    expect(useFileFilterStore.getState().queryByWorkspaceKey[hostA.key]).toBe("");
+    expect(useFileFilterStore.getState().queryByWorkspaceKey[hostB.key]).toBe("query-b");
+    const layoutA = useWorkspaceLayoutStore.getState().layoutByWorkspace[hostA.key];
+    expect(layoutA && collectAllTabs(layoutA.root).map((tab) => tab.target.kind)).toContain(
+      "files",
+    );
+    expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[hostB.key]).toBeUndefined();
   });
 });

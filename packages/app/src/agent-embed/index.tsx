@@ -12,7 +12,7 @@ import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-co
 import { RetainedChatContent } from "@/panels/retained-chat-content";
 import { useSessionStore } from "@/stores/session-store";
 import { useViewedAgent } from "@/timeline/use-viewed-agent";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import { useClaimFocusProps } from "./claim-focus";
 import { useEmbedFocus, useEmbedSurfaceActive } from "./focus";
@@ -64,14 +64,17 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
   });
   const workspace = parseWorkspaceRef({ serverId, workspaceId });
   const isCompact = useIsCompactFormFactor();
-  const openWorkspaceDirectory = useCallback(() => {
-    if (!workspace) return;
-    openExplorerSidebarView({
-      isCompact,
-      workspaceKey: workspace.key,
-      view: "files",
-    });
-  }, [isCompact, workspace]);
+  const openWorkspaceDirectory = useCallback(
+    (directoryPath: string) => {
+      if (!workspace) return;
+      openWorkspaceExplorerDirectory({
+        workspace,
+        directoryPath,
+        isCompact,
+      });
+    },
+    [isCompact, workspace],
+  );
 
   return (
     <View {...claimProps} style={styles.root} testID={testID}>

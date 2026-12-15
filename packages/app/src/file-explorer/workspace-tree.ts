@@ -9,6 +9,8 @@ import { revealExplorerDirectory, revealExplorerEntry } from "@/file-explorer/tr
 import { i18n } from "@/i18n/i18next";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type AgentFileExplorerState } from "@/stores/session-store";
+import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
+import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 /** The tree being driven: its workspace identity and the directory it lists. */
@@ -124,4 +126,29 @@ export async function revealWorkspaceExplorerEntry(
     showWorkspaceExplorerEntry(tree.workspace, entryPath);
   }
   return found;
+}
+
+/** Reveals a directory in the workspace Files tree and opens the Files explorer view. */
+export function openWorkspaceExplorerDirectory({
+  workspace,
+  workspaceRoot,
+  directoryPath,
+  isCompact,
+}: {
+  workspace: WorkspaceRef;
+  workspaceRoot?: string | null;
+  directoryPath: string;
+  isCompact: boolean;
+}): void {
+  const resolvedRoot =
+    workspaceRoot?.trim() ||
+    selectWorkspace(useSessionStore.getState(), workspace.serverId, workspace.workspaceId)
+      ?.workspaceDirectory ||
+    null;
+  void revealWorkspaceExplorerDirectory({ workspace, workspaceRoot: resolvedRoot }, directoryPath);
+  openExplorerSidebarView({
+    isCompact,
+    workspaceKey: workspace.key,
+    view: "files",
+  });
 }
