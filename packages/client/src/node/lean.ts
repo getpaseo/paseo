@@ -1,11 +1,6 @@
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
-import {
-  DaemonClientCore,
-  ProjectRemoveBlockedError,
-  type DaemonClientConfig,
-  type RemoveProjectOptions,
-} from "../daemon-client-core.js";
+import { DaemonClientCore, type DaemonClientConfig } from "../daemon-client-core.js";
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
 import { HostTransportBudget } from "./buffering.js";
 import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
@@ -17,7 +12,7 @@ export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
-export { DaemonClientCore, ProjectRemoveBlockedError, type RemoveProjectOptions };
+export { DaemonClientCore };
 export {
   createTerminalActions,
   type PaseoTerminal,

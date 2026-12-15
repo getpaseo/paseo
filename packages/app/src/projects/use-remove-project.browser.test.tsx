@@ -603,4 +603,65 @@ describe("useRemoveProject confirmation impact", () => {
     expect(onRemoved).not.toHaveBeenCalled();
     await expect.poll(() => document.body.textContent).toContain("archive check failed");
   });
+
+  it("uses the warning-only confirmation message when a mid-flight block returns for a project with zero cached workspaces", async () => {
+    const confirmSpy = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(true)
+      .mockReturnValueOnce(true);
+
+    const { trigger, removeProjectByServer, onRemoved } = await mountRemoveProjectHook({
+      hosts: [
+        {
+          serverId: SERVER_ID,
+          projectId: PROJECT_ID,
+          workspaceArchiveWarnings: true,
+          workspaces: [],
+          removeProjectImpl: async (_projectId, options) => {
+            const force = typeof options === "object" ? options.force : false;
+            if (!force) {
+              throw new ProjectRemoveBlockedError(
+                "1 file has uncommitted changes that will be deleted.",
+                {
+                  projectId: PROJECT_ID,
+                  removedWorkspaceIds: [],
+                  blocked: [
+                    {
+                      workspaceId: "ws-unseen",
+                      warnings: [
+                        {
+                          code: "worktree.uncommitted_changes",
+                          params: { files: 1, additions: 3, deletions: 0 },
+                          message: "1 file has uncommitted changes that will be deleted.",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              );
+            }
+            return { removedWorkspaceIds: ["ws-unseen"] };
+          },
+        },
+      ],
+    });
+
+    let outcome!: RemoveProjectOutcome;
+    await act(async () => {
+      outcome = await trigger();
+    });
+
+    expect(outcome).toBe("removed");
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    const retryMessage = confirmSpy.mock.calls[1]?.[0] ?? "";
+    expect(retryMessage).toContain('Remove "paseo"?');
+    expect(retryMessage).toContain(
+      "ws-unseen: 1 uncommitted file will be permanently deleted (3 added lines)",
+    );
+    expect(retryMessage).not.toContain("Files on disk will not be changed.");
+    expect(removeProjectByServer.get(SERVER_ID)).toHaveBeenNthCalledWith(2, PROJECT_ID, {
+      force: true,
+    });
+    expect(onRemoved).toHaveBeenCalledTimes(1);
+  });
 });

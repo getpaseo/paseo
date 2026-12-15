@@ -650,3 +650,87 @@ test("CLI project delete exits 1 with PROJECT_REMOVE_BLOCKED and succeeds with -
     await capable.close();
   }
 }, 60_000);
+
+test("project.remove.request keeps the project when worktree disposal leaves a directory behind", async () => {
+  const repoDir = createGitRepo();
+  writeFileSync(
+    path.join(repoDir, "paseo.json"),
+    JSON.stringify({
+      worktree: { teardown: ["node -e \"console.error('proj-td-failed'); process.exit(1)\""] },
+    }),
+  );
+  execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "failing teardown"], {
+    cwd: repoDir,
+    stdio: "pipe",
+  });
+
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "project-teardown-fail",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+
+    await expect(capable.removeProject(projectId)).rejects.toSatisfy((error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+      const message = (error as Error).message;
+      expect(message).toContain(worktreePath);
+      expect(message).toContain("proj-td-failed");
+      return true;
+    });
+
+    // Project stays in projectRegistry so the archived workspace remains restorable.
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      true,
+    );
+    expect(existsSync(worktreePath)).toBe(true);
+    await expect(capable.inspectWorkspaceRecovery(workspaceId)).resolves.toMatchObject({
+      kind: "recoverable",
+    });
+  } finally {
+    await capable.close();
+  }
+}, 30_000);
+
+test("project.remove.request neither warns nor disposes a worktree shared with an active workspace outside the project", async () => {
+  const repoDir = createGitRepo();
+  const capable = await connectCapableClient();
+  try {
+    const created = await capable.createPaseoWorktree({
+      cwd: repoDir,
+      worktreeSlug: "project-shared-outside",
+      action: "branch-off",
+      refName: "main",
+    });
+    const projectId = created.workspace!.projectId!;
+    const wsInside = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
+
+    // A second workspace pointing at the same worktree under a different project.
+    const outside = await capable.createWorkspace({
+      source: { kind: "directory", path: worktreePath },
+    });
+    const wsOutside = outside.workspace!.id;
+    expect(outside.workspace!.projectId).not.toBe(projectId);
+
+    const dirtyFile = path.join(worktreePath, "shared-outside.txt");
+    writeFileSync(dirtyFile, "still referenced outside project\n");
+
+    const removed = await capable.removeProject(projectId);
+    expect(removed.removedWorkspaceIds).toEqual([wsInside]);
+    expect((await capable.listProjects()).projects.some((p) => p.projectId === projectId)).toBe(
+      false,
+    );
+    expect(await activeWorkspaceIds(capable)).toContain(wsOutside);
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(readFileSync(dirtyFile, "utf8")).toBe("still referenced outside project\n");
+  } finally {
+    await capable.close();
+  }
+}, 30_000);

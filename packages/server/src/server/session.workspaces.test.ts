@@ -4740,6 +4740,103 @@ test("project.remove.request leaves the project intact when a workspace becomes 
   });
 });
 
+test("project.remove.request keeps the project when disposal leaves a directory behind", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "project-remove-left-behind-"));
+  const leftBehindPath = path.join(tempRoot, "wt-stuck");
+  mkdirSync(leftBehindPath, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: leftBehindPath, stdio: "pipe" });
+  writeFileSync(
+    path.join(leftBehindPath, "paseo.json"),
+    JSON.stringify({
+      worktree: { teardown: ["node -e \"console.error('td-stuck'); process.exit(1)\""] },
+    }),
+  );
+  try {
+    const project = createPersistedProjectRecord({
+      projectId: "proj-left-behind",
+      rootPath: tempRoot,
+      kind: "git",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    // A Paseo-owned worktree whose teardown script fails naturally triggers prepareDisposal
+    // failure and returns directoryLeftBehind through WorkspaceArchive.archiveSet.
+    const wsStuck = createPersistedWorkspaceRecord({
+      workspaceId: "ws-stuck-disposal",
+      projectId: project.projectId,
+      cwd: leftBehindPath,
+      worktreeRoot: leftBehindPath,
+      mainRepoRoot: tempRoot,
+      isPaseoOwnedWorktree: true,
+      kind: "worktree",
+      displayName: "wt-stuck",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const wsRemaining = createPersistedWorkspaceRecord({
+      workspaceId: "ws-untouched-main",
+      projectId: project.projectId,
+      cwd: tempRoot,
+      kind: "local_checkout",
+      displayName: "main",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    const projects = new Map<string, PersistedProjectRecord>([[project.projectId, project]]);
+    const workspaces = new Map<string, PersistedWorkspaceRecord>([
+      [wsStuck.workspaceId, wsStuck],
+      [wsRemaining.workspaceId, wsRemaining],
+    ]);
+
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => emitted.push(message),
+    });
+    session.updateClientCapabilities({ [CLIENT_CAPS.workspaceArchiveWarnings]: true });
+
+    session.projectRegistry.get = async (projectId: string) => projects.get(projectId) ?? null;
+    session.projectRegistry.list = async () => Array.from(projects.values());
+    session.projectRegistry.remove = async (projectId: string) => {
+      projects.delete(projectId);
+    };
+    session.workspaceRegistry.get = async (workspaceId: string) =>
+      workspaces.get(workspaceId) ?? null;
+    session.workspaceRegistry.listAll = session.workspaceRegistry.listActive = async () =>
+      Array.from(workspaces.values()).filter((w) => !w.archivedAt);
+    session.workspaceRegistry.archive = async (workspaceId: string, archivedAt: string) => {
+      const existing = workspaces.get(workspaceId);
+      if (!existing) return;
+      workspaces.set(workspaceId, { ...existing, updatedAt: archivedAt, archivedAt });
+    };
+    session.listAgentPayloads = async () => [];
+    session.buildWorkspaceDescriptorMap = async () => new Map();
+
+    await session.handleMessage({
+      type: "project.remove.request",
+      projectId: project.projectId,
+      force: true,
+      requestId: "req-remove-left-behind",
+    });
+
+    expect(projects.has(project.projectId)).toBe(true);
+    expect(workspaces.get(wsStuck.workspaceId)?.archivedAt).toBeTruthy();
+    expect(workspaces.get(wsRemaining.workspaceId)?.archivedAt).toBeNull();
+    const response = findByType(emitted, "project.remove.response")?.payload;
+    expect(response).toEqual({
+      requestId: "req-remove-left-behind",
+      projectId: project.projectId,
+      accepted: false,
+      removedWorkspaceIds: [wsStuck.workspaceId],
+      error: expect.stringContaining(leftBehindPath),
+    });
+    expect(response?.error).toContain("td-stuck");
+    expect(response?.error).toContain("The project was kept.");
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
 test("create paseo worktree response preserves an explicit non-Git project", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const createdAt = "2026-05-12T12:00:00.000Z";

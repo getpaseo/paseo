@@ -1,3 +1,5 @@
+import { resolve } from "node:path";
+
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { createRealpathAwarePathMatcher } from "../../utils/path.js";
@@ -84,12 +86,46 @@ export interface WorkspaceArchiveOptions {
   extraChecks?: readonly WorkspaceArchiveCheck[];
 }
 
+export interface WorkspaceArchiveSetRequest {
+  workspaces: ReadonlyArray<{ workspaceId: string; cwd: string }>;
+  force?: boolean;
+  requestId: string;
+}
+
+export interface WorkspaceArchiveLeftBehind {
+  workspaceId: string;
+  path: string;
+  reason: string;
+}
+
+export type WorkspaceArchiveSetResult =
+  | {
+      status: "archived";
+      archivedWorkspaceIds: string[];
+    }
+  | {
+      status: "blocked";
+      archivedWorkspaceIds: string[];
+      blocked: Array<{ workspaceId: string; warnings: WorkspaceArchiveWarning[] }>;
+    }
+  | {
+      status: "directory_left_behind";
+      archivedWorkspaceIds: string[];
+      leftBehind: WorkspaceArchiveLeftBehind;
+    }
+  | {
+      status: "failed";
+      archivedWorkspaceIds: string[];
+      error: unknown;
+    };
+
 export interface WorkspaceArchive {
   inspect(
     workspaceIds: readonly string[],
     options?: { actorAgentId?: string; signal?: AbortSignal },
   ): Promise<WorkspaceArchiveInspectEntry[]>;
   archive(request: WorkspaceArchiveRequest): Promise<WorkspaceArchiveRunResult>;
+  archiveSet(request: WorkspaceArchiveSetRequest): Promise<WorkspaceArchiveSetResult>;
 }
 
 export type WorkspaceArchiveFactory = (dependencies: ArchiveDependencies) => WorkspaceArchive;
@@ -124,6 +160,24 @@ export async function resolveWorkspaceBackingDirectoryPath(
     return knownPath;
   }
   return (await resolveWorkspaceBackingDescriptor(workspace, dependencies)).path;
+}
+
+function pathSegmentDepth(directoryPath: string): number {
+  const normalized = resolve(directoryPath).replace(/[\\/]+$/g, "");
+  return normalized.split(/[\\/]+/).filter(Boolean).length;
+}
+
+/** Archive deeper paths first so nested workspaces archive before any enclosing backing. */
+export function orderWorkspacesDeepestPathFirst<T extends { cwd: string }>(
+  workspaces: readonly T[],
+): T[] {
+  return [...workspaces].sort((left, right) => {
+    const depthDiff = pathSegmentDepth(right.cwd) - pathSegmentDepth(left.cwd);
+    if (depthDiff !== 0) {
+      return depthDiff;
+    }
+    return resolve(right.cwd).length - resolve(left.cwd).length;
+  });
 }
 
 export function createWorkspaceArchive(
@@ -333,7 +387,114 @@ export function createWorkspaceArchive(
     return runArchive();
   }
 
-  return { inspect, archive };
+  async function archiveOneInSet(
+    workspaceId: string,
+    force: boolean,
+    requestId: string,
+  ): Promise<
+    | { kind: "archived"; result: ArchivedWorkspaceResult }
+    | { kind: "blocked"; warnings: WorkspaceArchiveWarning[] }
+    | { kind: "canceled" }
+  > {
+    const runArchive = (signal?: AbortSignal) =>
+      archive({
+        scope: { kind: "workspace", workspaceId },
+        force,
+        requestId: `${requestId}:${workspaceId}`,
+        signal,
+      });
+    const laneArchive = dependencies.workspaceArchiveOperations?.archive;
+    if (laneArchive) {
+      return laneArchive.call(
+        dependencies.workspaceArchiveOperations,
+        workspaceId,
+        runArchive,
+        force,
+      );
+    }
+    const result = await runArchive();
+    if (result.status === "blocked") {
+      return { kind: "blocked", warnings: result.warnings };
+    }
+    return { kind: "archived", result };
+  }
+
+  async function archiveSet(
+    request: WorkspaceArchiveSetRequest,
+  ): Promise<WorkspaceArchiveSetResult> {
+    const force = request.force === true;
+    const ordered = orderWorkspacesDeepestPathFirst(request.workspaces);
+    const workspaceIds = ordered.map((workspace) => workspace.workspaceId);
+    if (workspaceIds.length === 0) {
+      return { status: "archived", archivedWorkspaceIds: [] };
+    }
+
+    if (!force) {
+      const inspectEntries = await inspect(workspaceIds);
+      // Per-workspace inspect `error` entries (already-archived / not-found races) carry no
+      // warnings and are safely skipped by the archive loop below.
+      const blocked = inspectEntries
+        .filter((entry) => entry.warnings.length > 0)
+        .map((entry) => ({ workspaceId: entry.workspaceId, warnings: entry.warnings }));
+      if (blocked.length > 0) {
+        return { status: "blocked", archivedWorkspaceIds: [], blocked };
+      }
+    }
+
+    const archivedWorkspaceIds: string[] = [];
+    dependencies.markWorkspaceArchiving(workspaceIds, new Date().toISOString());
+    try {
+      await dependencies.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+      for (const workspace of ordered) {
+        const outcome = await archiveOneInSet(workspace.workspaceId, force, request.requestId);
+        if (outcome.kind === "blocked") {
+          return {
+            status: "blocked",
+            archivedWorkspaceIds,
+            blocked: [{ workspaceId: workspace.workspaceId, warnings: outcome.warnings }],
+          };
+        }
+        if (outcome.kind === "canceled") {
+          return {
+            status: "failed",
+            archivedWorkspaceIds,
+            error: new Error("Workspace archive was undone"),
+          };
+        }
+        if (outcome.result.archivedWorkspaceIds.includes(workspace.workspaceId)) {
+          archivedWorkspaceIds.push(workspace.workspaceId);
+        } else {
+          const latest = await dependencies.getWorkspace?.(workspace.workspaceId);
+          if (latest && !latest.archivedAt) {
+            return {
+              status: "failed",
+              archivedWorkspaceIds,
+              error: new Error(`Failed to archive workspace ${workspace.workspaceId}`),
+            };
+          }
+        }
+        if (outcome.result.directoryLeftBehind) {
+          return {
+            status: "directory_left_behind",
+            archivedWorkspaceIds,
+            leftBehind: {
+              workspaceId: workspace.workspaceId,
+              path: outcome.result.directoryLeftBehind.path,
+              reason: outcome.result.directoryLeftBehind.reason,
+            },
+          };
+        }
+      }
+      return { status: "archived", archivedWorkspaceIds };
+    } catch (error) {
+      return { status: "failed", archivedWorkspaceIds, error };
+    } finally {
+      dependencies.clearWorkspaceArchiving(workspaceIds);
+      await dependencies.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    }
+  }
+
+  return { inspect, archive, archiveSet };
 }
 
 async function disposeBackingAfterRecordArchive(input: {

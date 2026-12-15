@@ -38,7 +38,6 @@ import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
   AgentCreateRequest,
-  WorkspaceArchiveWarning,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
 import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
@@ -4720,7 +4719,7 @@ export class Session {
     const force = request.force === true;
     this.sessionLogger.info({ projectId, requestId, force }, "session: project.remove.request");
 
-    const removedWorkspaceIds: string[] = [];
+    let removedWorkspaceIds: string[] = [];
     try {
       const project = await this.projectRegistry.get(projectId);
       const resolvedProjectId = project?.projectId ?? projectId;
@@ -4743,65 +4742,14 @@ export class Session {
         return;
       }
 
-      const orderedActiveWorkspaces = orderWorkspacesDeepestPathFirst(activeWorkspaces);
-      const activeWorkspaceIds = orderedActiveWorkspaces.map((workspace) => workspace.workspaceId);
-      const workspaceArchive = this.createWorkspaceArchive();
+      const archiveResult = await this.createWorkspaceArchive().archiveSet({
+        workspaces: activeWorkspaces,
+        force,
+        requestId,
+      });
+      removedWorkspaceIds = archiveResult.archivedWorkspaceIds;
 
-      if (!force && activeWorkspaceIds.length > 0) {
-        const inspectEntries = await workspaceArchive.inspect(activeWorkspaceIds);
-        const blocked = inspectEntries
-          .filter((entry) => entry.warnings.length > 0)
-          .map((entry) => ({ workspaceId: entry.workspaceId, warnings: entry.warnings }));
-        if (blocked.length > 0) {
-          this.emit({
-            type: "project.remove.response",
-            payload: {
-              requestId,
-              projectId,
-              accepted: false,
-              removedWorkspaceIds: [],
-              error: formatArchiveWarningsSummary(blocked.flatMap((entry) => entry.warnings)),
-              blocked,
-            },
-          });
-          return;
-        }
-      }
-
-      let midFlightBlocked: Array<{
-        workspaceId: string;
-        warnings: WorkspaceArchiveWarning[];
-      }> | null = null;
-
-      this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
-      try {
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
-        midFlightBlocked = await this.archiveProjectWorkspaces({
-          workspaceArchive,
-          workspaces: orderedActiveWorkspaces,
-          force,
-          requestId,
-          removedWorkspaceIds,
-        });
-
-        if (!midFlightBlocked) {
-          await this.finalizeRemovedProject({
-            projectId,
-            resolvedProjectId,
-            projectWorkspaces,
-            removedWorkspaceIds,
-          });
-        }
-      } finally {
-        this.clearWorkspaceArchiving(activeWorkspaceIds);
-        if (activeWorkspaceIds.length > 0) {
-          await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
-        }
-      }
-
-      if (midFlightBlocked) {
+      if (archiveResult.status === "blocked") {
         this.emit({
           type: "project.remove.response",
           payload: {
@@ -4810,13 +4758,50 @@ export class Session {
             accepted: false,
             removedWorkspaceIds,
             error: formatArchiveWarningsSummary(
-              midFlightBlocked.flatMap((entry) => entry.warnings),
+              archiveResult.blocked.flatMap((entry) => entry.warnings),
             ),
-            blocked: midFlightBlocked,
+            blocked: archiveResult.blocked,
           },
         });
         return;
       }
+
+      if (archiveResult.status === "directory_left_behind") {
+        const { path: leftBehindPath, reason } = archiveResult.leftBehind;
+        const message = `Couldn't delete ${leftBehindPath}: ${reason}. The project was kept.`;
+        this.sessionLogger.warn(
+          {
+            projectId,
+            requestId,
+            workspaceId: archiveResult.leftBehind.workspaceId,
+            path: leftBehindPath,
+            reason,
+          },
+          "session: project.remove.request kept project after disposal left directory behind",
+        );
+        this.emit({
+          type: "project.remove.response",
+          payload: {
+            requestId,
+            projectId,
+            accepted: false,
+            removedWorkspaceIds,
+            error: message,
+          },
+        });
+        return;
+      }
+
+      if (archiveResult.status === "failed") {
+        throw archiveResult.error;
+      }
+
+      await this.finalizeRemovedProject({
+        projectId,
+        resolvedProjectId,
+        projectWorkspaces,
+        removedWorkspaceIds,
+      });
 
       this.emit({
         type: "project.remove.response",
@@ -4853,44 +4838,6 @@ export class Session {
         },
       });
     }
-  }
-
-  private async archiveProjectWorkspaces(input: {
-    workspaceArchive: WorkspaceArchive;
-    workspaces: readonly PersistedWorkspaceRecord[];
-    force: boolean;
-    requestId: string;
-    removedWorkspaceIds: string[];
-  }): Promise<Array<{ workspaceId: string; warnings: WorkspaceArchiveWarning[] }> | null> {
-    const { workspaceArchive, workspaces, force, requestId, removedWorkspaceIds } = input;
-    for (const workspace of workspaces) {
-      const outcome = await this.workspaceArchiveOperations.archive(
-        workspace.workspaceId,
-        (signal) =>
-          workspaceArchive.archive({
-            scope: { kind: "workspace", workspaceId: workspace.workspaceId },
-            force,
-            requestId: `${requestId}:${workspace.workspaceId}`,
-            signal,
-          }),
-        force,
-      );
-      if (outcome.kind === "blocked") {
-        return [{ workspaceId: workspace.workspaceId, warnings: outcome.warnings }];
-      }
-      if (outcome.kind === "canceled") {
-        throw new Error("Workspace archive was undone");
-      }
-      if (outcome.result.archivedWorkspaceIds.includes(workspace.workspaceId)) {
-        removedWorkspaceIds.push(workspace.workspaceId);
-        continue;
-      }
-      const latest = await this.workspaceRegistry.get(workspace.workspaceId);
-      if (latest && !latest.archivedAt) {
-        throw new Error(`Failed to archive workspace ${workspace.workspaceId}`);
-      }
-    }
-    return null;
   }
 
   // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
@@ -11884,20 +11831,4 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
-}
-
-function pathSegmentDepth(directoryPath: string): number {
-  const normalized = resolve(directoryPath).replace(/[\\/]+$/g, "");
-  return normalized.split(/[\\/]+/).filter(Boolean).length;
-}
-
-/** Archive deeper paths first so nested workspaces archive before any enclosing backing. */
-function orderWorkspacesDeepestPathFirst<T extends { cwd: string }>(workspaces: readonly T[]): T[] {
-  return [...workspaces].sort((left, right) => {
-    const depthDiff = pathSegmentDepth(right.cwd) - pathSegmentDepth(left.cwd);
-    if (depthDiff !== 0) {
-      return depthDiff;
-    }
-    return resolve(right.cwd).length - resolve(left.cwd).length;
-  });
 }
