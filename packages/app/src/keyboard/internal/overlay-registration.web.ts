@@ -380,31 +380,32 @@ export function useOverlayKeys({
   keysRef.current = keys;
   const layerRef = useRef(layer);
   const keyHandlerRef = useRef(onKeyDown);
-  const capturedRestoreFocusRef = useRef<FocusTarget | null>(null);
-  const capturedOpenerElementRef = useRef<Element | null>(null);
+  const capturedFocusRef = useRef<Pick<WebOverlayEntry, "restoreFocus" | "openerElement"> | null>(
+    null,
+  );
   const removeEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const detachedRemoveEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const registeredRef = useRef(false);
   const activeRef = useRef(active);
-  const wasActiveRef = useRef(false);
 
   activeRef.current = active;
   layerRef.current = layer;
   keyHandlerRef.current = onKeyDown;
-  if (active && !wasActiveRef.current && typeof document !== "undefined") {
+  // The registered entry owns its copy through focus restoration, even after scope detach.
+  // A persistent trigger must not keep the previous workspace alive between openings.
+  if (!active || !manageFocus) {
+    capturedFocusRef.current = null;
+  } else if (!capturedFocusRef.current && typeof document !== "undefined") {
     const activeElement =
       typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    capturedOpenerElementRef.current = activeElement;
     const requestedRestoreTarget = preferredRestoreFocusRef?.current;
-    if (isFocusTarget(requestedRestoreTarget)) {
-      capturedRestoreFocusRef.current = requestedRestoreTarget;
-    } else {
-      capturedRestoreFocusRef.current = activeElement;
-    }
+    capturedFocusRef.current = {
+      openerElement: activeElement,
+      restoreFocus: isFocusTarget(requestedRestoreTarget) ? requestedRestoreTarget : activeElement,
+    };
   }
-  wasActiveRef.current = active;
 
   const syncRegistration = useCallback(() => {
     const shouldRegister =
@@ -430,8 +431,8 @@ export function useOverlayKeys({
       getKeys: () => keysRef.current,
       getScope: () => scopeRef.current,
       getKeyHandler: () => keyHandlerRef.current,
-      restoreFocus: capturedRestoreFocusRef.current,
-      openerElement: capturedOpenerElementRef.current,
+      restoreFocus: capturedFocusRef.current?.restoreFocus ?? null,
+      openerElement: capturedFocusRef.current?.openerElement ?? null,
       manageFocus,
     };
     removeEntryRef.current = addWebOverlay(entry);
