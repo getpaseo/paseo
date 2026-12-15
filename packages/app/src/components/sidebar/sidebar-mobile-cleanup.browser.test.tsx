@@ -269,6 +269,48 @@ function centerX(rect: DOMRect): number {
   return rect.left + rect.width / 2;
 }
 
+it.each([false, true])(
+  "keeps activity above projects and hides it after work finishes (compact=%s)",
+  async (compact) => {
+    const container = await mountSidebarList(compact);
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const update = (status: WorkspaceDescriptor["status"]) => {
+      const rows = makeWorkspaces();
+      rows[1]!.status = status;
+      rows[1]!.statusEnteredAt = new Date();
+      act(() => {
+        useSessionStore.getState().mergeWorkspaces(SERVER_ID, rows);
+      });
+    };
+    update("running");
+    expect(find("sidebar-activity")).toBeNull();
+    await act(async () => {
+      useSidebarViewStore.getState().toggleActivity();
+    });
+    await expect.poll(() => find("sidebar-activity-running")).not.toBeNull();
+    expect(Boolean(find("sidebar-activity-dock"))).toBe(!compact);
+    expect(find("sidebar-activity")?.textContent).toContain("feature");
+    expect(find("sidebar-activity")?.textContent).not.toContain("main");
+    expect(find("sidebar-project-row-" + PROJECT_ID)).not.toBeNull();
+    const header = find("sidebar-activity-header")!;
+    await act(async () => header.click());
+    expect(find("sidebar-activity-running")).toBeNull();
+    await act(async () => header.click());
+    update("needs_input");
+    await expect.poll(() => find("sidebar-activity-needs_input")).not.toBeNull();
+    await act(async () => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(find("sidebar-activity")).toBeNull();
+    await act(async () => {
+      useSidebarViewStore.getState().setGroupMode("project");
+    });
+    await expect.poll(() => find("sidebar-activity-needs_input")).not.toBeNull();
+    update("done");
+    await expect.poll(() => find("sidebar-activity")).toBeNull();
+  },
+);
+
 describe("mobile sidebar project row cleanup", () => {
   it("removes phone project kebab, moves section and project chevrons inline, and aligns right-rail controls on x=368 with zero overlap", async () => {
     const container = await mountSidebarList(true);
@@ -360,45 +402,3 @@ describe("mobile sidebar project row cleanup", () => {
     ).toBeNull();
   });
 });
-
-it.each([false, true])(
-  "keeps activity above projects and hides it after work finishes (compact=%s)",
-  async (compact) => {
-    const container = await mountSidebarList(compact);
-    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-    const update = (status: WorkspaceDescriptor["status"]) => {
-      const rows = makeWorkspaces();
-      rows[1]!.status = status;
-      rows[1]!.statusEnteredAt = new Date();
-      act(() => {
-        useSessionStore.getState().mergeWorkspaces(SERVER_ID, rows);
-      });
-    };
-    update("running");
-    expect(find("sidebar-activity")).toBeNull();
-    await act(async () => {
-      useSidebarViewStore.getState().toggleActivity();
-    });
-    await expect.poll(() => find("sidebar-activity-running")).not.toBeNull();
-    expect(Boolean(find("sidebar-activity-dock"))).toBe(!compact);
-    expect(find("sidebar-activity")?.textContent).toContain("feature");
-    expect(find("sidebar-activity")?.textContent).not.toContain("main");
-    expect(find("sidebar-project-row-" + PROJECT_ID)).not.toBeNull();
-    const header = find("sidebar-activity-header")!;
-    await act(async () => header.click());
-    expect(find("sidebar-activity-running")).toBeNull();
-    await act(async () => header.click());
-    update("needs_input");
-    await expect.poll(() => find("sidebar-activity-needs_input")).not.toBeNull();
-    await act(async () => {
-      useSidebarViewStore.getState().setGroupMode("status");
-    });
-    expect(find("sidebar-activity")).toBeNull();
-    await act(async () => {
-      useSidebarViewStore.getState().setGroupMode("project");
-    });
-    await expect.poll(() => find("sidebar-activity-needs_input")).not.toBeNull();
-    update("done");
-    await expect.poll(() => find("sidebar-activity")).toBeNull();
-  },
-);

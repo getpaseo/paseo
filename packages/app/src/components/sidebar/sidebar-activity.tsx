@@ -44,11 +44,15 @@ export function SidebarActivity({
   const toggle = useCallback(() => setCollapsed((value) => !value), []);
   const read = useMemo(() => selectActivity(entriesStore), [entriesStore]);
   const rows = useSyncExternalStore(entriesStore.subscribeAll, read, read);
-  const groups = useMemo(
-    () =>
-      buildStatusGroups(rows, new Map(rows.map((row) => [row.projectViewKey, row.projectName])), t),
-    [rows, t],
-  );
+  const groups = useMemo(() => {
+    const projectNames = new Map<string, string>();
+    for (const { projectViewKey, projectName } of rows) {
+      if (projectViewKey !== null && projectName !== null) {
+        projectNames.set(projectViewKey, projectName);
+      }
+    }
+    return buildStatusGroups(rows, projectNames, t);
+  }, [rows, t]);
   if (!groups.length) return null;
   const content = (
     <View testID="sidebar-activity" style={styles.rows}>

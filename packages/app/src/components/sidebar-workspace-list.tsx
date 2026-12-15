@@ -18,6 +18,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import {
+  cloneElement,
   memo,
   useCallback,
   useMemo,
@@ -2514,7 +2515,6 @@ function ProjectModeList({
     (
       workspace: SidebarWorkspacePlacement,
       input?: {
-        activity?: boolean;
         drag?: () => void;
         isDragging?: boolean;
         dragHandleProps?: DraggableListDragHandleProps;
@@ -2530,7 +2530,7 @@ function ProjectModeList({
           projectIconByProjectViewKey.get(workspace.projectViewKey) ?? null
         }
         shortcutNumber={shortcutIndexByWorkspaceKey.get(workspace.workspaceKey) ?? null}
-        showShortcutBadge={!input?.activity && showShortcutBadges}
+        showShortcutBadge={showShortcutBadges}
         canCopyBranchName={workspace.projectKind === "git"}
         canPin={supportsPinningByServerId.get(workspace.serverId) === true}
         onToggleWorkspacePin={onToggleWorkspacePin}
@@ -2559,14 +2559,10 @@ function ProjectModeList({
   );
 
   const renderActivityRow = useCallback(
-    (workspace: SidebarWorkspaceEntry) => renderLabelledRow(workspace, { activity: true }),
+    (workspace: SidebarWorkspaceEntry) =>
+      cloneElement(renderLabelledRow(workspace), { showShortcutBadge: false }),
     [renderLabelledRow],
   );
-  const showActivity = useSidebarViewStore((state) => state.showActivity);
-  const compact = useIsCompactFormFactor();
-  const activity = showActivity ? (
-    <SidebarActivity entriesStore={entriesStore} compact={compact} renderRow={renderActivityRow} />
-  ) : null;
 
   const renderPinnedChat = useCallback(
     ({
@@ -2680,6 +2676,34 @@ function ProjectModeList({
   );
 
   return (
+    <ProjectListScroll
+      leading={leading}
+      entriesStore={entriesStore}
+      renderActivityRow={renderActivityRow}
+    >
+      {content}
+    </ProjectListScroll>
+  );
+}
+
+function ProjectListScroll({
+  leading,
+  entriesStore,
+  renderActivityRow,
+  children,
+}: {
+  leading?: ReactNode;
+  entriesStore: SidebarEntriesStore;
+  renderActivityRow: (workspace: SidebarWorkspaceEntry) => ReactNode;
+  children: ReactNode;
+}) {
+  const showActivity = useSidebarViewStore((state) => state.showActivity);
+  const compact = useIsCompactFormFactor();
+  const activity = showActivity ? (
+    <SidebarActivity entriesStore={entriesStore} compact={compact} renderRow={renderActivityRow} />
+  ) : null;
+
+  return (
     <View style={styles.container}>
       {compact ? null : activity}
       <SidebarListScroll
@@ -2695,7 +2719,7 @@ function ProjectModeList({
         }
         testID="sidebar-project-workspace-list-scroll"
       >
-        {content}
+        {children}
       </SidebarListScroll>
     </View>
   );
