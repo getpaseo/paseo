@@ -61,6 +61,11 @@ export interface JsonlRpcProcessOptions {
   diagnosticName?: string;
   defaultRequestTimeoutMs?: number;
   spawn?: (launch: JsonlRpcLaunch) => ChildProcessWithoutNullStreams;
+  /**
+   * Scope of the graceful stop signal. Defaults to the whole tree; set
+   * `"process"` when the child may share descendants with other owners.
+   */
+  gracefulSignalScope?: "tree" | "process";
 }
 
 function assertChildWithPipes(
@@ -299,6 +304,9 @@ export class JsonlRpcProcess {
       gracefulSignal: this.stopTimedOut ? "SIGKILL" : "SIGTERM",
       gracefulTimeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS,
       forceTimeoutMs: FORCE_SHUTDOWN_TIMEOUT_MS,
+      ...(this.options.gracefulSignalScope
+        ? { gracefulSignalScope: this.options.gracefulSignalScope }
+        : {}),
       onForceSignal: () => {
         this.options.logger.warn(
           { timeoutMs: GRACEFUL_SHUTDOWN_TIMEOUT_MS },

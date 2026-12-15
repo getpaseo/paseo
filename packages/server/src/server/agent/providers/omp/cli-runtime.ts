@@ -137,6 +137,11 @@ export class OmpCliRuntime implements OmpRuntime {
       logger: this.options.logger,
       diagnosticName: "OMP RPC",
       defaultRequestTimeoutMs: this.options.requestTimeoutMs,
+      // OMP shares a per-user daemon with every other OMP session. Signal only
+      // this session's process on a graceful close; tree-signaling descendants
+      // takes the daemon down and latches the other sessions' lease clients.
+      // The force path still kills the tree if OMP does not exit.
+      gracefulSignalScope: "process",
       ...(spawn ? { spawn: () => spawn(launch) } : {}),
     });
     return { env, process };
