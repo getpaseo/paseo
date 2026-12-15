@@ -163,6 +163,7 @@ import {
 import { isPaseoToolPolicyEnabled, resolvePaseoToolPolicy } from "./agent/paseo-tool-policy.js";
 import { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { DaemonConfigBrowserToolsPolicy } from "./browser-tools/policy.js";
+import { createVideoRenderPool } from "./video-tools/index.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import { resolveWorkspaceIdForPath } from "./resolve-workspace-id-for-path.js";
 import {
@@ -720,6 +721,7 @@ async function assemblePaseoDaemon({
   });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
+  const videoRenderPool = createVideoRenderPool({ logger });
   const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
@@ -1854,6 +1856,7 @@ async function assemblePaseoDaemon({
     toolsConfig: getCurrentToolsConfig(),
     browserToolsEnabled: browserToolsPolicy.isEnabled(),
     browserToolsBroker,
+    videoRenderPool,
     paseoToolPolicy:
       runtime.paseoToolPolicy ??
       (runtime.callerAgentId ? agentManager.getPaseoToolPolicy(runtime.callerAgentId) : undefined),
@@ -2335,6 +2338,7 @@ async function assemblePaseoDaemon({
       unsubscribeObservedUsage();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await agentProviderRuntime.shutdown().catch(() => undefined);
+      await videoRenderPool.dispose().catch(() => undefined);
       await listeners.stop();
       await loopbackAgentEndpoint?.stop().catch(() => undefined);
       if (mainStarted) {
@@ -2436,6 +2440,7 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Terminal shutdown failed");
       }
       await speechService.stop();
+      await videoRenderPool.dispose().catch(() => undefined);
       await scheduleService.stop().catch(() => undefined);
       await relayRuntime?.stop().catch(() => undefined);
       await listeners.stop();

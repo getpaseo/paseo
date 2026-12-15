@@ -3510,6 +3510,10 @@ export const ptBR: TranslationResources = {
             title: "Navegador",
             hint: "Controle abas do navegador do Paseo, incluindo sessões conectadas. Ative apenas para agentes confiáveis.",
           },
+          video: {
+            title: "Vídeo",
+            hint: "Gerar e editar vídeos",
+          },
         },
       },
       orchestration: {

@@ -53,6 +53,12 @@ export const BUILTIN_TOOL_METADATA = {
   browser_resize: { group: "browser", scope: "agent", permission: "workspace.write" },
   browser_close_tab: { group: "browser", scope: "agent", permission: "workspace.write" },
 
+  // Video studio (deterministic HTML/CSS scene checks, keyframe extraction, MP4 rendering)
+  video_check_scene: { group: "video", scope: "agent", permission: "workspace.read" },
+  video_extract_keyframes: { group: "video", scope: "agent", permission: "workspace.write" },
+  video_render_scene: { group: "video", scope: "agent", permission: "workspace.write" },
+  video_assemble: { group: "video", scope: "agent", permission: "workspace.write" },
+
   // Orchestration (hosts, workspaces, agents, prompts, permissions, providers, scripts, terminals)
   list_hosts: { group: "orchestration", scope: "both", permission: "daemon.read" },
   create_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },

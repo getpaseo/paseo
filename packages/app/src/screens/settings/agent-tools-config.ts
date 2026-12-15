@@ -29,17 +29,17 @@ export function resolveAgentToolsState(input: {
   supportsToolsConfig: boolean;
 }): ResolvedAgentToolsState {
   const { config, supportsToolsConfig } = input;
-  const enabled = isHostAgentToolsEnabled(config);
+  const savedGroups = config?.tools?.groups;
   const groups: AgentToolGroupsState = {
-    orchestration: config?.tools?.groups?.orchestration ?? DEFAULT_AGENT_TOOL_GROUPS.orchestration,
-    schedules: config?.tools?.groups?.schedules ?? DEFAULT_AGENT_TOOL_GROUPS.schedules,
-    changeRequests:
-      config?.tools?.groups?.changeRequests ?? DEFAULT_AGENT_TOOL_GROUPS.changeRequests,
+    orchestration: savedGroups?.orchestration ?? DEFAULT_AGENT_TOOL_GROUPS.orchestration,
+    schedules: savedGroups?.schedules ?? DEFAULT_AGENT_TOOL_GROUPS.schedules,
+    changeRequests: savedGroups?.changeRequests ?? DEFAULT_AGENT_TOOL_GROUPS.changeRequests,
     // COMPAT(daemonToolsConfig): added in v0.18.2, remove after 2027-06-01.
-    browser: config?.tools?.groups?.browser ?? config?.browserTools.enabled === true,
+    browser: savedGroups?.browser ?? config?.browserTools.enabled === true,
+    video: savedGroups?.video ?? DEFAULT_AGENT_TOOL_GROUPS.video,
   };
   return {
-    enabled,
+    enabled: isHostAgentToolsEnabled(config),
     groups,
     supportsGroupControls: supportsToolsConfig,
   };

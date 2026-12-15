@@ -3419,6 +3419,10 @@ export const zhCN: TranslationResources = {
             title: "浏览器",
             hint: "控制 Paseo 浏览器标签页，包括已登录状态。仅对受信任的智能体启用。",
           },
+          video: {
+            title: "视频",
+            hint: "生成和编辑视频",
+          },
         },
       },
       orchestration: {

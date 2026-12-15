@@ -159,7 +159,7 @@ import {
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
-import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
+import { isPaseoToolPolicyEnabled, mergePaseoToolPolicies } from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -429,6 +429,7 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
     config.systemPrompt = record.config.systemPrompt;
   }
   if (record.config.mcpServers != null) config.mcpServers = record.config.mcpServers;
+  if (record.config.paseoTools != null) config.paseoTools = record.config.paseoTools;
   return stripInternalPaseoMcpServer(config);
 }
 
@@ -1239,6 +1240,7 @@ function toResumeConfigFromStored(storedRecord: StoredAgentRecord): AgentSession
     thinkingOptionId: storedRecord.config?.thinkingOptionId ?? undefined,
     providerOptions: storedRecord.config?.providerOptions ?? undefined,
     toolPolicy: storedRecord.config?.toolPolicy ?? undefined,
+    paseoTools: storedRecord.config?.paseoTools ?? undefined,
     systemPrompt: storedRecord.config?.systemPrompt ?? undefined,
     mcpServers: storedRecord.config?.mcpServers ?? undefined,
   };
@@ -1279,6 +1281,7 @@ function buildSwitchTargetSessionConfig(
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
     ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
     ...(source.baseConfig?.toolPolicy ? { toolPolicy: source.baseConfig.toolPolicy } : {}),
+    ...(source.baseConfig?.paseoTools ? { paseoTools: source.baseConfig.paseoTools } : {}),
     ...(source.baseConfig?.systemPrompt ? { systemPrompt: source.baseConfig.systemPrompt } : {}),
     ...(source.baseConfig?.mcpServers ? { mcpServers: source.baseConfig.mcpServers } : {}),
     ...(source.internal ? { internal: true } : {}),
@@ -9334,7 +9337,10 @@ export class AgentManager {
     });
     const voiceActive = this.hasActiveVoiceTools(agentId);
     const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
+      ? mergePaseoToolPolicies(
+          this.resolvePaseoToolPolicy(storedConfig.provider),
+          storedConfig.paseoTools,
+        )
       : { enabled: false };
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const shouldInjectMcp =

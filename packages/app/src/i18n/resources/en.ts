@@ -3621,6 +3621,10 @@ export const en = {
             title: "Browser",
             hint: "Control Paseo browser tabs, including logged-in state. Enable only for agents you trust.",
           },
+          video: {
+            title: "Video",
+            hint: "Generate and edit video",
+          },
         },
       },
       orchestration: {

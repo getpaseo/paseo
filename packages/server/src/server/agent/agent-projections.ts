@@ -509,6 +509,9 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   if (config.toolPolicy) {
     serializable.toolPolicy = structuredClone(config.toolPolicy);
   }
+  if (config.paseoTools) {
+    serializable.paseoTools = structuredClone(config.paseoTools);
+  }
   if (config.systemPrompt) {
     serializable.systemPrompt = config.systemPrompt;
   }

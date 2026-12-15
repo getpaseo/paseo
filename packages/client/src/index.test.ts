@@ -1086,6 +1086,46 @@ test("agent handles delegate create, send, timeline refetch, archive, and local 
   await client.close();
 });
 
+test("agent handles cancel the running turn through cancelAgent", async () => {
+  const { client, ws } = await connectClient();
+  const agent = client.agents.ref("agent_sdk");
+
+  const cancelPromise = agent.cancel();
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "cancel_agent_request",
+    agentId: "agent_sdk",
+  });
+  ws.message(
+    sessionMessage({
+      type: "cancel_agent_response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "agent_sdk",
+        agent: null,
+        error: null,
+      },
+    }),
+  );
+  await expect(cancelPromise).resolves.toBeUndefined();
+
+  await client.close();
+});
+
+test("agent handle cancel delegates to driver.cancelAgent with its id", async () => {
+  const driver = new DaemonClient({
+    url: "ws://daemon.test",
+    clientId: "cancel-handle",
+    reconnect: { enabled: false },
+  });
+  const cancelAgent = vi.spyOn(driver, "cancelAgent").mockResolvedValue(undefined);
+
+  await createPaseoApi(driver).agents.ref("agent_cancel").cancel();
+
+  expect(cancelAgent).toHaveBeenCalledTimes(1);
+  expect(cancelAgent).toHaveBeenCalledWith("agent_cancel");
+});
+
 test("agent handles list the session's own commands through the existing daemon RPC", async () => {
   const { client, ws } = await connectClient();
   const agent = client.agents.ref("agent_sdk");

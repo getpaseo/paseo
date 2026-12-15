@@ -3528,6 +3528,10 @@ export const es: TranslationResources = {
             title: "Navegador",
             hint: "Controla las pestañas del navegador de Paseo, incluido el estado con sesión iniciada. Actívalo solo para agentes de confianza.",
           },
+          video: {
+            title: "Vídeo",
+            hint: "Genera y edita vídeo",
+          },
         },
       },
       orchestration: {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { ProviderPaseoToolsPolicySchema } from "@getpaseo/protocol/provider-config";
 
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import {
@@ -40,6 +41,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .strict()
       .nullable()
       .optional(),
+    paseoTools: ProviderPaseoToolsPolicySchema.strict().nullable().optional(),
     systemPrompt: z.string().nullable().optional(),
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
   })
@@ -108,6 +110,7 @@ export type SerializableAgentConfig = Pick<
   | "thinkingOptionId"
   | "providerOptions"
   | "toolPolicy"
+  | "paseoTools"
   | "systemPrompt"
   | "mcpServers"
 >;

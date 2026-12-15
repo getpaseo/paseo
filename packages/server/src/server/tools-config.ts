@@ -18,6 +18,7 @@ export function normalizeDaemonToolGroups(
     changeRequests: groups?.changeRequests ?? DEFAULT_DAEMON_TOOL_GROUPS.changeRequests,
     // COMPAT(legacyBrowserToolsConfig): added in v0.18.2, remove after 2027-06-01.
     browser: groups?.browser ?? legacyBrowserEnabled ?? DEFAULT_DAEMON_TOOL_GROUPS.browser,
+    video: groups?.video ?? DEFAULT_DAEMON_TOOL_GROUPS.video,
   };
 }
 

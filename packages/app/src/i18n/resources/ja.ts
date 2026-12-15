@@ -3490,6 +3490,10 @@ export const ja: TranslationResources = {
             title: "ブラウザ",
             hint: "ログイン状態を含む Paseo のブラウザタブを操作します。信頼できるエージェントにのみ有効にしてください。",
           },
+          video: {
+            title: "動画",
+            hint: "動画を生成・編集します",
+          },
         },
       },
       orchestration: {

@@ -4,6 +4,7 @@ export const BUILTIN_TOOL_GROUPS = [
   "schedules",
   "changeRequests",
   "browser",
+  "video",
 ] as const;
 
 export type BuiltInToolGroup = (typeof BUILTIN_TOOL_GROUPS)[number];
@@ -13,4 +14,5 @@ export const DEFAULT_DAEMON_TOOL_GROUPS = {
   schedules: true,
   changeRequests: true,
   browser: false,
+  video: true,
 } as const satisfies Record<BuiltInToolGroup, boolean>;

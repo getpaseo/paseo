@@ -14,10 +14,10 @@ A fresh checkout needs the root dependencies and workspace build outputs:
 npm ci
 npm run build:server
 npm run gpui:install
-EXPO_PUBLIC_LOCAL_DAEMON=localhost:6768 npm run dev:gpui
+EXPO_PUBLIC_LOCAL_DAEMON=localhost:6788 npm run dev:gpui
 ```
 
-Use an already-running compatible daemon and replace `localhost:6768` with its
+Use an already-running compatible daemon and replace `localhost:6788` with its
 endpoint. These GPUI commands never start or restart a daemon. The address is
 inlined at bundle time. The app's normal connection/authentication rules apply.
 
@@ -241,7 +241,7 @@ with the driver. Run the native app on an isolated display when testing on a
 machine in use:
 
 ```sh
-EXPO_PUBLIC_LOCAL_DAEMON=localhost:6768 npm run build:gpui -- --features test-driver,visual-capture
+EXPO_PUBLIC_LOCAL_DAEMON=localhost:6788 npm run build:gpui -- --features test-driver,visual-capture
 RN_GPUI_TEST_DRIVER=1 RN_GPUI_TEST_DRIVER_TOKEN=local-test \
 RN_GPUI_DEV_MODE=0 RN_GPUI_BUNDLE="$PWD/.artifacts/gpui/paseo.bundle" \
 RN_GPUI_ASSETS_DIR="$PWD/.artifacts/gpui/assets/assets" \
@@ -300,7 +300,7 @@ proxy (Release builds omit the inspector).
 Start Metro on a chosen port, then launch the Debug binary with `RN_GPUI_DEV_MODE=1`:
 
 ```sh
-(cd packages/app/gpui && PASEO_RENDERER=gpui EXPO_PUBLIC_LOCAL_DAEMON=127.0.0.1:6768 \
+(cd packages/app/gpui && PASEO_RENDERER=gpui EXPO_PUBLIC_LOCAL_DAEMON=127.0.0.1:6788 \
   node node_modules/react-native/cli.js start --host 127.0.0.1 --port 8086 --config desktop/metro.config.js)
 
 RN_GPUI_DEV_MODE=1 RN_GPUI_DEV_HOST=127.0.0.1 RN_GPUI_DEV_PORT=8086 \

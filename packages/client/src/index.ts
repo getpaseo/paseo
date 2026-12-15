@@ -538,6 +538,8 @@ export interface PaseoAgentHandle {
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   /** Sends a prompt and resolves when that turn finishes or needs attention. */
   run(text: string, options?: PaseoAgentRunOptions): Promise<PaseoAgentRunResult>;
+  /** Stops the agent's running turn, if any. */
+  cancel(): Promise<void>;
   /** Waits for the current turn, including one started with `prompt`. */
   waitForFinish(timeoutMs?: number): Promise<PaseoAgentRunResult>;
   /**
@@ -1321,6 +1323,9 @@ function createAgentHandleFactory(
           current = result.final;
         }
         return result;
+      },
+      cancel: async () => {
+        await daemonClient.cancelAgent(id);
       },
       waitForFinish: async (timeoutMs) => {
         const result = await daemonClient.waitForFinish(

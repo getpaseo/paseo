@@ -34,6 +34,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
             schedules: false,
             changeRequests: true,
             browser: true,
+            video: false,
           },
         },
         mcp: { injectIntoAgents: true },
@@ -49,6 +50,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
         schedules: false,
         changeRequests: true,
         browser: true,
+        video: false,
       },
       supportsGroupControls: true,
     });
@@ -64,6 +66,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
             schedules: true,
             changeRequests: false,
             browser: true,
+            video: true,
           },
         },
         mcp: { injectIntoAgents: false },
@@ -78,6 +81,7 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
       schedules: true,
       changeRequests: false,
       browser: true,
+      video: true,
     });
   });
 
@@ -116,6 +120,15 @@ describe("agent tools UI state and legacy daemon compatibility", () => {
       }),
     ).toEqual({
       tools: { groups: { schedules: false } },
+    });
+    expect(
+      createAgentToolGroupPatch({
+        group: "video",
+        enabled: false,
+        supportsToolsConfig: true,
+      }),
+    ).toEqual({
+      tools: { groups: { video: false } },
     });
     expect(
       createAgentToolGroupPatch({

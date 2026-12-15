@@ -41,6 +41,7 @@ interface SupportedMutableConfigPatch {
       schedules?: boolean;
       changeRequests?: boolean;
       browser?: boolean;
+      video?: boolean;
     };
   };
   usage?: { enabled: boolean };
@@ -307,6 +308,7 @@ const RELOADABLE_PATHS = [
   "daemon.tools.groups.schedules",
   "daemon.tools.groups.changeRequests",
   "daemon.tools.groups.browser",
+  "daemon.tools.groups.video",
   "daemon.usage.enabled",
   "daemon.browserTools.enabled",
   "daemon.hostnames",
@@ -340,6 +342,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["daemon.tools.groups.schedules", "tools.groups.schedules"],
   ["daemon.tools.groups.changeRequests", "tools.groups.changeRequests"],
   ["daemon.tools.groups.browser", "tools.groups.browser"],
+  ["daemon.tools.groups.video", "tools.groups.video"],
   ["daemon.usage.enabled", "usage.enabled"],
   ["daemon.browserTools.enabled", "browserTools.enabled"],
   ["daemon.hostnames", "hostnames"],
@@ -445,6 +448,7 @@ function mergePatchedToolGroups(
     schedules: patchGroups?.schedules ?? currentGroups.schedules,
     changeRequests: patchGroups?.changeRequests ?? currentGroups.changeRequests,
     browser: patchGroups?.browser ?? patch.browserTools?.enabled ?? currentGroups.browser,
+    video: patchGroups?.video ?? currentGroups.video,
   };
 }
 
@@ -512,6 +516,7 @@ function pickToolsPatch(
       ? { changeRequests: tools.groups.changeRequests }
       : {}),
     ...(tools.groups?.browser !== undefined ? { browser: tools.groups.browser } : {}),
+    ...(tools.groups?.video !== undefined ? { video: tools.groups.video } : {}),
   };
   const picked: NonNullable<SupportedMutableConfigPatch["tools"]> = {
     ...(tools.enabled !== undefined ? { enabled: tools.enabled } : {}),

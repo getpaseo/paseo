@@ -17,6 +17,7 @@ import {
   BranchSuggestionsRequestSchema,
   WorkspaceBaseBranchSetRequestSchema,
   WorkspaceBaseBranchSetResponseSchema,
+  SessionInboundMessageSchema,
 } from "./messages.js";
 
 test("base selection RPCs are correlated while older checkout and branch messages remain valid", () => {
@@ -994,6 +995,7 @@ describe("daemon tools config wire compatibility", () => {
       schedules: true,
       changeRequests: true,
       browser: false,
+      video: true,
     },
   };
 
@@ -1016,6 +1018,30 @@ describe("daemon tools config wire compatibility", () => {
     expect(parsed.browserTools.enabled).toBe(false);
   });
 
+  test("new apps read video tool config while older apps ignore it", () => {
+    const parsed = MutableDaemonConfigSchema.parse({ ...baseConfig, tools });
+    expect(parsed.tools?.groups?.video).toBe(true);
+
+    const olderSchema = MutableDaemonConfigSchema.extend({
+      tools: z
+        .object({
+          enabled: z.boolean(),
+          groups: z
+            .object({
+              orchestration: z.boolean().optional(),
+              schedules: z.boolean().optional(),
+              changeRequests: z.boolean().optional(),
+              browser: z.boolean().optional(),
+            })
+            .passthrough()
+            .optional(),
+        })
+        .passthrough()
+        .optional(),
+    });
+    expect(olderSchema.parse({ ...baseConfig, tools }).tools?.enabled).toBe(true);
+  });
+
   test("patches accept both unified tools patches and legacy mcp/browserTools patches", () => {
     expect(
       MutableDaemonConfigPatchSchema.parse({
@@ -1031,6 +1057,48 @@ describe("daemon tools config wire compatibility", () => {
     ).toMatchObject({
       mcp: { injectIntoAgents: false },
       browserTools: { enabled: true },
+    });
+
+    expect(
+      MutableDaemonConfigPatchSchema.parse({
+        tools: { groups: { video: false } },
+      }).tools,
+    ).toEqual({ groups: { video: false } });
+  });
+
+  test("create_agent_request carries optional per-agent paseoTools purely", () => {
+    const baseRequest = {
+      type: "create_agent_request",
+      requestId: "req-paseo-tools",
+      config: {
+        provider: "claude",
+        cwd: "/tmp/project",
+      },
+      initialPrompt: "hello",
+    };
+
+    // An older/simple request with no paseoTools still parses.
+    expect(SessionInboundMessageSchema.parse(baseRequest).type).toBe("create_agent_request");
+
+    const withPolicy = SessionInboundMessageSchema.parse({
+      ...baseRequest,
+      config: {
+        ...baseRequest.config,
+        paseoTools: {
+          enabled: true,
+          allowedTools: ["list_agents", "create_agent"],
+          disabledTools: ["create_agent"],
+        },
+      },
+    });
+    expect(withPolicy.type).toBe("create_agent_request");
+    if (withPolicy.type !== "create_agent_request") {
+      throw new Error("Expected create_agent_request");
+    }
+    expect(withPolicy.config.paseoTools).toEqual({
+      enabled: true,
+      allowedTools: ["list_agents", "create_agent"],
+      disabledTools: ["create_agent"],
     });
   });
 });

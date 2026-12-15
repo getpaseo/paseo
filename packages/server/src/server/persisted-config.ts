@@ -356,6 +356,7 @@ export const PersistedConfigSchema = z
                 schedules: z.boolean().optional(),
                 changeRequests: z.boolean().optional(),
                 browser: z.boolean().optional(),
+                video: z.boolean().optional(),
               })
               .strict()
               .optional(),

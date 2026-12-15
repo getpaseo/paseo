@@ -20,6 +20,8 @@ export const builtinPlugins = [
   "omp-usage-source",
   "opencode-go-usage-source",
   "openrouter-host-usage-source",
+  "studio-orchestrator",
+  "studio-provider",
   "tailscale-funnel",
   "worktree-include",
   "zai-usage-source",

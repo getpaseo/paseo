@@ -16,6 +16,24 @@ describe("provider Paseo-tool policy", () => {
     expect(ProviderOverrideSchema.parse({}).paseoTools).toBeUndefined();
   });
 
+  test("accepts an optional allowedTools allowlist alongside disabled tools", () => {
+    expect(
+      ProviderPaseoToolsPolicySchema.parse({
+        allowedTools: ["list_agents", "create_agent"],
+        disabledTools: ["create_agent"],
+      }),
+    ).toEqual({
+      allowedTools: ["list_agents", "create_agent"],
+      disabledTools: ["create_agent"],
+    });
+    expect(
+      ProviderOverrideSchema.parse({
+        extends: "codex",
+        paseoTools: { allowedTools: ["list_agents"] },
+      }).paseoTools,
+    ).toEqual({ allowedTools: ["list_agents"] });
+  });
+
   test("accepts paseoTools on persisted provider overrides", () => {
     expect(
       ProviderOverrideSchema.parse({

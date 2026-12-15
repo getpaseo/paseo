@@ -25,7 +25,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
 
-  test("defaults tools.enabled to true and browser group to false on fresh installs", async () => {
+  test("defaults tools.enabled to true, browser group to false, and video group to true on fresh installs", async () => {
     const home = await createPaseoHome({ version: 1 });
     const config = loadConfig(home, { env: {} });
 
@@ -36,6 +36,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: true,
         changeRequests: true,
         browser: false,
+        video: true,
       },
     });
     expect(config.mcpInjectIntoAgents).toBe(true);
@@ -53,6 +54,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
             schedules: false,
             changeRequests: true,
             browser: true,
+            video: false,
           },
         },
       },
@@ -66,6 +68,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: false,
         changeRequests: true,
         browser: true,
+        video: false,
       },
     });
     expect(config.browserToolsEnabled).toBe(true);
@@ -105,6 +108,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: true,
         changeRequests: true,
         browser: true,
+        video: true,
       },
     });
     expect(config.browserToolsEnabled).toBe(true);
@@ -131,6 +135,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: true,
         changeRequests: true,
         browser: false,
+        video: true,
       },
     });
     expect(config.browserToolsEnabled).toBe(false);
@@ -159,6 +164,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
           schedules: true,
           changeRequests: true,
           browser: false,
+          video: true,
         },
       },
       mcp: { enabled: true, injectIntoAgents: true },
@@ -181,6 +187,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: false,
         changeRequests: true,
         browser: true,
+        video: true,
       },
     });
     expect(store.get().browserTools.enabled).toBe(true);
@@ -195,6 +202,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: false,
         changeRequests: true,
         browser: true,
+        video: true,
       },
     });
     expect(store.get().mcp.injectIntoAgents).toBe(false);
@@ -207,6 +215,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
       schedules: false,
       changeRequests: true,
       browser: true,
+      video: true,
     });
     expect(store.get().mcp.injectIntoAgents).toBe(true);
     expect(browserPolicy.isEnabled()).toBe(true);
@@ -258,6 +267,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: true,
         changeRequests: true,
         browser: true,
+        video: true,
       },
     });
 
@@ -271,7 +281,13 @@ describe("daemon.tools config resolution and backward compatibility", () => {
           ...persistedAfterPatch.daemon,
           tools: {
             enabled: true,
-            groups: { orchestration: false, schedules: true, changeRequests: false, browser: true },
+            groups: {
+              orchestration: false,
+              schedules: true,
+              changeRequests: false,
+              browser: true,
+              video: false,
+            },
           },
         },
       }),
@@ -283,6 +299,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
       "daemon.tools.enabled",
       "daemon.tools.groups.changeRequests",
       "daemon.tools.groups.orchestration",
+      "daemon.tools.groups.video",
     ]);
     expect(store.get().tools).toEqual({
       enabled: true,
@@ -291,6 +308,7 @@ describe("daemon.tools config resolution and backward compatibility", () => {
         schedules: true,
         changeRequests: false,
         browser: true,
+        video: false,
       },
     });
   });

@@ -137,6 +137,11 @@ import {
 import { registerBrowserTools } from "../../browser-tools/tools.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import {
+  createVideoRenderPool,
+  registerVideoTools,
+  type VideoRenderPool,
+} from "../../video-tools/index.js";
+import {
   PaseoToolInputError,
   type PaseoToolCatalog,
   type PaseoToolConfig,
@@ -144,7 +149,10 @@ import {
   type PaseoToolExecutionContext,
   type PaseoToolResult,
 } from "./types.js";
-import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import {
+  ProviderPaseoToolsPolicySchema,
+  type ProviderPaseoToolsPolicy,
+} from "@getpaseo/protocol/provider-config";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
@@ -214,6 +222,7 @@ export interface PaseoToolHostDependencies {
   // COMPAT(legacyBrowserToolsOption): added in v0.18.2, prefer toolsConfig.groups.browser.
   browserToolsEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
+  videoRenderPool?: VideoRenderPool | null;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   paseoHome?: string;
   worktreesRoot?: string;
@@ -1079,15 +1088,17 @@ function createToolCatalog(
   const resolveCreateAgentConfig = (
     selectedProvider: string,
     rawSystemPrompt?: string,
+    paseoTools?: ProviderPaseoToolsPolicy,
   ): Partial<AgentSessionConfig> | undefined => {
     const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
     const systemPrompt = rawSystemPrompt?.trim();
-    if (!inheritedConfig && !systemPrompt) {
+    if (!inheritedConfig && !systemPrompt && !paseoTools) {
       return undefined;
     }
     return {
       ...inheritedConfig,
       ...(systemPrompt ? { systemPrompt } : {}),
+      ...(paseoTools ? { paseoTools } : {}),
     };
   };
 
@@ -1334,6 +1345,9 @@ function createToolCatalog(
         .string()
         .optional()
         .describe("Optional system prompt applied to the new agent."),
+      paseoTools: ProviderPaseoToolsPolicySchema.optional().describe(
+        "Per-agent Paseo tool visibility merged with the provider policy. Set allowedTools to restrict the child to a subset, and use disabledTools to hide specific tools.",
+      ),
     })
     .strict();
   const UpdateAgentSettingsInputSchema = z
@@ -1616,6 +1630,13 @@ function createToolCatalog(
       resolveCallerAgent,
     });
   }
+
+  registerVideoTools({
+    registerTool,
+    renderPool: options.videoRenderPool ?? createVideoRenderPool({ logger: childLogger }),
+    resolveCallerAgent,
+    logger: childLogger,
+  });
 
   registerTool(
     "list_hosts",
@@ -2089,7 +2110,11 @@ function createToolCatalog(
       const subscribe =
         resolvedArgs.kind === "agent-scoped" ? (parsedArgs.subscribe ?? !detached) : false;
       const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
-      const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
+      const createConfig = resolveCreateAgentConfig(
+        selectedProvider,
+        settings.systemPrompt,
+        settings.paseoTools,
+      );
       callerPolicy.assertMutableLabels(parsedArgs.labels);
       const { snapshot } = await createAgentCommand(
         {

@@ -7,6 +7,7 @@ import type {
   AgentOptionToggleControlSchema,
 } from "./messages.js";
 import type { z } from "zod";
+import type { ProviderPaseoToolsPolicy } from "./provider-config.js";
 
 export type AgentProvider = string;
 
@@ -660,6 +661,8 @@ export interface AgentSessionConfig {
   title?: string | null;
   providerOptions?: ProviderOptions;
   toolPolicy?: ToolPolicy;
+  /** Per-agent Paseo tool visibility merged with the provider policy. Persisted with the agent. */
+  paseoTools?: ProviderPaseoToolsPolicy;
   mcpServers?: Record<string, McpServerConfig>;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.

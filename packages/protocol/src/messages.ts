@@ -279,6 +279,7 @@ export const MutableDaemonToolGroupsSchema = z
     schedules: z.boolean().optional(),
     changeRequests: z.boolean().optional(),
     browser: z.boolean().optional(),
+    video: z.boolean().optional(),
   })
   .passthrough();
 
@@ -661,6 +662,7 @@ const AgentSessionConfigSchema = z.object({
   title: z.string().trim().min(1).max(MAX_EXPLICIT_AGENT_TITLE_CHARS).optional().nullable(),
   providerOptions: ProviderOptionsSchema.optional(),
   toolPolicy: ToolPolicySchema.optional(),
+  paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   systemPrompt: z.string().optional(),
   mcpServers: z.record(z.string(), McpServerConfigSchema).optional(),
 });

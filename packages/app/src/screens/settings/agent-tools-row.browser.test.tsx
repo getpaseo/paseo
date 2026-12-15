@@ -75,7 +75,7 @@ function expandButton(): HTMLElement {
 }
 
 describe("AgentToolsRow collapsible behavior", () => {
-  it("starts collapsed, expands to show all four groups, and preserves selections when toggled off and on", () => {
+  it("starts collapsed, expands to show all five groups, and preserves selections when toggled off and on", () => {
     mount({
       initialEnabled: true,
       initialGroups: {
@@ -83,6 +83,7 @@ describe("AgentToolsRow collapsible behavior", () => {
         schedules: false,
         changeRequests: true,
         browser: true,
+        video: false,
       },
     });
 
@@ -99,13 +100,16 @@ describe("AgentToolsRow collapsible behavior", () => {
     expect(byTestId("host-page-tool-group-schedules")).not.toBeNull();
     expect(byTestId("host-page-tool-group-changeRequests")).not.toBeNull();
     expect(byTestId("host-page-browser-tools-card")).not.toBeNull();
+    expect(byTestId("host-page-tool-group-video")).not.toBeNull();
     expect(document.body.textContent).toContain("Tools added by plugins also follow Enable tools");
     expect(document.body.textContent).not.toContain("MCP");
 
     const browserSwitch = byTestId("host-page-browser-tools-switch")!;
     const schedulesSwitch = byTestId("host-page-tool-group-schedules-switch")!;
+    const videoSwitch = byTestId("host-page-tool-group-video-switch")!;
     expect(browserSwitch.getAttribute("aria-checked")).toBe("true");
     expect(schedulesSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(videoSwitch.getAttribute("aria-checked")).toBe("false");
     expect(browserSwitch.getAttribute("aria-disabled")).not.toBe("true");
 
     // Turn master switch off: stays expanded, disables group switches, preserves selections
@@ -140,6 +144,7 @@ describe("AgentToolsRow collapsible behavior", () => {
     expect(byTestId("host-page-tool-group-orchestration")).toBeNull();
     expect(byTestId("host-page-tool-group-schedules")).toBeNull();
     expect(byTestId("host-page-tool-group-changeRequests")).toBeNull();
+    expect(byTestId("host-page-tool-group-video")).toBeNull();
     expect(document.body.textContent).toContain(
       "Update this host to configure individual tool groups",
     );

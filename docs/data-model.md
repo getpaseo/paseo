@@ -115,16 +115,17 @@ Each agent is stored as a separate JSON file, grouped by project directory.
 
 ### Nested: SerializableConfig
 
-| Field              | Type                       | Description                  |
-| ------------------ | -------------------------- | ---------------------------- |
-| `title`            | `string?`                  | Configured title             |
-| `modeId`           | `string?`                  | Configured mode              |
-| `model`            | `string?`                  | Configured model             |
-| `thinkingOptionId` | `string?`                  | Thinking/reasoning level     |
-| `featureValues`    | `Record<string, unknown>?` | Feature preference overrides |
-| `extra`            | `Record<string, any>?`     | Provider-specific config     |
-| `systemPrompt`     | `string?`                  | Custom system prompt         |
-| `mcpServers`       | `Record<string, any>?`     | MCP server configurations    |
+| Field              | Type                        | Description                                                                    |
+| ------------------ | --------------------------- | ------------------------------------------------------------------------------ |
+| `title`            | `string?`                   | Configured title                                                               |
+| `modeId`           | `string?`                   | Configured mode                                                                |
+| `model`            | `string?`                   | Configured model                                                               |
+| `thinkingOptionId` | `string?`                   | Thinking/reasoning level                                                       |
+| `featureValues`    | `Record<string, unknown>?`  | Feature preference overrides                                                   |
+| `extra`            | `Record<string, any>?`      | Provider-specific config                                                       |
+| `paseoTools`       | `ProviderPaseoToolsPolicy?` | Per-agent Paseo tool visibility, merged with the provider policy on every open |
+| `systemPrompt`     | `string?`                   | Custom system prompt                                                           |
+| `mcpServers`       | `Record<string, any>?`      | MCP server configurations                                                      |
 
 ### Nested: RuntimeInfo
 

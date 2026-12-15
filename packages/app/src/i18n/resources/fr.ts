@@ -3532,6 +3532,10 @@ export const fr: TranslationResources = {
             title: "Navigateur",
             hint: "Contrôler les onglets du navigateur Paseo, y compris les sessions connectées. Activez uniquement pour des agents de confiance.",
           },
+          video: {
+            title: "Vidéo",
+            hint: "Générer et modifier des vidéos",
+          },
         },
       },
       orchestration: {

@@ -3541,6 +3541,10 @@ export const ko: TranslationResources = {
             title: "브라우저",
             hint: "로그인된 상태를 포함해 Paseo 브라우저 탭을 제어합니다. 신뢰하는 에이전트에만 활성화하세요.",
           },
+          video: {
+            title: "동영상",
+            hint: "동영상 생성 및 편집",
+          },
         },
       },
       orchestration: {

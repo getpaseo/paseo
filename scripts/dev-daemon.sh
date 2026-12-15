@@ -6,7 +6,7 @@ export PATH="$SCRIPT_DIR/../node_modules/.bin:$PATH"
 
 source "$SCRIPT_DIR/dev-home.sh"
 
-export PASEO_LISTEN="${PASEO_LISTEN:-127.0.0.1:6768}"
+export PASEO_LISTEN="${PASEO_LISTEN:-127.0.0.1:6788}"
 configure_dev_paseo_home
 
 if [ -z "${PASEO_LOCAL_MODELS_DIR}" ]; then

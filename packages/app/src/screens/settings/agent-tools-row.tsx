@@ -25,12 +25,14 @@ const GROUP_TRANSLATION_KEYS: Record<
       | "settings.host.tools.groups.orchestration.title"
       | "settings.host.tools.groups.schedules.title"
       | "settings.host.tools.groups.changeRequests.title"
-      | "settings.host.tools.groups.browser.title";
+      | "settings.host.tools.groups.browser.title"
+      | "settings.host.tools.groups.video.title";
     hint:
       | "settings.host.tools.groups.orchestration.hint"
       | "settings.host.tools.groups.schedules.hint"
       | "settings.host.tools.groups.changeRequests.hint"
-      | "settings.host.tools.groups.browser.hint";
+      | "settings.host.tools.groups.browser.hint"
+      | "settings.host.tools.groups.video.hint";
   }
 > = {
   orchestration: {
@@ -48,6 +50,10 @@ const GROUP_TRANSLATION_KEYS: Record<
   browser: {
     title: "settings.host.tools.groups.browser.title",
     hint: "settings.host.tools.groups.browser.hint",
+  },
+  video: {
+    title: "settings.host.tools.groups.video.title",
+    hint: "settings.host.tools.groups.video.hint",
   },
 };
 

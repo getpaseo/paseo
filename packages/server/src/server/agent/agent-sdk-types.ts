@@ -16,6 +16,7 @@ import {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -769,6 +770,8 @@ export interface AgentSessionConfig {
   title?: string | null;
   providerOptions?: ProviderOptions;
   toolPolicy?: ToolPolicy;
+  /** Per-agent Paseo tool visibility merged with the provider policy. Persisted with the agent. */
+  paseoTools?: ProviderPaseoToolsPolicy;
   mcpServers?: Record<string, McpServerConfig>;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
