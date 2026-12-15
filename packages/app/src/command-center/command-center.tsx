@@ -120,7 +120,7 @@ import {
   type CommandCenterListMetrics,
 } from "./list-metrics";
 import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider";
-import { createWorkspaceRanker } from "./workspace-search";
+import { createWorkspaceRanker, type WorkspaceVisitOrder } from "./workspace-search";
 import { workspaceMruStore } from "@/workspace-switcher/mru";
 import {
   joinSubtitleParts,
@@ -731,21 +731,16 @@ function useCommandCenterNavigation(input: {
 
 /** The archived rows the search placed, as Command Center results, and the line under them. */
 function workspaceResultId(workspace: WorkspaceRef | null): string | null {
-  return workspace ? visitedWorkspaceResultId(workspace) : null;
+  return workspace ? `workspace:${workspace.serverId}:${workspace.workspaceId}` : null;
 }
 
-function visitedWorkspaceResultId(workspace: WorkspaceRef): string {
-  return `workspace:${workspace.serverId}:${workspace.workspaceId}`;
-}
-
-/** The workspaces this device visited, as result IDs, most recent first. */
-function useWorkspaceVisitOrder(): readonly string[] {
-  const order = useSyncExternalStore(
+/** The workspaces this device visited, most recent first. */
+function useWorkspaceVisitOrder(): WorkspaceVisitOrder {
+  return useSyncExternalStore(
     workspaceMruStore.subscribe,
     workspaceMruStore.getOrder,
     workspaceMruStore.getOrder,
   );
-  return useMemo(() => order.map(visitedWorkspaceResultId), [order]);
 }
 
 /**

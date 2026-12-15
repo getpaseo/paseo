@@ -138,8 +138,8 @@ function listed(
     /** The archived workspaces Command Center took when the user opened it. */
     archivedPreview?: readonly CommandCenterWorkspaceResult[];
     archivedAgentsExpanded?: boolean;
-    /** Result IDs of the workspaces this device visited, most recent first. */
-    visitOrder?: readonly string[];
+    /** Workspace IDs this device visited on `server`, most recent first. */
+    visitedIds?: readonly string[];
   } = {},
 ) {
   const sections = buildCommandCenterSections({
@@ -147,7 +147,7 @@ function listed(
     sublist: options.sublist ?? null,
     query,
     rankWorkspaces: createWorkspaceRanker(),
-    visitOrder: options.visitOrder ?? [],
+    visitOrder: (options.visitedIds ?? []).map((id) => ({ serverId: "server", workspaceId: id })),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
     archived: (options.archived ?? (query ? archived : [])).map(placed),
     archivedPreview: options.archivedPreview ?? [],
@@ -215,7 +215,7 @@ describe("command center tabs", () => {
   it("Workspaces lists visited workspaces first in visit order, then the rest by status recency", () => {
     expect(
       listed("workspaces", "", {
-        visitOrder: ["workspace:server:search", "workspace:server:payments"],
+        visitedIds: ["search", "payments"],
       }),
     ).toEqual([
       "# Workspaces",
@@ -416,7 +416,7 @@ describe("command center archived previews", () => {
 
   it("All's Recent follows this device's visit order, then status recency, and leaves out the open workspace", () => {
     const rows = listed("all", "", {
-      visitOrder: ["workspace:server:current", "workspace:server:search", "workspace:server:docs"],
+      visitedIds: ["current", "search", "docs"],
     });
     expect(rows.slice(0, 5)).toEqual([
       "# Recent workspaces",

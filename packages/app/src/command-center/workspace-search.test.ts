@@ -14,7 +14,7 @@ function workspace(input: {
   return {
     kind: "workspace",
     serverId: "server",
-    workspaceId: "workspace",
+    workspaceId: input.id,
     id: input.id,
     title: input.title ?? input.id,
     subtitle: input.subtitle ?? "",
@@ -34,6 +34,11 @@ function agent(id: string, title: string): CommandCenterWorkspaceAgent {
   return { id, title, provider: "mock" };
 }
 
+/** The device's visit order for workspaces that `workspace()` made, most recent first. */
+function visits(visitedIds: readonly string[]) {
+  return visitedIds.map((id) => ({ serverId: "server", workspaceId: id }));
+}
+
 function rowIds(rows: readonly CommandCenterWorkspaceResult[]): string[] {
   return rows.map((row) => row.id);
 }
@@ -41,9 +46,9 @@ function rowIds(rows: readonly CommandCenterWorkspaceResult[]): string[] {
 function ids(
   rows: readonly CommandCenterWorkspaceResult[],
   query: string,
-  visitOrder: readonly string[] = [],
+  visitedIds: readonly string[] = [],
 ): string[] {
-  return createWorkspaceRanker()(rows, query, visitOrder).map((row) => row.id);
+  return createWorkspaceRanker()(rows, query, visits(visitedIds)).map((row) => row.id);
 }
 
 describe("workspace ranking", () => {
@@ -414,8 +419,8 @@ describe("workspace ranking", () => {
 
     it("ranks again when the visit order changes for the same list and query", () => {
       const rank = createWorkspaceRanker();
-      expect(rowIds(rank(rows, "", ["old"]))).toEqual(["old", "fresh", "mid"]);
-      expect(rowIds(rank(rows, "", ["mid"]))).toEqual(["mid", "fresh", "old"]);
+      expect(rowIds(rank(rows, "", visits(["old"])))).toEqual(["old", "fresh", "mid"]);
+      expect(rowIds(rank(rows, "", visits(["mid"])))).toEqual(["mid", "fresh", "old"]);
     });
   });
 });

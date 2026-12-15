@@ -32,23 +32,27 @@ const OWN_MATCH = 0;
 const AGENT_MATCH = 1;
 
 /**
- * Result IDs of the workspaces this device visited, most recent first. A workspace outside it
+ * The workspaces this device visited, most recent first. A workspace outside it
  * is unvisited as far as ranking knows, and orders by its status recency after every visited one.
  */
-export type WorkspaceVisitOrder = readonly string[];
+export type WorkspaceVisitOrder = readonly { serverId: string; workspaceId: string }[];
 
 const NO_VISITS: WorkspaceVisitOrder = [];
 
 /** Position in the visit order; a workspace outside it comes after every visited one. */
 type VisitRanks = ReadonlyMap<string, number>;
 
+function visitKey(workspace: { serverId: string; workspaceId: string }): string {
+  return `${workspace.serverId}:${workspace.workspaceId}`;
+}
+
 function compareByVisit(
   visits: VisitRanks,
   left: CommandCenterWorkspaceResult,
   right: CommandCenterWorkspaceResult,
 ): number {
-  const leftRank = visits.get(left.id) ?? Number.POSITIVE_INFINITY;
-  const rightRank = visits.get(right.id) ?? Number.POSITIVE_INFINITY;
+  const leftRank = visits.get(visitKey(left)) ?? Number.POSITIVE_INFINITY;
+  const rightRank = visits.get(visitKey(right)) ?? Number.POSITIVE_INFINITY;
   // Infinity - Infinity is NaN; two unvisited workspaces tie.
   return leftRank === rightRank ? 0 : leftRank - rightRank;
 }
@@ -211,7 +215,9 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     query: string,
     visitOrder: WorkspaceVisitOrder,
   ): CommandCenterWorkspaceResult[] {
-    const visits: VisitRanks = new Map(visitOrder.map((id, position) => [id, position]));
+    const visits: VisitRanks = new Map(
+      visitOrder.map((visit, position) => [visitKey(visit), position]),
+    );
     if (!query.trim()) {
       return [...workspaces].sort((left, right) => compareByVisitThenRecency(visits, left, right));
     }
