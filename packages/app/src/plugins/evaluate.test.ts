@@ -12,6 +12,10 @@ import {
 } from "./evaluate";
 import type { EvaluatedPlugin } from "./types";
 
+vi.mock("@/hooks/use-is-local-daemon", () => ({
+  useIsLocalDaemon: (serverId: string) => serverId === "local",
+}));
+
 const runtime = {
   paseo: {},
   async rpc() {},
@@ -1073,6 +1077,22 @@ describe("evaluatePluginClientBundle", () => {
     );
     expect(plugin.surfaces[0]?.Component).toBe(useRevealedText);
   });
+
+  it.each(["local", "remote"])(
+    "binds local daemon detection to the %s installation",
+    (serverId) => {
+      const plugin = runPluginClientBundle(
+        { serverId, pluginId: "example" },
+        bundle(`
+        const { useIsLocalDaemon } = require("@getpaseo/plugin/client");
+        plugin.addScreen({ id: "local", title: "Local", Component: useIsLocalDaemon });
+      `),
+        runtime,
+      );
+      const readLocal = plugin.surfaces[0]?.Component as unknown as () => boolean;
+      expect(readLocal()).toBe(serverId === "local");
+    },
+  );
 
   it("keeps shared and client runtime exports separate", () => {
     expect(() =>

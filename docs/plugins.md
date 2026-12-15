@@ -434,6 +434,10 @@ changes both `usePaseo()` and `useRpc()` to that host's installation. An offline
 installation. A server handler owns an IPC-backed daemon session for the life of its subprocess.
 Use plugin RPC for plugin-specific backend behavior that is not a normal Paseo operation.
 
+`useIsLocalDaemon()` from `@getpaseo/plugin/client` checks this installation against the desktop
+app's local daemon. It returns false on web and mobile, on remote hosts, and while the local
+daemon identity is unknown. Use it for actions that open files on the user's desktop.
+
 Host-targeted clients and discovery are owned by `packages/app/src/plugins/hosts`, with per-installation
 bindings supplied by the bundle loader. Bind the imperative getter to that installation; do not
 resolve ownership through a mutable current-plugin global. Keep observation ownership in this module

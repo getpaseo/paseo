@@ -2,6 +2,7 @@ import { requirePluginText } from "@getpaseo/plugin/client/host";
 import type { createPluginHosts } from "./hosts";
 import { openExternalUrl } from "@/utils/open-external-url";
 import * as pluginUiRuntime from "./react-native/ui";
+import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useSettings } from "./settings/use-settings";
 import * as pluginSharedRuntime from "@getpaseo/plugin";
@@ -986,6 +987,7 @@ export function runPluginClientBundle(
         useActionHandler: shortcutRuntime.useActionHandler,
         openExternalUrl,
         getPaseoClient: (serverId: string) => runtime.hosts.getPaseoClient(serverId),
+        useIsLocalDaemon: () => useIsLocalDaemon(installation.serverId),
         useHosts: () =>
           React.useSyncExternalStore(
             runtime.hosts.subscribe,

@@ -4997,6 +4997,11 @@ export function HostAgents({ theme }: Pick<PluginSurfaceProps, "theme">): ReactE
 }
 ```
 
+`useIsLocalDaemon(): boolean` returns true when this plugin installation belongs to the
+desktop app's local daemon. It returns false for remote installations, on web and mobile,
+and while the desktop app is identifying its local daemon. Use this hook to decide whether
+to show actions that launch applications on the user's computer.
+
 `useHosts(): readonly PluginHostSummary[]` includes offline hosts and updates when hosts,
 labels, or statuses change.
 
