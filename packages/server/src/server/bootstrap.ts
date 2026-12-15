@@ -259,6 +259,7 @@ import {
 } from "./hub/relationship-remote.js";
 import { DaemonExecutions } from "./hub/daemon-executions.js";
 import { PluginService } from "./plugins/index.js";
+import { createPluginWorkspaceArchiveCheck } from "./plugins/workspace-archive-check.js";
 import {
   closeWorkspaceServiceTunnels,
   parseServiceTunnelExposureId,
@@ -1334,10 +1335,14 @@ async function assemblePaseoDaemon({
     logger,
   });
 
-  // Single daemon-wide WorkspaceArchive factory: Phase 4 plugin `workspace.archive.before`
-  // checks plug in here so every daemon and session archive caller shares the same engine.
+  // Every daemon and session archive caller builds its WorkspaceArchive here, so plugin
+  // `workspace.archive.before` checks apply to the app, CLI, MCP, schedules and auto-archive alike.
+  const pluginWorkspaceArchiveCheck = createPluginWorkspaceArchiveCheck({
+    plugins: pluginRuntime,
+    getWorkspace: (workspaceIdToCheck) => workspaceRegistry.get(workspaceIdToCheck),
+  });
   const workspaceArchiveFactory: WorkspaceArchiveFactory = (archiveDeps) =>
-    createWorkspaceArchive(archiveDeps);
+    createWorkspaceArchive(archiveDeps, { extraChecks: [pluginWorkspaceArchiveCheck] });
   const buildDaemonWorkspaceArchiveDependencies = (
     overrides: Partial<ArchiveDependencies> = {},
   ): ArchiveDependencies => ({

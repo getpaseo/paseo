@@ -80,7 +80,7 @@ export interface WorkspaceArchiveRequest {
 }
 
 export interface WorkspaceArchiveOptions {
-  /** Additional check sources (e.g. plugin workspace.archive.before hooks in Phase 4). */
+  /** Check sources beyond the built-in ones, such as plugin `workspace.archive.before` hooks. */
   extraChecks?: readonly WorkspaceArchiveCheck[];
 }
 
