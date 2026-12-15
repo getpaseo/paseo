@@ -554,6 +554,25 @@ test("patched @mattermost/react-native-paste-input Android PasteTextInput does n
   }
 });
 
+test("patched @mattermost/react-native-paste-input Android composer accepts keyboard images from Samsung Keyboard", () => {
+  // Samsung Keyboard commits a screenshot or clipboard image only to an editor that lists an image
+  // MIME type; with "*/*" alone it sends an empty commitText and the image never reaches onPaste.
+  const source = readFileSync(
+    path.resolve(
+      "node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt",
+    ),
+    "utf8",
+  );
+  const call = /EditorInfoCompat\.setContentMimeTypes\(\s*outAttrs,\s*arrayOf\(([^)]*)\)/.exec(
+    source,
+  );
+  assert.ok(call, "PasteInputEditText must advertise content MIME types");
+  const mimeTypes = [...call[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(mimeTypes.includes("image/*"), `missing image/* in ${mimeTypes.join(", ")}`);
+  assert.ok(mimeTypes.includes("image/png"), `missing image/png in ${mimeTypes.join(", ")}`);
+  assert.ok(mimeTypes.includes("*/*"), "keeps */* so other keyboard content stays accepted");
+});
+
 test("patched react-native-gesture-handler Android root view passes mouse button events to gesture handlers", () => {
   // Android sends a mouse click's BUTTON_PRESS and BUTTON_RELEASE through dispatchGenericMotionEvent.
   // Tap ignores the matching DOWN and UP from a mouse, so without these events a click never fires.
