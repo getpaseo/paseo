@@ -1,7 +1,9 @@
+import { useMemo } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { AttachmentChip } from "./chip";
+import { chipNames } from "./entries";
 import type { AttachmentEntry } from "./types";
 
 /**
@@ -25,6 +27,7 @@ export function AttachmentChips({
   hidden?: boolean;
   onLayout?: (event: LayoutChangeEvent) => void;
 }) {
+  const named = useMemo(() => chipNames(entries), [entries]);
   return (
     <View
       style={rowStyle(natural, hidden)}
@@ -33,7 +36,7 @@ export function AttachmentChips({
       aria-hidden={hidden}
       importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
     >
-      {entries.map((entry) => (
+      {named.map((entry) => (
         <AttachmentChip
           key={entry.key}
           entry={entry}

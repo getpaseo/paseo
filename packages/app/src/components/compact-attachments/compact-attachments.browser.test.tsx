@@ -283,3 +283,68 @@ it("opens the list as a popover anchored to the summary on a wide screen", async
   expect(list.width).toBeGreaterThan(0);
   expect(list.bottom).toBeLessThan(window.innerHeight - 100);
 });
+
+function workspaceFile(path: string, detail = path): AttachmentEntry {
+  const name = path.split("/").pop() ?? path;
+  return {
+    ...fileEntry(name, noop),
+    key: detail,
+    type: "TS",
+    detail,
+    testID: `entry-${detail}`,
+  };
+}
+
+it("tells same-named files apart on their chips, with no list to open", async () => {
+  await page.viewport(1000, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+  mount(
+    inRow(
+      800,
+      <CompactAttachments
+        entries={[workspaceFile("src/a/index.ts"), workspaceFile("src/b/index.ts")]}
+      />,
+    ),
+  );
+
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+  expect(isCollapsed()).toBe(false);
+  expect(find("entry-src/a/index.ts").textContent).toContain("src/a/index.ts");
+  expect(find("entry-src/b/index.ts").textContent).toContain("src/b/index.ts");
+});
+
+it("tells two line ranges of one file apart on their chips", async () => {
+  mount(
+    inRow(
+      800,
+      <CompactAttachments
+        entries={[
+          workspaceFile("src/app.ts", "src/app.ts · 12-24"),
+          workspaceFile("src/app.ts", "src/app.ts · 30-40"),
+        ]}
+      />,
+    ),
+  );
+
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+  expect(find("entry-src/app.ts · 12-24").textContent).toContain("12-24");
+  expect(find("entry-src/app.ts · 30-40").textContent).toContain("30-40");
+});
+
+it("shows a lone file's path from its chip, which opens nothing else", async () => {
+  await page.viewport(1000, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+  mount(inRow(800, <CompactAttachments entries={[workspaceFile("src/deep/dir/index.ts")]} />));
+  const chip = find("entry-src/deep/dir/index.ts");
+  expect(chip.textContent).not.toContain("src/deep/dir");
+
+  press(chip.querySelector<HTMLElement>('[aria-label="index.ts"]') ?? chip);
+  await expect.poll(() => find("attachment-list").textContent).toContain("src/deep/dir/index.ts");
+});
+
+it("does not open a list for a chip that has nothing more to say", () => {
+  mount(inRow(800, <CompactAttachments entries={[fileEntry("notes.csv", noop)]} />));
+
+  press(findByLabel("notes.csv"));
+  expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
+});

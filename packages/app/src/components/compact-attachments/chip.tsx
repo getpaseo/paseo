@@ -4,6 +4,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import X from "lucide-react-native/icons/x";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import type { Theme } from "@/styles/theme";
+import { canInspect } from "./entries";
 import { AttachmentLeadView } from "./lead";
 import type { AttachmentEntry } from "./types";
 
@@ -33,7 +34,7 @@ export function AttachmentChip({
       <PressHighlight
         style={onRemove ? styles.body : styles.bodyReadOnly}
         highlightStyle={styles.pressed}
-        disabled={disabled || entry.open === null}
+        disabled={entry.open === null ? !canInspect(entry) : disabled}
         onPress={handleOpen}
         accessibilityRole="button"
         accessibilityLabel={hidden ? undefined : entry.openLabel}

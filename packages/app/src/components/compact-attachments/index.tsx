@@ -10,10 +10,10 @@ import { AttachmentChips } from "./chips";
 import { describeKinds } from "./kinds";
 import { AttachmentListHost } from "./list-host";
 import { AttachmentSummary } from "./summary";
+import { canInspect } from "./entries";
 import type { AttachmentEntry } from "./types";
 
 export type { AttachmentEntry } from "./types";
-export { CHIP_HEIGHT as ATTACHMENT_LINE_HEIGHT } from "./chip";
 
 /**
  * A message's attachments, in a draft and once it is sent, on one line that is always one chip
@@ -22,7 +22,8 @@ export { CHIP_HEIGHT as ATTACHMENT_LINE_HEIGHT } from "./chip";
  * wider chat or composer shows more chips, and narrowing it folds them into the summary.
  *
  * `availableWidth` is the room a sent message's line may take, which its bubble cannot give since
- * the bubble hugs the line. Without it the line fills the width of its parent, as the composer's does.
+ * the bubble hugs the line; `null` while that is being measured. Without it (`undefined`) the line
+ * fills the width of its parent, as the composer's does.
  */
 export function CompactAttachments({
   entries,
@@ -32,7 +33,7 @@ export function CompactAttachments({
 }: {
   entries: readonly AttachmentEntry[];
   disabled?: boolean;
-  availableWidth?: number;
+  availableWidth?: number | null;
   /** Where the list opens from the summary on a wide screen. */
   listPlacement?: ComboboxDesktopPlacement;
 }) {
@@ -42,26 +43,56 @@ export function CompactAttachments({
     [viewedImage],
   );
   const closeViewer = useCallback(() => setViewedImage(null), []);
-  const openEntry = useCallback((entry: AttachmentEntry) => {
+  const lineRef = useRef<View>(null);
+  // A chip with nothing to open still has its detail, such as a file's path, which it shows in
+  // the list on its own. Held by key so the list closes when the entry is removed.
+  const [inspectedKey, setInspectedKey] = useState<string | null>(null);
+  const inspected = useMemo(
+    () => entries.find((entry) => entry.key === inspectedKey) ?? null,
+    [entries, inspectedKey],
+  );
+  const inspectedEntries = useMemo(() => (inspected ? [inspected] : []), [inspected]);
+  const closeInspected = useCallback(() => setInspectedKey(null), []);
+  const openChip = useCallback((entry: AttachmentEntry) => {
+    if (canInspect(entry)) {
+      setInspectedKey(entry.key);
+      return;
+    }
     openAttachmentEntry(entry, setViewedImage);
   }, []);
+  const openInspectedEntry = useCallback(
+    (entry: AttachmentEntry) => openAttachmentEntry(entry, setViewedImage, closeInspected),
+    [closeInspected],
+  );
 
   if (entries.length === 0) return null;
   return (
     <>
       {entries.length === 1 ? (
-        <AttachmentLine availableWidth={availableWidth}>
-          <AttachmentChips entries={entries} disabled={disabled} onOpen={openEntry} />
+        <AttachmentLine availableWidth={availableWidth} lineRef={lineRef}>
+          <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
         </AttachmentLine>
       ) : (
         <SeveralAttachments
           entries={entries}
           disabled={disabled}
           availableWidth={availableWidth}
+          lineRef={lineRef}
           listPlacement={listPlacement}
+          onOpenChip={openChip}
           onViewImage={setViewedImage}
         />
       )}
+      <AttachmentListHost
+        visible={inspected !== null}
+        onClose={closeInspected}
+        title={inspected?.title ?? ""}
+        entries={inspectedEntries}
+        disabled={disabled}
+        onOpen={openInspectedEntry}
+        anchorRef={lineRef}
+        placement={listPlacement}
+      />
       <AttachmentLightbox source={viewedImageSource} onClose={closeViewer} />
     </>
   );
@@ -91,7 +122,7 @@ function AttachmentLine({
   clips = false,
   children,
 }: {
-  availableWidth: number | undefined;
+  availableWidth: number | null | undefined;
   lineRef?: React.RefObject<View | null>;
   onLayout?: (event: LayoutChangeEvent) => void;
   /** Cut off whatever the chips do not leave room for. */
@@ -100,7 +131,7 @@ function AttachmentLine({
 }) {
   const style = useMemo(() => {
     const frame = availableWidth === undefined ? styles.line : styles.lineHugs;
-    const room = availableWidth === undefined ? undefined : { maxWidth: availableWidth };
+    const room = typeof availableWidth === "number" ? { maxWidth: availableWidth } : undefined;
     return [frame, room, clips ? styles.clipped : undefined];
   }, [availableWidth, clips]);
   return (
@@ -127,21 +158,24 @@ function SeveralAttachments({
   entries,
   disabled,
   availableWidth,
+  lineRef,
   listPlacement,
+  onOpenChip,
   onViewImage,
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
-  availableWidth: number | undefined;
+  availableWidth: number | null | undefined;
+  lineRef: React.RefObject<View | null>;
   listPlacement: ComboboxDesktopPlacement;
+  onOpenChip: (entry: AttachmentEntry) => void;
   onViewImage: (metadata: AttachmentMetadata) => void;
 }) {
   const { t } = useTranslation();
-  const lineRef = useRef<View>(null);
   const [chipsWidth, setChipsWidth] = useState<number | null>(null);
   const [lineWidth, setLineWidth] = useState<number | null>(null);
   const [isListOpen, setIsListOpen] = useState(false);
-  const room = availableWidth ?? lineWidth;
+  const room = availableWidth === undefined ? lineWidth : availableWidth;
   const fits = chipsWidth === null || room === null ? null : chipsWidth <= room + FIT_TOLERANCE;
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
@@ -165,11 +199,6 @@ function SeveralAttachments({
     },
     [closeList, onViewImage],
   );
-  const openChip = useCallback(
-    (entry: AttachmentEntry) => openAttachmentEntry(entry, onViewImage),
-    [onViewImage],
-  );
-
   return (
     <AttachmentLine
       availableWidth={availableWidth}
@@ -180,7 +209,7 @@ function SeveralAttachments({
       <AttachmentChips
         entries={entries}
         disabled={disabled}
-        onOpen={openChip}
+        onOpen={onOpenChip}
         onLayout={handleChipsLayout}
         natural
         hidden={fits !== true}

@@ -4,7 +4,6 @@ import { MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
-import { ATTACHMENT_LINE_HEIGHT } from "@/components/compact-attachments";
 import { CompactMessageAttachments } from "@/components/message-attachments";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import {
@@ -295,9 +294,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     right: theme.spacing[4],
     height: 0,
   },
-  attachmentLinePlaceholder: {
-    height: ATTACHMENT_LINE_HEIGHT,
-  },
   text: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.content,
@@ -363,26 +359,18 @@ function UserMessageAttachments({
   availableWidth,
 }: UserMessageAttachmentsProps) {
   const style = useAttachmentPreviewStyle(hasText);
-  const count = images.length + attachments.length;
-  if (count === 0) {
+  if (images.length === 0 && attachments.length === 0) {
     return null;
   }
-  // A lone attachment is always a chip, so it paints with the message. Several wait for the room
-  // they are measured against; the placeholder holds the line's height until it is known.
-  const isSeveral = count > 1;
   return (
     <View style={style}>
-      {availableWidth === null && isSeveral ? (
-        <View style={userMessageStylesheet.attachmentLinePlaceholder} />
-      ) : (
-        <CompactMessageAttachments
-          images={images}
-          attachments={attachments}
-          client={client}
-          serverId={serverId}
-          availableWidth={availableWidth ?? undefined}
-        />
-      )}
+      <CompactMessageAttachments
+        images={images}
+        attachments={attachments}
+        client={client}
+        serverId={serverId}
+        availableWidth={availableWidth}
+      />
     </View>
   );
 }
