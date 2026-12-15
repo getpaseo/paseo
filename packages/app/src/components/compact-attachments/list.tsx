@@ -47,12 +47,13 @@ function AttachmentRow({
   onOpen: (entry: AttachmentEntry) => void;
 }) {
   const { onRemove } = entry;
-  const detail = entry.detail ?? entry.type;
+  // A file at the root has its name for a path: say its type rather than the name twice.
+  const detail = entry.detail && entry.detail !== entry.title ? entry.detail : entry.type;
   const handleOpen = useCallback(() => onOpen(entry), [onOpen, entry]);
   return (
     <View style={first ? styles.row : styles.rowDivided} testID={entry.testID}>
       <PressHighlight
-        style={styles.body}
+        style={onRemove ? styles.body : styles.bodyReadOnly}
         highlightStyle={styles.pressed}
         disabled={disabled || entry.open === null}
         onPress={handleOpen}
@@ -109,6 +110,17 @@ const styles = StyleSheet.create((theme) => {
       gap: theme.spacing[3],
       paddingVertical: theme.spacing[1.5],
       paddingLeft: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
+    },
+    // With no remove button to end the row, the text keeps the same margin as on the left.
+    bodyReadOnly: {
+      flex: 1,
+      minWidth: 0,
+      minHeight: 56,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[3],
+      paddingVertical: theme.spacing[1.5],
+      paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
     },
     // The lead's frame, so a glyph sits in a tile and a thumbnail fills it.
     lead: {

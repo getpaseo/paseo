@@ -366,3 +366,104 @@ it("does not reopen a file's path list when the file is added back after removin
 
   expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
 });
+
+/** Every animation frame's view of the line: what it shows, how tall, and whether it cuts off. */
+function watchLine() {
+  const frames: { shown: number; height: number; clips: boolean }[] = [];
+  let watching = true;
+  const sample = () => {
+    const line = document.querySelector<HTMLElement>('[data-testid="attachment-line"]');
+    if (line) {
+      const visible = (element: Element) => {
+        const { width } = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return width > 0 && style.visibility !== "hidden" && Number(style.opacity) > 0;
+      };
+      frames.push({
+        shown: Array.from(line.querySelectorAll('[role="button"]')).filter(visible).length,
+        height: line.getBoundingClientRect().height,
+        clips: getComputedStyle(line).overflow === "hidden",
+      });
+    }
+    if (watching) requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+  return () => {
+    watching = false;
+    return frames;
+  };
+}
+
+const extra = (key: string) => ({
+  ...fileEntry(`${key}-extra-long-attachment-name.csv`, noop),
+  key,
+});
+
+it("never shows chips beyond the row, or an empty line, when an attachment tips the row over", async () => {
+  mount(inRow(400, <CompactAttachments entries={pair} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+
+  const stop = watchLine();
+  render(inRow(400, <CompactAttachments entries={[...pair, extra("c"), extra("d")]} />));
+  await expect.poll(isCollapsed).toBe(true);
+  const frames = stop();
+
+  expect(frames.filter((frame) => !frame.clips)).toEqual([]);
+  expect(frames.filter((frame) => frame.shown === 0)).toEqual([]);
+  expect(frames.filter((frame) => frame.height !== 28)).toEqual([]);
+});
+
+it("keeps its chips on screen, in a line of the same height, when an added attachment fits", async () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+
+  const stop = watchLine();
+  render(inRow(800, <CompactAttachments entries={[...pair, fileEntry("c-short.csv", noop)]} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(3);
+  const frames = stop();
+
+  expect(frames.filter((frame) => frame.shown < 2)).toEqual([]);
+  expect(frames.filter((frame) => frame.height !== 28)).toEqual([]);
+});
+
+it("names a root-level file's type, not its name twice, in the list", async () => {
+  const readme = { ...workspaceFile("README.md"), type: "MD" };
+  mount(inRow(NARROW, <CompactAttachments entries={[readme, fileEntry("b.csv", noop)]} />));
+  await collapsed();
+
+  press(find("attachment-summary"));
+  const row = find("entry-README.md").textContent ?? "";
+  expect(row.split("README.md").length).toBe(2);
+  expect(row).toContain("MD");
+});
+
+it("lets the popover list scroll to its last attachment", async () => {
+  await page.viewport(1000, 600);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1000);
+  const many = Array.from({ length: 14 }, (_, i) => fileEntry(`file-${i}.csv`, noop));
+  mount(inRow(NARROW, <CompactAttachments entries={many} />));
+  await collapsed();
+
+  press(find("attachment-summary"));
+  await expect
+    .poll(() => document.querySelector('[data-testid="entry-file-13.csv"]'))
+    .not.toBeNull();
+  const last = find("entry-file-13.csv");
+  const scroller = scrollableAncestor(last);
+  expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+
+  scroller.scrollTop = scroller.scrollHeight;
+  await expect
+    .poll(() => last.getBoundingClientRect().bottom)
+    .toBeLessThanOrEqual(scroller.getBoundingClientRect().bottom + 1);
+});
+
+function scrollableAncestor(element: HTMLElement): HTMLElement {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+  }
+  throw new Error("The list has no scrolling ancestor");
+}

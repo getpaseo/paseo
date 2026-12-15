@@ -96,6 +96,19 @@ export function workspaceFileAttachmentToAgentAttachment(
   };
 }
 
+/**
+ * What a sent workspace file says about itself, as the draft's chip does: its path and, for a
+ * selection, its lines. Null for any other text attachment.
+ */
+export function getSentWorkspaceFileSubtitle(
+  attachment: Extract<AgentAttachment, { type: "text" }>,
+): string | null {
+  const match = /^Workspace file: (.+?)(?:\nLines: (\d+)-(\d+))?$/.exec(attachment.text);
+  if (!match) return null;
+  const [, path, startLine, endLine] = match;
+  return startLine ? `${path} · ${startLine}-${endLine}` : path;
+}
+
 export function getWorkspaceFileAttachmentSubtitle(
   attachment: WorkspaceFileComposerAttachment,
 ): string {

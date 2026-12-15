@@ -153,7 +153,8 @@ const FIT_TOLERANCE = 0.5;
  * line has. They fit when it is no greater, so chips that exactly fill the line stay chips.
  *
  * Until both are measured, one frame, the line shows nothing, so a set that does not fit never
- * paints as chips. While the summary is shown the chips stay laid out, unseen, so the line learns
+ * paints as chips. When an attachment is added the chips are wider before the line has measured
+ * them again, so the line always cuts off what overflows rather than letting it show. While the summary is shown the chips stay laid out, unseen, so the line learns
  * when they fit again. The component exists only while there are several attachments, so the
  * list's open state ends with them rather than reopening when more arrive.
  */
@@ -207,7 +208,7 @@ function SeveralAttachments({
       availableWidth={availableWidth}
       lineRef={lineRef}
       onLayout={handleLineLayout}
-      clips={fits !== true}
+      clips
     >
       <AttachmentChips
         entries={entries}

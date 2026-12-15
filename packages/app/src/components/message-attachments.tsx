@@ -1,8 +1,10 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
+import { getSentWorkspaceFileSubtitle } from "@/attachments/workspace-file";
 import { useDaemonUploadedImages } from "@/attachments/use-daemon-uploaded-image";
 import { CompactAttachments, type AttachmentEntry } from "@/components/compact-attachments";
 import { contentEntry, fileKind, imageEntry } from "@/components/compact-attachments/entries";
@@ -48,24 +50,36 @@ export function CompactMessageAttachments({
         removeLabel: "",
       });
     });
-    const attachmentEntries = attachments.map((attachment, index): AttachmentEntry => {
-      const content = getAgentAttachmentPillContent(attachment, t);
-      return contentEntry({
-        key: `${attachment.type}:${"number" in attachment ? attachment.number : index}`,
-        content,
-        type:
-          attachment.type === "text" ? attachment.externalResource?.identifier.trim() : undefined,
-        kind:
-          attachment.type === "uploaded_file"
-            ? fileKind(content.title, content.subtitle)
-            : { type: "other", name: content.title },
-        open: null,
-        openLabel: content.title,
-        onRemove: null,
-        removeLabel: "",
-      });
-    });
+    const attachmentEntries = attachments.map((attachment, index) =>
+      sentAttachmentEntry(attachment, index, t),
+    );
     return [...imageEntries, ...attachmentEntries];
   }, [attachments, downloaded, images, t, uploads]);
   return <CompactAttachments entries={entries} availableWidth={availableWidth} />;
+}
+
+function sentAttachmentEntry(
+  attachment: AgentAttachment,
+  index: number,
+  t: TFunction,
+): AttachmentEntry {
+  const pill = getAgentAttachmentPillContent(attachment, t);
+  const key = `${attachment.type}:${"number" in attachment ? attachment.number : index}`;
+  const closed = { open: null, openLabel: pill.title, onRemove: null, removeLabel: "" };
+  // A workspace file reads as it did in the draft: its type, with its path for the list.
+  const path = attachment.type === "text" ? getSentWorkspaceFileSubtitle(attachment) : null;
+  if (path) {
+    const kind = fileKind(pill.title);
+    const type = kind.type === "file" ? kind.fileType : undefined;
+    return contentEntry({ key, content: { ...pill, subtitle: path }, type, kind, ...closed });
+  }
+  if (attachment.type === "text") {
+    const type = attachment.externalResource?.identifier.trim();
+    return contentEntry({ key, content: pill, type, ...closed });
+  }
+  const kind =
+    attachment.type === "uploaded_file"
+      ? fileKind(pill.title, pill.subtitle)
+      : { type: "other" as const, name: pill.title };
+  return contentEntry({ key, content: pill, kind, ...closed });
 }

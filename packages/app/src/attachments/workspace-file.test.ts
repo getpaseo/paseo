@@ -4,6 +4,7 @@ import {
   appendWorkspaceFileAttachment,
   createWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
+  getSentWorkspaceFileSubtitle,
   getWorkspaceFileAttachmentSubtitle,
   workspaceFileAttachmentToAgentAttachment,
 } from "./workspace-file";
@@ -67,5 +68,27 @@ describe("workspace file attachments", () => {
       images: [],
       attachments: [workspaceFileAttachmentToAgentAttachment(attachment)],
     });
+  });
+});
+
+describe("a sent workspace file", () => {
+  it("reads back the same subtitle its draft showed", () => {
+    for (const attachment of [
+      createWorkspaceFileAttachment({ path: "src/app.ts" }),
+      createWorkspaceFileAttachment({
+        path: "src/app.ts",
+        selection: { kind: "line_range", startLine: 12, endLine: 24 },
+      }),
+    ]) {
+      expect(
+        getSentWorkspaceFileSubtitle(workspaceFileAttachmentToAgentAttachment(attachment)),
+      ).toBe(getWorkspaceFileAttachmentSubtitle(attachment));
+    }
+  });
+
+  it("is null for other text attachments", () => {
+    expect(
+      getSentWorkspaceFileSubtitle({ type: "text", mimeType: "text/plain", text: "hello" }),
+    ).toBeNull();
   });
 });
