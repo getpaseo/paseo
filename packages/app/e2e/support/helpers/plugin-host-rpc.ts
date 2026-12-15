@@ -8,6 +8,7 @@ import { startIsolatedHostDaemon } from "./isolated-host-daemon";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
+import { showScreenOnHost } from "./plugin-shortcuts";
 
 const id = "host-rpc";
 
@@ -19,7 +20,7 @@ const clientSource = `import { whoami } from "./shared/rpc";
 import { useState } from "react";
 import { View, Text, Pressable } from "react-native";
 export default function contribute(client) {
-  function Surface() {
+  function Surface({ host: surfaceHost }) {
     const [hosts, setHosts] = useState([]);
     const [result, setResult] = useState("");
     async function call(host) {
@@ -29,6 +30,7 @@ export default function contribute(client) {
       } catch (error) { setResult(error.message); }
     }
     return <View>
+      <Text>{"Surface host:" + surfaceHost.label}</Text>
       <Pressable accessibilityRole="button" onPress={() => setHosts(client.hosts())}><Text>List hosts</Text></Pressable>
       {hosts.map(host => <View key={host.id}>
         <Text>{host.label + ":" + (host.connected ? "connected" : "disconnected") + ":" + (host.isThisDevice ? "this-device" : "other-device")}</Text>
@@ -102,6 +104,12 @@ export async function installHostRpcScenario(page: Page) {
     });
     await approveClientPluginsInUi(page, [id]);
     await openHostRpc(page);
+    // Render the surface from the primary installation, so disconnecting the secondary host
+    // leaves it mounted.
+    await showScreenOnHost(page, "Primary");
+    await expect(
+      page.getByText("Surface host:Primary", { exact: true }).filter({ visible: true }),
+    ).toBeVisible();
   } catch (error) {
     await close();
     throw error;

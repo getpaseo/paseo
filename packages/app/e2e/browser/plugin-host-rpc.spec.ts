@@ -17,7 +17,7 @@ test("plugin client calls its own plugin on another connected host", async ({ pa
     await scenario.disconnectSecondary();
     await scenario.expectHosts(["Secondary:disconnected:other-device"]);
     await scenario.call("Secondary", `Paseo host is disconnected: ${scenario.serverId}`);
-    await scenario.call("default", "Answered by Primary");
+    await scenario.call("Primary", "Answered by Primary");
   } finally {
     await scenario.close();
   }
