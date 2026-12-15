@@ -185,8 +185,7 @@ test.describe("Composer attachments", () => {
       await traffic.expectSearchStarted();
       await result.click();
       const attachment = page.getByTestId("composer-plugin-resource-attachment-pill");
-      await expect(attachment).toContainText("Secondary");
-      await expect(attachment).toContainText("Example conversation");
+      await expect(attachment).toContainText(/^Secondary · Example conversation/);
       await info.attach("cross-host-attachment-chip", {
         body: await attachment.screenshot({ animations: "disabled" }),
         contentType: "image/png",
