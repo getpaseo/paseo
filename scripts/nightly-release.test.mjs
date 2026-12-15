@@ -339,14 +339,14 @@ test("notes link the exact source commit, not the release's source archives", ()
 test("a retry rebuilds only the platforms its Nightly is missing", () => {
   const { repository, monday } = runReleaseCycle();
   try {
-    const partial = recordAll(monday.state, monday.version, 14, ["macos", "npm"]);
+    const partial = recordAll(monday.state, monday.version, 14, ["macos", "npm", "android"]);
     assert.deepEqual(retryNightly(partial, monday.version), {
       action: "build",
       version: monday.version,
       commit: monday.state.nightlies[0].commit,
-      platforms: ["windows", "linux"],
+      platforms: ["windows", "linux", "ios"],
     });
-    const complete = recordAll(partial, monday.version, 14, ["windows", "linux"]);
+    const complete = recordAll(partial, monday.version, 14, ["windows", "linux", "ios"]);
     assert.equal(retryNightly(complete, monday.version).action, "skip");
   } finally {
     repository.cleanup();
@@ -426,13 +426,13 @@ test("the command line plans, retries and renders from nightly.json", () => {
     ]);
     assert.equal(
       planOutput,
-      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm\n`,
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm android ios\n`,
     );
 
     repository.merge(202, "Reconnect after the laptop wakes from sleep");
     assert.equal(
       run(["retry", "--state", statePath, "--version", "0.21.3-nightly.20261214.1"]),
-      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm\n`,
+      `action=build\nversion=0.21.3-nightly.20261214.1\ncommit=${source}\nplatforms=macos windows linux npm android ios\n`,
     );
     assert.match(
       run([
@@ -580,46 +580,31 @@ test("plan without --source resolves origin main head instead of the runner's ol
   }
 });
 
-test("includeMobile gates mobile platforms in plan and retry", () => {
+test("plan and retry include Android and iOS by default", () => {
   const repository = createRepository();
   try {
     repository.commit("Initial commit");
     repository.cutStable("0.21.3", { baseTag: "main" });
-    repository.merge(401, "Add mobile Nightly plumbing");
+    repository.merge(401, "Enable mobile Nightlies by default");
 
-    const desktopOnly = planNightly({
+    const planned = planNightly({
       state: emptyNightlyState(),
       git: repository.git,
       source: repository.head(),
       stable: { version: "0.21.3", tag: "v0.21.3" },
       now: nightAt(14),
-      includeMobile: false,
     });
-    assert.deepEqual(desktopOnly.platforms, ["macos", "windows", "linux", "npm"]);
+    assert.deepEqual(planned.platforms, ["macos", "windows", "linux", "npm", "android", "ios"]);
 
-    const withMobile = planNightly({
-      state: emptyNightlyState(),
-      git: repository.git,
-      source: repository.head(),
-      stable: { version: "0.21.3", tag: "v0.21.3" },
-      now: nightAt(14),
-      includeMobile: true,
-    });
-    assert.deepEqual(withMobile.platforms, ["macos", "windows", "linux", "npm", "android", "ios"]);
-
-    const partial = recordAll(withMobile.state, withMobile.version, 14, [
+    const desktopDone = recordAll(planned.state, planned.version, 14, [
       "macos",
       "windows",
       "linux",
       "npm",
     ]);
-    assert.equal(
-      retryNightly(partial, withMobile.version, { includeMobile: false }).action,
-      "skip",
-    );
-    assert.deepEqual(retryNightly(partial, withMobile.version, { includeMobile: true }), {
+    assert.deepEqual(retryNightly(desktopDone, planned.version), {
       action: "build",
-      version: withMobile.version,
+      version: planned.version,
       commit: repository.head(),
       platforms: ["android", "ios"],
     });
@@ -641,7 +626,6 @@ test("pendingPlatforms.ios counts as zero exposure until backfilled or approved"
       source: repository.head(),
       stable: { version: "0.21.3", tag: "v0.21.3" },
       now: nightAt(14),
-      includeMobile: true,
     });
 
     const pendingState = recordPendingPlatform(planned.state, {
@@ -660,11 +644,7 @@ test("pendingPlatforms.ios counts as zero exposure until backfilled or approved"
       renderNightlyNotes(pendingState, { repository: "getpaseo/paseo" }),
       "No Nightly has been published yet.",
     );
-    assert.ok(
-      retryNightly(pendingState, planned.version, { includeMobile: true }).platforms.includes(
-        "ios",
-      ),
-    );
+    assert.ok(retryNightly(pendingState, planned.version).platforms.includes("ios"));
 
     // When check_review later reports build 2026121401 approved, backfill promotes it and clears pendingPlatforms.
     const backfilled = backfillApprovedIosBuilds(pendingState, {
