@@ -771,6 +771,15 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
+  test("closing a live session at shutdown does not schedule another cleanup after reconnect grace", async () => {
+    const server = createServer();
+    await attachRelayAndHello({ server, socket: new MockSocket(), clientId: "shutdown-client" });
+    const session = sessionMock.instances[0];
+    await server.close();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(session.cleanup).toHaveBeenCalledTimes(1);
+  });
+
   test("rejects sockets attached after shutdown begins", async () => {
     const server = createServer();
     const existingSocket = new MockSocket();
