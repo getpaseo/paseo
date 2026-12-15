@@ -923,7 +923,12 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: true, isInitialLoad: true, isRevalidating: false });
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: true,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 
   it("stays loading but not initial once projects are visible", () => {
@@ -934,7 +939,12 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: [],
         hasProjects: true,
       }),
-    ).toEqual({ isLoading: true, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 
   it("clears loading once workspaces have hydrated", () => {
@@ -945,7 +955,12 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: ["srv"],
         hasProjects: true,
       }),
-    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 
   it("short-circuits to idle when inactive", () => {
@@ -956,7 +971,12 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 
   it("reports initial-load while the host registry has not finished loading yet", () => {
@@ -968,7 +988,12 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: true, isInitialLoad: true, isRevalidating: false });
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: true,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 
   it("clears initial-load once the host registry finishes with zero registered hosts", () => {
@@ -980,7 +1005,82 @@ describe("deriveSidebarLoadingState", () => {
         hydratedServerIds: [],
         hasProjects: false,
       }),
-    ).toEqual({ isLoading: false, isInitialLoad: false, isRevalidating: false });
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
+  });
+
+  it("shows cached rows from Host A immediately even while Host B is slow or offline", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["srv-a", "srv-b"],
+        hydratedServerIds: ["srv-a"],
+        offlineUnhydratedServerIds: [],
+        hasProjects: true,
+      }),
+    ).toEqual({
+      isLoading: true,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
+
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["srv-a", "srv-b"],
+        hydratedServerIds: ["srv-a"],
+        offlineUnhydratedServerIds: ["srv-b"],
+        hasProjects: true,
+      }),
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
+  });
+
+  it("exits initial-load into offline recovery when all unhydrated hosts are offline without a snapshot", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["srv-a"],
+        hydratedServerIds: [],
+        offlineUnhydratedServerIds: ["srv-a"],
+        hasProjects: false,
+      }),
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: true,
+    });
+  });
+
+  it("shows normal empty state (not offline recovery or infinite skeleton) when Host A is hydrated empty and Host B is offline", () => {
+    expect(
+      deriveSidebarLoadingState({
+        isActive: true,
+        hostRegistryLoaded: true,
+        serverIds: ["srv-a", "srv-b"],
+        hydratedServerIds: ["srv-a"],
+        offlineUnhydratedServerIds: ["srv-b"],
+        hasProjects: false,
+      }),
+    ).toEqual({
+      isLoading: false,
+      isInitialLoad: false,
+      isRevalidating: false,
+      isOfflineWithoutSnapshot: false,
+    });
   });
 });
 

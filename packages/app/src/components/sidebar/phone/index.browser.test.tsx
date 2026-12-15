@@ -1324,15 +1324,22 @@ describe("Cold-start compact sidebar loading states", () => {
           label: "Fresh Host",
           appearance: defaultHostAppearance(),
           lifecycle: {},
-          connections: [],
-          preferredConnectionId: null,
+          connections: [
+            {
+              id: "conn-fresh",
+              type: "directTcp",
+              endpoint: "127.0.0.1:65432",
+              useTls: false,
+            },
+          ],
+          preferredConnectionId: "conn-fresh",
           createdAt: "2026-12-10T00:00:00.000Z",
           updatedAt: "2026-12-10T00:00:00.000Z",
         },
       ]);
       store.markHostRegistryLoaded();
       useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
-      // Cache miss: local read settled with no snapshot.
+      // Cache miss: local read settled with no snapshot while connection is still pending.
       useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
     });
 
@@ -1350,6 +1357,64 @@ describe("Cold-start compact sidebar loading states", () => {
     await expect
       .poll(() => container.querySelector('[data-testid="sidebar-project-empty-state"]'))
       .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+  });
+
+  it("holds skeleton across persisted hostFilters on cold start, then shows offline recovery (not empty CTA) when the host is offline without a snapshot", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({
+      hostFilters: [COLD_HOST_ID],
+      projectFilters: [],
+      groupMode: "project",
+    });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container } = renderColdCompactSidebar({ initialActive: true });
+
+    // Even with a persisted hostFilter, cold start before host registry + cache read shows skeleton, never empty CTA.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Host loads offline with a cache miss: exits infinite skeleton and offers Retry, Hosts, and Clear filters.
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Offline Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-offline-empty-state"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-empty-retry-hosts"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-empty-open-hosts"]')).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="sidebar-empty-clear-host-filters"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
   });
 });

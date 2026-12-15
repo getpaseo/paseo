@@ -587,8 +587,7 @@ export class DirectorySync {
       const hasWorkspaceSnapshot =
         cached.workspaces.size > 0 ||
         cached.projects.size > 0 ||
-        cached.checkpoint?.workspaces !== undefined ||
-        cached.checkpoint?.projects !== undefined;
+        (cached.checkpoint?.workspaces !== undefined && cached.checkpoint?.projects !== undefined);
       if (hasWorkspaceSnapshot) {
         this.workspaces.commitCached(cached);
       }

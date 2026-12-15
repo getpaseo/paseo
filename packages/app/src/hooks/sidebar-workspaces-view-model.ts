@@ -627,6 +627,7 @@ export interface SidebarLoadingState {
   isLoading: boolean;
   isInitialLoad: boolean;
   isRevalidating: boolean;
+  isOfflineWithoutSnapshot: boolean;
 }
 
 export function deriveSidebarLoadingState(input: {
@@ -634,15 +635,33 @@ export function deriveSidebarLoadingState(input: {
   hostRegistryLoaded?: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
+  offlineUnhydratedServerIds?: readonly string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hostRegistryLoaded = input.hostRegistryLoaded !== false;
   const hasRegisteredHosts = input.serverIds.length > 0;
   const awaitingHostRegistry = !hasRegisteredHosts && !hostRegistryLoaded;
-  const allHydrated =
-    hasRegisteredHosts && input.serverIds.length === input.hydratedServerIds.length;
-  const isLoading =
-    input.isActive && (awaitingHostRegistry || (hasRegisteredHosts && !allHydrated));
+  const hydratedSet = new Set(input.hydratedServerIds);
+  const offlineSet = new Set(input.offlineUnhydratedServerIds ?? []);
+  let hasPendingServer = false;
+  let hasOfflineUnhydratedServer = false;
+  let hasConnectedOrHydratedServer = false;
+
+  for (const serverId of input.serverIds) {
+    if (hydratedSet.has(serverId)) {
+      hasConnectedOrHydratedServer = true;
+      continue;
+    }
+    if (offlineSet.has(serverId)) {
+      hasOfflineUnhydratedServer = true;
+      continue;
+    }
+    hasPendingServer = true;
+  }
+
+  const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
   const isInitialLoad = isLoading && !input.hasProjects;
-  return { isLoading, isInitialLoad, isRevalidating: false };
+  const isOfflineWithoutSnapshot =
+    !isLoading && !input.hasProjects && hasOfflineUnhydratedServer && !hasConnectedOrHydratedServer;
+  return { isLoading, isInitialLoad, isRevalidating: false, isOfflineWithoutSnapshot };
 }

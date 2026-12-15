@@ -676,6 +676,7 @@ function SidebarVisualProducerCore({
           capabilities,
           hasActiveFilter,
           sidebarFilterEmpty,
+          isOfflineWithoutSnapshot: data.list.isOfflineWithoutSnapshot,
         },
         stores.visualStore.getSnapshot().projection,
       ),
@@ -690,6 +691,7 @@ function SidebarVisualProducerCore({
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
       data.groupMode,
+      data.list.isOfflineWithoutSnapshot,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
       data.pinnedCollapsed,
@@ -739,11 +741,9 @@ function SidebarVisualProducerCore({
       },
       areVisualSnapshotsEqual,
     );
-    stores.primedStore.publish(
-      !data.list.isInitialLoad && data.list.allCachedDirectoriesSettled
-        ? data.list.registeredHostIdsKey
-        : null,
-    );
+    if (data.list.allCachedDirectoriesSettled) {
+      stores.primedStore.publish(data.list.registeredHostIdsKey);
+    }
   }, [
     arrangementBucket,
     data.filteredWorkspaceEntriesByKey,
@@ -856,7 +856,10 @@ export function SidebarModelProvider({
   return (
     <SidebarModelStoresContext.Provider value={stores}>
       {shouldMountVisualProducer ? (
-        <SidebarVisualProducer stores={stores} demandEnabled={visualActive} />
+        <SidebarVisualProducer
+          stores={stores}
+          demandEnabled={visualActive || keyboardNavigationActive}
+        />
       ) : null}
       {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
       {children}

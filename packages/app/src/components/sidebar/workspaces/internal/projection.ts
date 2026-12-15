@@ -837,7 +837,9 @@ function buildProjectWorkspacesSection(args: {
   if (input.sidebarFilterEmpty) {
     body = [{ kind: "empty", view: "clearFilters" }];
   } else if (layout.showsProjectEmptyState) {
-    body = [{ kind: "empty", view: "addOrImport" }];
+    body = [
+      { kind: "empty", view: input.isOfflineWithoutSnapshot ? "hostOffline" : "addOrImport" },
+    ];
   } else {
     body = buildProjectModeBody({
       input,
@@ -893,6 +895,14 @@ function buildStatusWorkspacesSection(args: {
       makeRowFromEntry: rows.fromEntry,
     }),
   );
+  let body: readonly Block[];
+  if (statusSections.length > 0) {
+    body = [{ kind: "sections", items: statusSections, order: null }];
+  } else if (input.isOfflineWithoutSnapshot) {
+    body = [{ kind: "empty", view: "hostOffline" }];
+  } else {
+    body = EMPTY_BLOCKS;
+  }
   return reuseSection(reuse, {
     key: "section:workspaces",
     orderKey: null,
@@ -900,10 +910,7 @@ function buildStatusWorkspacesSection(args: {
     layout: "section",
     header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, peek: false }),
     leading: null,
-    body:
-      statusSections.length > 0
-        ? [{ kind: "sections", items: statusSections, order: null }]
-        : EMPTY_BLOCKS,
+    body,
     more: null,
     bodySpacing: { first: statusSections.length > 0 ? "groupHeader" : "row" },
   });
@@ -937,6 +944,15 @@ function buildFlatWorkspacesSection(args: {
         })
       : null;
 
+  let body: readonly Block[];
+  if (flatSection) {
+    body = [{ kind: "sections", items: [flatSection], order: null }];
+  } else if (input.isOfflineWithoutSnapshot) {
+    body = [{ kind: "empty", view: "hostOffline" }];
+  } else {
+    body = EMPTY_BLOCKS;
+  }
+
   return reuseSection(reuse, {
     key: "section:workspaces",
     orderKey: null,
@@ -944,7 +960,7 @@ function buildFlatWorkspacesSection(args: {
     layout: "section",
     header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, peek: false }),
     leading: null,
-    body: flatSection ? [{ kind: "sections", items: [flatSection], order: null }] : EMPTY_BLOCKS,
+    body,
     more: null,
     bodySpacing: { first: "row" },
   });

@@ -9,6 +9,7 @@ import type { DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
 import {
   SidebarFilterEmptyState,
+  SidebarOfflineEmptyState,
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
 import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
@@ -322,6 +323,9 @@ function SectionBlockView({
     case "empty":
       if (block.view === "clearFilters") {
         return <SidebarFilterEmptyState />;
+      }
+      if (block.view === "hostOffline") {
+        return <SidebarOfflineEmptyState onBeforeNavigate={callbacks.onBeforeCreateNavigate} />;
       }
       return (
         <SidebarProjectEmptyState
