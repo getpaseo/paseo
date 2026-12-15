@@ -54,14 +54,14 @@ describe("CredentialStore", () => {
   }
 
   /** Writes a row directly, as another daemon version might have, and returns its token. */
-  function insertRow(id: string, permissionsJson: string): string {
+  function insertRow(id: string, permissionsJson: string, expiresAt: string | null = null): string {
     const secret = randomBytes(32).toString("base64url");
     const insert =
       "INSERT INTO mcp_server_credentials " +
-      "(id, label, secret_hash, permissions_json, created_at) VALUES (?, ?, ?, ?, ?)";
+      "(id, label, secret_hash, permissions_json, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)";
     const hash = createHash("sha256").update(secret).digest("hex");
     database.write((sql) =>
-      sql.run(insert, id, "Bot", hash, permissionsJson, "2026-01-01T00:00:00.000Z"),
+      sql.run(insert, id, "Bot", hash, permissionsJson, "2026-01-01T00:00:00.000Z", expiresAt),
     );
     return `pmcp_${id}_${secret}`;
   }
@@ -180,6 +180,17 @@ describe("CredentialStore", () => {
     for (const token of unreadable) {
       expect(store.authenticate(token, BOTH)).toBeNull();
     }
+    expect(store.list().map((entry) => entry.id)).toEqual([valid.credential.id]);
+    expect(storedRows()).toEqual(before);
+  });
+
+  test("a stored row with a malformed expiry grants nothing, is omitted from list, and stays as it was", () => {
+    const store = createStore();
+    const valid = issue(store);
+    const malformedToken = insertRow("abcdef0123456789", '["daemon.read"]', "not-a-date");
+    const before = storedRows();
+
+    expect(store.authenticate(malformedToken, BOTH)).toBeNull();
     expect(store.list().map((entry) => entry.id)).toEqual([valid.credential.id]);
     expect(storedRows()).toEqual(before);
   });

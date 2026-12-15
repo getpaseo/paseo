@@ -30,6 +30,10 @@ interface CredentialRow {
 const COLUMNS =
   "id, label, secret_hash, permissions_json, created_at, last_used_at, expires_at, auth_kind, redirect_host";
 
+const StoredIsoTimestampSchema = z.iso
+  .datetime({ offset: true })
+  .refine((value) => Number.isFinite(Date.parse(value)));
+
 const StoredCredentialSchema = z.object({
   id: z.string().regex(/^[a-f0-9]{16}$/),
   label: z.string(),
@@ -37,7 +41,7 @@ const StoredCredentialSchema = z.object({
   permissions: z.array(DaemonPermissionSchema),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
-  expiresAt: z.string().nullable(),
+  expiresAt: StoredIsoTimestampSchema.nullable(),
   authKind: McpServerAuthKindSchema,
   redirectHost: z.string().nullable(),
 });
@@ -208,7 +212,10 @@ export class CredentialStore {
     if (!stored || !matchesHash(parsed.secret, stored.secretHash)) return null;
     if (!accepted.has(stored.authKind)) return null;
     const now = this.options.now();
-    if (stored.expiresAt !== null && Date.parse(stored.expiresAt) <= now.getTime()) return null;
+    if (stored.expiresAt !== null) {
+      const expiresAtMs = Date.parse(stored.expiresAt);
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now.getTime()) return null;
+    }
     this.recordUse(stored.id, now);
     return toCredential({ ...stored, lastUsedAt: now.toISOString() });
   }
