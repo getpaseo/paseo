@@ -3458,6 +3458,41 @@ export function useHostsOnFirstConnection(serverIds: readonly string[]): Readonl
   );
 }
 
+/**
+ * Hosts that are not online and have either settled out of initial connect (offline/error/retry)
+ * or exhausted every configured connection probe as unavailable.
+ */
+export function useUnreachableHostServerIds(serverIds: readonly string[]): ReadonlySet<string> {
+  const store = getHostRuntimeStore();
+  const readUnreachable = () => {
+    const hostsById = new Map(store.getHosts().map((host) => [host.serverId, host]));
+    return serverIds
+      .filter((serverId) => {
+        const snapshot = store.getSnapshot(serverId);
+        if (!snapshot || snapshot.connectionStatus === "online") return false;
+        if (
+          snapshot.connectionStatus === "offline" ||
+          snapshot.connectionStatus === "error" ||
+          snapshot.hasEverSettledConnection
+        ) {
+          return true;
+        }
+        const host = hostsById.get(serverId);
+        if (!host || host.connections.length === 0) return true;
+        return host.connections.every(
+          (connection) => snapshot.probeByConnectionId.get(connection.id)?.status === "unavailable",
+        );
+      })
+      .join("\n");
+  };
+  const unreachable = useSyncExternalStore(
+    (onStoreChange) => store.subscribeAll(onStoreChange),
+    readUnreachable,
+    readUnreachable,
+  );
+  return useMemo(() => new Set(unreachable === "" ? [] : unreachable.split("\n")), [unreachable]);
+}
+
 export function useHostRuntimeLastError(serverId: string): string | null {
   const store = getHostRuntimeStore();
   return useSyncExternalStore(

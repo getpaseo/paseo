@@ -8,9 +8,8 @@ import {
 import {
   getHostRuntimeStore,
   useHostRegistryLoaded,
-  useHostRuntimeConnectionStatuses,
   useHosts,
-  useHostsOnFirstConnection,
+  useUnreachableHostServerIds,
 } from "@/runtime/host-runtime";
 import { resolveProjectSort } from "@/components/sidebar/sidebar-sort";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
@@ -112,8 +111,7 @@ export function useSidebarWorkspacesList(options?: {
 
   const directoryServerIds = useWorkspaceDirectoryServerIds(serverIds);
   const settledCacheServerIds = useSettledCachedDirectoryServerIds(serverIds);
-  const connectionStatuses = useHostRuntimeConnectionStatuses(serverIds);
-  const firstConnecting = useHostsOnFirstConnection(serverIds);
+  const unreachableServerIds = useUnreachableHostServerIds(serverIds);
   const offlineUnhydratedServerIds = useMemo(() => {
     const settledSet = new Set(settledCacheServerIds);
     const directorySet = new Set(directoryServerIds);
@@ -121,10 +119,9 @@ export function useSidebarWorkspacesList(options?: {
       (serverId) =>
         settledSet.has(serverId) &&
         !directorySet.has(serverId) &&
-        !firstConnecting.has(serverId) &&
-        connectionStatuses.get(serverId) !== "online",
+        unreachableServerIds.has(serverId),
     );
-  }, [connectionStatuses, directoryServerIds, firstConnecting, serverIds, settledCacheServerIds]);
+  }, [directoryServerIds, serverIds, settledCacheServerIds, unreachableServerIds]);
 
   const workspaceSort = useSidebarViewStore((state) => state.workspaceSort);
   const groupMode = useSidebarViewStore((state) => state.groupMode);

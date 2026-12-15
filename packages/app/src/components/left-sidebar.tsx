@@ -75,6 +75,7 @@ import {
   type SidebarEntriesStore,
 } from "@/components/sidebar/workspaces";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
   builtinSidebarNavIcon,
@@ -532,9 +533,10 @@ function SidebarWorkspaceBody({
   closeSidebar: () => void;
   leading: ReactNode;
 }) {
+  const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const { entriesStore, isInitialLoad } = useSidebarListMeta();
 
-  const showSkeleton = isInitialLoad;
+  const showSkeleton = isInitialLoad && !hasActiveHostFilter;
 
   return (
     <SidebarViewSlot dismiss={closeSidebar} aboveReplacement={leading}>
