@@ -500,112 +500,202 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
   it("keeps cold-hidden priming alive across async host registry + replica cache restore without claiming emptiness or acquiring network demand", () => {
     const now = "2026-12-10T00:00:00.000Z";
-    const demandSpy = vi.spyOn(getHostRuntimeStore(), "acquireDirectoryDemand");
-    try {
-      act(() => {
-        setHostProfiles([], { loaded: false });
-      });
+    act(() => {
+      setHostProfiles([], { loaded: false });
+    });
 
-      let visualRenders = 0;
-      const { result } = renderHook(
-        () => {
-          visualRenders += 1;
-          return {
-            meta: useSidebarListMeta(),
-            visual: useSidebarVisualSnapshot(),
-          };
-        },
-        {
-          wrapper: ({ children }: { children: ReactNode }) => (
-            <SidebarModelProvider active={false} keyboardNavigationActive={false}>
-              {children}
-            </SidebarModelProvider>
-          ),
-        },
+    let active = false;
+    let visualRenders = 0;
+    const { result, rerender } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Step 1: Before AsyncStorage loads hosts, initial load is still in progress (never empty!).
+    expect(result.current.meta.isInitialLoad).toBe(true);
+
+    // Step 2: Host registry loads from storage; SQLite cache read has not settled yet.
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "Host Alpha",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
       );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    });
+    expect(result.current.meta.isInitialLoad).toBe(true);
+    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
 
-      // Step 1: Before AsyncStorage loads hosts, initial load is still in progress (never empty!).
-      expect(result.current.meta.isInitialLoad).toBe(true);
-
-      // Step 2: Host registry loads from storage; SQLite cache read has not settled yet.
-      act(() => {
-        setHostProfiles(
+    // Step 3: SQLite replica cache commits cached pinned + unpinned workspaces.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
           [
-            {
-              serverId: SERVER_ID,
-              label: "Host Alpha",
-              appearance: defaultHostAppearance(),
-              lifecycle: {},
-              connections: [],
-              preferredConnectionId: null,
-              createdAt: now,
-              updatedAt: now,
-            },
+            "ws-pin",
+            makeWorkspace({
+              id: "ws-pin",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+            }),
           ],
-          { loaded: true },
-        );
-        useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
-      });
-      expect(result.current.meta.isInitialLoad).toBe(true);
-      expect(demandSpy).not.toHaveBeenCalled();
+          [
+            "ws-2",
+            makeWorkspace({ id: "ws-2", projectId: "prj-2", projectDisplayName: "Project 2" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
 
-      // Step 3: SQLite replica cache commits cached pinned + unpinned workspaces.
-      act(() => {
-        seedSessionWorkspaces(
-          SERVER_ID,
-          new Map([
-            [
-              "ws-pin",
-              makeWorkspace({
-                id: "ws-pin",
-                projectId: "prj-1",
-                projectDisplayName: "Project 1",
-                pinnedAt: "2026-12-10T09:00:00.000Z",
-              }),
-            ],
-            [
-              "ws-2",
-              makeWorkspace({ id: "ws-2", projectId: "prj-2", projectDisplayName: "Project 2" }),
-            ],
-          ]),
-        );
-        useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
-        useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
-      });
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.sections[0]?.key).toBe("section:pinned");
+    expect(result.current.visual.projection.visibleKeys).toEqual([
+      `${SERVER_ID}:ws-pin`,
+      `${SERVER_ID}:ws-2`,
+    ]);
+    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
 
-      expect(result.current.meta.isInitialLoad).toBe(false);
-      expect(result.current.visual.projection.sections[0]?.key).toBe("section:pinned");
-      expect(result.current.visual.projection.visibleKeys).toEqual([
-        `${SERVER_ID}:ws-pin`,
-        `${SERVER_ID}:ws-2`,
-      ]);
-      expect(demandSpy).not.toHaveBeenCalled();
+    // Step 4: Producer detaches once primed; subsequent hidden workspace churn causes 0 renders.
+    const primedVisual = result.current.visual;
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-pin",
+            makeWorkspace({
+              id: "ws-pin",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(visualRenders).toBe(0);
+    expect(result.current.visual).toBe(primedVisual);
 
-      // Step 4: Producer detaches once primed; subsequent hidden workspace churn causes 0 renders.
-      const primedVisual = result.current.visual;
-      visualRenders = 0;
-      act(() => {
-        seedSessionWorkspaces(
-          SERVER_ID,
-          new Map([
-            [
-              "ws-pin",
-              makeWorkspace({
-                id: "ws-pin",
-                projectId: "prj-1",
-                projectDisplayName: "Project 1",
-                pinnedAt: "2026-12-10T09:00:00.000Z",
-                status: "running",
-              }),
-            ],
-          ]),
-        );
-      });
-      expect(visualRenders).toBe(0);
-      expect(result.current.visual).toBe(primedVisual);
-    } finally {
-      demandSpy.mockRestore();
-    }
+    // Step 5: Opening the sidebar acquires directory demand; closing releases it.
+    active = true;
+    rerender();
+    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(true);
+
+    active = false;
+    rerender();
+    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
+  });
+
+  it("detaches when loaded with zero hosts and re-primes automatically when the first host is paired while hidden", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([], { loaded: true });
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    // Loaded with 0 hosts: settles immediately as genuinely empty and detaches.
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([]);
+    visualRenders = 0;
+    act(() => {
+      useSidebarViewStore.getState().setGroupMode("status");
+    });
+    expect(visualRenders).toBe(0);
+
+    // Pairing a first host while hidden wakes the producer to prime its rows, then detaches again.
+    act(() => {
+      setHostProfiles(
+        [
+          {
+            serverId: SERVER_ID,
+            label: "First Host",
+            appearance: defaultHostAppearance(),
+            lifecycle: {},
+            connections: [],
+            preferredConnectionId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        { loaded: true },
+      );
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          ["ws-1", makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Alpha" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(SERVER_ID);
+    });
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([`${SERVER_ID}:ws-1`]);
+    expect(getHostRuntimeStore().hasDirectoryDemand(SERVER_ID)).toBe(false);
+
+    visualRenders = 0;
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Alpha",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(visualRenders).toBe(0);
   });
 
   it("holds initial-load state on a cold empty cache until live hydration confirms emptiness", () => {

@@ -36,7 +36,11 @@ import type { HostBadgeModel } from "@/hosts/appearance";
 import { useHostBadges } from "@/hosts/use-host-badges";
 import { useProjectIcons } from "@/projects/icons";
 import { useHostFeatureMap } from "@/runtime/host-features";
-import { useHostRuntimeConnectionStatuses, useHosts } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeConnectionStatuses,
+  useHosts,
+} from "@/runtime/host-runtime";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
@@ -230,7 +234,7 @@ export interface SidebarModelStores {
   displayStore: ExternalValueStore<SidebarDisplayModel>;
   visualStore: ExternalValueStore<SidebarVisualSnapshot>;
   listMetaStore: ExternalValueStore<SidebarListMeta>;
-  primedStore: ExternalValueStore<boolean>;
+  primedStore: ExternalValueStore<string | null>;
   entriesStore: SidebarEntriesStoreController;
   expandedStore: ExternalValueStore<ExpandedStoreState>;
   toggleExpanded: (expandKey: string) => void;
@@ -287,7 +291,7 @@ function createSidebarModelStores(): SidebarModelStores {
       isRevalidating: false,
       refreshAll: NOOP,
     }),
-    primedStore: new ExternalValueStore<boolean>(false),
+    primedStore: new ExternalValueStore<string | null>(null),
     entriesStore,
     expandedStore,
     toggleExpanded,
@@ -736,19 +740,19 @@ function SidebarVisualProducerCore({
       areVisualSnapshotsEqual,
     );
     stores.primedStore.publish(
-      !data.list.isInitialLoad &&
-        data.list.hasRegisteredHosts &&
-        data.list.allCachedDirectoriesSettled,
+      !data.list.isInitialLoad && data.list.allCachedDirectoriesSettled
+        ? data.list.registeredHostIdsKey
+        : null,
     );
   }, [
     arrangementBucket,
     data.filteredWorkspaceEntriesByKey,
     data.list.allCachedDirectoriesSettled,
-    data.list.hasRegisteredHosts,
     data.list.isInitialLoad,
     data.list.isRevalidating,
     data.list.projects,
     data.list.refreshAll,
+    data.list.registeredHostIdsKey,
     data.list.workspaceSortSupported,
     data.resolvedProjectFilters,
     effectiveScrollResetVersion,
@@ -814,6 +818,16 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
   return null;
 }
 
+function getRegisteredHostIdsKey(): string {
+  const hosts = getHostRuntimeStore().getHosts();
+  if (hosts.length === 0) return "";
+  return hosts.map((host) => host.serverId).join("\0");
+}
+
+function subscribeRegisteredHostIdsKey(onStoreChange: () => void): () => void {
+  return getHostRuntimeStore().subscribeHostList(onStoreChange);
+}
+
 export function SidebarModelProvider({
   active,
   keyboardNavigationActive = false,
@@ -825,11 +839,17 @@ export function SidebarModelProvider({
 }) {
   const [stores] = useState(createSidebarModelStores);
   const visualActive = active !== false;
-  const primed = useSyncExternalStore(
+  const hostIdsKey = useSyncExternalStore(
+    subscribeRegisteredHostIdsKey,
+    getRegisteredHostIdsKey,
+    getRegisteredHostIdsKey,
+  );
+  const primedHostIdsKey = useSyncExternalStore(
     stores.primedStore.subscribe,
     stores.primedStore.getSnapshot,
     stores.primedStore.getSnapshot,
   );
+  const primed = primedHostIdsKey === hostIdsKey;
   const shouldMountVisualProducer = visualActive || !primed;
   const shortcutOnlyActive = !shouldMountVisualProducer && keyboardNavigationActive;
 

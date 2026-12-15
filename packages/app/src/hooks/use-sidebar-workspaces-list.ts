@@ -54,7 +54,7 @@ export interface SidebarWorkspacesListResult {
   isLoading: boolean;
   isInitialLoad: boolean;
   isRevalidating: boolean;
-  hasRegisteredHosts: boolean;
+  registeredHostIdsKey: string;
   allCachedDirectoriesSettled: boolean;
   refreshAll: () => void;
 }
@@ -170,9 +170,10 @@ export function useSidebarWorkspacesList(options?: {
     }
   }, [isActive, runtime, serverIds]);
 
-  const hasRegisteredHosts = serverIds.length > 0;
+  const registeredHostIdsKey = allServerIds.join("\0");
   const allCachedDirectoriesSettled =
-    hasRegisteredHosts && settledCacheServerIds.length === serverIds.length;
+    (hostRegistryLoaded || serverIds.length > 0) &&
+    settledCacheServerIds.length === serverIds.length;
 
   const { isLoading, isInitialLoad, isRevalidating } = deriveSidebarLoadingState({
     isActive,
@@ -194,7 +195,7 @@ export function useSidebarWorkspacesList(options?: {
       isLoading,
       isInitialLoad,
       isRevalidating,
-      hasRegisteredHosts,
+      registeredHostIdsKey,
       allCachedDirectoriesSettled,
       refreshAll,
     }),
@@ -207,7 +208,7 @@ export function useSidebarWorkspacesList(options?: {
       isLoading,
       isInitialLoad,
       isRevalidating,
-      hasRegisteredHosts,
+      registeredHostIdsKey,
       allCachedDirectoriesSettled,
       refreshAll,
     ],

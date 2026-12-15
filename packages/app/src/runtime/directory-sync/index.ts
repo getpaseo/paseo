@@ -481,7 +481,7 @@ export class DirectorySync {
     });
   }
 
-  private hasDemand(): boolean {
+  hasDemand(): boolean {
     return this.fullDemandSources.size > 0 || this.routeDemandIds.size > 0;
   }
 

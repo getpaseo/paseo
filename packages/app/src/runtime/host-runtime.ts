@@ -3241,6 +3241,10 @@ export class HostRuntimeStore {
     return () => directory.setDemand(source, false);
   }
 
+  hasDirectoryDemand(serverId: string): boolean {
+    return this.directorySyncByServer.get(serverId)?.hasDemand() ?? false;
+  }
+
   acquireScriptStatusDemand(serverId: string, workspaceId: string): () => void {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) return () => undefined;
