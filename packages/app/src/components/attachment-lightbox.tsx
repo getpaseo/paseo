@@ -43,6 +43,27 @@ interface AttachmentLightboxProps {
 
 const LIGHTBOX_FIT = { padding: SPACING[4], maxWidth: 960, maxHeight: 640 };
 
+function handleLightboxKeyDown(
+  event: KeyboardInputEvent,
+  options: { onClose: () => void; paging: ImageLightboxPaging | undefined },
+): boolean {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onClose();
+    return true;
+  }
+  const { paging } = options;
+  if (!paging || paging.count <= 1 || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) {
+    return false;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  const next = paging.index + (event.key === "ArrowLeft" ? -1 : 1);
+  if (next >= 0 && next < paging.count) paging.onSelect(next);
+  return true;
+}
+
 export function AttachmentLightbox({ source, onClose, title, paging }: AttachmentLightboxProps) {
   const { t } = useTranslation();
   const metadata = source?.type === "attachment" ? source.metadata : null;
@@ -67,23 +88,9 @@ export function AttachmentLightbox({ source, onClose, title, paging }: Attachmen
   useEffect(() => {
     if (source !== null && !panelActive) onClose();
   }, [onClose, panelActive, source]);
-  const canPage = paging !== undefined && paging.count > 1;
   const handleOverlayKeyDown = useCallback(
-    (event: KeyboardInputEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-        return true;
-      }
-      if (!canPage || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return false;
-      event.preventDefault();
-      event.stopPropagation();
-      const next = paging.index + (event.key === "ArrowLeft" ? -1 : 1);
-      if (next >= 0 && next < paging.count) paging.onSelect(next);
-      return true;
-    },
-    [canPage, onClose, paging],
+    (event: KeyboardInputEvent) => handleLightboxKeyDown(event, { onClose, paging }),
+    [onClose, paging],
   );
   const overlayHandle = useOverlayRegistration({
     keys: ["Escape"],
