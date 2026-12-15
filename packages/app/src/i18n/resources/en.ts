@@ -1351,6 +1351,8 @@ export const en = {
       done: "Done",
     },
     display: {
+      activityTitle: "Activity",
+      showActivity: "Show activity",
       showBackground: "Show background",
       trigger: "Display preferences",
       heading: "Display",

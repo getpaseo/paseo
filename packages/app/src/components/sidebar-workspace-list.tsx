@@ -16,6 +16,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import {
+  cloneElement,
   memo,
   useCallback,
   useMemo,
@@ -108,6 +109,7 @@ import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { hasVisibleOrderChanged, mergeWithRemainder } from "@/utils/sidebar-reorder";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SidebarEntriesStore } from "@/components/sidebar/sidebar-model";
+import { SidebarActivity } from "@/components/sidebar/sidebar-activity";
 import { SidebarStatusWorkspaceList } from "@/components/sidebar/sidebar-status-list";
 import type { SidebarWorkspaceGroup } from "@/components/sidebar/sidebar-labels";
 import {
@@ -2658,6 +2660,12 @@ function ProjectModeList({
     ],
   );
 
+  const renderActivityRow = useCallback(
+    (workspace: SidebarWorkspaceEntry) =>
+      cloneElement(renderLabelledRow(workspace), { showShortcutBadge: false }),
+    [renderLabelledRow],
+  );
+
   const renderPinnedChat = useCallback(
     ({
       item: workspace,
@@ -2791,9 +2799,50 @@ function ProjectModeList({
   );
 
   return (
+    <ProjectListScroll
+      leading={leading}
+      entriesStore={entriesStore}
+      renderActivityRow={renderActivityRow}
+    >
+      {content}
+    </ProjectListScroll>
+  );
+}
+
+function ProjectListScroll({
+  leading,
+  entriesStore,
+  renderActivityRow,
+  children,
+}: {
+  leading?: ReactNode;
+  entriesStore: SidebarEntriesStore;
+  renderActivityRow: (workspace: SidebarWorkspaceEntry) => ReactNode;
+  children: ReactNode;
+}) {
+  const showActivity = useSidebarViewStore((state) => state.showActivity);
+  const compact = useIsCompactFormFactor();
+  const activity = showActivity ? (
+    <SidebarActivity entriesStore={entriesStore} compact={compact} renderRow={renderActivityRow} />
+  ) : null;
+
+  return (
     <View style={styles.container}>
-      <SidebarListScroll leading={leading} testID="sidebar-project-workspace-list-scroll">
-        {content}
+      {compact ? null : activity}
+      <SidebarListScroll
+        leading={
+          compact && activity ? (
+            <>
+              {leading}
+              {activity}
+            </>
+          ) : (
+            leading
+          )
+        }
+        testID="sidebar-project-workspace-list-scroll"
+      >
+        {children}
       </SidebarListScroll>
     </View>
   );

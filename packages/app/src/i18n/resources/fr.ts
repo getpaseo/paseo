@@ -1369,6 +1369,8 @@ export const fr: TranslationResources = {
       done: "Terminé",
     },
     display: {
+      activityTitle: "Activité",
+      showActivity: "Afficher l’activité",
       showBackground: "Afficher les espaces en arrière-plan",
       trigger: "Préférences d’affichage",
       heading: "Affichage",
