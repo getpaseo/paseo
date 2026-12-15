@@ -213,6 +213,8 @@ function DeviceNameRow({
   const handleRename = useCallback(() => onRename(session), [onRename, session]);
   const handleReset = useCallback(() => onResetName?.(session), [onResetName, session]);
   const reportedName = session.reportedName ?? null;
+  // reportedName is present (even null) only when the owner set a name.
+  const hasOwnerName = session.reportedName !== undefined;
   return (
     <SettingsRow
       label={t("devices.connected.nameLabel")}
@@ -221,7 +223,7 @@ function DeviceNameRow({
       }
     >
       <View style={styles.nameActions}>
-        {reportedName && onResetName ? (
+        {hasOwnerName && onResetName ? (
           <Button
             variant="outline"
             size="sm"
