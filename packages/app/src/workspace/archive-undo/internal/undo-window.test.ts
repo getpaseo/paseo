@@ -1,6 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isValidElement, type ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi, ToastShowOptions } from "@/components/toast-host";
 import { clearWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -156,6 +156,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   while (undoLatestWorkspaceArchive()) {
     // Drain any open undo windows across hosts.
   }
@@ -839,5 +840,40 @@ describe("archiveWorkspacesWithUndo", () => {
     await archive;
 
     expect(toast.shownDurationMs).toBeGreaterThanOrEqual(5000);
+  });
+
+  it("re-surfaces a directoryLeftBehind arriving near the end of the Undo window once Undo closes", async () => {
+    vi.useFakeTimers();
+    const host = createClient();
+    const toast = createToastHost();
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    vi.advanceTimersByTime(5900);
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    await archive;
+
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+    });
+
+    // When the Undo window expires 100ms later, the late notice gets its own readable 5s toast.
+    toast.timeOut();
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+      durationMs: toast.shownDurationMs,
+    }).toEqual({
+      toast: null,
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      durationMs: 5000,
+    });
   });
 });

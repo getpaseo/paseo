@@ -11,6 +11,7 @@ import {
   type WorkspaceDirectoryLeftBehind,
 } from "@/workspace/workspace-archive";
 import {
+  DIRECTORY_LEFT_BEHIND_TOAST_DURATION_MS,
   flushDirectoryLeftBehindNotices,
   formatDirectoryLeftBehindMessage,
   presentDirectoryLeftBehindNotice,
@@ -111,9 +112,16 @@ class UndoWindow {
   private dismissToast: DismissToast = () => {};
   private toastToken: object | null = null;
   private toastUpdateKey: object = {};
+  private timerStartedAt = 0;
   private partialFailure: string | null = null;
   /** Folders this batch's archives left on disk, listed together on its Undo toast. */
   private readonly foldersLeftBehind: string[] = [];
+  /**
+   * Directories whose warning arrived with less than `DIRECTORY_LEFT_BEHIND_TOAST_DURATION_MS`
+   * remaining on the Undo timer. Re-queued when Undo closes (not when undone) so the user gets a
+   * full readable notice without extending the Undo deadline.
+   */
+  private readonly lateDirectoriesLeftBehind: WorkspaceDirectoryLeftBehind[] = [];
 
   private constructor(private readonly input: UndoWindowInput) {}
 
@@ -149,6 +157,8 @@ class UndoWindow {
     this.toastToken = token;
     if (options.refreshTimer) {
       this.toastUpdateKey = {};
+      this.timerStartedAt = Date.now();
+      this.lateDirectoriesLeftBehind.length = 0;
     }
     const note = this.deriveToastNote();
     const remainingCount = this.input.entries.filter((entry) => !entry.failed).length;
@@ -208,6 +218,10 @@ class UndoWindow {
   private recordDirectoryLeftBehind(directory: WorkspaceDirectoryLeftBehind): void {
     if (this.phase === "undone") return;
     if (isWindowActiveOnHost(this, this.input.toast)) {
+      const remainingUndoMs = WORKSPACE_ARCHIVE_UNDO_WINDOW_MS - (Date.now() - this.timerStartedAt);
+      if (remainingUndoMs < DIRECTORY_LEFT_BEHIND_TOAST_DURATION_MS) {
+        this.lateDirectoriesLeftBehind.push(directory);
+      }
       this.foldersLeftBehind.push(formatDirectoryLeftBehindMessage(directory));
       this.renderToast({ refreshTimer: false });
       return;
@@ -230,6 +244,9 @@ class UndoWindow {
     unregisterOpenWindow(this, this.input.toast);
     for (const entry of this.input.entries) {
       if (entry.archived) this.commitEntry(entry);
+    }
+    for (const directory of this.lateDirectoriesLeftBehind.splice(0)) {
+      presentDirectoryLeftBehindNotice(this.input.toast, directory, { defer: true });
     }
     this.input.onSettled(this.input.toast);
   };

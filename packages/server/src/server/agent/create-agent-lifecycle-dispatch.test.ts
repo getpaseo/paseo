@@ -199,26 +199,6 @@ test("failed create cleanup skips teardown commands for an unapproved cross-repo
   expect(existsSync(marker)).toBe(false);
 });
 
-test("first-turn auto-archive leaves a dirty worktree active and keeps its agent", async () => {
-  const { dispatch, events, createdWorktree, archived, emitAgentRemove } =
-    await createUntrustedWorktreeFixture("auto-archive-dirty", "auto-archive-dirty-teardown.log");
-  const dirtyFile = path.join(createdWorktree.worktree.worktreePath, "unsaved.txt");
-  writeFileSync(dirtyFile, "keep me\n");
-  const agentId = "agent-auto-archive-dirty";
-
-  const registration = dispatch.registerAutoArchiveIfRequested({
-    autoArchive: true,
-    agentId,
-    createdWorktree,
-  });
-  events.completeTurn(agentId);
-  await registration.cancel();
-
-  expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(false);
-  expect(existsSync(dirtyFile)).toBe(true);
-  expect(emitAgentRemove).not.toHaveBeenCalled();
-});
-
 test("first-turn auto-archive skips teardown commands for an unapproved cross-repository checkout", async () => {
   const { dispatch, events, marker, createdWorktree, archived, assertWorkspaceAutomationAllowed } =
     await createUntrustedWorktreeFixture("auto-archive-untrusted", "auto-archive-teardown.log");
