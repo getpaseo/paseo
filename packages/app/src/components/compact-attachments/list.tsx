@@ -47,6 +47,7 @@ function AttachmentRow({
   onOpen: (entry: AttachmentEntry) => void;
 }) {
   const { onRemove } = entry;
+  const detail = entry.detail ?? entry.type;
   const handleOpen = useCallback(() => onOpen(entry), [onOpen, entry]);
   return (
     <View style={first ? styles.row : styles.rowDivided} testID={entry.testID}>
@@ -65,7 +66,7 @@ function AttachmentRow({
           <Text style={styles.title} numberOfLines={2}>
             {entry.title}
           </Text>
-          {entry.type ? <Text style={styles.type}>{entry.type}</Text> : null}
+          {detail ? <Text style={styles.type}>{detail}</Text> : null}
         </View>
       </PressHighlight>
       {onRemove ? (

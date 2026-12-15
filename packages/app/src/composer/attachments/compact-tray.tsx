@@ -21,6 +21,7 @@ import {
   type AttachmentEntryActions,
 } from "@/components/compact-attachments/entries";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
+import { getWorkspaceFileAttachmentKey } from "@/attachments/workspace-file";
 import { getAttachmentKey } from "@/composer/attachments/workspace-cleanup";
 import { getPluginResourcePillContent } from "@/plugins/attachments/pill";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -114,6 +115,7 @@ function useComposerAttachmentEntries({
         plugins,
         labels,
         t,
+        index,
         open: () => onOpen(attachment),
         remove: () => onRemove(index),
       });
@@ -156,12 +158,13 @@ interface DescribeComposerAttachmentInput {
   plugins: readonly InstalledPlugin[];
   labels: ComposerAttachmentLabels;
   t: TFunction;
+  index: number;
   open: () => void;
   remove: () => void;
 }
 
 function describeComposerAttachment(input: DescribeComposerAttachmentInput): AttachmentEntry {
-  const { serverId, attachment, downloadedImage, plugins, labels, t, open, remove } = input;
+  const { serverId, attachment, downloadedImage, plugins, labels, t, index, open, remove } = input;
   const call = { type: "call", run: open } as const;
 
   if (attachment.kind === "image") {
@@ -195,7 +198,7 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
   if (attachment.kind === "workspace_file") {
     const content = getWorkspaceFilePillContent(attachment);
     const kind = fileKind(content.title);
-    const key = `workspace-file:${attachment.path}:${JSON.stringify(attachment.selection)}`;
+    const key = `workspace-file:${getWorkspaceFileAttachmentKey(attachment)}`;
     return contentEntry({
       key,
       content,
@@ -243,7 +246,7 @@ function describeComposerAttachment(input: DescribeComposerAttachmentInput): Att
     }
     const content = getAgentAttachmentPillContent(wire, t);
     return contentEntry({
-      key: `restored:${wire.type}:${content.title}`,
+      key: `restored:${wire.type}:${index}`,
       content,
       open: call,
       openLabel: content.title,

@@ -52,6 +52,7 @@ export function contentEntry(
     lead: { type: "icon", icon: content.icon },
     title: content.title,
     type: type ?? content.subtitle,
+    detail: content.subtitle,
     kind: kind ?? { type: "other", name: content.title },
   };
 }

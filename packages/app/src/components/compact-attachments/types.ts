@@ -28,6 +28,8 @@ export interface AttachmentEntry {
   title: string;
   /** Shown after the name, such as "CSV". Empty when the attachment has none. */
   type: string;
+  /** What the list shows beneath the name when it says more than `type`, such as a file's path. */
+  detail?: string;
   kind: AttachmentKind;
   open: AttachmentOpen | null;
   openLabel: string;

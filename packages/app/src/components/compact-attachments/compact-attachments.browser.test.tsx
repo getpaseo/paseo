@@ -164,3 +164,16 @@ it("does not reopen the list when attachments grow again after dropping to one",
 
   expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
 });
+
+it("tells same-named files apart in the list by their detail", () => {
+  const entries = [
+    { ...fileEntry("index.ts", noop), key: "src", type: "TS", detail: "src/index.ts" },
+    { ...fileEntry("index.ts", noop), key: "tests", type: "TS", detail: "tests/index.ts" },
+  ];
+  mount(<CompactAttachments entries={entries} />);
+
+  press(find("attachment-summary"));
+  const list = find("attachment-list").textContent ?? "";
+  expect(list).toContain("src/index.ts");
+  expect(list).toContain("tests/index.ts");
+});
