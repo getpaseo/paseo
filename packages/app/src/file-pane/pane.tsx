@@ -1,13 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
-import { Download } from "lucide-react-native";
+import Download from "lucide-react-native/icons/download";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
 import { FilePanelLoading } from "@/file-panels/loading";
-import { FilePanelPicker, FilePanelView, useFilePanelChoice } from "@/file-panels";
+import { FilePanelPicker, useFilePanelChoice } from "@/file-panels";
+import { FilePanelView } from "@/file-panels/view";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";

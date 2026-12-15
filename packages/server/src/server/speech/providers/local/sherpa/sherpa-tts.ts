@@ -1,10 +1,9 @@
 import type pino from "pino";
 import { Readable } from "node:stream";
-import { existsSync } from "node:fs";
-import path from "node:path";
 
 import type { SpeechStreamResult, TextToSpeechProvider } from "../../../speech-provider.js";
 import { chunkBuffer, float32ToPcm16le } from "../../../audio.js";
+import { assertSherpaModelFileExists, joinSherpaModelPath } from "../worker-paths.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 import { engineFiles, type LocalTtsModelId, type TtsEngine } from "./model-catalog.js";
 
@@ -16,12 +15,8 @@ export interface SherpaTtsConfig {
   speed?: number;
   lengthScale?: number;
   numThreads?: number;
-}
-
-function assertFileExists(filePath: string, label: string): void {
-  if (!existsSync(filePath)) {
-    throw new Error(`Missing ${label}: ${filePath}`);
-  }
+  loadNative?: () => Pick<ReturnType<typeof loadSherpaOnnxNode>, "OfflineTts">;
+  fileExists?: (filePath: string) => boolean;
 }
 
 // Each engine family takes its own block under sherpa's TTS model config.
@@ -30,7 +25,7 @@ function buildTtsModelConfig(
   engine: TtsEngine,
   lengthScale: number,
 ): Record<string, unknown> {
-  const file = (name: string) => path.join(modelDir, name);
+  const file = (name: string) => joinSherpaModelPath(modelDir, name);
   switch (engine.family) {
     case "kokoro":
       return {
@@ -68,7 +63,7 @@ function buildTtsModelConfig(
 
 function ruleFsts(modelDir: string, engine: TtsEngine): string {
   if (engine.family !== "kokoro" || !engine.ruleFsts) return "";
-  return engine.ruleFsts.map((name) => path.join(modelDir, name)).join(",");
+  return engine.ruleFsts.map((name) => joinSherpaModelPath(modelDir, name)).join(",");
 }
 
 interface SherpaOfflineTtsNative {
@@ -102,13 +97,17 @@ export class SherpaOnnxTTS implements TextToSpeechProvider {
     this.speakerId = config.speakerId ?? 0;
     this.speed = config.speed ?? 1.0;
 
-    const sherpa = loadNative();
+    const sherpa = (config.loadNative ?? loadNative)();
     if (typeof sherpa.OfflineTts !== "function") {
       throw new Error("sherpa-onnx-node OfflineTts is unavailable");
     }
 
     for (const name of engineFiles(config.engine)) {
-      assertFileExists(path.join(config.modelDir, name), `${config.engine.family} TTS file`);
+      assertSherpaModelFileExists(
+        joinSherpaModelPath(config.modelDir, name),
+        `${config.engine.family} TTS file`,
+        config.fileExists,
+      );
     }
 
     const modelConfig = {

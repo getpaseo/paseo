@@ -1,6 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { buildDocsNavTree, getDoc, getDocs, getLegacyDocsRedirect, parseHeadings } from "./docs";
+import {
+  type DocsNavNode,
+  type DocsProductId,
+  getDoc,
+  getDocs,
+  getDocsInSidebarOrder,
+  getDocsProducts,
+  getLegacyDocsRedirect,
+  parseHeadings,
+} from "./docs";
+import { getTranslator, type Locale } from "./i18n";
 import { buildLlmsTxt } from "./llms";
+
+function sidebar(product: DocsProductId, locale: Locale): DocsNavNode[] {
+  return getDocsProducts(locale).find((candidate) => candidate.id === product)!.tree;
+}
+
+function section(product: DocsProductId, label: string, locale: Locale): DocsNavNode | undefined {
+  return sidebar(product, locale).find((node) => node.type === "category" && node.label === label);
+}
+
+/** A sidebar as indented labels, which is what a reader scans. */
+function outline(nodes: DocsNavNode[], depth = 0): string[] {
+  return nodes.flatMap((node) => [
+    `${"  ".repeat(depth)}${node.label}`,
+    ...(node.type === "page" ? [] : outline(node.children, depth + 1)),
+  ]);
+}
+
+function sectionLabels(locale: Locale): string[] {
+  return getDocsProducts(locale)
+    .flatMap((product) => product.tree)
+    .map((node) => node.label);
+}
 
 describe("docs frontmatter", () => {
   it.each(["en", "zh-CN"] as const)("gives every %s page a title and a description", (locale) => {
@@ -18,13 +50,88 @@ describe("docs frontmatter", () => {
   });
 });
 
+describe("docs products", () => {
+  it.each(["en", "zh-CN"] as const)("opens each %s product on its own first page", (locale) => {
+    expect(getDocsProducts(locale).map(({ id, href }) => [id, href])).toEqual([
+      ["core", "/docs"],
+      ["hub", "/docs/hub"],
+      ["plugins", "/docs/plugins"],
+      ["sdk", "/docs/sdk"],
+    ]);
+  });
+
+  it("lists every page in exactly one product's sidebar", () => {
+    const listed = getDocsInSidebarOrder("en").map((doc) => doc.href);
+    expect(new Set(listed)).toEqual(new Set(getDocs("en").map((doc) => doc.href)));
+    expect(listed).toHaveLength(getDocs("en").length);
+  });
+
+  it("splits Hub into sections, keeping only Self-hosting as a nested group", () => {
+    expect(outline(sidebar("hub", "en"))).toEqual([
+      "Getting started",
+      "  Overview",
+      "  Quickstart",
+      "  How it works",
+      "  Daemons",
+      "Triggers",
+      "  Overview",
+      "  GitHub",
+      "  Linear",
+      "  Slack",
+      "  Discord",
+      "  Schedules",
+      "  Webhooks",
+      "Configuration",
+      "  Overview",
+      "  Trigger YAML reference",
+      "  Integration tools",
+      "  GitHub access",
+      "Operations",
+      "  Activity",
+      "  Hosted",
+      "  Self-hosting",
+      "    GitHub App",
+      "    Linear app",
+      "    Slack app",
+      "    Discord app",
+      "  Security",
+      "Reference",
+      "  Public API",
+      "  FAQ",
+    ]);
+  });
+
+  it("splits the SDK into sections", () => {
+    expect(outline(sidebar("sdk", "en"))).toEqual([
+      "Getting started",
+      "  Overview",
+      "  Quickstart",
+      "Guides",
+      "  Agents",
+      "  Workspaces",
+      "  Providers",
+      "  Events",
+      "  Recipes",
+      "Reference",
+      "  Provider options",
+      "  API reference",
+    ]);
+  });
+
+  it("names every sidebar section in Chinese", () => {
+    const t = getTranslator("zh-CN");
+    const unnamed = sectionLabels("en").filter(
+      (label) => !t(`docs.categories.${label}`, { defaultValue: "" }),
+    );
+    expect(unnamed).toEqual([]);
+  });
+});
+
 describe("provider documentation", () => {
   it.each(["en", "zh-CN"] as const)(
     "nests each provider page under Supported providers in %s",
     (locale) => {
-      const providers = buildDocsNavTree(getDocs(locale)).find(
-        (node) => node.type === "category" && node.label === "Providers",
-      );
+      const providers = section("core", "Providers", locale);
       expect(providers).toMatchObject({
         children: [
           { type: "page", href: "/docs/providers" },
@@ -88,9 +195,7 @@ describe("plugin documentation", () => {
   it.each(["en", "zh-CN"] as const)(
     "nests local file copying under Git worktrees in %s",
     (locale) => {
-      const workspaces = buildDocsNavTree(getDocs(locale)).find(
-        (node) => node.type === "category" && node.label === "Workspaces",
-      );
+      const workspaces = section("core", "Workspaces", locale);
       expect(workspaces).toMatchObject({
         children: expect.arrayContaining([
           expect.objectContaining({
@@ -105,22 +210,30 @@ describe("plugin documentation", () => {
   );
 
   it("groups current guides by task without version navigation", () => {
-    const plugins = buildDocsNavTree(getDocs("en")).find(
-      (node) => node.type === "category" && node.label === "Plugins",
-    );
-
-    expect(plugins).toMatchObject({
-      type: "category",
-      children: [
-        { type: "page", label: "Quickstart", href: "/docs/plugins" },
-        { type: "page", label: "Publishing", href: "/docs/plugins/publishing" },
-        { type: "page", label: "Provider plugins", href: "/docs/plugins/providers" },
-        { type: "page", label: "Sidebar views", href: "/docs/plugins/sidebar-views" },
-        { type: "page", label: "Migration", href: "/docs/plugins/migration" },
-        { type: "page", label: "Hooks", href: "/docs/plugins/hooks" },
-        { type: "page", label: "Reference", href: "/docs/plugins/reference" },
-      ],
-    });
+    expect(sidebar("plugins", "en")).toMatchObject([
+      {
+        label: "Getting started",
+        children: [
+          { type: "page", label: "Quickstart", href: "/docs/plugins" },
+          { type: "page", label: "Publishing", href: "/docs/plugins/publishing" },
+        ],
+      },
+      {
+        label: "Guides",
+        children: [
+          { type: "page", label: "Provider plugins", href: "/docs/plugins/providers" },
+          { type: "page", label: "Sidebar views", href: "/docs/plugins/sidebar-views" },
+        ],
+      },
+      {
+        label: "Reference",
+        children: [
+          { type: "page", label: "API reference", href: "/docs/plugins/reference" },
+          { type: "page", label: "Hooks", href: "/docs/plugins/hooks" },
+          { type: "page", label: "Migration", href: "/docs/plugins/migration" },
+        ],
+      },
+    ]);
   });
 
   it.each(["en", "zh-CN"] as const)("resolves worktree placement hook links in %s", (locale) => {

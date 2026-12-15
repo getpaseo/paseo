@@ -151,19 +151,6 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
-function resolveConnectionCredentials(
-  connection: HostConnection,
-  options:
-    | { password?: string; localCredential?: DaemonClientConfig["localCredential"] }
-    | undefined,
-): Pick<DaemonClientConfig, "password" | "localCredential"> {
-  const password = options?.password;
-  return {
-    ...(password ? { password } : {}),
-    ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
-  };
-}
-
 export function directTcpClientTarget(
   connection: DirectTcpHostConnection,
 ): Pick<DaemonClientConfig, "url" | "e2ee"> {
@@ -190,7 +177,6 @@ export async function buildClientConfig(
     trace?: DaemonClientConfig["trace"];
     createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
     password?: string;
-    localCredential?: DaemonClientConfig["localCredential"];
   } = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
@@ -215,7 +201,7 @@ export async function buildClientConfig(
     webSocketFactory: createAppWebSocketFactory(),
     frameCodecs: createAppFrameCodecs(),
     reconnect: { enabled: false },
-    ...resolveConnectionCredentials(connection, options),
+    password: options.password,
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
     createPluginClientBundleStore: options.createPluginClientBundleStore,
@@ -359,7 +345,6 @@ interface ProbeOptions {
   serverId?: string;
   timeoutMs?: number;
   password?: string;
-  localCredential?: DaemonClientConfig["localCredential"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

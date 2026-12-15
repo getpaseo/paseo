@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, realpathSync, symlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
+import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import {
   findProjectIcon,
   getProjectIcon,
@@ -493,5 +494,54 @@ describe("getProjectIcon", () => {
   it("returns null when no icon is found", async () => {
     const result = await getProjectIcon(tempDir);
     expect(result).toBeNull();
+  });
+
+  describe("daemonState guard", () => {
+    let paseoHome: string;
+    let externalAssets: string;
+    let daemonState: DaemonStateGuard;
+
+    beforeEach(() => {
+      paseoHome = createTempDir();
+      externalAssets = createTempDir();
+      daemonState = new DaemonStateGuard({ paseoHome });
+      writeFileSync(join(paseoHome, "local-credential"), "secret-credential");
+      writeFileSync(join(paseoHome, "daemon-keypair.json"), '{"secretKey":"k"}');
+      writeFileSync(join(paseoHome, "favicon.svg"), "<svg></svg>");
+    });
+
+    afterEach(() => {
+      rmSync(paseoHome, { recursive: true, force: true });
+      rmSync(externalAssets, { recursive: true, force: true });
+    });
+
+    it("returns null when projectDir itself is inside daemon state", async () => {
+      expect(await findProjectIcon(paseoHome, { daemonState })).toBeNull();
+      expect(await getProjectIcon(paseoHome, { daemonState })).toBeNull();
+    });
+
+    it("skips symlinked icon files and directories pointing into daemon state", async () => {
+      mkdirSync(join(tempDir, "packages"), { recursive: true });
+      symlinkSync(paseoHome, join(tempDir, "public"));
+      symlinkSync(paseoHome, join(tempDir, "packages", "app"));
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "favicon.svg"));
+      symlinkSync(join(paseoHome, "daemon-keypair.json"), join(tempDir, "favicon.ico"));
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "icon.png"));
+
+      expect(await findProjectIcon(tempDir, { daemonState })).toBeNull();
+      expect(await getProjectIcon(tempDir, { daemonState })).toBeNull();
+    });
+
+    it("allows symlinked icons pointing to assets outside daemon state", async () => {
+      writeFileSync(join(externalAssets, "shared.png"), squarePng);
+      symlinkSync(join(paseoHome, "local-credential"), join(tempDir, "favicon.svg"));
+      symlinkSync(join(externalAssets, "shared.png"), join(tempDir, "favicon.png"));
+
+      expect(await findProjectIcon(tempDir, { daemonState })).toBe(join(tempDir, "favicon.png"));
+      expect(await getProjectIcon(tempDir, { daemonState })).toEqual({
+        data: squarePng.toString("base64"),
+        mimeType: "image/png",
+      });
+    });
   });
 });

@@ -69,7 +69,7 @@ async function openedProjectFromWorkspace(
 ): Promise<OpenedProject> {
   const payload = await client.listProjects();
   const project = payload.projects.find((candidate) => candidate.projectId === workspace.projectId);
-  if (!project?.projectKey) {
+  if (!project?.projectKey || !workspace.projectId || !workspace.projectDisplayName) {
     throw new Error(`Project ${workspace.projectId} has no project key`);
   }
   return {
@@ -301,7 +301,7 @@ export async function expectNewWorkspaceDraft(page: Page, draft: string): Promis
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {
   const trigger = page.getByTestId("host-picker-trigger");
   await trigger.click();
-  await page.getByRole("button", { name: hostLabel, exact: true }).click();
+  await page.getByRole("option", { name: hostLabel, exact: true }).click();
   await expect(trigger).toContainText(hostLabel);
 }
 
@@ -415,7 +415,7 @@ export async function searchAndSelectBranchInPicker(page: Page, name: string): P
 // Ref picker rows are named for a user: "main, origin branch" is the upstream copy and
 // "main, local branch, 2 commits ahead of origin main" is the local one.
 export function startingRefRow(page: Page, accessibleName: string) {
-  return page.getByRole("button", { name: accessibleName, exact: true });
+  return page.getByRole("option", { name: accessibleName, exact: true });
 }
 
 export async function expectStartingRefRows(page: Page, accessibleNames: string[]): Promise<void> {

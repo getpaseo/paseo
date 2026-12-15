@@ -1,15 +1,12 @@
+import { addAbortListener } from "node:events";
 import type { Logger } from "pino";
-import {
-  JSONL_RPC_DEFAULT_TIMEOUT_MS,
-  supportsJsonlRpcProtocolV2,
-  type JsonlRpcExit,
-} from "../jsonl-rpc-process.js";
+import { JSONL_RPC_DEFAULT_TIMEOUT_MS, supportsJsonlRpcProtocolV2 } from "../jsonl-rpc-process.js";
 
 const OMP_READY_TIMEOUT_MS = 20_000;
 
 export interface OmpProtocolTransport {
   onMessage(callback: (message: Record<string, unknown>) => void): () => void;
-  onExit(callback: (exit: JsonlRpcExit) => void): () => void;
+  readonly closed: AbortSignal;
   request(command: Record<string, unknown>, timeoutMs: number | null): Promise<unknown>;
 }
 
@@ -37,28 +34,29 @@ export async function establishOmpProtocol(
 
 function waitForReady(
   transport: OmpProtocolTransport,
-  requestTimeoutMs: number,
+  readyTimeoutMs: number,
 ): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
+    transport.closed.throwIfAborted();
     let settled = false;
     let unsubscribeMessage = (): void => {};
-    let unsubscribeExit = (): void => {};
     const timer = setTimeout(
-      () => finish(new Error("Timed out waiting for OMP to become ready")),
-      requestTimeoutMs,
+      () => finish(() => reject(new Error("Timed out waiting for OMP to become ready"))),
+      readyTimeoutMs,
     );
-    const finish = (result: Record<string, unknown> | Error): void => {
+    const finish = (settle: () => void): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       unsubscribeMessage();
-      unsubscribeExit();
-      if (result instanceof Error) reject(result);
-      else resolve(result);
+      closeListener[Symbol.dispose]();
+      settle();
     };
+    const closeListener = addAbortListener(transport.closed, () =>
+      finish(() => reject(transport.closed.reason)),
+    );
     unsubscribeMessage = transport.onMessage((message) => {
-      if (message.type === "ready") finish(message);
+      if (message.type === "ready") finish(() => resolve(message));
     });
-    unsubscribeExit = transport.onExit(({ error }) => finish(error));
   });
 }

@@ -7,6 +7,7 @@ import pino from "pino";
 import {
   createPaseoDaemon,
   type PaseoDaemonConfig,
+  type PaseoDaemonDependencies,
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
@@ -40,7 +41,7 @@ interface TestPaseoDaemonOptions {
   providerOverrides?: PaseoDaemonConfig["providerOverrides"];
   providerCatalogRefreshTimeoutMs?: PaseoDaemonConfig["providerCatalogRefreshTimeoutMs"];
   paseoHomeRoot?: string;
-  staticDir?: string;
+  workDir?: string;
   cleanup?: boolean;
   openai?: PaseoOpenAIConfig;
   // localModelsDir defaults to the local provider's modelsDir, then to a dir under paseoHome.
@@ -63,14 +64,17 @@ interface TestPaseoDaemonOptions {
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   plugins?: PaseoDaemonConfig["plugins"];
+  onLifecycleIntent?: PaseoDaemonConfig["onLifecycleIntent"];
+  startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
 }
 
 export interface TestPaseoDaemon {
   config: PaseoDaemonConfig;
   daemon: Awaited<ReturnType<typeof createPaseoDaemon>>;
   port: number;
+  ownerEndpoint: string | undefined;
   paseoHome: string;
-  staticDir: string;
+  workDir: string;
   close: () => Promise<void>;
 }
 
@@ -110,13 +114,14 @@ export async function createTestPaseoDaemon(
   let lastError: unknown;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const { config, paseoHomeRoot, paseoHome, staticDir, createdDirs } =
+    const { config, paseoHomeRoot, paseoHome, workDir, createdDirs } =
       await prepareTestDaemonConfig(options);
     const logger = options.logger ?? pino({ level: "silent" });
     const daemon = await createPaseoDaemon(config, logger, {
       getTailscaleNetwork: options.getTailscaleNetwork,
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
+      startOwnerListener: options.startOwnerListener,
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
@@ -134,7 +139,7 @@ export async function createTestPaseoDaemon(
         await daemon.agentManager.flush().catch(() => undefined);
         if (options.cleanup ?? true) {
           await new Promise((r) => setTimeout(r, 50));
-          await removeDirs([paseoHomeRoot, staticDir]);
+          await removeDirs([paseoHomeRoot, workDir]);
         }
       };
 
@@ -142,8 +147,9 @@ export async function createTestPaseoDaemon(
         config,
         daemon,
         port: listenTarget.port,
+        ownerEndpoint: daemon.getOwnerEndpoint(),
         paseoHome,
-        staticDir,
+        workDir,
         close,
       };
     } catch (error) {
@@ -168,7 +174,7 @@ interface PreparedTestDaemonConfig {
   config: PaseoDaemonConfig;
   paseoHomeRoot: string;
   paseoHome: string;
-  staticDir: string;
+  workDir: string;
   createdDirs: string[];
 }
 
@@ -191,7 +197,7 @@ async function prepareTestDaemonConfig(
   const paseoHomeRoot = options.paseoHomeRoot ?? (await createTempDir("paseo-home-", createdDirs));
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   await mkdir(paseoHome, { recursive: true });
-  const staticDir = options.staticDir ?? (await createTempDir("paseo-static-", createdDirs));
+  const workDir = options.workDir ?? (await createTempDir("paseo-work-", createdDirs));
   const listenHost = options.listen ?? "127.0.0.1";
   const listenPort = options.listenPort ?? 0;
   const config: PaseoDaemonConfig = {
@@ -202,7 +208,6 @@ async function prepareTestDaemonConfig(
     corsAllowedOrigins: options.corsAllowedOrigins ?? [],
     hostnames: options.hostnames ?? true,
     mcpEnabled: options.mcpEnabled ?? true,
-    staticDir,
     mcpDebug: options.mcpDebug ?? false,
     isDev: options.isDev,
     agentClients: options.agentClients ?? createTestAgentClients(),
@@ -242,8 +247,9 @@ async function prepareTestDaemonConfig(
     pluginsEnabled: options.pluginsEnabled,
     plugins: options.plugins,
     pluginRegistryUrl: options.pluginRegistryUrl,
+    onLifecycleIntent: options.onLifecycleIntent,
   };
-  return { config, paseoHomeRoot, paseoHome, staticDir, createdDirs };
+  return { config, paseoHomeRoot, paseoHome, workDir, createdDirs };
 }
 
 function isAddressInUseError(error: unknown): boolean {

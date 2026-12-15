@@ -1,20 +1,18 @@
 import { useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import {
-  CircleCheck,
-  CircleX,
-  Copy,
-  ExternalLink,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-  MessageSquare,
-  MessageSquarePlus,
-  MoreHorizontal,
-  RotateCw,
-} from "lucide-react-native";
+import CircleCheck from "lucide-react-native/icons/circle-check";
+import CircleX from "lucide-react-native/icons/circle-x";
+import Copy from "lucide-react-native/icons/copy";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import GitMerge from "lucide-react-native/icons/git-merge";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import GitPullRequestClosed from "lucide-react-native/icons/git-pull-request-closed";
+import GitPullRequestDraft from "lucide-react-native/icons/git-pull-request-draft";
+import MessageSquare from "lucide-react-native/icons/message-square";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import type { PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { openForgeUrl } from "@/git/open-forge-url";

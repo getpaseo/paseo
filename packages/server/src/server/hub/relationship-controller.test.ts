@@ -1,7 +1,18 @@
 import { createHash } from "node:crypto";
-import { platform } from "node:os";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { platform, tmpdir } from "node:os";
+import path from "node:path";
+import pino from "pino";
 import { afterEach, describe, expect, test } from "vitest";
+import { DaemonRpcError } from "@getpaseo/client";
+import {
+  OWNER_PERMISSIONS,
+  PermissionCeilingError,
+  type DaemonPermission,
+} from "../authorization/index.js";
 import { getHostName } from "../host-name.js";
+import { HubRelationshipController } from "./relationship-controller.js";
 import { HubRelationshipHarness } from "./test-utils/relationship-harness.js";
 
 async function captureUnhandledRejections(action: () => Promise<void>): Promise<unknown[]> {
@@ -15,6 +26,17 @@ async function captureUnhandledRejections(action: () => Promise<void>): Promise<
     process.off("unhandledRejection", capture);
   }
   return rejections;
+}
+
+async function expectAccessDenied(action: Promise<unknown>): Promise<void> {
+  let caught: unknown;
+  try {
+    await action;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(DaemonRpcError);
+  expect((caught as DaemonRpcError).code).toBe("access_denied");
 }
 
 describe("Hub relationship", () => {
@@ -78,7 +100,10 @@ describe("Hub relationship", () => {
         },
         credential: { secret: expect.any(String) },
         enrollment: { token: "one-time-token" },
-        identity: { serverId: expect.any(String), daemonPublicKey: expect.any(String) },
+        identity: {
+          serverId: expect.any(String),
+          daemonKeyFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+        },
       },
     });
     expect(pending.mode).toBe(privateFileMode);
@@ -960,5 +985,471 @@ describe("Hub relationship", () => {
     await relationship.restartDaemon();
 
     expect(await relationship.storedOwnedStatus(created.payload.agentId!)).toBe("closed");
+  });
+
+  test("migrates a legacy persisted pending identity so the raw key is scrubbed before retrying enrollment", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    await relationship.corruptRelationshipFile(
+      JSON.stringify({
+        version: 2,
+        state: "pending",
+        relationship: {
+          daemonId: "daemon-legacy-pending",
+          idempotencyKey: "ceremony-legacy-pending",
+          hubOrigin: "https://hub.test",
+          createdAt: "2026-07-13T00:00:00.000Z",
+          permissions: ["hub.execute"],
+        },
+        credential: { secret: "credential" },
+        enrollment: { token: "enrollment-token" },
+        identity: { serverId: "server-1", daemonPublicKey: rawPublicKey },
+      }),
+    );
+
+    relationship.holdEnrollment();
+    const startup = relationship.startStoppedDaemon();
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: "server-1",
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await startup;
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "preserves a valid migrated pending relationship when rewriting the file fails",
+    async () => {
+      relationship = await HubRelationshipHarness.start();
+      const rawPublicKey = relationship.daemonPublicKeyB64();
+      const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+      await relationship.shutdownDaemon();
+
+      const readonlyDir = path.join(tmpdir(), `paseo-readonly-hub-${Date.now()}`);
+      mkdirSync(readonlyDir, { recursive: true });
+      const targetFile = path.join(readonlyDir, "hub-relationship.json");
+      writeFileSync(
+        targetFile,
+        JSON.stringify({
+          version: 2,
+          state: "pending",
+          relationship: {
+            daemonId: "daemon-readonly-pending",
+            idempotencyKey: "ceremony-readonly-pending",
+            hubOrigin: "https://hub.test",
+            createdAt: "2026-07-13T00:00:00.000Z",
+            permissions: ["hub.execute"],
+          },
+          credential: { secret: "credential" },
+          enrollment: { token: "enrollment-token" },
+          identity: { serverId: "server-1", daemonPublicKey: rawPublicKey },
+        }),
+        { mode: 0o600 },
+      );
+      chmodSync(readonlyDir, 0o500);
+
+      try {
+        const relationshipPath = path.join(relationship.homePath(), "hub-relationship.json");
+        rmSync(relationshipPath, { force: true });
+        symlinkSync(targetFile, relationshipPath);
+
+        relationship.holdEnrollment();
+        const startup = relationship.startStoppedDaemon();
+        const enrollment = await Promise.race([
+          relationship.enrollmentBegins(),
+          startup.then(() => {
+            throw new Error("Expected pending enrollment to start instead of being discarded");
+          }),
+        ]);
+
+        expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+        expect(await relationship.quarantinedRelationshipFiles()).toEqual([]);
+
+        chmodSync(readonlyDir, 0o700);
+        relationship.completeEnrollment();
+        await startup;
+        await relationship.socketDialed();
+        relationship.connectLatestSocket();
+        expect(await relationship.status()).toMatchObject({ state: "connected" });
+      } finally {
+        chmodSync(readonlyDir, 0o700);
+        rmSync(readonlyDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test("Hub enrollment and persisted state carry a SHA-256 fingerprint instead of the raw pairing public key", async () => {
+    relationship = await HubRelationshipHarness.start();
+    const rawPublicKey = relationship.daemonPublicKeyB64();
+    const expectedFingerprint = `sha256:${createHash("sha256").update(rawPublicKey).digest("hex")}`;
+    relationship.holdEnrollment();
+    const connecting = relationship.beginConnect("one-time-token");
+
+    const enrollment = await relationship.enrollmentBegins();
+    const pending = relationship.enrollmentInvocation();
+
+    expect(enrollment.daemonPublicKey).toBe(expectedFingerprint);
+    expect(enrollment.daemonPublicKey).not.toBe(rawPublicKey);
+    expect(JSON.stringify(pending.record)).not.toContain(rawPublicKey);
+    expect(pending.record.identity).toEqual({
+      serverId: expect.any(String),
+      daemonKeyFingerprint: expectedFingerprint,
+    });
+
+    relationship.completeEnrollment();
+    await connecting.result;
+    await relationship.socketDialed();
+    expect(JSON.stringify(relationship.relationshipFile())).not.toContain(rawPublicKey);
+  });
+
+  test("an owner caller can connect and grant or revoke any permissions", async () => {
+    relationship = await HubRelationshipHarness.start();
+
+    await relationship.withTrustedClient(async (client) => {
+      const connected = await client.connectHub("https://hub.test", "owner-token", [
+        "hub.execute",
+        "workspace.write",
+      ]);
+      expect(connected.status.permissions).toEqual(["hub.execute", "workspace.write"]);
+
+      const granted = await client.updateHubPermissions({ grant: ["daemon.manage"] });
+      expect(granted.status.permissions).toEqual([
+        "hub.execute",
+        "workspace.write",
+        "daemon.manage",
+      ]);
+
+      const revoked = await client.updateHubPermissions({ revoke: ["workspace.write"] });
+      expect(revoked.status.permissions).toEqual(["hub.execute", "daemon.manage"]);
+    });
+
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([
+      "hub.execute",
+      "daemon.manage",
+    ]);
+  });
+
+  test("a caller with access.manage can grant and revoke within its own permissions but cannot grant wider permissions via updatePermissions", async () => {
+    relationship = await HubRelationshipHarness.start();
+    await relationship.beginConnect("owner-token", "https://hub.test", false).result;
+    relationship.connectLatestSocket();
+
+    await relationship.withClientPermissions(
+      ["access.manage", "workspace.read"],
+      async (restricted) => {
+        const granted = await restricted.updateHubPermissions({ grant: ["workspace.read"] });
+        expect(granted.status.permissions).toEqual(["workspace.read"]);
+        expect(relationship.relationshipFile()?.relationship.permissions).toEqual([
+          "workspace.read",
+        ]);
+
+        const revoked = await restricted.updateHubPermissions({ revoke: ["workspace.read"] });
+        expect(revoked.status.permissions).toEqual([]);
+        expect(relationship.relationshipFile()?.relationship.permissions).toEqual([]);
+
+        const updatesBeforeRejected = relationship.permissionUpdateAttempts().length;
+
+        for (const forbidden of ["hub.execute", "workspace.write"] as const) {
+          await expectAccessDenied(restricted.updateHubPermissions({ grant: [forbidden] }));
+        }
+
+        expect(relationship.permissionUpdateAttempts()).toHaveLength(updatesBeforeRejected);
+      },
+    );
+
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([]);
+    const hubResponses = relationship.sendHubRequestOnLatest({
+      type: "hub.execution.agent.create.request",
+      requestId: "blocked-hub-exec",
+      executionId: "execution-blocked",
+      provider: "codex",
+      cwd: "/workspace",
+      prompt: "Should not run",
+    });
+    expect(hubResponses).toContainEqual({
+      type: "rpc_error",
+      payload: {
+        requestId: "blocked-hub-exec",
+        requestType: "hub.execution.agent.create.request",
+        error: "Session is not authorized for hub.execution.agent.create.request",
+        code: "access_denied",
+      },
+    });
+  });
+
+  test("a caller cannot connect a Hub relationship with permissions it does not hold", async () => {
+    relationship = await HubRelationshipHarness.start();
+
+    await relationship.withClientPermissions(
+      ["tunnel.manage", "access.manage", "workspace.read"],
+      async (restricted) => {
+        for (const forbidden of ["hub.execute", "workspace.write"] as const) {
+          await expectAccessDenied(
+            restricted.connectHub("https://hub.test", "restricted-token", [forbidden]),
+          );
+        }
+
+        expect(relationship.enrollmentAttempts()).toEqual([]);
+        expect(relationship.relationshipFile()).toBeNull();
+
+        const connected = await restricted.connectHub("https://hub.test", "restricted-token", [
+          "workspace.read",
+        ]);
+        expect(connected.status.permissions).toEqual(["workspace.read"]);
+      },
+    );
+
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual(["workspace.read"]);
+  });
+
+  test("a caller cannot resume a pending Hub enrollment whose permissions exceed its own", async () => {
+    relationship = await HubRelationshipHarness.start();
+    relationship.holdEnrollment();
+    const pendingConnect = relationship.beginConnect("expired-token", "https://hub.test", true);
+    await relationship.enrollmentBegins();
+    relationship.loseEnrollmentResponse();
+    await pendingConnect.result;
+    expect(relationship.enrollmentAttempts()).toHaveLength(1);
+
+    await relationship.withClientPermissions(
+      ["tunnel.manage", "access.manage", "workspace.read"],
+      async (restricted) => {
+        await expectAccessDenied(
+          restricted.connectHub("https://hub.test", "fresh-token", ["workspace.read"]),
+        );
+      },
+    );
+
+    expect(relationship.enrollmentAttempts()).toHaveLength(1);
+    expect(relationship.relationshipFile()?.state).toBe("pending");
+  });
+
+  test("a wider remote Hub permission response is refused and never applied to the Hub session", async () => {
+    relationship = await HubRelationshipHarness.start();
+    await relationship.beginConnect("owner-token", "https://hub.test", false).result;
+    relationship.connectLatestSocket();
+    relationship.returnUpdatePermissions(["workspace.read", "hub.execute"]);
+
+    await relationship.withClientPermissions(
+      ["access.manage", "workspace.read"],
+      async (restricted) => {
+        await expectAccessDenied(restricted.updateHubPermissions({ grant: ["workspace.read"] }));
+      },
+    );
+
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([]);
+    const hubResponses = relationship.sendHubRequestOnLatest({
+      type: "hub.execution.agent.create.request",
+      requestId: "widened-response-blocked",
+      executionId: "execution-widened-response",
+      provider: "codex",
+      cwd: "/workspace",
+      prompt: "Should not run",
+    });
+    expect(hubResponses).toContainEqual({
+      type: "rpc_error",
+      payload: {
+        requestId: "widened-response-blocked",
+        requestType: "hub.execution.agent.create.request",
+        error: "Session is not authorized for hub.execution.agent.create.request",
+        code: "access_denied",
+      },
+    });
+  });
+
+  test("a wider remote Hub enrollment response is refused for a restricted caller", async () => {
+    relationship = await HubRelationshipHarness.start();
+    relationship.returnEnrollmentPermissions(["workspace.read", "hub.execute"]);
+
+    await relationship.withClientPermissions(
+      ["tunnel.manage", "access.manage", "workspace.read"],
+      async (restricted) => {
+        const connected = await restricted.connectHub("https://hub.test", "restricted-token", [
+          "workspace.read",
+        ]);
+        expect(connected.status.state).toBe("reconnecting");
+        expect(connected.status.permissions).toEqual(["workspace.read"]);
+      },
+    );
+
+    expect(relationship.relationshipFile()?.state).toBe("pending");
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual(["workspace.read"]);
+    expect(relationship.socketAttempts()).toBe(0);
+  });
+
+  test("concurrent Hub permission updates serialize cleanly without losing changes", async () => {
+    relationship = await HubRelationshipHarness.start();
+    await relationship.beginConnect("owner-token", "https://hub.test", false).result;
+
+    relationship.holdPermissionUpdate();
+    await relationship.withTrustedClient(async (client) => {
+      let released = false;
+      const first = client.updateHubPermissions({ grant: ["workspace.read"] });
+      let second: ReturnType<typeof client.updateHubPermissions> | undefined;
+      try {
+        const firstRequest = await relationship!.permissionUpdateBegins();
+        expect(firstRequest.permissions).toEqual(["workspace.read"]);
+
+        second = client.updateHubPermissions({ grant: ["daemon.read"] });
+        // `getHubStatus` follows `second` on the same WebSocket, confirming `second` entered the queue.
+        await client.getHubStatus();
+        expect(relationship!.permissionUpdateAttempts()).toHaveLength(1);
+
+        relationship!.completePermissionUpdate();
+        released = true;
+        const secondRequest = await relationship!.permissionUpdateBegins();
+        expect(secondRequest.permissions).toEqual(["workspace.read", "daemon.read"]);
+
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        expect(firstResult.status.permissions).toEqual(["workspace.read"]);
+        expect(secondResult.status.permissions).toEqual(["workspace.read", "daemon.read"]);
+      } finally {
+        if (!released) {
+          relationship!.completePermissionUpdate();
+        }
+        await Promise.allSettled([first, ...(second ? [second] : [])]);
+      }
+    });
+
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([
+      "workspace.read",
+      "daemon.read",
+    ]);
+  });
+
+  test.each([
+    {
+      name: "queued Hub permission update re-checks live caller permissions when dequeued",
+      secondUpdate: { grant: ["hub.execute"], revoke: [] as string[] },
+      updatedCallerPermissions: ["access.manage", "workspace.read"] as DaemonPermission[],
+    },
+    {
+      name: "queued Hub permission revoke rejects if the caller loses access.manage before execution",
+      secondUpdate: { grant: [] as string[], revoke: ["workspace.read"] },
+      updatedCallerPermissions: ["workspace.read"] as DaemonPermission[],
+    },
+  ])("$name", async ({ secondUpdate, updatedCallerPermissions }) => {
+    const paseoHome = await mkdtemp(path.join(tmpdir(), "paseo-hub-queued-ceiling-"));
+    let resolveFirstUpdate!: () => void;
+    const firstUpdateGate = new Promise<void>((resolve) => {
+      resolveFirstUpdate = resolve;
+    });
+    let markFirstUpdateStarted!: () => void;
+    const firstUpdateStarted = new Promise<void>((resolve) => {
+      markFirstUpdateStarted = resolve;
+    });
+    const remoteCalls: string[][] = [];
+    let callerPermissions: DaemonPermission[] = ["access.manage", "hub.execute", "workspace.read"];
+    const controller = new HubRelationshipController({
+      paseoHome,
+      hostname: "test-daemon.local",
+      serverId: "server-1",
+      daemonKeyFingerprint: `sha256:${createHash("sha256").update("public-key").digest("hex")}`,
+      logger: pino({ level: "silent" }),
+      remote: {
+        async enroll(input) {
+          return {
+            daemonId: input.daemonId,
+            permissions: input.permissions,
+            webSocketUrl: "wss://hub.test/daemon",
+          };
+        },
+        async updatePermissions(input) {
+          remoteCalls.push(input.permissions.slice());
+          markFirstUpdateStarted();
+          await firstUpdateGate;
+          return { permissions: input.permissions };
+        },
+        async revoke() {},
+        openSocket() {
+          return { close: () => undefined };
+        },
+      },
+      attachSocket: async () => undefined,
+      updateAttachedPermissions: () => undefined,
+      createExecutionAgents: () => ({
+        create: async () => {
+          throw new Error("Unexpected agent creation");
+        },
+        subscribe: () => () => undefined,
+        invalidateAuthority: async () => undefined,
+      }),
+    });
+
+    try {
+      await controller.connect({
+        hubUrl: "https://hub.test",
+        token: "token",
+        permissions: [],
+        callerPermissions: () => callerPermissions,
+      });
+
+      const first = controller.updatePermissions({
+        grant: ["workspace.read"],
+        revoke: [],
+        callerPermissions: () => OWNER_PERMISSIONS,
+      });
+      await firstUpdateStarted;
+
+      const second = controller.updatePermissions({
+        ...secondUpdate,
+        callerPermissions: () => callerPermissions,
+      });
+
+      // Narrow the caller's permissions while `second` is waiting in the queue.
+      callerPermissions = updatedCallerPermissions;
+      resolveFirstUpdate();
+
+      await expect(first).resolves.toMatchObject({ permissions: ["workspace.read"] });
+      await expect(second).rejects.toBeInstanceOf(PermissionCeilingError);
+      expect(remoteCalls).toEqual([["workspace.read"]]);
+      expect(controller.status().permissions).toEqual(["workspace.read"]);
+    } finally {
+      resolveFirstUpdate();
+      await controller.stop();
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("queued Hub permission updates reject if the Hub relationship changes", async () => {
+    relationship = await HubRelationshipHarness.start();
+    await relationship.beginConnect("owner-token", "https://hub.test", false).result;
+
+    relationship.holdPermissionUpdate();
+    await relationship.withTrustedClient(async (client) => {
+      let released = false;
+      const first = client.updateHubPermissions({ grant: ["workspace.read"] });
+      let second: ReturnType<typeof client.updateHubPermissions> | undefined;
+      try {
+        await relationship!.permissionUpdateBegins();
+        second = client.updateHubPermissions({ grant: ["daemon.read"] });
+        await client.getHubStatus();
+
+        await relationship!.disconnect(true);
+        await relationship!.beginConnect("other-token", "https://other-hub.test", false).result;
+
+        relationship!.completePermissionUpdate();
+        released = true;
+
+        await expect(first).rejects.toThrow("Hub relationship changed while updating permissions");
+        await expect(second).rejects.toThrow("Hub relationship changed while updating permissions");
+      } finally {
+        if (!released) {
+          relationship!.completePermissionUpdate();
+        }
+        await Promise.allSettled([first, ...(second ? [second] : [])]);
+      }
+    });
+
+    expect(relationship.permissionUpdateAttempts()).toHaveLength(1);
+    expect(relationship.relationshipFile()?.relationship.hubOrigin).toBe("https://other-hub.test");
+    expect(relationship.relationshipFile()?.relationship.permissions).toEqual([]);
   });
 });

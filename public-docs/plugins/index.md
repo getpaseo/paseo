@@ -3,7 +3,7 @@ title: Plugin quickstart
 description: Build, install, share, and update a trusted Paseo plugin.
 nav: Quickstart
 order: 44
-category: Plugins
+category: Getting started
 ---
 
 # Plugin quickstart

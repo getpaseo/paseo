@@ -41,15 +41,17 @@ function runStartupProbe(actions = "") {
       encoding: "utf8",
       input: `globalThis.evaluatedLocales = [];
          (function () { ${bundle} })();
-         const { i18n } = module.exports;
-         ${actions}
-         console.log(JSON.stringify({
-           evaluated: globalThis.evaluatedLocales,
-           registered: Object.keys(i18n.store.data),
-           language: i18n.language,
-           cancel: i18n.t("common.actions.cancel"),
-           fallback: i18n.t("startupProbeOnlyInEnglish"),
-         }));`,
+         const { i18n, loadLocale } = module.exports;
+         (async () => {
+           ${actions}
+           console.log(JSON.stringify({
+             evaluated: globalThis.evaluatedLocales,
+             registered: Object.keys(i18n.store.data),
+             language: i18n.language,
+             cancel: i18n.t("common.actions.cancel"),
+             fallback: i18n.t("startupProbeOnlyInEnglish"),
+           }));
+         })();`,
     }),
   );
 }
@@ -64,6 +66,29 @@ describe("bundled translation startup", () => {
     });
   });
 
+  it("keeps the current language until the selected locale has loaded", () => {
+    const result = runStartupProbe(`
+      const pending = i18n.changeLanguage("ja");
+      globalThis.duringLoad = i18n.language;
+      await pending;
+      if (globalThis.duringLoad !== "en") throw new Error("Language changed before locale loaded");
+    `);
+    expect(result).toMatchObject({ language: "ja", cancel: "キャンセル" });
+  });
+
+  it("loads a locale ahead of selecting it, then selects it without a second read", () => {
+    const result = runStartupProbe(`
+      await loadLocale("ja");
+      if (i18n.language !== "en") throw new Error("Downloading a locale changed the language");
+      await i18n.changeLanguage("ja");
+    `);
+    expect(result).toMatchObject({
+      evaluated: ["en", "ja"],
+      language: "ja",
+      cancel: "キャンセル",
+    });
+  });
+
   it.each([
     ["ar", "يلغي"],
     ["es", "Cancelar"],
@@ -73,13 +98,12 @@ describe("bundled translation startup", () => {
     ["pt-BR", "Cancelar"],
     ["ru", "Отмена"],
     ["zh-CN", "取消"],
-  ])("loads %s synchronously on selection and reuses it", (locale, cancel) => {
+  ])("loads %s on selection and reuses it", (locale, cancel) => {
     const result = runStartupProbe(`
       i18n.addResource("en", "translation", "startupProbeOnlyInEnglish", "English fallback");
-      i18n.changeLanguage(${JSON.stringify(locale)});
-      if (i18n.language !== ${JSON.stringify(locale)}) throw new Error("Language selection became asynchronous");
-      i18n.changeLanguage("en");
-      i18n.changeLanguage(${JSON.stringify(locale)});
+      await i18n.changeLanguage(${JSON.stringify(locale)});
+      await i18n.changeLanguage("en");
+      await i18n.changeLanguage(${JSON.stringify(locale)});
     `);
     expect(result).toEqual({
       evaluated: ["en", locale],

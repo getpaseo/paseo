@@ -13,7 +13,13 @@ import {
 } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetBottomInset } from "@/components/adaptive-modal-sheet";
-import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import {
+  createPaneFocusContextValue,
+  PaneFocusProvider,
+  PaneProvider,
+  type PaneContextValue,
+} from "@/panels/pane-context";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { InstalledPlugin } from "@/plugins/types";
 import type { PluginFilePanel } from "./panels";
 import { PluginFilePanelHost } from "./plugin-host";
@@ -114,10 +120,13 @@ function createPluginFilePanel(
     composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
     themes: [],
+    chatFooterItems: [],
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
@@ -157,18 +166,24 @@ function mountFilePanel(insets: EdgeInsets, options?: { insideSheet?: boolean })
   root = createRoot(container);
 
   const hostNode = (
-    <PaneProvider value={PANE_CONTEXT_VALUE}>
-      <PluginFilePanelHost
-        panel={panel}
-        file={fakeFile}
-        params={FILE_PARAMS}
-        revision={1}
-        workspaceId={WORKSPACE_ID}
-        theme={FILE_THEME}
-        host={FILE_HOST}
-        layout={FILE_LAYOUT}
-      />
-    </PaneProvider>
+    <CoreRegistriesProvider>
+      <PaneProvider value={PANE_CONTEXT_VALUE}>
+        <PaneFocusProvider
+          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true })}
+        >
+          <PluginFilePanelHost
+            panel={panel}
+            file={fakeFile}
+            params={FILE_PARAMS}
+            revision={1}
+            workspaceId={WORKSPACE_ID}
+            theme={FILE_THEME}
+            host={FILE_HOST}
+            layout={FILE_LAYOUT}
+          />
+        </PaneFocusProvider>
+      </PaneProvider>
+    </CoreRegistriesProvider>
   );
   const tree = options?.insideSheet ? (
     <SheetBottomInset style={FILL_STYLE} testID="sheet-body">

@@ -1,0 +1,165 @@
+diff --git a/node_modules/expo-router/build/fork/createMemoryHistory.js b/node_modules/expo-router/build/fork/createMemoryHistory.js
+index c26fcb9..6ca41b8 100644
+--- a/node_modules/expo-router/build/fork/createMemoryHistory.js
++++ b/node_modules/expo-router/build/fork/createMemoryHistory.js
+@@ -6,12 +6,19 @@ exports.createMemoryHistory = createMemoryHistory;
+ // Look for 'START OF FORK' comments
+ // Currently no forked behaviour.
+ const non_secure_1 = require("nanoid/non-secure");
++const HISTORY_GO_WAIT_MS = 1000;
+ function createMemoryHistory() {
+     let index = 0;
+     let items = [];
+     // Pending callbacks for `history.go(n)`
+     // We might modify the callback stored if it was interrupted, so we have a ref to identify it
+     const pending = [];
++    // Id of the entry a go(n) is travelling to, from the call until the browser gets there.
++    let travellingTo;
++    // Path a replace() gave that entry before the browser got there.
++    let pathOnArrival;
++    const listeners = new Set();
++    let attached = false;
+     const interrupt = () => {
+         // If another history operation was performed we need to interrupt existing ones
+         // This makes sure that calls such as `history.replace` after `history.go` don't happen
+@@ -21,6 +28,44 @@ function createMemoryHistory() {
+             it.cb = () => cb(true);
+         });
+     };
++    const settle = () => {
++        pending.splice(0).forEach((it) => it.cb());
++    };
++    const sync = () => {
++        const want = listeners.size > 0 || travellingTo !== undefined;
++        if (want && !attached) {
++            window.addEventListener('popstate', onPopState);
++            attached = true;
++        }
++        else if (!want && attached) {
++            window.removeEventListener('popstate', onPopState);
++            attached = false;
++        }
++    };
++    const onPopState = () => {
++        const id = window.history.state?.id;
++        if (id !== undefined && id === travellingTo) {
++            // The browser reached the entry go(n) asked for, in time or late.
++            travellingTo = undefined;
++            if (pathOnArrival !== undefined) {
++                window.history.replaceState({ id }, '', pathOnArrival);
++                pathOnArrival = undefined;
++            }
++            settle();
++            sync();
++            return;
++        }
++        // Anything else is the user.
++        travellingTo = undefined;
++        pathOnArrival = undefined;
++        index = Math.max(items.findIndex((item) => item.id === id), 0);
++        interrupt();
++        settle();
++        sync();
++        for (const listener of Array.from(listeners)) {
++            listener();
++        }
++    };
+     const history = {
+         get index() {
+             // We store an id in the state instead of an index
+@@ -47,6 +92,16 @@ function createMemoryHistory() {
+         },
+         push({ path, state }) {
+             interrupt();
++            if (travellingTo !== undefined) {
++                // The browser never got there, so the entry it is on is the current one.
++                const browserId = window.history.state?.id;
++                if (browserId && items[index]) {
++                    items[index] = { ...items[index], id: browserId };
++                }
++                travellingTo = undefined;
++                pathOnArrival = undefined;
++                sync();
++            }
+             const id = (0, non_secure_1.nanoid)();
+             // When a new entry is pushed, all the existing entries after index will be inaccessible
+             // So we remove any existing entries after the current index to clean them up
+@@ -61,6 +116,14 @@ function createMemoryHistory() {
+         },
+         replace({ path, state }) {
+             interrupt();
++            if (travellingTo !== undefined) {
++                // The browser is still on another entry. Keep the target id, show the path now in
++                // case the browser never moves, and write it to the target entry when it arrives.
++                items[index] = { path, state, id: travellingTo };
++                pathOnArrival = path;
++                window.history.replaceState(window.history.state, '', path);
++                return;
++            }
+             const id = window.history.state?.id ?? (0, non_secure_1.nanoid)();
+             // Need to keep the hash part of the path if there was no previous history entry
+             // or the previous history entry had the same path
+@@ -112,6 +175,9 @@ function createMemoryHistory() {
+             if (n === 0) {
+                 return;
+             }
++            travellingTo = items[index]?.id;
++            pathOnArrival = undefined;
++            sync();
+             // When we call `history.go`, `popstate` will fire when there's history to go back to
+             // So we need to somehow handle following cases:
+             // - There's history to go back, `history.go` is called, and `popstate` fires
+@@ -138,29 +204,15 @@ function createMemoryHistory() {
+                     resolve();
+                 };
+                 pending.push({ ref: done, cb: done });
+-                // If navigation didn't happen within 100ms, assume that it won't happen
+-                // This may not be accurate, but hopefully it won't take so much time
+-                // In Chrome, navigation seems to happen instantly in next microtask
+-                // But on Firefox, it seems to take much longer, around 50ms from our testing
+-                // We're using a hacky timeout since there doesn't seem to be way to know for sure
++                // Wait up to 1000ms for popstate; if it arrives later, travellingTo recognizes it
++                // when the browser lands on that entry instead of treating it as a user Back.
+                 const timer = setTimeout(() => {
+                     const index = pending.findIndex((it) => it.ref === done);
+                     if (index > -1) {
+                         pending[index].cb();
+                         pending.splice(index, 1);
+                     }
+-                }, 100);
+-                const onPopState = () => {
+-                    const id = window.history.state?.id;
+-                    const currentIndex = items.findIndex((item) => item.id === id);
+-                    // Fix createMemoryHistory.index variable's value
+-                    // as it may go out of sync when navigating in the browser.
+-                    index = Math.max(currentIndex, 0);
+-                    const last = pending.pop();
+-                    window.removeEventListener('popstate', onPopState);
+-                    last?.cb();
+-                };
+-                window.addEventListener('popstate', onPopState);
++                }, HISTORY_GO_WAIT_MS);
+                 window.history.go(n);
+             });
+         },
+@@ -168,15 +220,12 @@ function createMemoryHistory() {
+         // If we call `history.go(n)` ourselves, we don't want it to trigger the listener
+         // Here we normalize it so that only external changes (e.g. user pressing back/forward) trigger the listener
+         listen(listener) {
+-            const onPopState = () => {
+-                if (pending.length) {
+-                    // This was triggered by `history.go(n)`, we shouldn't call the listener
+-                    return;
+-                }
+-                listener();
++            listeners.add(listener);
++            sync();
++            return () => {
++                listeners.delete(listener);
++                sync();
+             };
+-            window.addEventListener('popstate', onPopState);
+-            return () => window.removeEventListener('popstate', onPopState);
+         },
+     };
+     return history;

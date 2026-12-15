@@ -272,30 +272,6 @@ vi.mock("@/components/ui/tooltip", () => ({
   ),
 }));
 
-vi.mock("lucide-react-native", () => {
-  const createIcon = (name: string) => (props: Record<string, unknown>) =>
-    React.createElement("span", {
-      "data-icon": name,
-      "data-color": props.color,
-      "data-size": props.size,
-      "data-testid": props.testID,
-    });
-  return {
-    ChevronDown: createIcon("ChevronDown"),
-    Copy: createIcon("Copy"),
-    Eye: createIcon("Eye"),
-    ExternalLink: createIcon("ExternalLink"),
-    ChevronRight: createIcon("ChevronRight"),
-    Globe: createIcon("Globe"),
-    Info: createIcon("Info"),
-    Play: createIcon("Play"),
-    Radio: createIcon("Radio"),
-    RotateCw: createIcon("RotateCw"),
-    Square: createIcon("Square"),
-    SquareTerminal: createIcon("SquareTerminal"),
-  };
-});
-
 vi.mock("react-native", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("react-native");
   return actual;
@@ -502,7 +478,7 @@ describe("WorkspaceScriptsButton", () => {
     let row = requireRow("typecheck");
     let icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.palette.blue[500]);
+    expect(icon.getAttribute("color")).toBe(theme.colors.palette.blue[500]);
 
     await current.rerender([
       script({
@@ -516,7 +492,7 @@ describe("WorkspaceScriptsButton", () => {
     row = requireRow("typecheck");
     icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.foregroundMuted);
+    expect(icon.getAttribute("color")).toBe(theme.colors.foregroundMuted);
     expect(row.textContent).toContain("typecheck");
     expect(row.textContent).toContain("exit 0");
     expect(row.querySelector('[data-testid="workspace-scripts-start-typecheck"]')).not.toBeNull();
@@ -533,7 +509,7 @@ describe("WorkspaceScriptsButton", () => {
     row = requireRow("typecheck");
     icon = requirePrimaryIcon(row);
     expect(icon.dataset.icon).toBe("SquareTerminal");
-    expect(icon.dataset.color).toBe(theme.colors.foregroundMuted);
+    expect(icon.getAttribute("color")).toBe(theme.colors.foregroundMuted);
     expect(row.textContent).toContain("exit 7");
     expect(row.querySelector('[data-testid="workspace-scripts-start-typecheck"]')).not.toBeNull();
   });
@@ -569,14 +545,16 @@ describe("WorkspaceScriptsButton", () => {
       }),
     ]);
 
-    expect(requirePrimaryIcon(requireRow("web")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("web")).getAttribute("color")).toBe(
       theme.colors.palette.green[500],
     );
-    expect(requirePrimaryIcon(requireRow("api")).dataset.color).toBe(theme.colors.palette.red[500]);
-    expect(requirePrimaryIcon(requireRow("worker")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("api")).getAttribute("color")).toBe(
+      theme.colors.palette.red[500],
+    );
+    expect(requirePrimaryIcon(requireRow("worker")).getAttribute("color")).toBe(
       theme.colors.palette.blue[500],
     );
-    expect(requirePrimaryIcon(requireRow("old-service")).dataset.color).toBe(
+    expect(requirePrimaryIcon(requireRow("old-service")).getAttribute("color")).toBe(
       theme.colors.foregroundMuted,
     );
   });

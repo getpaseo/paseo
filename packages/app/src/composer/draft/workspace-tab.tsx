@@ -565,7 +565,13 @@ export function WorkspaceDraftComposer({
   return (
     <View style={animatedStaticStyles.inputAreaWrapper} onLayout={onInputAreaLayout}>
       {importPillPress && !isComposerFullscreen ? (
-        <View style={styles.importPillRow} dataSet={CHAT_COLUMN_RAIL_DATASET}>
+        <View
+          style={[
+            styles.importPillRow,
+            isCompactFormFactor ? styles.importPillRowCompact : styles.importPillRowWide,
+          ]}
+          dataSet={CHAT_COLUMN_RAIL_DATASET}
+        >
           <View style={styles.importPillContent}>
             <ComposerImportPill onPress={importPillPress} />
           </View>
@@ -615,15 +621,15 @@ const styles = StyleSheet.create((theme) => ({
   importPillRow: {
     width: "100%",
     paddingHorizontal: theme.spacing[4],
-    paddingTop: {
-      xs: COMPOSER_PILL_CLEARANCE.compact,
-      md: COMPOSER_PILL_CLEARANCE.wide,
-    },
-    paddingBottom: {
-      xs: COMPOSER_PILL_CLEARANCE.compact,
-      md: COMPOSER_PILL_CLEARANCE.wide,
-    },
     alignItems: "center",
+  },
+  importPillRowCompact: {
+    paddingTop: COMPOSER_PILL_CLEARANCE.compact,
+    paddingBottom: COMPOSER_PILL_CLEARANCE.compact,
+  },
+  importPillRowWide: {
+    paddingTop: COMPOSER_PILL_CLEARANCE.wide,
+    paddingBottom: COMPOSER_PILL_CLEARANCE.wide,
   },
   importPillContent: {
     width: "100%",

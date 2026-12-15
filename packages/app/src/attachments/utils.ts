@@ -200,3 +200,12 @@ export function getFileExtensionFromName(fileName: string | null | undefined): s
   }
   return fileName.slice(idx);
 }
+
+export function buildDaemonUploadAttachmentId(
+  serverId: string | undefined,
+  uploadId: string,
+): string {
+  const safeServer = (serverId ?? "local").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const safeUpload = uploadId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `daemon-upload-${safeServer}-${safeUpload}`;
+}

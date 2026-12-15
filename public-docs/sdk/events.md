@@ -2,8 +2,8 @@
 title: SDK events
 description: Subscribe to agent status, timeline, workspace, and provider updates without maintaining a second state model.
 nav: Events
-order: 56
-category: TypeScript SDK
+order: 55
+category: Guides
 ---
 
 # SDK events

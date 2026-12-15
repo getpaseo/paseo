@@ -2272,6 +2272,90 @@ describe("OMP agent client and session", () => {
     expect(omp.eventTypes().filter(isTurnLifecycle)).toEqual(["turn_started", "turn_canceled"]);
   });
 
+  test("asks OMP for delta-only message updates on attach", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.waitForEventFilters(1);
+
+    expect(omp.eventFilterRequests()).toEqual([{ events: null, messageUpdates: "delta" }]);
+  });
+
+  test("streams text from delta-projected OMP message updates", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+
+    runtime.emit({
+      type: "message_update",
+      messageId: "omp-message-1",
+      message: { role: "assistant" },
+      assistantMessageEvent: {
+        type: "text_start",
+        contentIndex: 0,
+        block: { type: "text", text: "" },
+      },
+    });
+    runtime.emit({
+      type: "message_update",
+      messageId: "omp-message-1",
+      message: { role: "assistant" },
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hello " },
+    });
+    runtime.emit({
+      type: "message_update",
+      messageId: "omp-message-1",
+      message: { role: "assistant" },
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "world" },
+    });
+    runtime.emit({
+      type: "message_update",
+      messageId: "omp-message-1",
+      message: { role: "assistant" },
+      assistantMessageEvent: { type: "text_end", contentIndex: 0 },
+    });
+
+    expect(omp.timeline()).toEqual([
+      { type: "assistant_message", text: "hello ", messageId: "omp-message-1" },
+      { type: "assistant_message", text: "world", messageId: "omp-message-1" },
+    ]);
+  });
+
+  test("keeps full message updates when OMP rejects the delta projection", async () => {
+    const omp = new OmpHarness();
+    omp.failEventFilter(new Error("Unknown command: set_event_filter"));
+    await omp.start();
+    await omp.waitForEventFilters(1);
+    await omp.requireStartTurn("hello");
+    const runtime = omp.runtime();
+    const message: OmpAgentMessage = {
+      role: "assistant",
+      responseId: "omp-response-1",
+      content: [],
+    };
+
+    runtime.emit({ type: "message_start", message });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_start", contentIndex: 0 },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "full" },
+    });
+    runtime.emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: { type: "text_end", contentIndex: 0 },
+    });
+
+    expect(omp.timeline()).toEqual([
+      { type: "assistant_message", text: "full", messageId: "omp-response-1" },
+    ]);
+  });
+
   test("streams OMP content blocks by content index when an earlier thinking delta arrives late", async () => {
     const omp = new OmpHarness();
     await omp.start();
@@ -2833,4 +2917,40 @@ test("OMP catalog sessions skip startup work that agent sessions keep", async ()
   for (const flag of catalogOnlyFlags) {
     expect(agentLaunch?.argv).not.toContain(flag);
   }
+});
+
+test("OMP resolves configured command and env for usage discovery and sessions", async () => {
+  const runtime = new FakeOmp();
+  const client = new OmpAgentClient({
+    logger: createTestLogger(),
+    runtime,
+    runtimeSettings: {
+      command: { mode: "replace", argv: ["/custom/bin/omp", "--profile", "broker"] },
+      env: {
+        OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+        OMP_AUTH_BROKER_TOKEN: "test-token",
+      },
+    },
+  });
+
+  const launch = await client.resolveUsageLaunch();
+  expect(launch).toMatchObject({
+    command: "/custom/bin/omp",
+    args: ["--profile", "broker"],
+    env: expect.objectContaining({
+      OMP_AUTH_BROKER_URL: "http://127.0.0.1:8787",
+      OMP_AUTH_BROKER_TOKEN: "test-token",
+    }),
+  });
+
+  const session = await client.createSession({ provider: "omp", cwd: "/workspace/project" });
+  onTestFinished(() => session.close());
+
+  expect(session.usageSession?.()).toMatchObject({
+    provider: "omp",
+    launch: {
+      command: "/custom/bin/omp",
+      args: ["--profile", "broker"],
+    },
+  });
 });

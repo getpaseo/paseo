@@ -13,25 +13,24 @@ import {
   MIN_SIDEBAR_WIDTH,
   migratePanelState,
   PanelPersistedStateSchema,
+  reconcileOverlayTarget,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
   setMobilePanelTarget,
-  reconcileMobilePanel,
   type DesktopSidebarState,
   type MobilePanelView,
   type MobilePanelSelection,
-  type PanelLayout,
   type PanelLayoutInput,
   type SortOption,
 } from "./state";
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+export { selectPresentedMobilePanel } from "./state";
 export type {
   DesktopSidebarState,
   LeftSidebarPresentation,
   MobilePanelView,
   MobilePanelSelection,
-  PanelLayout,
   PanelLayoutInput,
   SortOption,
 } from "./state";
@@ -52,7 +51,6 @@ export type ExpandedPathsUpdate = string[] | ((currentPaths: string[]) => string
 export interface PanelState {
   // Mobile: React's durable target plus the generation that owns it.
   mobilePanel: MobilePanelSelection;
-  layout: PanelLayout;
 
   // Desktop: independent sidebar toggles
   desktop: DesktopSidebarState;
@@ -76,8 +74,11 @@ export interface PanelState {
   // Actions
   toggleFocusMode: () => void;
   exitFocusMode: () => void;
+  closeWorkspaceSidebar: () => void;
+  finishWorkspaceClose: (revision: number) => void;
   showMobileAgent: () => void;
   showMobileAgentList: () => void;
+  snapMobileAgentList: () => void;
   showMobileFileExplorer: () => void;
   toggleMobileAgentList: () => void;
   openDesktopAgentList: () => void;
@@ -86,7 +87,11 @@ export interface PanelState {
   openAgentListForLayout: (input: PanelLayoutInput) => void;
   closeAgentListForLayout: (input: PanelLayoutInput) => void;
   toggleAgentListForLayout: (input: PanelLayoutInput) => void;
-  applyPanelLayout: (layout: PanelLayout) => void;
+  reconcileOverlayTarget: (input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  }) => void;
 
   // File explorer settings actions
   setExpandedPathsForWorkspace: (workspaceKey: string, paths: ExpandedPathsUpdate) => void;
@@ -104,8 +109,9 @@ const DEFAULT_DESKTOP_OPEN = isWeb;
 function setMobilePanelTargetPatch(
   state: PanelState,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): PanelState | Pick<PanelState, "mobilePanel"> {
-  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target);
+  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target, options);
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
 }
 
@@ -121,7 +127,6 @@ export const usePanelStore = create<PanelState>()(
     (set) => ({
       // Mobile always starts at agent view
       mobilePanel: { target: "agent", revision: 0 },
-      layout: { isCompact: false, leftSidebar: "hidden" },
 
       // Desktop defaults based on platform
       desktop: {
@@ -151,9 +156,27 @@ export const usePanelStore = create<PanelState>()(
             : state,
         ),
 
+      closeWorkspaceSidebar: () =>
+        set((state) => {
+          if (state.mobilePanel.target !== "agent-list") return state;
+          return {
+            mobilePanel: {
+              ...setMobilePanelTarget(state.mobilePanel, "agent"),
+              closingWorkspaceSidebar: true,
+            },
+          };
+        }),
+      finishWorkspaceClose: (revision) =>
+        set((state) => {
+          if (!state.mobilePanel.closingWorkspaceSidebar || state.mobilePanel.revision !== revision)
+            return state;
+          return { mobilePanel: { target: "agent", revision } };
+        }),
       showMobileAgent: () => set((state) => setMobilePanelTargetPatch(state, "agent")),
 
       showMobileAgentList: () => set((state) => setMobilePanelTargetPatch(state, "agent-list")),
+      snapMobileAgentList: () =>
+        set((state) => setMobilePanelTargetPatch(state, "agent-list", { immediate: true })),
       showMobileFileExplorer: () =>
         set((state) => setMobilePanelTargetPatch(state, "file-explorer")),
 
@@ -214,15 +237,10 @@ export const usePanelStore = create<PanelState>()(
             : dockAgentListPatch(state);
         }),
 
-      applyPanelLayout: (layout) =>
+      reconcileOverlayTarget: (input) =>
         set((state) => {
-          const mobilePanel = reconcileMobilePanel(state.mobilePanel, layout);
-          const layoutUnchanged =
-            state.layout.isCompact === layout.isCompact &&
-            state.layout.leftSidebar === layout.leftSidebar;
-          return mobilePanel === state.mobilePanel && layoutUnchanged
-            ? state
-            : { mobilePanel, layout };
+          const next = reconcileOverlayTarget(state.mobilePanel, input);
+          return next === state.mobilePanel ? state : { mobilePanel: next };
         }),
 
       setExpandedPathsForWorkspace: (workspaceKey, paths) =>

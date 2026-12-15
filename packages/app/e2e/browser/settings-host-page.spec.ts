@@ -315,7 +315,7 @@ test("sidebar Add host preserves its caller and stays closed after theme changes
   page,
 }) => {
   await gotoAppShell(page);
-  await expect(page).toHaveURL(/\/open-project$/);
+  await expect(page).toHaveURL(/\/new(?:\?|$)/);
   const originalUrl = page.url();
   await openSidebarAddHost(page);
   await expect(page).toHaveURL(originalUrl);
@@ -326,7 +326,7 @@ test("sidebar Add host preserves its caller and stays closed after theme changes
 
 async function openSidebarAddHost(page: import("@playwright/test").Page) {
   await page.getByRole("button", { name: "Hosts", exact: true }).click();
-  await page.getByRole("button", { name: "Add host", exact: true }).click();
+  await page.getByRole("option", { name: "Add host", exact: true }).click();
   await expect(page.getByRole("button", { name: "Direct connection", exact: true })).toBeVisible();
 }
 
@@ -370,7 +370,7 @@ test("Space toggles the focused Use SSL checkbox in the direct host form", async
 
 test("sidebar Add host completes without navigating", async ({ page }) => {
   await gotoAppShell(page);
-  await expect(page).toHaveURL(/\/open-project$/);
+  await expect(page).toHaveURL(/\/new(?:\?|$)/);
   const originalUrl = page.url();
   await openSidebarAddHost(page);
   await connectToTestHost(page);
@@ -400,7 +400,7 @@ test("New workspace Add host preserves the prompt after connecting", async ({ pa
 
 async function openNewWorkspaceAddHost(page: import("@playwright/test").Page) {
   await page.getByTestId("host-picker-trigger").click();
-  await page.getByRole("button", { name: "Add host", exact: true }).click();
+  await page.getByRole("option", { name: "Add host", exact: true }).click();
 }
 
 async function connectToTestHost(page: import("@playwright/test").Page) {

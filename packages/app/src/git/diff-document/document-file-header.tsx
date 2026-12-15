@@ -4,7 +4,7 @@ import type { DiffFileSection } from "./types";
 import type { DiffDocumentProps } from "./types";
 
 interface DocumentFileHeaderProps {
-  file: DiffFileSection;
+  file: Pick<DiffFileSection, "file" | "fileIndex" | "path" | "isCollapsed">;
   selectedPath: string | null;
   mode: DiffDocumentProps["mode"];
   onToggleFile: (path: string) => void;

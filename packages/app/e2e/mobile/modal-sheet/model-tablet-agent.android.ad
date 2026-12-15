@@ -8,19 +8,23 @@ open "${APP_ID}" "${AGENT_URL}"
 wait "label=\"${AGENT_TITLE}\"" 20000
 wait "id=\"combined-model-selector\"" 10000
 press "id=\"combined-model-selector\""
+wait "id=\"agent-controls-model\"" 10000
+press "id=\"agent-controls-model\""
 wait "id=\"model-provider-${PROVIDER_ID}\"" 10000
 press "id=\"model-provider-${PROVIDER_ID}\""
 wait "id=\"compact-model-list\"" 3000
 press "id=\"model-row-${PROVIDER_ID}-${MODEL_ID}\""
+wait "id=\"agent-controls-model\"" 3000
+back
 wait "id=\"combined-model-selector\" label=\"Select model (${MODEL_LABEL})\"" 3000
 
 press "id=\"combined-model-selector\""
+wait "id=\"agent-controls-model\"" 10000
+press "id=\"agent-controls-model\""
 wait "id=\"model-provider-${PROVIDER_ID}\"" 10000
-press "id=\"model-provider-${PROVIDER_ID}\""
-wait "id=\"model-row-${PROVIDER_ID}-${MODEL_ID}\"" 3000
-# Back takes the header's step to the provider list first, then dismisses the modal.
+# Back takes the header's step to Home first, then dismisses the modal.
 back
-wait "id=\"model-provider-${PROVIDER_ID}\"" 3000
+wait "id=\"agent-controls-model\"" 3000
 back
 wait "id=\"combined-model-selector\" label=\"Select model (${MODEL_LABEL})\"" 3000
 close

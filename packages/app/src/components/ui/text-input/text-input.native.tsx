@@ -6,7 +6,8 @@ import React, {
   useReducer,
   useState,
 } from "react";
-import { TextInput } from "react-native";
+import { Platform, TextInput } from "react-native";
+import { KeyboardController } from "react-native-keyboard-controller";
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import PasteInput, {
   type PastedFile,
@@ -78,7 +79,14 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
             setReplacementFocus(true);
             return;
           }
-          inputRef.current?.focus();
+          const input = inputRef.current;
+          // Back and the keyboard's hide key close Android's keyboard but leave the input
+          // focused, and React Native skips focus() on a focused input. Ask for the keyboard back.
+          if (Platform.OS === "android" && input?.isFocused?.()) {
+            KeyboardController.setFocusTo("current");
+            return;
+          }
+          input?.focus();
         },
         blur: () => {
           if (isAwaitingReplacementRef.current) {

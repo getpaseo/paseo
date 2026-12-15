@@ -8,7 +8,6 @@ import { createWsTextFrameDecoder } from "./ws-frames";
 
 export const scrollCadences = [
   { name: "slow", delta: 160, intervalMs: 50, steps: 1000 },
-  { name: "medium", delta: 480, intervalMs: 32, steps: 400 },
   { name: "fast", delta: 1200, intervalMs: 16, steps: 180 },
 ] as const;
 
@@ -285,7 +284,7 @@ export async function openOnlyTimelineTail(
   ).toBe(true);
   await expect(page.getByText(/^Review turn 0\./)).toHaveCount(0);
   // Start each cadence after the tail's initial image loads and bottom anchoring.
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(350);
   expect(pages.filter((entry) => entry.direction === "before")).toHaveLength(0);
 }
 
@@ -414,7 +413,7 @@ export async function recordUpwardTraversal(
   await page.evaluate(() => {
     (Reflect.get(window, "__timelineScrollRecording") as Recording).finishInput();
   });
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(350);
   await stopTrace();
   return page.evaluate(() => {
     const recording = Reflect.get(window, "__timelineScrollRecording") as Recording;

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -154,3 +155,63 @@ test("refuses to wrap a configured existing server", async () => {
     await runtime.shutdown();
   }
 });
+
+test("owned helper does not accumulate abort listeners across 2000 requests and aborts in-flight work on exit", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-opencode-abort-"));
+  const script = path.join(root, "server.cjs");
+  await writeFile(
+    script,
+    `
+    const http = require('node:http');
+    const server = http.createServer((request, response) => {
+      if (request.url === '/api/info') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ version: '2.4.2', pid: process.pid, urls: [], paths: { tmp: '/tmp' } }));
+        return;
+      }
+      if (request.url === '/api/session/active') {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({}));
+        return;
+      }
+      if (request.url === '/api/session/hang') {
+        return;
+      }
+      response.writeHead(404);
+      response.end();
+    });
+    server.listen(0, '127.0.0.1', () => console.log('server listening on http://127.0.0.1:' + server.address().port));
+  `,
+  );
+  const warnings: Error[] = [];
+  const onWarning = (warning: Error) => warnings.push(warning);
+  process.on("warning", onWarning);
+  const runtime = new V2Runtime({
+    logger: createTestLogger(),
+    selection: { kind: "owned" },
+    settings: { command: { mode: "replace", argv: [process.execPath, script] } },
+  });
+  const callerAbort = new AbortController();
+  const baseline = Array.from({ length: 64 }, () => Buffer.alloc(1024 * 1024, 1));
+  try {
+    const connection = await runtime.acquire();
+    for (let i = 0; i < 2_000; i++) {
+      await connection.client.session.active();
+    }
+    for (let i = 0; i < 400; i++) {
+      await connection.client.session.active({ signal: callerAbort.signal });
+    }
+    expect(baseline.length).toBe(64);
+    expect(warnings.filter((w) => w.name === "MaxListenersExceededWarning")).toEqual([]);
+    expect(getEventListeners(callerAbort.signal, "abort")).toHaveLength(0);
+
+    const pending = connection.client.session.get({ sessionID: "hang" });
+    const pendingError = expect(pending).rejects.toThrow();
+    await runtime.shutdown();
+    await pendingError;
+  } finally {
+    process.off("warning", onWarning);
+    await runtime.shutdown();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);

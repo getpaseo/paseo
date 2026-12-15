@@ -11,6 +11,7 @@ const { projectsState, push } = vi.hoisted(() => ({
   projectsState: {
     current: {
       projects: [],
+      unownedWorkspaces: [],
       hostErrors: [],
       isLoading: false,
       isFetching: false,
@@ -80,23 +81,6 @@ vi.mock("react-native", async (importOriginal) => {
       OS: "web",
       select: <T,>(options: { web?: T; default?: T }) => options.web ?? options.default,
     },
-  };
-});
-
-vi.mock("lucide-react-native", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("lucide-react-native")>();
-  const icon = (name: string) => {
-    const Icon = () => React.createElement("span", { "data-icon": name });
-    Icon.displayName = name;
-    return Icon;
-  };
-  return {
-    ...actual,
-    ChevronRight: icon("ChevronRight"),
-    MoreVertical: icon("MoreVertical"),
-    ExternalLink: icon("ExternalLink"),
-    Pencil: icon("Pencil"),
-    FolderGit2: icon("FolderGit2"),
   };
 });
 
@@ -223,6 +207,7 @@ function project(overrides: Partial<ProjectSummary> = {}): ProjectSummary {
 function setProjectsState(overrides: Partial<UseProjectsResult>) {
   projectsState.current = {
     projects: [],
+    unownedWorkspaces: [],
     hostErrors: [],
     isLoading: false,
     isFetching: false,
@@ -298,8 +283,10 @@ describe("ProjectsScreen", () => {
     render();
 
     const row = findRow(container!, "remote:github.com/acme/app");
+    const button = row.querySelector<HTMLElement>('[role="button"]');
+    expect(button).not.toBeNull();
     act(() => {
-      row.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+      button!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
     });
 
     expect(push).toHaveBeenCalledTimes(1);

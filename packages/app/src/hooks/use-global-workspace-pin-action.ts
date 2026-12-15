@@ -1,13 +1,10 @@
 import { useCallback } from "react";
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
+import { useActionHandler } from "@/actions";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
-import type { KeyboardActionId } from "@/keyboard/keyboard-action-dispatcher";
 import { useHostFeature } from "@/runtime/host-features";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-
-const WORKSPACE_PIN_ACTIONS: readonly KeyboardActionId[] = ["workspace.pin"];
 
 // The pin shortcut used to live on the sidebar row, so it disappeared whenever the row was not
 // rendered — a collapsed project or status group, a collapsed Pinned section, or focus mode.
@@ -36,14 +33,14 @@ export function useGlobalWorkspacePinAction() {
 
   const handle = useCallback(() => {
     if (!serverId || !fields || !canPin) {
-      return false;
+      return { handled: false } as const;
     }
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId,
       workspaceId: fields.id,
     });
     if (!workspaceKey) {
-      return false;
+      return { handled: false } as const;
     }
     togglePin({
       serverId,
@@ -51,14 +48,9 @@ export function useGlobalWorkspacePinAction() {
       workspaceKey,
       pinnedAt: fields.pinnedAt,
     });
-    return true;
   }, [canPin, fields, serverId, togglePin]);
 
-  useKeyboardActionHandler({
-    handlerId: "workspace-pin-global",
-    actions: WORKSPACE_PIN_ACTIONS,
+  useActionHandler("paseo/workspace.pin", handle, {
     enabled: serverId !== null && fields !== null && canPin,
-    priority: 0,
-    handle,
   });
 }

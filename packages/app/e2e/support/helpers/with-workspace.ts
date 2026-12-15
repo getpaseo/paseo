@@ -75,7 +75,9 @@ export function createWithWorkspace(page: Page): WithWorkspaceHandle {
       throw new Error(created.error ?? `Failed to create workspace ${workspacePath}`);
     }
     const workspaceId = created.workspace.id;
-    projectIds.add(created.workspace.projectId);
+    if (created.workspace.projectId) {
+      projectIds.add(created.workspace.projectId);
+    }
 
     return {
       workspaceId,

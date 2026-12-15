@@ -1,0 +1,123 @@
+name: Nightly iOS
+
+# Dispatched by .github/workflows/nightly.yml (or manually via eas workflow:run).
+# Builds pinned marketing version 0.999.0 with monotonic YYYYMMDDNN build numbers
+# under sh.paseo and distributes to the "Paseo Beta" external TestFlight group.
+# Never triggers on git push or tags, and never submits to App Store Review.
+
+on:
+  workflow_dispatch:
+    inputs:
+      nightly_version:
+        type: string
+        required: false
+        default: ""
+        description: "Nightly version, e.g. 0.21.4-nightly.20261214.1. Required unless check_only is true."
+      nightly_commit:
+        type: string
+        required: false
+        default: ""
+        description: "Full 40-character commit SHA for this Nightly. Required unless check_only is true."
+      changelog:
+        type: string
+        required: false
+        default: ""
+        description: "TestFlight What to Test notes (capped to 4,000 characters). Required unless check_only is true."
+      replace_pending_review:
+        type: boolean
+        required: false
+        default: false
+        description: "Expire any stuck 0.999.0 WAITING_FOR_REVIEW TestFlight build before building a replacement."
+      check_only:
+        type: boolean
+        required: false
+        default: false
+        description: "Inspect 0.999.0 TestFlight approvals without building or submitting a new build."
+
+jobs:
+  check_review:
+    name: Check Nightly TestFlight review state
+    environment: production
+    runs_on: macos-medium
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      result_json: ${{ steps.check.outputs.result_json }}
+    steps:
+      - uses: eas/checkout
+      - name: Install fastlane
+        run: bundle install
+      - id: check
+        name: Inspect 0.999.0 beta review state
+        run: |
+          set -euo pipefail
+          result_file="${TMPDIR:-/tmp}/nightly-ios-check.json"
+          check_only="${{ inputs.check_only }}"
+          nightly_version="${{ inputs.nightly_version }}"
+          target_build_number=""
+          if [[ -n "$nightly_version" ]]; then
+            target_build_number="$(node -e 'const { getNightlyNativeBuildNumber } = require("./native-release-version"); process.stdout.write(String(getNightlyNativeBuildNumber(process.argv[1])));' "$nightly_version")"
+          elif [[ "$check_only" != "true" ]]; then
+            echo "nightly_version input is required unless check_only is true." >&2
+            exit 1
+          fi
+          export TARGET_BUILD_NUMBER="$target_build_number"
+          export REPLACE_PENDING_REVIEW="${{ inputs.replace_pending_review }}"
+          export OUTPUT_PATH="$result_file"
+          bundle exec fastlane ios check_nightly_review
+          if [[ "$check_only" == "true" ]]; then
+            should_build="false"
+          else
+            should_build="$(ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["should_build"]' "$result_file")"
+          fi
+          result_json="$(ruby -rjson -e 'puts JSON.generate(JSON.parse(File.read(ARGV[0])))' "$result_file")"
+          set-output should_build "$should_build"
+          set-output result_json "$result_json"
+
+  build_ios:
+    name: Build iOS Nightly
+    needs: [check_review]
+    if: ${{ inputs.check_only != true && needs.check_review.outputs.should_build == 'true' }}
+    type: build
+    params:
+      platform: ios
+      profile: nightly-ios
+    env:
+      PASEO_NIGHTLY_VERSION: ${{ inputs.nightly_version }}
+      PASEO_NIGHTLY_COMMIT: ${{ inputs.nightly_commit }}
+
+  distribute_ios:
+    name: Distribute iOS Nightly to TestFlight
+    needs: [check_review, build_ios]
+    if: ${{ inputs.check_only != true && needs.check_review.outputs.should_build == 'true' }}
+    type: testflight
+    params:
+      build_id: ${{ needs.build_ios.outputs.build_id }}
+      profile: production
+      external_groups:
+        - Paseo Beta
+      submit_beta_review: true
+      wait_processing_timeout_seconds: 1200
+      changelog: ${{ inputs.changelog }}
+
+  verify_beta_state:
+    name: Verify Nightly TestFlight state
+    needs: [check_review, build_ios, distribute_ios]
+    if: ${{ inputs.check_only != true && needs.check_review.outputs.should_build == 'true' }}
+    environment: production
+    runs_on: macos-medium
+    outputs:
+      result_json: ${{ steps.verify.outputs.result_json }}
+    steps:
+      - uses: eas/checkout
+      - name: Install fastlane
+        run: bundle install
+      - id: verify
+        name: Verify 0.999.0 beta review state
+        run: |
+          set -euo pipefail
+          result_file="${TMPDIR:-/tmp}/nightly-ios-verify.json"
+          export APP_BUILD_VERSION="${{ needs.build_ios.outputs.app_build_version }}"
+          export OUTPUT_PATH="$result_file"
+          bundle exec fastlane ios verify_nightly_beta_state
+          result_json="$(ruby -rjson -e 'puts JSON.generate(JSON.parse(File.read(ARGV[0])))' "$result_file")"
+          set-output result_json "$result_json"

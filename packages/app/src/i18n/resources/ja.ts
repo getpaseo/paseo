@@ -1,4 +1,5 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
@@ -95,24 +96,37 @@ export const ja: TranslationResources = {
       filePlaceholder: "ファイルを検索...",
       modelPlaceholder: "モデルを検索...",
       profilePlaceholder: "プロファイルを検索...",
+      themePlaceholder: "テーマを検索...",
       workspacePlaceholder: "ワークスペースを検索...",
       actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingArchived: "アーカイブを検索中…",
+      clearSearch: "検索をクリア",
       noMatches: "一致なし",
       actions: "アクション",
       agent: "エージェント",
       files: "ファイル",
       workspaces: "ワークスペース",
       recentWorkspaces: "最近のワークスペース",
+      archivedWorkspaces: "アーカイブ済みのワークスペース",
+      moreArchivedAgents: "その他のアーカイブ済みエージェント",
+      moreArchivedWorkspaces: "その他のアーカイブ済みワークスペース",
+      recentlyArchived: "最近アーカイブ済み",
+      showAllArchived: "アーカイブ済みをすべて表示",
+      showAllArchivedAgents: "アーカイブ済みエージェントをすべて表示",
+      archivedPlaceholder: "アーカイブを検索...",
+      noArchivedWorkspaces: "アーカイブ済みのワークスペースはありません",
       tabs: {
         all: "すべて",
         workspaces: "ワークスペース",
+        archived: "アーカイブ済み",
         actions: "アクション",
       },
       newAgent: "新しいエージェント",
       searchFiles: "ファイルを検索",
       switchModel: "モデルを切り替え",
       applyProfile: "プロファイルを適用",
+      changeTheme: "テーマを変更",
       open: "{{name}}を開く",
       openInSidePane: "{{name}}をサイドパネルで開く",
       openInFocusedPane: "{{name}}をフォーカス中のペインで開く",
@@ -125,6 +139,7 @@ export const ja: TranslationResources = {
       profileSearchKeywords: "プロファイル プロファイルを適用 エージェントプロファイル プリセット",
       modelGroupLabel: "モデル",
       modelSearchKeywords: "モデルを切り替え モデルを変更 モデルを設定 モデルを選択",
+      themeSearchKeywords: "テーマ テーマを変更 テーマを切り替え 外観 カラー",
       thinkingGroupLabel: "思考",
       thinkingSearchKeywords: "推論 思考レベル 考える",
       modeGroupLabel: "モード",
@@ -204,6 +219,7 @@ export const ja: TranslationResources = {
       addFile: "ファイルをアップロード",
       addIssueOrPr: "イシューまたはPRを追加",
       addIssueOrPr_mr: "イシューまたはMRを追加",
+      attachPluginSource: "{{source}}を添付",
       dropImagesHere: "ここに画像をドロップ",
       dropFilesHere: "ここにファイルをドロップ",
       openImage: "画像添付ファイルを開く",
@@ -217,6 +233,9 @@ export const ja: TranslationResources = {
       removeBrowserElement: "ブラウザ要素の添付ファイルを削除",
       openReview: "レビュー添付ファイルを開く",
       removeReview: "レビュー添付ファイルを削除",
+      kindImage_one: "画像 {{count}} 件",
+      kindImage_other: "画像 {{count}} 件",
+      untitledImage: "画像",
     },
     errors: {
       removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",
@@ -335,44 +354,17 @@ export const ja: TranslationResources = {
       unarchiving: "アーカイブ解除中...",
     },
   },
-  sessions: {
-    title: "履歴",
-    empty: "セッションがまだありません",
-    noMatches: "一致するセッションはありません",
-    tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
-    hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
-    searchPlaceholder: "履歴を検索",
-    actions: {
-      loadMore: "さらに読み込む",
-      clearSearch: "検索をクリア",
-    },
+  archivedAgents: {
+    title: "アーカイブ済みのエージェント",
+    empty: "アーカイブ済みのエージェントはありません",
+    showAll: "すべて表示",
+    loading: "読み込み中...",
+    loadFailed: "アーカイブ済みのエージェントを読み込めませんでした: {{message}}",
   },
   agentList: {
     fallbackTitle: "新しいセッション",
-    dateSections: {
-      recent: "最近",
-      today: "今日",
-      yesterday: "昨日",
-      thisWeek: "今週",
-      thisMonth: "今月",
-      older: "以前",
-    },
-    status: {
-      initializing: "起動中",
-      idle: "アイドル",
-      running: "実行中",
-      error: "エラー",
-      closed: "クローズ",
-    },
     badges: {
       archived: "アーカイブ済み",
-      pending: "{{count}}件保留中",
-      attention: "注意",
-    },
-    archiveSheet: {
-      hostOffline: "ホストオフライン",
-      runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
-      archive: "アーカイブ",
     },
   },
   message: {
@@ -442,8 +434,19 @@ export const ja: TranslationResources = {
       answerPlaceholder: "回答を入力...",
       otherPlaceholder: "その他...",
     },
+    waitingOnAgents: "エージェントを待機中",
+    agentHeartbeats: {
+      title: "ハートビート",
+      pillOne: "ハートビート 1 件",
+      pillMany: "ハートビート {{count}} 件",
+      next: "次回 {{time}}",
+      paused: "一時停止中",
+      runNow: "今すぐ実行",
+      pause: "一時停止",
+      resume: "再開",
+      manage: "ハートビートを管理",
+    },
     backgroundWork: {
-      heartbeat: "ハートビート",
       pillOne: "バックグラウンドタスク1件",
       pillMany: "バックグラウンドタスク{{count}}件",
       notRunning: "実行は終了しました",
@@ -535,19 +538,14 @@ export const ja: TranslationResources = {
       hostOffline: "{{hostName}}はオフラインです",
       cannotReachHost: "{{hostName}}に到達できません",
       hostStatus: "ホストの状態: {{status}}",
-      needsHostUpgrade: "このワークスペースを復元するにはホストを更新してください",
+      needsHostUpgrade: "このワークスペースのアーカイブを解除するにはホストを更新してください",
       manageHost: "ホストを管理",
       recovery: {
-        archivedTitle: "ワークスペースはアーカイブ済みです",
-        restoreDescription:
-          "{{workspaceName}} を復元してエージェントに戻ります。worktree ではブランチ {{branch}} を使用します。",
-        restoreWithoutBranchDescription: "{{workspaceName}} を復元してエージェントに戻ります。",
-        unarchiveDescription:
-          "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
-        restoreAction: "復元",
+        archived: "アーカイブ済み",
+        archivedAgo: "アーカイブ: {{time}}",
+        branch: "ブランチ",
         unarchiveAction: "アーカイブを解除",
-        restoringTitle: "ワークスペースを復元中",
-        restoringAction: "復元中...",
+        unarchivingAction: "アーカイブを解除中...",
         unavailableTitle: "ワークスペースを利用できません",
         checkFailedTitle: "ワークスペースを確認できませんでした",
       },
@@ -812,6 +810,7 @@ export const ja: TranslationResources = {
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
         newBrowser: "新しいブラウザ",
+        reopenClosedTab: "閉じたタブを開く",
         maximizePane: "ペインを最大化",
         restorePane: "ペインを元に戻す",
         closePane: "ペインを閉じる",
@@ -844,6 +843,9 @@ export const ja: TranslationResources = {
           "エージェントを再読み込みしましたが、プロバイダーの履歴がこのチャットと一致しないため同期しませんでした",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
         failedToCloseAgent: "エージェントを閉じられませんでした",
+        agentArchived: "エージェントをアーカイブしました",
+        agentsArchivedCount: "{{count}}件のエージェントをアーカイブしました",
+        undoArchive: "元に戻す",
       },
       confirmations: {
         unsavedTitle: "未保存の変更",
@@ -1094,6 +1096,10 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          runningAgent:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          runningAgents:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
         },
       },
       diff: {
@@ -1339,11 +1345,14 @@ export const ja: TranslationResources = {
       projectUnavailable: "このプロジェクトは利用できなくなりました",
     },
     statusGroupAccessibility: "{{label}} グループ",
+    heartbeatCount_one: "ハートビート {{count}} 件",
+    heartbeatCount_other: "ハートビート {{count}} 件",
     statusBucket: {
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",
       working: "実行中",
+      waiting: "待機中",
       done: "完了",
     },
     display: {
@@ -1355,12 +1364,15 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        status: "ステータス",
+        statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {
         label: "グループ化",
         project: "プロジェクト",
         status: "ステータス",
+        none: "なし",
         labels: "ラベル",
       },
       titleSource: {
@@ -1377,6 +1389,8 @@ export const ja: TranslationResources = {
         checks: "チェック",
         services: "サービス",
         labels: "ラベル",
+        waitingCount: "待機数",
+        heartbeats: "ハートビート",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },
@@ -1396,12 +1410,23 @@ export const ja: TranslationResources = {
     },
     filterEmpty: {
       title: "一致するワークスペースがありません",
-      description:
-        "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
+    },
+    archived: {
+      title: "アーカイブ済み",
+      unarchive: "アーカイブを解除",
+      unarchiving: "アーカイブを解除中",
+      showAll: "すべて表示",
     },
     pinned: {
       title: "固定済み",
+    },
+    noProject: {
+      title: "プロジェクトなし",
+      createWorkspace: "プロジェクトなしで新しいワークスペースを作成",
+    },
+    plugins: {
+      title: "プラグイン",
     },
     host: {
       noHost: "ホストなし",
@@ -1414,6 +1439,7 @@ export const ja: TranslationResources = {
       hosts: "ホスト",
       settings: "設定",
       closeSidebar: "サイドバーを閉じる",
+      more: "その他",
       moreActions: "その他のアクション",
     },
     footer: {
@@ -1431,7 +1457,6 @@ export const ja: TranslationResources = {
       appName: "Paseo",
     },
     sections: {
-      sessions: "履歴",
       search: "検索",
       schedules: "スケジュール",
     },
@@ -1455,7 +1480,19 @@ export const ja: TranslationResources = {
       confirmations: {
         removeTitle: "プロジェクトを削除しますか？",
         removeMessage:
-          '"{{projectName}}"をサイドバーから削除しますか？\n\nディスク上のファイルは変更されません。',
+          '"{{projectName}}"を削除しますか？\n\nプロジェクトが Paseo から削除されます。ディスク上のファイルは変更されません。',
+        removeMessageWithWorkspaces:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithRunningAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、{{runningAgents}}を停止します（{{agents}}をアーカイブし、ターミナルを閉じます）。ディスク上のファイルは変更されません。',
+        workspaceCount_one: "{{count}}件のワークスペース",
+        workspaceCount_other: "{{count}}件のワークスペース",
+        agentCount_one: "{{count}}件のエージェント",
+        agentCount_other: "{{count}}件のエージェント",
+        runningAgentCount_one: "実行中のエージェント{{count}}件",
+        runningAgentCount_other: "実行中のエージェント{{count}}件",
         removeConfirm: "削除",
         cancel: "キャンセル",
       },
@@ -1466,7 +1503,8 @@ export const ja: TranslationResources = {
       },
       empty: {
         title: "プロジェクトがまだありません",
-        description: "始めるにはプロジェクトを追加してください",
+        addProjectDescription: "フォルダまたはリポジトリを開く",
+        importSessionDescription: "過去のエージェントセッションを続行",
       },
     },
     workspace: {
@@ -1487,6 +1525,7 @@ export const ja: TranslationResources = {
         menu: "ワークスペースアクション",
         newWorkspace: "新しいワークスペース",
         showMore: "さらに表示",
+        showMoreCount: "さらに {{count}} 件表示",
         showLess: "表示を減らす",
         createWorkspaceFor: "{{projectName}}の新しいワークスペースを作成",
         copyPath: "パスをコピー",
@@ -1497,6 +1536,8 @@ export const ja: TranslationResources = {
         select: "選択",
         archive: "アーカイブ",
         archiveWorkspace: "ワークスペースをアーカイブ",
+        markAsRead: "既読にする",
+        markAsUnread: "未読にする",
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
@@ -1546,6 +1587,7 @@ export const ja: TranslationResources = {
       branch: "ブランチ",
       baseNotApplicable: "該当なし",
       host: "ホスト",
+      noProject: "プロジェクトなし",
     },
     titlePlaceholder: "タイトル（任意）",
     errors: {
@@ -1557,6 +1599,8 @@ export const ja: TranslationResources = {
         "{{branch}} はプロジェクトディレクトリでチェックアウト済みです。そこで作業するにはプロジェクトディレクトリを選ぶか、そこから新しいブランチを作成してください。",
       branchInWorktree:
         "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
+      noProjectUnsupported:
+        "プロジェクトなしでワークスペースを始めるには、ホストを更新してください。",
     },
     tooltips: {
       project: "Choose the project",
@@ -1801,26 +1845,6 @@ export const ja: TranslationResources = {
       loading: "デーモンログを読み込み中...",
       unavailable: "利用可能なデーモンログがありません。",
       loadFailed: "デーモンログの読み込みに失敗しました: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "プロジェクトを追加",
-        description: "マシン上のフォルダを開く",
-      },
-      importSession: {
-        title: "セッションをインポート",
-        description: "最近の外部CLIセッションを取り込む",
-      },
-      setupProviders: {
-        title: "プロバイダーをセットアップ",
-        description: "Claude Code、Codexなどを設定",
-      },
-      pairDevice: {
-        title: "デバイスをペアリング",
-        description: "このデーモンにスマートフォンを接続",
-      },
     },
   },
   projectPicker: {
@@ -2449,6 +2473,7 @@ export const ja: TranslationResources = {
     pillLabelOne: "サブエージェント 1 件",
     pillLabelMany: "サブエージェント {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
+    pillLabelWaiting: "{{count}} 件待機中",
     pillLabelFailed: "{{count}} 件失敗",
     pillLabelNeedsInputOne: "1 件が入力待ち",
     pillLabelNeedsInputMany: "{{count}} 件が入力待ち",
@@ -2693,6 +2718,7 @@ export const ja: TranslationResources = {
       resettingNow: "まもなくリセット",
       resetsIn: "{{duration}}後にリセット",
       retryingIn: "{{duration}}後に再試行",
+      deferredRetry: "レート制限中 · {{duration}}後に再試行",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
       limitReached: "上限に達しました",
@@ -2718,6 +2744,7 @@ export const ja: TranslationResources = {
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
+    manageHosts: "ホストを管理",
     enableBuiltInDaemon: "組み込みデーモンを有効にする",
     projects: "プロジェクト",
     projectList: {
@@ -3082,9 +3109,17 @@ export const ja: TranslationResources = {
       versionDiffers: "このデバイスとバージョンが異なります",
       releaseChannel: {
         label: "リリースチャンネル",
-        description: "ベータに切り替えると早期に更新を取得してフィードバックを提供できます",
+        description: "Nightly は main に変更があった日にビルドされます",
+        nightlyDescription: "main に変更があった日にビルドされます。不具合が起きる場合があります。",
+        leavingNightly: "安定版が追いつくまで、この Nightly はインストールされたままです",
         stable: "安定版",
-        beta: "ベータ",
+        nightly: "Nightly",
+        reportIssue: "問題を報告",
+        viewChanges: "変更を見る",
+        confirmTitle: "Nightly に切り替えますか？",
+        confirmMessage:
+          "Nightly は main に変更があった日に新しくビルドされます。不具合が起きる場合があります。日常の作業で Paseo を使うなら安定版を選んでください。",
+        confirmLabel: "Nightly を使う",
       },
       autoUpdate: {
         label: "自動更新",
@@ -3131,6 +3166,7 @@ export const ja: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "ピュアブラック",
           auto: "システム",
         },
@@ -3158,6 +3194,12 @@ export const ja: TranslationResources = {
           title: "フッター",
           description:
             "サイドバー下部に表示する行とその順序を選択します。プロジェクトを追加とアイコンの行は常に表示されます",
+        },
+        plugins: {
+          title: "プラグイン",
+        },
+        more: {
+          title: "「その他」メニュー",
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
@@ -3208,6 +3250,8 @@ export const ja: TranslationResources = {
       unavailableOnMobile: "キーボードショートカットはデスクトップでのみ利用できます",
       capturePrompt: "ショートカットを押してください...",
       captureIndexPrompt: "最後に1〜9の数字を入力してください。",
+      captureRefused: "このショートカットは入力中に使うため、Ctrl、Cmd、Altのいずれかが必要です。",
+      collidesWith: "{{actions}} でも使われています",
       unassigned: "未設定",
       actions: {
         menu: "{{name}} のアクション",
@@ -3233,6 +3277,7 @@ export const ja: TranslationResources = {
         archiveWorkspace: "ワークスペースをアーカイブ",
         newTab: "新しいタブ",
         closeCurrentTab: "現在のタブを閉じる",
+        reopenClosedTab: "閉じたタブを開く",
         jumpToWorkspace: "ワークスペースにジャンプ",
         switchRecentWorkspace: "最近のワークスペースを切り替え",
         switchRecentWorkspaceReverse: "最近のワークスペースを切り替え（逆順）",
@@ -3255,6 +3300,7 @@ export const ja: TranslationResources = {
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
         toggleCommandCenter: "コマンドセンターを切り替え",
+        showArchived: "アーカイブ済みを表示",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",
         toggleRightSidebar: "サイドパネルを切り替え",
@@ -3856,6 +3902,8 @@ export const ja: TranslationResources = {
         saving: "保存中...",
         cancel: "キャンセル",
       },
+      dangerZone: "危険な操作",
+      removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
     },
   },
   externalProtocolPrompt: {
@@ -3877,4 +3925,5 @@ export const ja: TranslationResources = {
       cancel: "キャンセル",
     },
   },
+  mcpServer: mcpServer.ja,
 } as const;

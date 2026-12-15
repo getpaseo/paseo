@@ -62,20 +62,12 @@ export function useAttachSheetContentDrag(): AttachSheetContentDrag | undefined 
   return useContext(BottomSheetScopeContext)?.attachContentDrag;
 }
 
-type ScrollStyleMode = "fixed" | "flex" | "auto";
-
-function getScrollStyleMode(style: StyleProp<ViewStyle>): ScrollStyleMode {
-  const flat = StyleSheet.flatten(style);
-  if (
-    (typeof flat?.flex === "number" && flat.flex > 0) ||
-    (typeof flat?.flexGrow === "number" && flat.flexGrow > 0)
-  ) {
-    return "flex";
-  }
-  if (typeof flat?.height === "number" || typeof flat?.maxHeight === "number") {
-    return "fixed";
-  }
-  return "auto";
+function getScrollStyleSizing(style: StyleProp<ViewStyle>): string {
+  const { flex, flexGrow, height, maxHeight } = StyleSheet.flatten(style) ?? {};
+  const flexible =
+    (typeof flex === "number" && flex > 0) || (typeof flexGrow === "number" && flexGrow > 0);
+  // A new requested height needs a fresh measurement, even when both heights are fixed.
+  return `${flexible}:${height ?? ""}:${maxHeight ?? ""}`;
 }
 
 export function useSheetScrollMetricsProps<
@@ -91,26 +83,26 @@ export function useSheetScrollMetricsProps<
 } {
   const reporter = useContext(BottomSheetScopeContext)?.reportScrollMetrics;
   const active = enabled && reporter !== undefined;
-  const styleMode = getScrollStyleMode(style);
-  const prevStyleModeRef = useRef<ScrollStyleMode | null>(null);
+  const styleSizing = getScrollStyleSizing(style);
+  const prevStyleSizingRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!active || !reporter) {
-      prevStyleModeRef.current = null;
+      prevStyleSizingRef.current = null;
       return undefined;
     }
     return reporter.registerScroll();
   }, [active, reporter]);
   useLayoutEffect(() => {
     if (!active || !reporter) {
-      prevStyleModeRef.current = null;
+      prevStyleSizingRef.current = null;
       return;
     }
-    const previous = prevStyleModeRef.current;
-    prevStyleModeRef.current = styleMode;
-    if (previous !== null && previous !== styleMode) {
+    const previous = prevStyleSizingRef.current;
+    prevStyleSizingRef.current = styleSizing;
+    if (previous !== null && previous !== styleSizing) {
       reporter.remeasure?.();
     }
-  }, [active, reporter, styleMode]);
+  }, [active, reporter, styleSizing]);
   const handleLayout = useCallback(
     (event: L) => {
       if (active && reporter) {

@@ -30,6 +30,18 @@ export interface Doc {
   headings: DocHeading[];
 }
 
+/** The products the docs are split into, in the order the switcher lists them. */
+export const DOCS_PRODUCT_IDS = ["core", "hub", "plugins", "sdk"] as const;
+export type DocsProductId = (typeof DOCS_PRODUCT_IDS)[number];
+
+export interface DocsProduct {
+  id: DocsProductId;
+  /** The page that switching to this product opens: the first one in its sidebar. */
+  href: string;
+  /** The product's sidebar. A `category` is one of its sections. */
+  tree: DocsNavNode[];
+}
+
 export type DocsNavNode =
   | {
       type: "category";
@@ -188,7 +200,13 @@ function formatLabel(segment: string): string {
   return segment.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-function insertDocByPath(nodes: DocsNavNode[], doc: Doc, stripTopDirectory = false): void {
+/** A page belongs to the product its top directory names, and otherwise to `core`. */
+export function docsProductId(slug: string): DocsProductId {
+  const directory = slug.split("/", 1)[0];
+  return DOCS_PRODUCT_IDS.find((id) => id === directory) ?? "core";
+}
+
+function insertDocByPath(nodes: DocsNavNode[], doc: Doc): void {
   const relative = doc.sourcePath
     .replace(/^public-docs\//, "")
     .replace(doc.locale === DEFAULT_LOCALE ? ".md" : `.${doc.locale}.md`, "");
@@ -196,15 +214,11 @@ function insertDocByPath(nodes: DocsNavNode[], doc: Doc, stripTopDirectory = fal
   const fileName = segments.pop() ?? "";
   const directories = segments;
 
-  // A section's top-level directory and its category name the same thing, so
-  // only directories below it become collapsible groups.
-  if (
-    stripTopDirectory &&
-    directories[0] &&
-    doc.frontmatter.category?.toLowerCase().endsWith(directories[0].toLowerCase())
-  ) {
-    directories.shift();
-  }
+  // The switcher already names the product and the section heading already names
+  // its own directory, so neither becomes a collapsible group.
+  if (directories[0] === docsProductId(doc.slug)) directories.shift();
+  const section = doc.frontmatter.category?.toLowerCase().replaceAll(" ", "-");
+  if (directories[0] && directories[0] === section) directories.shift();
 
   let current = nodes;
   let parent: Extract<DocsNavNode, { type: "group" }> | undefined;
@@ -268,7 +282,7 @@ function sortNodes(nodes: DocsNavNode[]): void {
   }
 }
 
-export function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
+function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
   const byCategory = new Map<string, Doc[]>();
   const uncategorized: Doc[] = [];
 
@@ -292,7 +306,7 @@ export function buildDocsNavTree(docs: Doc[]): DocsNavNode[] {
   for (const [label, docsInCategory] of byCategory) {
     const children: DocsNavNode[] = [];
     for (const doc of docsInCategory) {
-      insertDocByPath(children, doc, true);
+      insertDocByPath(children, doc);
     }
     root.push({
       type: "category",
@@ -314,11 +328,33 @@ function navHrefs(nodes: DocsNavNode[]): string[] {
   });
 }
 
-/** Every doc in a language, in the order the sidebar lists them. */
+const cachedProducts = new Map<Locale, DocsProduct[]>();
+
+/** Every product in a language, each with the sidebar of its own pages. */
+export function getDocsProducts(locale: Locale): DocsProduct[] {
+  let products = cachedProducts.get(locale);
+  if (!products) {
+    const docs = getDocs(locale);
+    products = DOCS_PRODUCT_IDS.map((id) => {
+      const tree = buildDocsNavTree(docs.filter((doc) => docsProductId(doc.slug) === id));
+      return { id, href: navHrefs(tree)[0], tree };
+    });
+    cachedProducts.set(locale, products);
+  }
+  return products;
+}
+
+export function getDocsProduct(slug: string, locale: Locale): DocsProduct {
+  const id = docsProductId(slug);
+  return getDocsProducts(locale).find((product) => product.id === id)!;
+}
+
+/** Every doc in a language, in the order the sidebars list them, product by product. */
 export function getDocsInSidebarOrder(locale: Locale): Doc[] {
-  const docs = getDocs(locale);
-  const byHref = new Map(docs.map((doc) => [doc.href, doc]));
-  return navHrefs(buildDocsNavTree(docs)).flatMap((href) => byHref.get(href) ?? []);
+  const byHref = new Map(getDocs(locale).map((doc) => [doc.href, doc]));
+  return getDocsProducts(locale)
+    .flatMap((product) => navHrefs(product.tree))
+    .flatMap((href) => byHref.get(href) ?? []);
 }
 
 function findNodePath(
@@ -341,14 +377,13 @@ function findNodePath(
   return null;
 }
 
-export function getDocBreadcrumbGroups(doc: Doc, tree: DocsNavNode[]): { label: string }[] {
-  const path = findNodePath(tree, doc.href);
-  if (!path) return [];
+export type DocsNavBranch = Extract<DocsNavNode, { type: "category" | "group" }>;
 
-  return path
-    .slice(0, -1)
-    .filter((node): node is Extract<DocsNavNode, { type: "group" }> => node.type === "group")
-    .map((node) => ({ label: node.label }));
+/** The section and groups a page sits under in its product's sidebar, outermost first. */
+export function getDocAncestors(doc: Doc, locale: Locale): DocsNavBranch[] {
+  const { tree } = getDocsProduct(doc.slug, locale);
+  const path = findNodePath(tree, doc.href) ?? [];
+  return path.slice(0, -1) as DocsNavBranch[];
 }
 
 /** The raw Markdown URL of a doc, in the language its content is written in. */

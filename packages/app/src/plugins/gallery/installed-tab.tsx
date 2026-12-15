@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -16,9 +16,8 @@ import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { usePluginEvaluationError } from "@/plugins/registry";
 import { usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
-import { settingsStyles } from "@/styles/settings";
 import { usePluginActions } from "./actions";
-import { listingAuthor, listingAuthorAvatar, installedListingId } from "./listing";
+import { listingAuthor, listingAuthorAvatar, installedListingId, listingText } from "./listing";
 import { updatePlugins, usePluginOperation } from "./operations";
 import { PluginRow } from "./plugin-row";
 import { usePluginUpdates, usePrefetchPluginListing } from "./queries";
@@ -28,12 +27,35 @@ function shortRevision(revision: string | undefined): string | undefined {
   return revision && /^[0-9a-f]{40,64}$/.test(revision) ? revision.slice(0, 7) : revision;
 }
 
-function matchesQuery(plugin: PluginListItem, query: string): boolean {
-  if (!query) return true;
-  return [plugin.id, plugin.name ?? "", plugin.description ?? ""]
+export function installedPluginDescription(
+  plugin: PluginListItem,
+  listing: PluginListing | undefined,
+  language: string,
+): string | undefined {
+  const listingDescription = listing ? listingText(listing, language).description : undefined;
+  return listingDescription && listingDescription.trim().length > 0
+    ? listingDescription
+    : plugin.description;
+}
+
+export function matchesInstalledQuery(
+  plugin: PluginListItem,
+  listing: PluginListing | undefined,
+  language: string,
+  query: string,
+): boolean {
+  const normalized = query.trim().toLowerCase();
+  if (!normalized) return true;
+  const localized = listing ? listingText(listing, language) : undefined;
+  return [
+    plugin.id,
+    plugin.name ?? "",
+    plugin.description ?? "",
+    ...(localized ? [localized.name, localized.description] : []),
+  ]
     .join("\n")
     .toLowerCase()
-    .includes(query);
+    .includes(normalized);
 }
 
 /** "author · version" for a listed plugin; where it was installed from otherwise. */
@@ -87,7 +109,7 @@ function UpdateRow({
   onUpdate(previews: PluginUpdatePreview[]): void;
   onPrepareOpen(listingId: string | undefined): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const operation = usePluginOperation(serverId, plugin.id);
   const running = operation?.status === "running";
   const name = pluginDisplayName(plugin);
@@ -110,7 +132,7 @@ function UpdateRow({
     <PluginRow
       name={name}
       icon={listing?.icon}
-      description={plugin.description ?? listing?.description}
+      description={installedPluginDescription(plugin, listing, i18n.language)}
       meta={current && target ? `${current} → ${target}` : target}
       error={operation?.status === "failed" ? operation.error : undefined}
       onPress={open}
@@ -140,7 +162,7 @@ function InstalledRow({
   onToggle(plugin: PluginListItem, enabled: boolean): void;
   onPrepareOpen(listingId: string | undefined): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const name = pluginDisplayName(plugin);
   const error = usePluginEvaluationError(serverId, plugin.id) ?? plugin.error;
   const failed = error !== undefined || plugin.status === "failed";
@@ -156,26 +178,44 @@ function InstalledRow({
   );
   const toggle = useCallback((enabled: boolean) => onToggle(plugin, enabled), [onToggle, plugin]);
   const badge = useMemo(() => {
-    if (failed) {
-      return <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />;
-    }
-    if (clientBlocked) {
-      return (
+    const badges: ReactNode[] = [];
+    if (plugin.required) {
+      badges.push(
         <StatusBadge
+          key="required"
+          label={t("settings.plugins.status.required")}
+          variant="muted"
+          size="xs"
+        />,
+      );
+    }
+    if (failed) {
+      badges.push(
+        <StatusBadge
+          key="failed"
+          label={t("settings.plugins.status.failed")}
+          variant="error"
+          size="xs"
+        />,
+      );
+    } else if (clientBlocked) {
+      badges.push(
+        <StatusBadge
+          key="blocked"
           label={t("settings.plugins.clientExecution.blockedBadge")}
           variant="warning"
           size="xs"
-        />
+        />,
       );
     }
-    return null;
-  }, [clientBlocked, failed, t]);
+    return badges.length > 0 ? badges : null;
+  }, [clientBlocked, failed, plugin.required, t]);
   return (
     <PluginRow
       name={name}
       icon={listing?.icon}
       badge={badge}
-      description={plugin.description ?? listing?.description}
+      description={installedPluginDescription(plugin, listing, i18n.language)}
       meta={installedMeta(plugin, listing)}
       authorAvatar={listing && listingAuthorAvatar(listing)}
       error={error}
@@ -210,19 +250,21 @@ export function InstalledTab({
   query: string;
   onBrowse(): void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const actions = usePluginActions(serverId);
   const updates = usePluginUpdates(serverId);
   const update = useUpdate(serverId);
   const prefetchListing = usePrefetchPluginListing(serverId);
   const normalizedQuery = query.trim().toLowerCase();
-  const shown = plugins.filter((plugin) => matchesQuery(plugin, normalizedQuery));
-  const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
-  const pendingUpdates = (updates.data ?? []).filter((preview) => byId.has(preview.id));
   const listingOf = (plugin: PluginListItem) => {
     const id = installedListingId(plugin);
     return id ? listings.get(id) : undefined;
   };
+  const shown = plugins.filter((plugin) =>
+    matchesInstalledQuery(plugin, listingOf(plugin), i18n.language, normalizedQuery),
+  );
+  const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
+  const pendingUpdates = (updates.data ?? []).filter((preview) => byId.has(preview.id));
   const toggle = useCallback(
     (plugin: PluginListItem, enabled: boolean) =>
       void actions.run(enabled ? "enable" : "disable", plugin),
@@ -281,7 +323,7 @@ export function InstalledTab({
             ))
           ) : (
             <View style={styles.empty}>
-              <Text style={settingsStyles.rowHint}>
+              <Text style={styles.emptyText}>
                 {normalizedQuery
                   ? t("settings.plugins.gallery.empty.noMatches")
                   : t("settings.plugins.states.empty")}
@@ -301,4 +343,5 @@ export function InstalledTab({
 
 const styles = StyleSheet.create((theme) => ({
   empty: { padding: theme.spacing[6], alignItems: "center", gap: theme.spacing[3] },
+  emptyText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
 }));

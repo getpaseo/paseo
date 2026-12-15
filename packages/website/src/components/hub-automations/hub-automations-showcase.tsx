@@ -136,7 +136,7 @@ export function HubAutomationsShowcase() {
           <span>{t(`hub.demo.${selected}.caption`)}</span>
           <a
             href={localize(SOURCE_DOC_PATHS[selected])}
-            className="inline-flex shrink-0 items-center gap-1.5 text-sm text-white/75 transition-colors hover:text-accent-text"
+            className="inline-flex shrink-0 items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-accent-text"
           >
             {t("hub.demo.shared.docsLink", { source: t(`hub.sources.${selected}.name`) })}
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -198,13 +198,13 @@ function SourceTabButton({
       onKeyDown={handleKeyDown}
       className={`group flex min-h-[42px] cursor-pointer items-center justify-center gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-text lg:min-h-0 lg:items-start lg:justify-start lg:gap-3 lg:px-3.5 lg:py-3 ${
         isSelected
-          ? "border-brand-green/55 bg-brand-green/[0.13] text-white"
-          : "border-white/[0.07] bg-white/[0.015] text-white/70 hover:border-white/[0.14] hover:bg-white/[0.035] hover:text-white/90 lg:border-transparent lg:bg-transparent"
+          ? "border-brand-green/55 bg-brand-green/[0.12] text-foreground"
+          : "border-hairline bg-surface-subtle text-muted-foreground hover:border-hairline-strong hover:bg-surface-hover hover:text-foreground lg:border-transparent lg:bg-transparent"
       }`}
     >
       <span
         className={`shrink-0 transition-colors lg:mt-0.5 ${
-          isSelected ? "text-accent-text" : "text-white/55 group-hover:text-white/80"
+          isSelected ? "text-accent-text" : "text-muted-foreground group-hover:text-foreground"
         }`}
       >
         <Icon className="h-4 w-4 lg:h-[18px] lg:w-[18px]" />
@@ -213,14 +213,14 @@ function SourceTabButton({
       <span className="min-w-0 flex-1">
         <span
           className={`block text-xs leading-5 font-medium wrap-anywhere lg:text-sm ${
-            isSelected ? "text-white" : "text-white/80 group-hover:text-white"
+            isSelected ? "text-foreground" : "text-foreground/85 group-hover:text-foreground"
           }`}
         >
           {t(`hub.sources.${id}.name`)}
         </span>
         <span
           className={`mt-0.5 hidden text-xs leading-4 wrap-anywhere lg:block ${
-            isSelected ? "text-white/65" : "text-muted-foreground"
+            isSelected ? "text-foreground/75" : "text-muted-foreground"
           }`}
         >
           {t(`hub.sources.${id}.description`)}

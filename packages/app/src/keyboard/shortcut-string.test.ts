@@ -124,6 +124,12 @@ describe("comboStringToShortcutKeys", () => {
     expect(comboStringToShortcutKeys("Mod+K")).toEqual(["mod", "K"]);
   });
 
+  it("drops the Shift that a shifted character already implies", () => {
+    expect(comboStringToShortcutKeys("Shift+?")).toEqual(["?"]);
+    expect(comboStringToShortcutKeys("Cmd+Shift+?")).toEqual(["mod", "?"]);
+    expect(comboStringToShortcutKeys("Shift+/")).toEqual(["shift", "/"]);
+  });
+
   it("hands named keys to the display table under the names it uses", () => {
     expect(comboStringToShortcutKeys("Cmd+Shift+ArrowLeft")).toEqual(["mod", "shift", "Left"]);
     expect(formatShortcut(comboStringToShortcutKeys("Cmd+Shift+ArrowLeft"), "mac")).toBe("⇧⌘←");

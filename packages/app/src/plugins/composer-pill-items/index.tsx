@@ -3,15 +3,14 @@ import type {
   PluginComposerPillItemProps,
   PluginHostProps,
   PluginOpenScreenInput,
-  PluginPopoverProps,
+  PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { router } from "expo-router";
 import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
-import { pluginScreensHostKey, rememberPluginContributionHost } from "../contribution-host";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
+import { openPluginScreen } from "../navigation";
 import {
   PluginEnvironmentProvider,
   PluginPopoverContent,
@@ -20,15 +19,13 @@ import {
   type PluginEnvironment,
 } from "../popover";
 import { useInstalledPlugins } from "../registry";
-import { buildPluginSurfaceRoute } from "../routes";
-import { parsePluginOpenScreenInput } from "../surface-contribution";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
 
 export { ComposerPill } from "./kit";
 
-type PopoverContent = ComponentType<PluginPopoverProps>;
+type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
 
 interface ComposerPillItemTarget {
   plugin: InstalledPlugin;
@@ -159,17 +156,11 @@ function ComposerPillItemContent({
 
   const openScreen = useCallback(
     (input: PluginOpenScreenInput) => {
-      const { screenId, params } = parsePluginOpenScreenInput(plugin, input);
-      rememberPluginContributionHost(pluginScreensHostKey(plugin.id), plugin.serverId);
-      showPopover(null);
-      router.push(
-        buildPluginSurfaceRoute(
-          plugin.serverId,
-          plugin.id,
-          { kind: "surface", id: screenId },
-          params,
-        ),
-      );
+      openPluginScreen({
+        plugin,
+        screen: input,
+        beforeNavigate: () => showPopover(null),
+      });
     },
     [plugin, showPopover],
   );
@@ -223,7 +214,13 @@ function ComposerPillItemContent({
           <SurfaceErrorBoundary installation={plugin} Surface={Popover}>
             <PluginEnvironmentProvider environment={environment}>
               <PluginPopoverContent>
-                <Popover {...hostProps} close={close} openScreen={openScreen} />
+                <Popover
+                  {...hostProps}
+                  workspaceId={workspaceId}
+                  agentId={agentId}
+                  close={close}
+                  openScreen={openScreen}
+                />
               </PluginPopoverContent>
             </PluginEnvironmentProvider>
           </SurfaceErrorBoundary>

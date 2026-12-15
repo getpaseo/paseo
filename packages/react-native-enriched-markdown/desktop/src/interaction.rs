@@ -1,0 +1,410 @@
+use crate::layout::{
+    InteractiveCopyRect, InteractiveImageRect, InteractiveLinkRect, InteractiveTaskRect,
+    LaidOutDocument, LaidOutItem,
+};
+use gpui::ScrollHandle;
+use react_native_gpui::extensions::input::{
+    ButtonSet, InputContext, InputSpec, MouseEvent, Propagation,
+};
+use serde_json::json;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+struct TableScrollEntry {
+    handle: ScrollHandle,
+    generation: u64,
+}
+
+thread_local! {
+    static NEXT_SCROLL_GENERATION: Cell<u64> = const { Cell::new(1) };
+    static TABLE_SCROLLS: RefCell<HashMap<(i32, usize), TableScrollEntry>> = RefCell::new(HashMap::new());
+}
+
+/// Remove a table scroll handle when its mounted GPUI element unmounts, ignoring
+/// stale cleanups if the same `(tag, table_idx)` was re-mounted in a newer generation.
+pub fn release_table_scroll(tag: i32, table_idx: usize, generation: u64) {
+    TABLE_SCROLLS.with(|scrolls| {
+        let mut map = scrolls.borrow_mut();
+        if map
+            .get(&(tag, table_idx))
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            map.remove(&(tag, table_idx));
+        }
+    });
+}
+
+const CLICK_DRAG_THRESHOLD_PX: f32 = 6.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PressTarget {
+    Link {
+        url: String,
+        source_type: String,
+    },
+    Task {
+        index: i32,
+        checked: bool,
+        text: String,
+    },
+    Image {
+        url: String,
+        alt_text: String,
+    },
+    Copy {
+        code: String,
+        language: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct PendingPress {
+    start_x: f32,
+    start_y: f32,
+    target: PressTarget,
+}
+
+#[derive(Default)]
+pub struct InteractionState {
+    pending: Mutex<HashMap<i32, PendingPress>>,
+}
+
+fn contains(rx: f32, ry: f32, rw: f32, rh: f32, x: f32, y: f32) -> bool {
+    x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+}
+
+pub fn hit_test_link<'a>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+) -> Option<&'a InteractiveLinkRect> {
+    doc.links
+        .iter()
+        .find(|r| contains(r.x, r.y, r.width, r.height, x, y))
+}
+
+pub fn hit_test_link_with_scroll<'a, F>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+    mut table_scroll_x: F,
+) -> Option<&'a InteractiveLinkRect>
+where
+    F: FnMut(usize) -> f32,
+{
+    if let Some(link) = hit_test_link(doc, x, y) {
+        return Some(link);
+    }
+    for (idx, item) in doc.items.iter().enumerate() {
+        let LaidOutItem::Table(table) = item else {
+            continue;
+        };
+        if !contains(table.x, table.y, table.width, table.height, x, y) {
+            continue;
+        }
+        let scrolled_x = x + table_scroll_x(idx);
+        if let Some(link) = table
+            .links
+            .iter()
+            .find(|r| contains(r.x, r.y, r.width, r.height, scrolled_x, y))
+        {
+            return Some(link);
+        }
+    }
+    None
+}
+
+pub fn hit_test_task<'a>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+) -> Option<&'a InteractiveTaskRect> {
+    doc.task_toggles
+        .iter()
+        .find(|r| contains(r.x, r.y, r.width, r.height, x, y))
+}
+
+pub fn hit_test_image<'a>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+) -> Option<&'a InteractiveImageRect> {
+    doc.images
+        .iter()
+        .find(|r| contains(r.x, r.y, r.width, r.height, x, y))
+}
+
+pub fn hit_test_copy<'a>(
+    doc: &'a LaidOutDocument,
+    x: f32,
+    y: f32,
+) -> Option<&'a InteractiveCopyRect> {
+    doc.code_copies
+        .iter()
+        .find(|r| contains(r.x, r.y, r.width, r.height, x, y))
+}
+
+pub fn hit_test_target(doc: &LaidOutDocument, x: f32, y: f32) -> Option<PressTarget> {
+    hit_test_target_with_scroll(doc, x, y, |_| 0.0)
+}
+
+pub fn hit_test_target_with_scroll<F>(
+    doc: &LaidOutDocument,
+    x: f32,
+    y: f32,
+    table_scroll_x: F,
+) -> Option<PressTarget>
+where
+    F: FnMut(usize) -> f32,
+{
+    if let Some(link) = hit_test_link_with_scroll(doc, x, y, table_scroll_x) {
+        return Some(PressTarget::Link {
+            url: link.url.clone(),
+            source_type: link.source_type.clone(),
+        });
+    }
+    if let Some(task) = hit_test_task(doc, x, y) {
+        return Some(PressTarget::Task {
+            index: task.index,
+            checked: !task.checked,
+            text: task.text.clone(),
+        });
+    }
+    if let Some(img) = hit_test_image(doc, x, y) {
+        return Some(PressTarget::Image {
+            url: img.url.clone(),
+            alt_text: img.alt_text.clone(),
+        });
+    }
+    if let Some(cb) = hit_test_copy(doc, x, y) {
+        return Some(PressTarget::Copy {
+            code: cb.code.clone(),
+            language: cb.language.clone(),
+        });
+    }
+    None
+}
+
+impl InteractionState {
+    pub fn input_spec() -> InputSpec {
+        InputSpec {
+            mouse_buttons: ButtonSet::all(),
+            ..Default::default()
+        }
+    }
+
+    pub fn acquire_table_scroll(&self, tag: i32, table_idx: usize) -> (ScrollHandle, u64) {
+        TABLE_SCROLLS.with(|scrolls| {
+            let mut map = scrolls.borrow_mut();
+            if let Some(existing) = map.get(&(tag, table_idx)) {
+                return (existing.handle.clone(), existing.generation);
+            }
+            let generation = NEXT_SCROLL_GENERATION.with(|next| {
+                let current = next.get();
+                next.set(current.wrapping_add(1).max(1));
+                current
+            });
+            let handle = ScrollHandle::new();
+            map.insert(
+                (tag, table_idx),
+                TableScrollEntry {
+                    handle: handle.clone(),
+                    generation,
+                },
+            );
+            (handle, generation)
+        })
+    }
+
+    fn table_scroll_x(&self, tag: i32, table_idx: usize) -> f32 {
+        TABLE_SCROLLS.with(|scrolls| {
+            scrolls
+                .borrow()
+                .get(&(tag, table_idx))
+                .map(|entry| -f32::from(entry.handle.offset().x))
+                .unwrap_or(0.0)
+        })
+    }
+
+    pub fn on_mouse_down(
+        &self,
+        tag: i32,
+        doc: &LaidOutDocument,
+        event: &MouseEvent,
+    ) -> Propagation {
+        if (event.buttons & 1) == 0 {
+            return Propagation::Continue;
+        }
+        let x = f32::from(event.local.x);
+        let y = f32::from(event.local.y);
+        let Some(target) = hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx)) else {
+            return Propagation::Continue;
+        };
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.insert(
+            tag,
+            PendingPress {
+                start_x: x,
+                start_y: y,
+                target,
+            },
+        );
+        Propagation::Stop
+    }
+
+    pub fn on_mouse_up(
+        &self,
+        tag: i32,
+        doc: &LaidOutDocument,
+        event: &MouseEvent,
+        cx: &mut InputContext<'_>,
+    ) -> Propagation {
+        let pending = {
+            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&tag)
+        };
+        let Some(press) = pending else {
+            return Propagation::Continue;
+        };
+        let x = f32::from(event.local.x);
+        let y = f32::from(event.local.y);
+        let dx = x - press.start_x;
+        let dy = y - press.start_y;
+        if dx * dx + dy * dy > CLICK_DRAG_THRESHOLD_PX * CLICK_DRAG_THRESHOLD_PX {
+            return Propagation::Stop;
+        }
+        let Some(released_target) =
+            hit_test_target_with_scroll(doc, x, y, |idx| self.table_scroll_x(tag, idx))
+        else {
+            return Propagation::Stop;
+        };
+        if released_target != press.target {
+            return Propagation::Stop;
+        }
+
+        match press.target {
+            PressTarget::Link { url, source_type } => {
+                cx.dispatch_event(
+                    "topLinkPress",
+                    &json!({ "url": url, "sourceType": source_type }),
+                );
+            }
+            PressTarget::Task {
+                index,
+                checked,
+                text,
+            } => {
+                cx.dispatch_event(
+                    "topTaskListItemPress",
+                    &json!({ "index": index, "checked": checked, "text": text }),
+                );
+            }
+            PressTarget::Image { url, alt_text } => {
+                cx.dispatch_event("topImagePress", &json!({ "url": url, "altText": alt_text }));
+            }
+            PressTarget::Copy { code, language } => {
+                cx.dispatch_event(
+                    "topCodeBlockPress",
+                    &json!({ "code": code, "language": language }),
+                );
+            }
+        }
+        Propagation::Stop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hit_test_matches_link_only_inside_bounds() {
+        let doc = LaidOutDocument {
+            width: 300.0,
+            height: 100.0,
+            links: vec![InteractiveLinkRect {
+                x: 40.0,
+                y: 12.0,
+                width: 80.0,
+                height: 20.0,
+                url: "https://example.com".to_string(),
+                source_type: "link".to_string(),
+            }],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            hit_test_target(&doc, 60.0, 20.0),
+            Some(PressTarget::Link {
+                url: "https://example.com".to_string(),
+                source_type: "link".to_string(),
+            })
+        );
+        assert_eq!(hit_test_target(&doc, 10.0, 20.0), None);
+        assert_eq!(hit_test_target(&doc, 150.0, 20.0), None);
+    }
+
+    #[test]
+    fn hit_test_applies_table_scroll_and_clips_to_visible_bounds() {
+        use crate::layout::LaidOutTable;
+
+        let doc = LaidOutDocument {
+            width: 300.0,
+            height: 120.0,
+            items: vec![LaidOutItem::Table(LaidOutTable {
+                x: 20.0,
+                y: 10.0,
+                width: 160.0,
+                height: 60.0,
+                content_width: 340.0,
+                border_color: 0xFF00_0000,
+                border_width: 1.0,
+                border_radius: 6.0,
+                cells: Vec::new(),
+                links: vec![InteractiveLinkRect {
+                    x: 220.0,
+                    y: 25.0,
+                    width: 60.0,
+                    height: 18.0,
+                    url: "https://example.com/cell".to_string(),
+                    source_type: "link".to_string(),
+                }],
+            })],
+            ..Default::default()
+        };
+
+        // Clipped off the right edge before horizontal scroll (even clicking raw link x is ignored).
+        assert_eq!(hit_test_target_with_scroll(&doc, 150.0, 30.0, |_| 0.0), None);
+        assert_eq!(hit_test_target_with_scroll(&doc, 240.0, 30.0, |_| 0.0), None);
+
+        // Once scrolled right by 100px, raw x=220..280 appears inside visible viewport x=120..180.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 150.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            Some(PressTarget::Link {
+                url: "https://example.com/cell".to_string(),
+                source_type: "link".to_string(),
+            })
+        );
+
+        // Even when scrolled, clicks outside the table's visible box do not match.
+        assert_eq!(
+            hit_test_target_with_scroll(&doc, 190.0, 30.0, |idx| if idx == 0 { 100.0 } else { 0.0 }),
+            None
+        );
+    }
+
+    #[test]
+    fn release_table_scroll_clears_matching_generation_only() {
+        let state = InteractionState::default();
+        let (_, gen1) = state.acquire_table_scroll(77, 0);
+        let (_, reused_gen) = state.acquire_table_scroll(77, 0);
+        assert_eq!(gen1, reused_gen);
+
+        release_table_scroll(77, 0, gen1.wrapping_add(1));
+        assert!(TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+
+        release_table_scroll(77, 0, gen1);
+        assert!(!TABLE_SCROLLS.with(|s| s.borrow().contains_key(&(77, 0))));
+    }
+}

@@ -20,11 +20,17 @@ type SupervisorLifecycleMessage =
       type: "paseo:ready";
       listen: string;
       serverId: string;
+      ownerEndpoint?: string;
     }
   | {
       type: "paseo:restart";
       reason?: string;
       keepTerminals: boolean;
+    }
+  | {
+      type: "paseo:fatal";
+      reason: string;
+      keepTerminals: false;
     };
 
 interface BootstrapResult {
@@ -222,6 +228,28 @@ async function main() {
   };
 
   const handleLifecycleIntent = (intent: DaemonLifecycleIntent) => {
+    if (intent.type === "fatal") {
+      const fields = {
+        reason: intent.reason,
+        keepTerminals: intent.keepTerminals,
+      };
+      logger.fatal(fields, "Fatal daemon error; shutting down without restart");
+      const sent = sendSupervisorLifecycleMessage({
+        type: "paseo:fatal",
+        reason: intent.reason,
+        keepTerminals: false,
+      });
+      recordLifecycleIntentDispatched(intent.type, fields);
+      if (sent) {
+        return;
+      }
+      beginShutdown("fatal lifecycle intent", {
+        reason: intent.reason,
+        successExitCode: 1,
+        keepTerminals: false,
+      });
+      return;
+    }
     const fields = {
       clientId: intent.clientId,
       requestId: intent.requestId,
@@ -359,10 +387,12 @@ async function main() {
     if (!listen) {
       throw new Error("Daemon did not expose a listen target after startup");
     }
+    const ownerEndpoint = daemon.getOwnerEndpoint();
     sendSupervisorLifecycleMessage({
       type: "paseo:ready",
       listen,
       serverId: daemon.getServerId(),
+      ...(ownerEndpoint ? { ownerEndpoint } : {}),
     });
   } catch (err) {
     logger.fatal({ err }, "Daemon failed to start listening");

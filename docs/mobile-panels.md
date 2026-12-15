@@ -28,18 +28,21 @@ Every semantic target change increments `revision`. Repeating the current target
 Compact panel selection is not persisted; a cold start begins at `agent`.
 
 An overlay sidebar holds `agent-list`, and only a compact layout holds `file-explorer`.
-A compact Settings visit entered from the sidebar suspends it: the host stays mounted and
-laid out on native. Its target and scroll position survive until return to the originating
-workspace. Route changes and `onLayout` both precede native screen appearance, so the sidebar
-stays visible until Settings emits the native navigator's `transitionEnd`. Web uses layout.
-Input and activity stop during the handoff. Widening or leaving for another destination discards
-the return. Commands issued while suspended settle immediately behind Settings, so explicit
-agent navigation does not reveal a closing sidebar animation.
+When compact Settings opens from the sidebar, route changes and `onLayout` precede native screen
+appearance, so the sidebar slides away using its existing `position` motion once Settings begins
+appearing on native (or lays out on web). Compact Settings root stays mounted as a peer screen
+behind the sidebar drawer (like Schedules): opening the sidebar via Back or left-edge swipe slides
+the sidebar over Settings without leaving `/settings`, and closing the sidebar reveals Settings
+again.
 
-App chrome publishes the layout (compact or wide, and the left sidebar presentation `overlay`,
-`dock`, `hidden`, or `suspended`) to `panel-store`, which drops any target the layout does not present. A stale
+`ShellLayoutProvider` (`packages/app/src/shell-layout/`) solves `leading` and `trailing`
+placements (`dock`, `overlay`, `hidden`) synchronously from
+`ViewportProvider`'s single atomic `ViewportSnapshot`. It exposes `effectiveOverlay` as the single
+read path and reconciles stale targets in `panel-store` through `reconcileOverlayIntent`. A stale
 `agent-list` would reopen the overlay on the next collapse; a stale `file-explorer` after widening
-would block the navigation swipe, which begins only from `agent`.
+would block the navigation swipe, which begins only from `agent`. When `ViewportSnapshot` changes
+(rotation, fold/unfold, or window resize), `MobilePanelsProvider` synchronously cancels any
+in-flight animation or swipe and snaps straight to `effectiveOverlay` with zero bounce.
 
 The UI worklet owns transient motion:
 
@@ -64,10 +67,10 @@ appearance keys; see [Unistyles appearance boundaries](unistyles.md#runtime-them
 ## Why one position
 
 Both transforms and both backdrop opacities are derived from the same normalized position. Panel
-width is only a projection input: the window width on the right, and on the left the width
-`MobilePanelsProvider` resolves (the full window on compact layouts, the saved sidebar width
-clamped to the viewport on wide ones). The dock, the overlay, and their gestures read that one
-value. Rotation changes the projection, not the panel state.
+width is only a projection input: the window width on the right, and on the left `leading.width`
+from `ShellLayout` (the full window on compact layouts, the saved sidebar width clamped to the safe
+viewport on wide ones). The dock, the overlay, and their gestures read that one value. Rotation
+changes the projection and snaps to the settled `effectiveOverlay`.
 
 This makes these invalid states unrepresentable:
 
@@ -125,18 +128,11 @@ definition, no longer eligible to begin.
 - Keep `SidebarModelProvider` outside `MobileGestureWrapper`. The provider shares sidebar derivation
   across consumers, while Gesture Handler requires the wrapper's direct child to be a native `View`
   so its injected `collapsable={false}` reaches Android/Fabric.
-- Sidebars render through `MobilePanelOverlay`; do not duplicate overlay lifecycle or motion styles
-  in sidebar components. The wide left sidebar keeps the same content and gesture hosts when switching
-  between dock and overlay. App chrome owns mounting and presentation; settled panel activity owns
-  overlay work. A hidden dock is inactive with `display: none`; the sidebar tree stays mounted. Keep
-  the native overlay laid out while hidden, as on compact layouts. Give the switching host no
-  Reanimated layout props: a width keyed on the presentation reaches Android after React commits the
-  switch, and a lost update left the workspace at the dock width. The dock sizes to its content and
-  the overlay host fills the window.
+- Sidebars render through `MobilePanelOverlay` inside one persistent `RegionSlot` (`packages/app/src/shell-layout/region-slot.tsx`); do not duplicate overlay lifecycle or motion styles in sidebar components. One persistent `LeftSidebar` switches `dock <-> overlay <-> hidden` in place across 600pt crossings so scroll offsets and RNGH gesture hosts survive Android in-place resizes. App chrome owns mounting and presentation; settled panel activity owns overlay work. Idle dock widths are committed synchronously by React from `ShellLayout`; `ResizableDockFrame` attaches Reanimated width only during an active resize-handle drag so `AnimatedPropsRegistry` never overrides a rotation or toggle width. On native, `react-native-screens` (`RNSScreenComponentDescriptor::adopt`) sizes each `<Screen>` from native `frameSize` rather than its parent View, so `ThemedStack`'s `screenLayout` renders `<CenterSlot>` inside each leaf `<Screen>` boundary (skipping `nestedNavigatorScreens`, whose inner `ThemedStack` owns its own leaf screens) to pin the idle settled center-row width from `ShellLayout` on Frame 1 across Workspace, Settings, Schedules, Projects, and Open Project; `CenterSlotActiveContext` prevents any nested `ThemedStack` inside an already-pinned screen from over-pinning a narrower sub-pane. Keep the native overlay laid out while hidden, as on compact layouts.
 - The overlay's backdrop covers the whole window; safe-area padding applies to the sidebar and
   workspace content only. It closes by swiping back, tapping the backdrop, or picking a destination:
-  workspace destinations close the overlay before navigating. Settings suspends the compact
-  sidebar for the duration of its visit instead.
+  workspace destinations close the overlay before navigating. Compact Settings stays mounted behind
+  the overlay just like other peer routes.
 - Animated panel nodes use React Native static styles plus inline theme values. Do not attach
   Unistyles-generated styles to those nodes; Unistyles and Reanimated patching the same Fabric node
   has caused native crashes.

@@ -19,7 +19,12 @@ import {
 } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { seedSavedSettingsHosts } from "../support/helpers/settings";
-import { submitNewWorkspaceEmpty } from "../support/helpers/new-workspace";
+import {
+  expectPickerSelected,
+  selectWorkspaceIsolation,
+  submitNewWorkspaceEmpty,
+} from "../support/helpers/new-workspace";
+import { checkoutBranch } from "../support/helpers/workspace";
 
 const test = base.extend<{
   seedForkWorkspace: (options: MockAgentOptions) => Promise<MockAgentWorkspace>;
@@ -176,7 +181,9 @@ test.describe("Assistant fork menu", () => {
       title: "Assistant fork workspace",
       initialPrompt: "emit 1 coalesced agent stream updates for assistant fork new workspace.",
       model: "ten-second-stream",
+      repo: { withRemote: true, branches: ["main", "feature/fork-source"] },
     });
+    checkoutBranch(session.cwd, "feature/fork-source");
 
     await openAgentRoute(page, session);
     await expectComposerVisible(page);
@@ -187,6 +194,11 @@ test.describe("Assistant fork menu", () => {
 
     await expect(page).toHaveURL(/\/new\?.*draftId=/, { timeout: 30_000 });
     await expectChatHistoryAttachment(page);
+
+    // A fork continues the source agent's work, so it starts from the branch that agent is
+    // on rather than the repository default a fresh workspace starts from.
+    await selectWorkspaceIsolation(page, "worktree");
+    await expectPickerSelected(page, "feature/fork-source");
 
     await page.getByTestId("host-picker-trigger").click();
     await page

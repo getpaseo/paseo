@@ -1,6 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { ALL_HOSTS_OPTION_ID } from "@/components/hosts/host-picker";
 import { HostFilter } from "@/components/hosts/host-filter";
@@ -23,7 +24,13 @@ function mount(element: React.ReactElement): HTMLDivElement {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  act(() => root.render(<QueryClientProvider client={queryClient}>{element}</QueryClientProvider>));
+  act(() =>
+    root.render(
+      <CoreRegistriesProvider>
+        <QueryClientProvider client={queryClient}>{element}</QueryClientProvider>
+      </CoreRegistriesProvider>,
+    ),
+  );
   mountedRoots.push({ root, container });
   return container;
 }

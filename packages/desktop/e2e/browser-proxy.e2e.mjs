@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { Agent as IpcAgent } from "undici";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -1064,20 +1065,23 @@ async function verifyRoutedHostBrowsing({ page, targetServer, targetUrl }) {
   };
 }
 
-async function createMcpClient({ daemonPort, password, callerAgentId }) {
-  const url = new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`);
+async function createMcpClient({ daemonPort, password, paseoHome, callerAgentId }) {
+  const url = new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`);
   if (callerAgentId) {
     url.searchParams.set("callerAgentId", callerAgentId);
   }
-  const transport = new StreamableHTTPClientTransport(
-    url,
-    password ? { requestInit: { headers: { Authorization: `Bearer ${password}` } } } : undefined,
-  );
+  let requestInit;
+  if (password) requestInit = { headers: { Authorization: `Bearer ${password}` } };
+  else if (paseoHome) {
+    const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+    requestInit = { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
+  }
+  const transport = new StreamableHTTPClientTransport(url, { requestInit });
   return await experimental_createMCPClient({ transport });
 }
 
-async function createMcpCallerAgent({ daemonPort, password, workspaceId }) {
-  const client = await createMcpClient({ daemonPort, password });
+async function createMcpCallerAgent({ daemonPort, password, paseoHome, workspaceId }) {
+  const client = await createMcpClient({ daemonPort, password, paseoHome });
   try {
     const response = await client.callTool({
       name: "create_agent",
@@ -1116,6 +1120,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   localDaemonPort,
   localDaemonPassword,
   remoteDaemonPort,
+  remoteHome,
   sharedWorkspaceId,
   targetUrl,
   runtimeDir,
@@ -1130,6 +1135,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteAgentId = await createMcpCallerAgent({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     workspaceId: sharedWorkspaceId,
   });
 
@@ -1140,6 +1146,7 @@ async function verifyCrossHostAutomationAndUploadBoundary({
   });
   const remoteClient = await createMcpClient({
     daemonPort: remoteDaemonPort,
+    paseoHome: remoteHome,
     callerAgentId: remoteAgentId,
   });
 
@@ -1762,6 +1769,7 @@ async function main() {
       localDaemonPort,
       localDaemonPassword,
       remoteDaemonPort,
+      remoteHome,
       sharedWorkspaceId,
       targetUrl,
       runtimeDir,

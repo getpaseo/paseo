@@ -42,16 +42,6 @@ vi.mock("react-native-unistyles", () => ({
   useUnistyles: () => ({ theme }),
 }));
 
-vi.mock("lucide-react-native", () => {
-  const createIcon = (name: string) => (props: Record<string, unknown>) =>
-    React.createElement("span", { ...props, "data-icon": name });
-  return {
-    X: createIcon("X"),
-    CheckCircle2: createIcon("CheckCircle2"),
-    AlertTriangle: createIcon("AlertTriangle"),
-  };
-});
-
 vi.stubGlobal("React", React);
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 

@@ -1,4 +1,6 @@
-import { Plus, Server, Trash2 } from "lucide-react-native";
+import Plus from "lucide-react-native/icons/plus";
+import Server from "lucide-react-native/icons/server";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";

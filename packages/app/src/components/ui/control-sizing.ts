@@ -42,30 +42,46 @@ export function controlSizingForLayout(compactLayout: boolean): ControlSizing {
   });
 }
 
-/** A Unistyles breakpoint value: one number in the compact layout, another from `md` up. */
+/**
+ * A stylesheet size: a plain scalar when touch and pointer layouts agree (100% of touch-primary
+ * native devices, keeping stylesheets off Unistyles' C++ breakpoint graph), or a breakpoint
+ * object on pointer-primary devices that switch between compact and wide.
+ */
 // A mapped type, not an interface: Unistyles checks breakpoint objects against an index
 // signature, which interfaces never satisfy.
-export type LayoutValue = Record<"xs" | "md", number>;
+export type LayoutValue = number | Record<"xs" | "md", number>;
 
 export type SizingValue = Record<ControlSizing, number>;
 
 /**
- * A size as a Unistyles breakpoint value. The compact layout always takes the touch value; from
- * `md` up the device decides.
+ * A size for a stylesheet. The compact layout always takes the touch value; from `md` up the
+ * device decides. Returns a plain scalar number when both breakpoints resolve to the same value
+ * (all touch-primary native devices) so Unistyles registers zero breakpoint dependencies.
  */
 export function bySizing(
   sizes: SizingValue,
   touchPrimaryPointer: boolean = DEVICE_HAS_TOUCH_PRIMARY_POINTER,
 ): LayoutValue {
-  return {
-    xs: sizes[resolveControlSizing({ compactLayout: true, touchPrimaryPointer })],
-    md: sizes[resolveControlSizing({ compactLayout: false, touchPrimaryPointer })],
-  };
+  const xs = sizes[resolveControlSizing({ compactLayout: true, touchPrimaryPointer })];
+  const md = sizes[resolveControlSizing({ compactLayout: false, touchPrimaryPointer })];
+  return xs === md ? xs : { xs, md };
 }
 
-/** Derives a breakpoint value from another, such as a row as tall as its control plus padding. */
+/** Derives a layout value from another, such as a row as tall as its control plus padding. */
 export function mapLayout(value: LayoutValue, map: (height: number) => number): LayoutValue {
-  return { xs: map(value.xs), md: map(value.md) };
+  if (typeof value === "number") return map(value);
+  const xs = map(value.xs);
+  const md = map(value.md);
+  return xs === md ? xs : { xs, md };
+}
+
+/** Resolves a scalar or breakpoint layout value for code outside a stylesheet. */
+export function resolveLayoutValue(
+  value: LayoutValue,
+  { compactLayout }: { compactLayout: boolean },
+): number {
+  if (typeof value === "number") return value;
+  return compactLayout ? value.xs : value.md;
 }
 
 /** The smallest touch target, and the size of every touch-sized icon button, row, and bar. */

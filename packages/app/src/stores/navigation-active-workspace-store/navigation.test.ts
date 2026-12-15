@@ -79,12 +79,33 @@ describe("workspace navigation", () => {
 
   it("returns to the sidebar without revealing workspace content first", () => {
     const surfaces: (string | undefined)[] = [];
+    let clearedSidebarReturn = 0;
     const { deps, navigations } = createFakeDeps({
       revealWorkspace: (_workspaceKey, surface) => surfaces.push(surface),
+      clearSettingsSidebarReturn: () => {
+        clearedSidebarReturn += 1;
+      },
     });
     navigateToWorkspace({ serverId: "server", workspaceId: "workspace", surface: "sidebar" }, deps);
     expect(surfaces).toEqual(["sidebar"]);
+    expect(clearedSidebarReturn).toBe(0);
     expect(navigations).toEqual(["/h/server/workspace/workspace"]);
+  });
+
+  it("clears any pending Settings sidebar return on explicit workspace navigation", () => {
+    const workspace = { id: "workspace" } as WorkspaceDescriptor;
+    let clearedSidebarReturn = 0;
+    const { deps } = createFakeDeps({
+      getSessionWorkspaces: () => new Map([[workspace.id, workspace]]),
+      clearSettingsSidebarReturn: () => {
+        clearedSidebarReturn += 1;
+      },
+    });
+    navigateToWorkspace(
+      { serverId: "server", workspaceId: "workspace", target: { kind: "agent", agentId: "root" } },
+      deps,
+    );
+    expect(clearedSidebarReturn).toBe(1);
   });
 
   it("reveals an explicit target after opening instead of forcing center", () => {
@@ -280,5 +301,28 @@ describe("workspace navigation", () => {
 
     expect(navigateToLastWorkspace(deps)).toBe(true);
     expect(navigations).toEqual(["/h/server-1/workspace/workspace-a"]);
+  });
+
+  it("invokes beforeNavigate synchronously at entry before touching settings return, layout, or route", () => {
+    const order: string[] = [];
+    const { deps } = createLastSelectionDeps(null);
+    const instrumentedDeps = {
+      ...deps,
+      beforeNavigate: () => order.push("beforeNavigate"),
+      clearSettingsSidebarReturn: () => order.push("clearSettingsSidebarReturn"),
+      revealWorkspace: () => order.push("revealWorkspace"),
+      rememberLastWorkspace: () => order.push("rememberLastWorkspace"),
+      navigateToRoute: () => order.push("navigateToRoute"),
+    };
+
+    navigateToWorkspace({ serverId: "server-1", workspaceId: "workspace-a" }, instrumentedDeps);
+
+    expect(order).toEqual([
+      "beforeNavigate",
+      "clearSettingsSidebarReturn",
+      "revealWorkspace",
+      "rememberLastWorkspace",
+      "navigateToRoute",
+    ]);
   });
 });

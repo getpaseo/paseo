@@ -74,6 +74,10 @@ import { panelResourceKey, type CompactSheetPolicy } from "@/panels/panel-manife
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 import { panelTargetSupportsHostForWorkspaceKey } from "@/plugins/workspace-panels/locations";
 import {
+  resolveInitialWorkspaceLayoutMode,
+  type WorkspaceLayoutMode,
+} from "@/shell-layout/layout-mode";
+import {
   syncPaneTabFocusHistory,
   type PaneTabFocusHistory,
 } from "@/stores/workspace-tab-focus-policy";
@@ -124,11 +128,7 @@ export interface OpenWorkspaceTabInput {
   state?: JsonValue;
 }
 
-/**
- * How the app shell lays out a workspace: compact (one tab at a time, plus sheets), a single
- * wide pane (touch tablets, which cannot render splits), or split panes.
- */
-export type WorkspaceLayoutMode = "compact" | "single-pane" | "split-panes";
+export type { WorkspaceLayoutMode };
 
 /** A tab shown in a sheet over the compact workspace instead of in a pane. */
 export interface SheetTab {
@@ -1183,7 +1183,7 @@ export function createWorkspaceLayoutStore(
           });
           return get().openTab(pending);
         },
-        layoutMode: "split-panes",
+        layoutMode: resolveInitialWorkspaceLayoutMode(),
         sheetsByWorkspace: {},
         focusRequest: null,
         layoutByWorkspace: {},

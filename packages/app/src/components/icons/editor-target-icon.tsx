@@ -1,4 +1,5 @@
-import { Folder, SquareTerminal } from "lucide-react-native";
+import Folder from "lucide-react-native/icons/folder";
+import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import { useMemo } from "react";
 import { Image } from "react-native";
 

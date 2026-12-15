@@ -33,6 +33,7 @@ interface SwitchProps {
 }
 
 const TIMING = { duration: 180, easing: Easing.inOut(Easing.ease) };
+const SWITCH_TRACK_DATASET = { switchTrack: "true" };
 
 interface SwitchTrackProps {
   value: boolean;
@@ -90,7 +91,7 @@ function SwitchTrack({
   );
 
   return (
-    <Animated.View style={trackStyle}>
+    <Animated.View dataSet={SWITCH_TRACK_DATASET} style={trackStyle}>
       <Animated.View style={thumbStyle} />
     </Animated.View>
   );
@@ -170,6 +171,8 @@ const styles = StyleSheet.create((theme) => {
   return {
     switchControl: {
       justifyContent: "center",
+      outlineWidth: 0,
+      outlineColor: "transparent",
     },
     switchTrack: {
       justifyContent: "center",

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -19,6 +20,18 @@ if (process.env.MUSE_TEST_STUBBORN) {
     process.env.MUSE_TEST_REQUESTS,
     JSON.stringify({ event: "stubbornHost", pid: process.pid }) + "\n",
   );
+  if (process.env.MUSE_TEST_PIPE_HOLDER) {
+    // A detached grandchild keeps the host's stdout open after the host itself is killed.
+    const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    holder.unref();
+    appendFileSync(
+      process.env.MUSE_TEST_REQUESTS,
+      JSON.stringify({ event: "pipeHolder", pid: holder.pid }) + "\n",
+    );
+  }
 }
 const rows = readFixture(scenario);
 if (process.env.MUSE_TEST_REQUESTS)

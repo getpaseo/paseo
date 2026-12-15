@@ -60,3 +60,17 @@ describe("resolveToolCallIconName", () => {
     ).toBe("bot");
   });
 });
+
+describe("resolveToolCallIconName with an MCP identity", () => {
+  it("shows the Paseo icon for a Paseo tool however the provider spells it", () => {
+    const mcp = { server: "paseo", tool: "create_agent" };
+
+    expect(resolveToolCallIconName("paseo_create_agent", undefined, mcp)).toBe("paseo");
+  });
+
+  it("trusts the identity over a name that only looks like a Paseo tool", () => {
+    const mcp = { server: "docs", tool: "paseo__search" };
+
+    expect(resolveToolCallIconName("mcp__paseo__search", undefined, mcp)).toBe("wrench");
+  });
+});

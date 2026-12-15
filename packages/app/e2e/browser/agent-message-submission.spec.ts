@@ -47,11 +47,7 @@ import {
   waitForWorkspaceInSidebar,
   workspaceDeckEntryLocator,
 } from "../support/helpers/workspace-ui";
-import {
-  openSessions,
-  clickSessionRow,
-  expectWorkspaceTabVisible,
-} from "../support/helpers/archive-tab";
+import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { expectInFlightForkAvailable } from "../support/helpers/assistant-fork";
 import {
   scrollTimelineToNewestLoadedEdge,
@@ -452,11 +448,11 @@ async function expectInterruptedTurnOrderAfterReconnect(
 
 async function visitEvictionWorkspaces(
   page: Page,
-  agents: readonly { agentId: string }[],
+  agents: readonly { agentId: string; workspaceId: string }[],
 ): Promise<void> {
-  for (const [index, agent] of agents.entries()) {
-    await openSessions(page);
-    await clickSessionRow(page, `Workspace eviction ${index + 1}.`);
+  const serverId = getServerId();
+  for (const agent of agents) {
+    await switchWorkspaceViaSidebar({ page, serverId, workspaceId: agent.workspaceId });
     await expectWorkspaceTabVisible(page, agent.agentId);
     await expectComposerVisible(page);
   }
@@ -570,7 +566,7 @@ async function expectCompletedSubmissionClearsAfterMissedRunningTransition(
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-missed-running-${testInfo.workerIndex}-`,
     title: "Submission missed running transition",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   try {
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
@@ -607,7 +603,7 @@ async function expectProviderAcknowledgementBeforeRpcAcceptanceSettlesSubmission
   const agent = await seedMockAgentWorkspace({
     repoPrefix: `submission-ack-before-rpc-${testInfo.workerIndex}-`,
     title: "Submission acknowledgement before RPC",
-    model: "ten-second-stream",
+    model: "e2e-fast-stream",
   });
   const prompt = "Settle this provider-acknowledged submission.";
   try {
@@ -1018,8 +1014,13 @@ test.describe("Agent message submission", () => {
 
       await submitMessage(page, prompt);
       const submittedPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
-      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      // Wait for the turn to settle before scrolling back to the prompt: 205 assistant messages
+      // can scroll the prompt out of LegendList's virtualized viewport before the delayed echo arrives.
       await expectVisibleAgentSurfacesIdle(page);
+      await userScrollsTimelineToHistoryStart(page);
+      await expect(submittedPrompt).toBeVisible();
+      await expect(submittedPrompt).toHaveCount(1);
+      await expect(submittedPrompt).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
       await page.reload();
 
       // The complete turn arrives on reload; scrolling mounts its oldest rows

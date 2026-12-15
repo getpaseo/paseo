@@ -15,6 +15,7 @@ function agent(input: {
   archivedAt?: string | null;
   parentAgentId?: string | null;
   background?: boolean;
+  waitingOn?: number;
 }): Agent {
   return {
     serverId: "host-a",
@@ -63,6 +64,7 @@ function agent(input: {
     archivedAt: input.archivedAt ? new Date(input.archivedAt) : null,
     parentAgentId: input.parentAgentId ?? null,
     background: input.background ?? false,
+    waitingOn: input.waitingOn,
     labels: {},
   };
 }
@@ -103,6 +105,25 @@ describe("workspace agent activity index", () => {
 
     expect(result.get("workspace-open")?.status).toBe("running");
     expect(result.get("workspace-error")?.status).toBe("failed");
+  });
+
+  it("shows an agent waiting only on agents it started as waiting", () => {
+    const result = buildWorkspaceAgentActivityIndex(
+      new Map([
+        [
+          "lead",
+          agent({
+            id: "lead",
+            workspaceId: "workspace-lead",
+            status: "idle",
+            waitingOn: 3,
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          }),
+        ],
+      ]),
+    );
+
+    expect(result.get("workspace-lead")?.status).toBe("waiting");
   });
 
   it("keeps the latest active root agent for each workspace", () => {

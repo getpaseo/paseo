@@ -1,14 +1,20 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { z } from "zod";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { spawnProcess } from "../../../utils/spawn.js";
+import { withTimeout } from "../../../utils/promise-timeout.js";
 import { CodexAppServerAgentClient, CodexAppServerAgentSession } from "./codex-app-server-agent.js";
+import { CodexAppServerClient } from "./codex/app-server-transport.js";
+import { DaemonClient } from "../../test-utils/daemon-client.js";
+import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 
 // Runs the real `codex` binary against a local Responses endpoint standing in
 // for a custom provider's OPENAI_BASE_URL, so no login is needed.
@@ -51,10 +57,13 @@ async function startResponsesEndpoint(): Promise<{
   baseUrl: string;
   server: Server;
   requestCount: () => number;
+  lastRequest: () => unknown;
 }> {
   let requests = 0;
+  let lastRequest: unknown;
   const server = createServer((req, res) => {
-    req.resume();
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       if (req.method !== "POST" || req.url !== "/v1/responses") {
         res.statusCode = 404;
@@ -62,6 +71,7 @@ async function startResponsesEndpoint(): Promise<{
         return;
       }
       requests += 1;
+      lastRequest = JSON.parse(Buffer.concat(chunks).toString());
       res.setHeader("content-type", "text/event-stream");
       res.end(finalAnswer());
     });
@@ -74,6 +84,7 @@ async function startResponsesEndpoint(): Promise<{
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     server,
     requestCount: () => requests,
+    lastRequest: () => lastRequest,
   };
 }
 
@@ -192,3 +203,101 @@ describe("Codex custom provider import list", () => {
     120_000,
   );
 });
+
+async function seedNativePlanThread(cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const child = await spawnProcess("codex", ["app-server"], { cwd, env, stdio: "pipe" });
+  const seed = new CodexAppServerClient(child, createTestLogger());
+  try {
+    await seed.request("initialize", {
+      clientInfo: { name: "import-test", version: "1" },
+      capabilities: { experimentalApi: true },
+    });
+    seed.notify("initialized");
+    const { thread } = z.object({ thread: z.object({ id: z.string() }) }).parse(
+      await seed.request("thread/start", {
+        cwd,
+        model: "gpt-5.4",
+        config: { model_reasoning_effort: "high" },
+      }),
+    );
+    const completed = Promise.withResolvers<unknown>();
+    seed.setNotificationHandler((method, params) => {
+      if (method === "turn/completed") completed.resolve(params);
+    });
+    await seed.request("turn/start", {
+      threadId: thread.id,
+      input: [{ type: "text", text: "Reply done." }],
+      collaborationMode: {
+        mode: "plan",
+        settings: { model: "gpt-5.4", reasoning_effort: "high", developer_instructions: null },
+      },
+    });
+    expect(
+      await withTimeout(completed.promise, 15_000, "Native Codex turn did not finish"),
+    ).toMatchObject({ turn: { status: "completed" } });
+    return thread.id;
+  } finally {
+    await seed.dispose();
+  }
+}
+
+test("import preserves the Codex thread model, reasoning effort, and Plan mode", async () => {
+  const artifacts = fileURLToPath(new URL("../../../../../../.artifacts/", import.meta.url));
+  mkdirSync(artifacts, { recursive: true });
+  const cwd = mkdtempSync(path.join(artifacts, "codex-import-settings-"));
+  const endpoint = await startResponsesEndpoint();
+  try {
+    writeFileSync(
+      path.join(cwd, "config.toml"),
+      [
+        'model = "gpt-5.4-mini"',
+        'model_reasoning_effort = "low"',
+        'model_provider = "fixture"',
+        "[model_providers.fixture]",
+        'name = "Fixture"',
+        'wire_api = "responses"',
+        'base_url = "' + endpoint.baseUrl + '"',
+      ].join("\n"),
+    );
+    const env = { ...process.env, CODEX_HOME: cwd };
+    const sessionId = await seedNativePlanThread(cwd, env);
+    const expectedRequest = { model: "gpt-5.4", reasoning: { effort: "high" } };
+    expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
+    const daemon = await createTestPaseoDaemon({
+      agentClients: {},
+      providerOverrides: { codex: { env: { CODEX_HOME: cwd }, options: { service_tier: "fast" } } },
+      paseoHomeRoot: cwd,
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    try {
+      await client.connect();
+      const agent = await client.importAgent({ provider: "codex", sessionId, cwd });
+      const previousRequests = endpoint.requestCount();
+      await client.sendAgentMessage(agent.id, "Reply done again.");
+      expect(await client.waitForFinish(agent.id, 30_000)).toMatchObject({ status: "idle" });
+      expect(endpoint.requestCount()).toBeGreaterThan(previousRequests);
+      expect(endpoint.lastRequest()).toMatchObject(expectedRequest);
+      expect(agent).toMatchObject({
+        model: "gpt-5.4",
+        thinkingOptionId: "high",
+        runtimeInfo: { extra: { collaborationMode: "Plan" } },
+        options: { plan_mode: true, service_tier: "default" },
+      });
+      await client.setAgentOptions(agent.id, { plan_mode: false });
+      expect(await client.fetchAgent(agent.id)).toMatchObject({
+        agent: {
+          model: "gpt-5.4",
+          thinkingOptionId: "high",
+          runtimeInfo: { extra: { collaborationMode: "Default" } },
+          options: { plan_mode: false, service_tier: "default" },
+        },
+      });
+    } finally {
+      await client.close();
+      await daemon.close();
+    }
+  } finally {
+    await closeServer(endpoint.server);
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}, 60_000);
