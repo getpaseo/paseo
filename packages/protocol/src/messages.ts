@@ -309,6 +309,17 @@ const MutableRelayConfigSchema = z
   })
   .passthrough();
 
+// Proxy settings are shared with connected clients, so never store credentials here.
+const ProxyUrlSchema = z
+  .string()
+  .url()
+  .regex(/^https?:\/\/[^\s@/?#\\]+\/?$/i);
+export const DaemonProxySchema = z.discriminatedUnion("mode", [
+  z.object({ mode: z.literal("system"), url: ProxyUrlSchema.optional() }),
+  z.object({ mode: z.literal("manual"), url: ProxyUrlSchema }),
+]);
+export type DaemonProxy = z.infer<typeof DaemonProxySchema>;
+
 export const MutableDaemonConfigSchema = z
   .object({
     // COMPAT(relayConfig): added in v0.2.6, remove after 2027-01-31 when old daemons are unsupported.
@@ -353,6 +364,7 @@ export const MutableDaemonConfigSchema = z
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().default(""),
+    proxy: DaemonProxySchema.optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).optional(),
@@ -385,6 +397,7 @@ export const MutableDaemonConfigPatchSchema = z
     resumeOnStartup: z.boolean().optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
+    proxy: DaemonProxySchema.optional(),
     terminalProfiles: z.array(TerminalProfileSchema).optional(),
     agentProfiles: z.array(AgentProfileSchema).optional(),
     pluginsEnabled: z.boolean().optional(),

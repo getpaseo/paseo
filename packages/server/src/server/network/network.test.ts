@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { execFileSync, fork } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,8 +9,40 @@ import { connect } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocket, WebSocketServer } from "ws";
 import { getGlobalDispatcher, setGlobalDispatcher } from "undici";
-import { initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import { applyDaemonProxy, initializeEnvironmentProxy, webSocketProxyAgent } from "./index.js";
+import { createProviderEnv } from "../agent/provider-launch-config.js";
 import { ConnectedHosts } from "../connected-hosts/index.js";
+test("manual proxy replaces inherited proxies only in the worker and its children", () => {
+  const inherited = {
+    http_proxy: "http://old",
+    HTTPS_PROXY: "http://old",
+    ALL_PROXY: "socks://old",
+    NO_PROXY: "internal",
+  };
+  const env: NodeJS.ProcessEnv = { ...inherited };
+  const url = "http://127.0.0.1:7890";
+  applyDaemonProxy({ mode: "manual", url }, env);
+  expect(env).toEqual({ HTTP_PROXY: url, HTTPS_PROXY: url, NO_PROXY: "internal" });
+  const childEnv = createProviderEnv({ baseEnv: env });
+  expect(
+    execFileSync(process.execPath, ["-p", "process.env.HTTPS_PROXY"], {
+      env: childEnv,
+      encoding: "utf8",
+    }).trim(),
+  ).toBe(url);
+  const overridden = createProviderEnv({
+    baseEnv: env,
+    overlays: [{ HTTPS_PROXY: "http://provider" }],
+  });
+  expect(overridden.HTTPS_PROXY).toBe("http://provider");
+  expect(overridden.HTTP_PROXY).toBe(url);
+  for (const setting of [undefined, { mode: "system" as const, url }]) {
+    const restarted = { ...inherited };
+    applyDaemonProxy(setting, restarted);
+    expect(restarted).toEqual(inherited);
+  }
+});
+
 const original = getGlobalDispatcher();
 const servers: Server[] = [];
 afterEach(async () => {

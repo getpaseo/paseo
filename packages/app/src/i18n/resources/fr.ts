@@ -3679,6 +3679,19 @@ export const fr: TranslationResources = {
           placeholder: "Mon hôte",
           submit: "Renommer",
         },
+        proxy: {
+          sectionTitle: "Réseau",
+          title: "Proxy",
+          system: "Système",
+          manual: "Manuel",
+          systemHint: "Utiliser les variables d’environnement de proxy héritées",
+          manualHint: "Acheminer le trafic du daemon via un proxy HTTP ou HTTPS",
+          address: "Adresse du proxy",
+          hint: "Enregistrez et redémarrez le daemon pour appliquer les modifications",
+          savedRestartRequired:
+            "Paramètres proxy enregistrés. Redémarrez le daemon pour appliquer les modifications",
+          invalid: "Saisissez une adresse de proxy HTTP ou HTTPS sans identifiants",
+        },
         restart: {
           title: "Redémarrer le daemon",
           hint: "Redémarre le processus du daemon. L’application se reconnectera automatiquement",

@@ -3764,6 +3764,18 @@ export const en = {
           placeholder: "My Host",
           submit: "Rename",
         },
+        proxy: {
+          sectionTitle: "Network",
+          title: "Proxy",
+          system: "System",
+          manual: "Manual",
+          systemHint: "Use inherited proxy environment variables",
+          manualHint: "Route daemon traffic through an HTTP or HTTPS proxy",
+          address: "Proxy address",
+          hint: "Save and restart the daemon to apply changes",
+          savedRestartRequired: "Proxy settings saved. Restart the daemon to apply changes",
+          invalid: "Enter an HTTP or HTTPS proxy address without credentials",
+        },
         restart: {
           title: "Restart daemon",
           hint: "Restarts the daemon process. The app will reconnect automatically",

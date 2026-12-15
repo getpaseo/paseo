@@ -612,6 +612,10 @@ function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) 
   };
 }
 
+function resolveDaemonProxy(persisted: ReturnType<typeof loadPersistedConfig>) {
+  return persisted.daemon?.proxy ?? { mode: "system" as const };
+}
+
 function resolveStaticLoadConfigSettings(
   env: NodeJS.ProcessEnv,
   cli: CliConfigOverrides | undefined,
@@ -631,6 +635,7 @@ function resolveStaticLoadConfigSettings(
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
+    proxy: resolveDaemonProxy(persisted),
     ...resolveProfileLists(persisted),
     hostnames: mergeHostnames([
       persisted.daemon?.hostnames,
@@ -663,6 +668,7 @@ export type ResolvedDaemonSettings = Pick<
   | "autoArchiveAfterMerge"
   | "enableTerminalAgentHooks"
   | "appendSystemPrompt"
+  | "proxy"
   | "terminalProfiles"
   | "agentProfiles"
   | "skillSelection"

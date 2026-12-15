@@ -139,6 +139,38 @@
         "appendSystemPrompt": {
           "type": "string"
         },
+        "proxy": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "system"
+                },
+                "url": {
+                  "type": "string",
+                  "pattern": "^https?:\\/\\/[^\\s@/?#\\\\]+\\/?$"
+                }
+              },
+              "required": ["mode"]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "const": "manual"
+                },
+                "url": {
+                  "type": "string",
+                  "pattern": "^https?:\\/\\/[^\\s@/?#\\\\]+\\/?$"
+                }
+              },
+              "required": ["mode", "url"]
+            }
+          ]
+        },
         "terminalProfiles": {
           "type": "array",
           "items": {

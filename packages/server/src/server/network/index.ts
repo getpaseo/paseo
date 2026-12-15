@@ -1,6 +1,18 @@
+import type { DaemonProxy } from "@getpaseo/protocol/messages";
 import type { Agent } from "node:http";
 import { EnvHttpProxyAgent, Pool, setGlobalDispatcher } from "undici";
 import { HttpsProxyAgent } from "https-proxy-agent";
+
+// Only mutate the worker's environment. A replacement worker inherits the
+// supervisor's original values, even after switching back to system mode.
+export function applyDaemonProxy(proxy: DaemonProxy | undefined, env: NodeJS.ProcessEnv): void {
+  if (proxy?.mode !== "manual") return;
+  for (const key of Object.keys(env)) {
+    if (/^(https?|all)_proxy$/i.test(key)) delete env[key];
+  }
+  env.HTTP_PROXY = proxy.url;
+  env.HTTPS_PROXY = proxy.url;
+}
 
 interface ProxyEnvironment {
   httpProxy: string;

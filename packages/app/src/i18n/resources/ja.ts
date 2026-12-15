@@ -3636,6 +3636,19 @@ export const ja: TranslationResources = {
           placeholder: "マイホスト",
           submit: "名前を変更",
         },
+        proxy: {
+          sectionTitle: "ネットワーク",
+          title: "プロキシ",
+          system: "システム",
+          manual: "手動",
+          systemHint: "継承したプロキシ環境変数を使用",
+          manualHint: "指定した HTTP または HTTPS プロキシ経由で接続",
+          address: "プロキシアドレス",
+          hint: "保存してデーモンを再起動すると反映されます",
+          savedRestartRequired:
+            "プロキシ設定を保存しました。反映するにはデーモンを再起動してください",
+          invalid: "認証情報を含まない HTTP または HTTPS プロキシアドレスを入力してください",
+        },
         restart: {
           title: "デーモンを再起動",
           hint: "デーモンプロセスを再起動します。アプリは自動的に再接続します",

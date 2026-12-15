@@ -3655,6 +3655,19 @@ export const ptBR: TranslationResources = {
           placeholder: "Meu Host",
           submit: "Renomear",
         },
+        proxy: {
+          sectionTitle: "Rede",
+          title: "Proxy",
+          system: "Sistema",
+          manual: "Manual",
+          systemHint: "Usar as variáveis de ambiente de proxy herdadas",
+          manualHint: "Direcionar o tráfego do daemon por um proxy HTTP ou HTTPS",
+          address: "Endereço do proxy",
+          hint: "Salve e reinicie o daemon para aplicar as alterações",
+          savedRestartRequired:
+            "Configurações de proxy salvas. Reinicie o daemon para aplicar as alterações",
+          invalid: "Digite um endereço de proxy HTTP ou HTTPS sem credenciais",
+        },
         restart: {
           title: "Reiniciar daemon",
           hint: "Reinicia o processo do daemon. O app reconectará automaticamente",

@@ -47,6 +47,7 @@ function reloadableConfig(
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
+    proxy: daemon.proxy,
     terminalProfiles: daemon.terminalProfiles,
     agentProfiles: daemon.agentProfiles,
     cors: { allowedOrigins: [] },
@@ -162,6 +163,30 @@ describe("DaemonConfigStore", () => {
     );
 
     expect(loadPersistedConfig(paseoHome).daemon?.mcpServer).toEqual(mcpServer);
+  });
+
+  test("proxy persists for restart and system mode remembers the manual URL", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-proxy-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(
+      paseoHome,
+      reloadableConfig(loadPersistedConfig(paseoHome)),
+    );
+    const readProxy = () => loadConfig(paseoHome, { env: {} }).proxy;
+    expect(readProxy()).toEqual({ mode: "system" });
+    const url = "http://127.0.0.1:7890";
+    await store.patch({ proxy: { mode: "manual", url } });
+    expect(readProxy()).toEqual({ mode: "manual", url });
+    await store.patch({ proxy: { mode: "system" } });
+    expect(readProxy()).toEqual({ mode: "system", url });
+    for (const invalid of [
+      "",
+      "socks5://localhost",
+      "http://localhost:99999",
+      "http://user:pass@localhost",
+    ]) {
+      await expect(store.patch({ proxy: { mode: "manual", url: invalid } })).rejects.toThrow();
+    }
   });
 
   test("patch persists relay state and emits its field change", async () => {

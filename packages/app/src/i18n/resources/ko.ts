@@ -3685,6 +3685,18 @@ export const ko: TranslationResources = {
           placeholder: "내 호스트",
           submit: "이름 변경",
         },
+        proxy: {
+          sectionTitle: "네트워크",
+          title: "프록시",
+          system: "시스템",
+          manual: "수동",
+          systemHint: "상속된 프록시 환경 변수 사용",
+          manualHint: "지정한 HTTP 또는 HTTPS 프록시를 통해 연결",
+          address: "프록시 주소",
+          hint: "저장한 후 데몬을 다시 시작하면 적용됩니다",
+          savedRestartRequired: "프록시 설정을 저장했습니다. 적용하려면 데몬을 다시 시작하세요",
+          invalid: "인증 정보가 없는 HTTP 또는 HTTPS 프록시 주소를 입력하세요",
+        },
         restart: {
           title: "데몬 재시작",
           hint: "데몬 프로세스를 재시작합니다. 앱이 자동으로 다시 연결됩니다",

@@ -14,7 +14,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
 import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
-import type { TerminalProfile } from "@getpaseo/protocol/messages";
+import {
+  DaemonProxySchema,
+  type DaemonProxy,
+  type TerminalProfile,
+} from "@getpaseo/protocol/messages";
 import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
@@ -27,6 +31,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { FormTextInput } from "@/components/ui/form-field";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -427,11 +432,328 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
       {!isLocalDaemon ? <UpdateDaemonCard key={host.serverId} host={host} /> : null}
 
       <HostAgentRuntimeSection serverId={serverId} />
+      <DaemonProxySection key={serverId} serverId={serverId} />
 
       <SettingsSection title={t("settings.host.daemon.dangerZone")}>
         <RestartDaemonCard host={host} />
       </SettingsSection>
     </View>
+  );
+}
+
+function ManualProxyAddressRow({
+  initialValue,
+  resetKey,
+  disabled,
+  canSave,
+  saving,
+  showUrlError,
+  showHint,
+  onChangeUrl,
+  onSave,
+}: {
+  initialValue?: string;
+  resetKey: number;
+  disabled: boolean;
+  canSave: boolean;
+  saving: boolean;
+  showUrlError: boolean;
+  showHint: boolean;
+  onChangeUrl: (value: string) => void;
+  onSave: () => void;
+}) {
+  const { t } = useTranslation();
+  const { theme } = useUnistyles();
+  // Plain object: FormTextInput flattens and strips Unistyles metadata from `style`.
+  const inputErrorStyle = useMemo(
+    () =>
+      showUrlError
+        ? { borderColor: theme.colors.statusDanger, outlineColor: theme.colors.statusDanger }
+        : undefined,
+    [showUrlError, theme.colors.statusDanger],
+  );
+
+  return (
+    <View style={[styles.proxyEditorRow, settingsStyles.rowBorder]}>
+      <Text style={styles.proxyFieldLabel}>{t("settings.host.daemon.proxy.address")}</Text>
+      <View style={styles.proxyInputRow}>
+        <View style={styles.proxyInputWrap}>
+          <FormTextInput
+            initialValue={initialValue}
+            resetKey={resetKey}
+            onChangeText={onChangeUrl}
+            onSubmitEditing={canSave ? onSave : undefined}
+            editable={!disabled}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="done"
+            placeholder="http://127.0.0.1:7890"
+            accessibilityLabel={t("settings.host.daemon.proxy.address")}
+            style={inputErrorStyle}
+            testID="host-page-proxy-url"
+          />
+        </View>
+        <Button
+          variant="outline"
+          disabled={!canSave}
+          loading={saving}
+          onPress={onSave}
+          testID="host-page-proxy-save"
+        >
+          {t("common.actions.save")}
+        </Button>
+      </View>
+      {showUrlError ? (
+        <Text accessibilityRole="alert" style={styles.proxyError} testID="host-page-proxy-error">
+          {t("settings.host.daemon.proxy.invalid")}
+        </Text>
+      ) : null}
+      {!showUrlError && showHint ? (
+        <Text style={styles.proxyHint}>{t("settings.host.daemon.proxy.hint")}</Text>
+      ) : null}
+    </View>
+  );
+}
+
+function ProxyFeedbackAlert({
+  failed,
+  savedNeedsRestart,
+}: {
+  failed: boolean;
+  savedNeedsRestart: boolean;
+}) {
+  const { t } = useTranslation();
+  if (failed) {
+    return (
+      <View style={styles.cardAlert}>
+        <InlineAlert size="sm" variant="error" title={t("common.errors.unableToSave")} />
+      </View>
+    );
+  }
+  if (savedNeedsRestart) {
+    return (
+      <View style={styles.cardAlert}>
+        <InlineAlert
+          size="sm"
+          variant="info"
+          title={t("settings.host.daemon.proxy.savedRestartRequired")}
+          testID="host-page-proxy-saved"
+        />
+      </View>
+    );
+  }
+  return null;
+}
+
+function buildProxyModeDraft(
+  mode: DaemonProxy["mode"],
+  currentUrl: string | undefined,
+  parsedUrl: string | undefined,
+  savedUrl: string | undefined,
+): DaemonProxy {
+  if (mode === "manual") {
+    return { mode, url: currentUrl ?? "" };
+  }
+  return { mode, url: parsedUrl ?? savedUrl };
+}
+
+function SystemProxySaveRow({
+  saving,
+  canSave,
+  onCancel,
+  onSave,
+}: {
+  saving: boolean;
+  canSave: boolean;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow hint={t("settings.host.daemon.proxy.hint")}>
+      <View style={styles.proxyActions}>
+        <Button variant="ghost" disabled={saving} onPress={onCancel}>
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          variant="outline"
+          disabled={!canSave}
+          loading={saving}
+          onPress={onSave}
+          testID="host-page-proxy-save"
+        >
+          {t("common.actions.save")}
+        </Button>
+      </View>
+    </SettingsRow>
+  );
+}
+
+function useDaemonProxyForm(serverId: string) {
+  const connected = useHostRuntimeIsConnected(serverId);
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const [draft, setDraft] = useState<DaemonProxy | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [savedNeedsRestart, setSavedNeedsRestart] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
+  // Older daemons don't advertise the setting.
+  const saved = config?.proxy;
+  const current = draft ?? saved;
+  const url = current?.url?.trim() || undefined;
+  const parsed = useMemo(
+    () => DaemonProxySchema.safeParse({ mode: current?.mode, url }),
+    [current?.mode, url],
+  );
+  const parsedUrl = parsed.success ? parsed.data.url : undefined;
+  const disabled = saving || !connected;
+
+  useEffect(() => {
+    if (!connected) {
+      setSavedNeedsRestart(false);
+    }
+  }, [connected]);
+
+  const changeMode = useCallback(
+    (mode: DaemonProxy["mode"]) => {
+      setFailed(false);
+      setSavedNeedsRestart(false);
+      setDraft(buildProxyModeDraft(mode, current?.url, parsedUrl, saved?.url));
+    },
+    [current?.url, parsedUrl, saved?.url],
+  );
+
+  const changeUrl = useCallback((value: string) => {
+    setFailed(false);
+    setSavedNeedsRestart(false);
+    setDraft({ mode: "manual", url: value });
+  }, []);
+
+  const resetDraft = useCallback(() => {
+    setFailed(false);
+    setDraft(null);
+    setResetKey((key) => key + 1);
+  }, []);
+
+  const save = useCallback(() => {
+    if (!parsed.success || disabled) return;
+    setSaving(true);
+    setFailed(false);
+    void patchConfig({ proxy: parsed.data })
+      .then((result) => {
+        if (result?.proxy) {
+          setDraft(null);
+          setResetKey((key) => key + 1);
+          setSavedNeedsRestart(true);
+        } else {
+          setFailed(true);
+        }
+        return undefined;
+      })
+      .catch(() => {
+        setFailed(true);
+      })
+      .finally(() => {
+        setSaving(false);
+      });
+  }, [disabled, parsed, patchConfig]);
+
+  return {
+    saved,
+    current,
+    url,
+    parsedSuccess: parsed.success,
+    disabled,
+    saving,
+    failed,
+    savedNeedsRestart,
+    resetKey,
+    changeMode,
+    changeUrl,
+    resetDraft,
+    save,
+  };
+}
+
+function DaemonProxySection({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const {
+    saved,
+    current,
+    url,
+    parsedSuccess,
+    disabled,
+    saving,
+    failed,
+    savedNeedsRestart,
+    resetKey,
+    changeMode,
+    changeUrl,
+    resetDraft,
+    save,
+  } = useDaemonProxyForm(serverId);
+
+  const modeOptions = useMemo(
+    () => [
+      { value: "system" as const, label: t("settings.host.daemon.proxy.system"), disabled },
+      { value: "manual" as const, label: t("settings.host.daemon.proxy.manual"), disabled },
+    ],
+    [disabled, t],
+  );
+
+  if (!saved || !current) return null;
+  const dirty = current.mode !== saved.mode || url !== saved.url;
+  const isManual = current.mode === "manual";
+  const showUrlError = isManual && Boolean(url) && !parsedSuccess;
+  const canSave = !disabled && dirty && parsedSuccess;
+
+  const showSavedAlert = savedNeedsRestart && !dirty;
+
+  return (
+    <SettingsSection
+      title={t("settings.host.daemon.proxy.sectionTitle")}
+      testID="host-page-proxy-section"
+    >
+      <View style={settingsStyles.card} testID="host-page-proxy-card">
+        <SettingsRow
+          label={t("settings.host.daemon.proxy.title")}
+          hint={
+            isManual
+              ? t("settings.host.daemon.proxy.manualHint")
+              : t("settings.host.daemon.proxy.systemHint")
+          }
+        >
+          <SegmentedControl<DaemonProxy["mode"]>
+            value={current.mode}
+            options={modeOptions}
+            onValueChange={changeMode}
+          />
+        </SettingsRow>
+        {isManual ? (
+          <ManualProxyAddressRow
+            initialValue={current.url}
+            resetKey={resetKey}
+            disabled={disabled}
+            canSave={canSave}
+            saving={saving}
+            showUrlError={showUrlError}
+            showHint={!showSavedAlert}
+            onChangeUrl={changeUrl}
+            onSave={save}
+          />
+        ) : null}
+        {!isManual && dirty ? (
+          <SystemProxySaveRow
+            saving={saving}
+            canSave={canSave}
+            onCancel={resetDraft}
+            onSave={save}
+          />
+        ) : null}
+        <ProxyFeedbackAlert failed={failed} savedNeedsRestart={showSavedAlert} />
+      </View>
+    </SettingsSection>
   );
 }
 
@@ -1333,6 +1655,38 @@ const styles = StyleSheet.create((theme) => ({
   cardAlert: {
     marginHorizontal: theme.spacing[4],
     marginBottom: theme.spacing[4],
+  },
+  proxyEditorRow: {
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[4],
+    gap: theme.spacing[2],
+  },
+  proxyFieldLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.normal,
+  },
+  proxyInputRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  proxyInputWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
+  proxyHint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  proxyError: {
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+  },
+  proxyActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
   },
   identityBadges: {
     flexDirection: "row",

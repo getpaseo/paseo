@@ -3672,6 +3672,19 @@ export const es: TranslationResources = {
           placeholder: "MiHost",
           submit: "Cambiar nombre",
         },
+        proxy: {
+          sectionTitle: "Red",
+          title: "Proxy",
+          system: "Sistema",
+          manual: "Manual",
+          systemHint: "Usar las variables de entorno de proxy heredadas",
+          manualHint: "Enrutar el tráfico del daemon a través de un proxy HTTP o HTTPS",
+          address: "Dirección del proxy",
+          hint: "Guarda y reinicia el daemon para aplicar los cambios",
+          savedRestartRequired:
+            "Configuración de proxy guardada. Reinicia el daemon para aplicar los cambios",
+          invalid: "Introduce una dirección de proxy HTTP o HTTPS sin credenciales",
+        },
         restart: {
           title: "Reiniciar demonio",
           hint: "Reinicia el proceso del demonio. La aplicación se volverá a conectar automáticamente",

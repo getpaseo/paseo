@@ -510,8 +510,10 @@ The daemon and its plugin processes honor `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_P
 share this policy. Loopback (`localhost`, `127.0.0.1`, `::1`) always goes direct.
 A proxy without a scheme uses HTTP. Invalid values and unsupported proxy schemes
 are treated as unset, with one warning naming the variable in `daemon.log`.
-Agent and terminal environments are unchanged. System proxy settings and SOCKS-only
-`ALL_PROXY` configurations are not supported.
+The host’s System mode inherits the supervisor environment, ignoring OS proxy settings.
+Manual mode sets `HTTP_PROXY` and `HTTPS_PROXY` in the worker and removes conflicting
+proxy variables. New child processes inherit these values unless they override them.
+Restart the worker after saving. Existing terminals keep their original environment.
 
 ## Deployment models
 

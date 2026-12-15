@@ -3561,6 +3561,18 @@ export const zhCN: TranslationResources = {
           placeholder: "我的 Host",
           submit: "重命名",
         },
+        proxy: {
+          sectionTitle: "网络",
+          title: "代理",
+          system: "系统",
+          manual: "手动",
+          systemHint: "使用守护进程继承的代理环境变量",
+          manualHint: "通过指定的 HTTP 或 HTTPS 代理连接",
+          address: "代理地址",
+          hint: "保存后需重启 Daemon 生效",
+          savedRestartRequired: "已保存代理设置，重启 Daemon 后生效",
+          invalid: "请输入不含账号密码的 HTTP 或 HTTPS 代理地址",
+        },
         restart: {
           title: "重启 Daemon",
           hint: "重启 Daemon 进程。应用会自动重新连接",
