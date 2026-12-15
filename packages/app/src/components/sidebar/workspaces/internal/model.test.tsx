@@ -1366,7 +1366,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     expect(ws1Renders).toBe(0);
     expect(ws2Renders).toBe(1);
 
-    // Hide and reopen with no changes: entriesStore reconciles value-equal entries -> 0 row renders!
+    // Hide and reopen with no changes: previousEntriesRef seeds from entriesStore -> 0 row renders!
     activeProp = false;
     rerender();
     visualRenders = 0;
@@ -1378,43 +1378,118 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     expect(visualRenders).toBe(0);
     expect(ws1Renders).toBe(0);
     expect(ws2Renders).toBe(0);
+
+    // Subsequent update after reopen stays converged: ws-1 still renders 0 times!
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+          [
+            "ws-2",
+            makeWorkspace({
+              id: "ws-2",
+              projectId: "prj-2",
+              projectDisplayName: "Project 2",
+              name: "ws-2-after-reopen",
+            }),
+          ],
+        ]),
+      );
+    });
+    expect(latestWs2Name).toBe("ws-2-after-reopen");
+    expect(visualRenders).toBe(0);
+    expect(ws1Renders).toBe(0);
+    expect(ws2Renders).toBe(1);
   });
 
-  it("reads shortcut badge numbers from shortcutStore without waking visualStore", () => {
+  it("reads shortcut badge numbers from shortcutStore without waking visualStore or unbadged rows", () => {
+    const workspaces = new Map(
+      Array.from({ length: 10 }, (_, index) => [
+        `ws-${index + 1}`,
+        makeWorkspace({
+          id: `ws-${index + 1}`,
+          name: `Workspace ${String(index + 1).padStart(2, "0")}`,
+          projectId: "prj-1",
+          projectDisplayName: "Project 1",
+          createdAt: new Date(Date.UTC(2026, 0, 20 - index)),
+        }),
+      ]),
+    );
     act(() => {
       seedTwoProjects();
+      seedSessionWorkspaces(SERVER_ID, workspaces);
     });
 
     let visualRenders = 0;
+    const renders = { first: 0, ninth: 0, tenth: 0 };
+    const badges: { first: number | null; ninth: number | null; tenth: number | null } = {
+      first: null,
+      ninth: null,
+      tenth: null,
+    };
     const VisualObserver = memo(function VisualObserver() {
       useSidebarVisualSnapshot();
       visualRenders += 1;
       return null;
     });
+    const ShortcutProbe = memo(function ShortcutProbe({
+      workspaceKey,
+      slot,
+    }: {
+      workspaceKey: string;
+      slot: "first" | "ninth" | "tenth";
+    }) {
+      badges[slot] = useSidebarRowShortcut(workspaceKey);
+      renders[slot] += 1;
+      return null;
+    });
 
-    const { result } = renderHook(
-      () => ({
-        first: useSidebarRowShortcut(`${SERVER_ID}:ws-1`),
-        second: useSidebarRowShortcut(`${SERVER_ID}:ws-2`),
-      }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active keyboardNavigationActive={false}>
-            <VisualObserver />
-            {children}
-          </SidebarModelProvider>
-        ),
-      },
-    );
+    renderHook(() => null, {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <SidebarModelProvider active keyboardNavigationActive={false}>
+          <VisualObserver />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-1`} slot="first" />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-9`} slot="ninth" />
+          <ShortcutProbe workspaceKey={`${SERVER_ID}:ws-10`} slot="tenth" />
+          {children}
+        </SidebarModelProvider>
+      ),
+    });
 
-    expect(result.current).toEqual({ first: null, second: null });
+    expect(badges).toEqual({ first: null, ninth: null, tenth: null });
+
+    // Hold Cmd/Alt: strictly badged rows (<=9) render; unbadged 10th row and visualStore render 0 times!
     visualRenders = 0;
-
+    renders.first = 0;
+    renders.ninth = 0;
+    renders.tenth = 0;
     act(() => {
       useKeyboardShortcutsStore.setState({ showShortcutBadges: true });
     });
 
-    expect(result.current).toEqual({ first: 1, second: 2 });
+    expect(badges).toEqual({ first: 1, ninth: 9, tenth: null });
     expect(visualRenders).toBe(0);
+    expect(renders).toEqual({ first: 1, ninth: 1, tenth: 0 });
+
+    // Unrelated keyboard store churn (e.g. Command Center open) wakes 0 rows.
+    renders.first = 0;
+    renders.ninth = 0;
+    renders.tenth = 0;
+    act(() => {
+      useKeyboardShortcutsStore.setState({ commandCenterOpen: true });
+    });
+    expect(renders).toEqual({ first: 0, ninth: 0, tenth: 0 });
+
+    // Release Cmd/Alt: strictly badged rows render; unbadged 10th row still renders 0 times!
+    act(() => {
+      useKeyboardShortcutsStore.setState({ showShortcutBadges: false, commandCenterOpen: false });
+    });
+    expect(badges).toEqual({ first: null, ninth: null, tenth: null });
+    expect(visualRenders).toBe(0);
+    expect(renders).toEqual({ first: 1, ninth: 1, tenth: 0 });
   });
 });

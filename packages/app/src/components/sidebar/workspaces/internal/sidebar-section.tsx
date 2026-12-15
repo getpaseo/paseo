@@ -98,8 +98,8 @@ export interface SidebarSectionViewProps {
 
 /**
  * One generic recursive section renderer for every sidebar section and group.
- * Switches solely on content shape (`rows | sections | empty | create`) and declared capabilities
- * (`layout`, `header`, `leading`, `more`, `order`).
+ * Resolves `section.rows` visibility (`all | collapsed | truncated`) and renders `section.body`
+ * blocks (`sections | empty | create`) purely from section data and declared layout capabilities.
  */
 export const SidebarSectionView = memo(function SidebarSectionView({
   section,
@@ -188,6 +188,7 @@ function TopLevelSectionView({
     <>
       {resolved.leading ? (
         <SidebarWorkspaceRow
+          key={resolved.leading.key}
           row={resolved.leading}
           onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
         />
@@ -263,8 +264,9 @@ function GroupSectionView({
     content = (
       <>
         {resolved.leading ? (
-          <View testID={resolved.leadingListTestID ?? undefined}>
+          <View testID={resolved.leadingListTestID}>
             <SidebarWorkspaceRow
+              key={resolved.leading.key}
               row={resolved.leading}
               onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
             />
@@ -285,6 +287,7 @@ function GroupSectionView({
       <View testID={resolved.listTestID}>
         {resolved.leading ? (
           <SidebarWorkspaceRow
+            key={resolved.leading.key}
             row={resolved.leading}
             onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
           />
@@ -308,6 +311,7 @@ function GroupSectionView({
       <>
         {resolved.leading ? (
           <SidebarWorkspaceRow
+            key={resolved.leading.key}
             row={resolved.leading}
             onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
           />

@@ -126,6 +126,17 @@ function areMarksEqual(a: Mark | null, b: Mark | null): boolean {
   return true;
 }
 
+function areProjectHostTargetEqual(
+  left: SidebarProjectHostTarget,
+  right: SidebarProjectHostTarget,
+): boolean {
+  return (
+    left.serverId === right.serverId &&
+    left.projectId === right.projectId &&
+    left.iconWorkingDir === right.iconWorkingDir
+  );
+}
+
 function areProjectHostTargetsEqual(
   a: readonly SidebarProjectHostTarget[],
   b: readonly SidebarProjectHostTarget[],
@@ -133,13 +144,7 @@ function areProjectHostTargetsEqual(
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    const left = a[i]!;
-    const right = b[i]!;
-    if (
-      left.serverId !== right.serverId ||
-      left.projectId !== right.projectId ||
-      left.iconWorkingDir !== right.iconWorkingDir
-    ) {
+    if (!areProjectHostTargetEqual(a[i]!, b[i]!)) {
       return false;
     }
   }
@@ -161,8 +166,8 @@ function areCreateTargetsEqual(a: CreateTarget | null, b: CreateTarget | null): 
       a.displayName === b.displayName &&
       a.testID === b.testID &&
       a.ghostTestID === b.ghostTestID &&
-      areArraysShallowEqual(a.connectedServerIds, b.connectedServerIds) &&
-      areProjectHostTargetsEqual(a.hosts, b.hosts)
+      areProjectHostTargetEqual(a.fallbackHost, b.fallbackHost) &&
+      areProjectHostTargetsEqual(a.connectedHosts, b.connectedHosts)
     );
   }
   return false;
@@ -361,8 +366,6 @@ function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: Sidebar
       prev.project.icon === next.project.icon);
   if (
     prev.key === next.key &&
-    prev.serverId === next.serverId &&
-    prev.workspaceId === next.workspaceId &&
     projectSame &&
     areHostBadgesEqual(prev.hostBadge, next.hostBadge) &&
     prev.canPin === next.canPin
@@ -408,11 +411,11 @@ export function resolveProjectCreateHost(
   target: Extract<CreateTarget, { kind: "inProject" }>,
   activeServerId: string | null,
 ): SidebarProjectHostTarget {
-  if (activeServerId && target.connectedServerIds.includes(activeServerId)) {
-    const match = target.hosts.find((host) => host.serverId === activeServerId);
+  if (activeServerId) {
+    const match = target.connectedHosts.find((host) => host.serverId === activeServerId);
     if (match) return match;
   }
-  return target.hosts[0]!;
+  return target.fallbackHost;
 }
 
 export function resolveNoProjectCreateServerId(
@@ -430,7 +433,7 @@ export interface ResolvedSectionRows {
   items: readonly SidebarRowPlacement[];
   order: RowOrder | null;
   listTestID: string | null;
-  leadingListTestID: string | null;
+  leadingListTestID?: string;
   more: { expanded: boolean; hiddenCount: number; testID: string } | null;
 }
 
@@ -439,7 +442,6 @@ const EMPTY_RESOLVED_SECTION_ROWS: ResolvedSectionRows = {
   items: EMPTY_ROWS,
   order: null,
   listTestID: null,
-  leadingListTestID: null,
   more: null,
 };
 
@@ -462,7 +464,6 @@ export function resolveSectionVisibility(
         items: rows.items,
         order: rows.order,
         listTestID: rows.listTestID,
-        leadingListTestID: null,
         more: null,
       };
     case "collapsed": {
@@ -475,7 +476,7 @@ export function resolveSectionVisibility(
         items: EMPTY_ROWS,
         order: null,
         listTestID: null,
-        leadingListTestID: rows.leadingListTestID ?? null,
+        leadingListTestID: rows.leadingListTestID,
         more: null,
       };
     }
@@ -492,7 +493,6 @@ export function resolveSectionVisibility(
           items: rows.allItems,
           order: rows.order,
           listTestID: rows.listTestID,
-          leadingListTestID: null,
           more: canToggle
             ? { expanded: rows.expanded, hiddenCount, testID: rows.moreTestID }
             : null,
@@ -503,7 +503,6 @@ export function resolveSectionVisibility(
         items: rows.baselineItems,
         order: rows.order,
         listTestID: rows.listTestID,
-        leadingListTestID: null,
         more: { expanded: false, hiddenCount, testID: rows.moreTestID },
       };
     }
@@ -651,7 +650,7 @@ function aggregateCollapsedProjectStatus(
 
 export function collectVisibleKeys(
   sections: readonly SidebarSection[],
-  activeSelectionKey: string | null = null,
+  activeSelectionKey: string | null,
 ): string[] {
   const keys: string[] = [];
   const visit = (section: SidebarSection) => {
@@ -781,8 +780,6 @@ function createRowBuilders(args: {
   ): SidebarRowPlacement =>
     reuseRow(reuse, sectionKey, {
       key: entry.workspaceKey,
-      serverId: entry.serverId,
-      workspaceId: entry.workspaceId,
       project,
       hostBadge: input.badges.get(entry.serverId) ?? null,
       canPin: input.pinning.has(entry.serverId),
@@ -1280,20 +1277,17 @@ function buildProjectModeBody(args: {
     const collapsed = input.collapsedProjectKeys.has(project.viewKey);
     const projectExpanded = input.expanded.has(project.viewKey);
     const capableHosts = resolveCapableProjectHosts(project, supportsMultiplicityByServerId);
-    const connectedServerIds = capableHosts
-      .map((host) => host.serverId)
-      .filter((serverId) => input.connected.has(serverId));
-    const createTarget: Extract<CreateTarget, { kind: "inProject" }> | null =
-      capableHosts.length > 0
-        ? {
-            kind: "inProject",
-            hosts: capableHosts,
-            connectedServerIds,
-            displayName: project.projectName,
-            testID: `sidebar-project-new-worktree-${project.viewKey}`,
-            ghostTestID: `sidebar-project-new-workspace-row-${project.viewKey}`,
-          }
-        : null;
+    const fallbackHost = capableHosts[0];
+    const createTarget: Extract<CreateTarget, { kind: "inProject" }> | null = fallbackHost
+      ? {
+          kind: "inProject",
+          fallbackHost,
+          connectedHosts: capableHosts.filter((host) => input.connected.has(host.serverId)),
+          displayName: project.projectName,
+          testID: `sidebar-project-new-worktree-${project.viewKey}`,
+          ghostTestID: `sidebar-project-new-workspace-row-${project.viewKey}`,
+        }
+      : null;
 
     let projectRows: SectionRowVisibility | null = null;
     let body: readonly Block[] = EMPTY_BLOCKS;

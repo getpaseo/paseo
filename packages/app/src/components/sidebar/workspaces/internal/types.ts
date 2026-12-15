@@ -30,10 +30,10 @@ export interface SectionOrder {
 export type CreateTarget =
   | {
       kind: "inProject";
-      /** Capable hosts (worktree-supported or multiplicity-enabled) in fallback order. Non-empty. */
-      hosts: readonly SidebarProjectHostTarget[];
-      /** Subset of `hosts` serverIds currently online; preferred when active. */
-      connectedServerIds: readonly string[];
+      /** Default capable host when the active workspace's host is not an online capable host. */
+      fallbackHost: SidebarProjectHostTarget;
+      /** Online capable hosts; preferred when matching the active workspace's host. */
+      connectedHosts: readonly SidebarProjectHostTarget[];
       displayName: string;
       testID: string;
       ghostTestID: string;
@@ -73,8 +73,6 @@ export interface Header {
 
 export interface SidebarRowPlacement {
   key: string;
-  serverId: string;
-  workspaceId: string;
   project: { name: string; icon: string | null } | null;
   hostBadge: HostBadgeModel | null;
   canPin: boolean;

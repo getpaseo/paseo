@@ -165,6 +165,10 @@ function findSection(sections: readonly SidebarSection[], key: string): SidebarS
   return undefined;
 }
 
+function workspaceIdFromKey(key: string): string {
+  return key.slice(key.indexOf(":") + 1);
+}
+
 function sectionRowIds(
   section: SidebarSection | undefined,
   activeSelectionKey: string | null = null,
@@ -172,8 +176,8 @@ function sectionRowIds(
   if (!section) return [];
   const resolved = resolveSectionVisibility(section.rows, activeSelectionKey);
   const ids: string[] = [];
-  if (resolved.leading) ids.push(resolved.leading.workspaceId);
-  for (const row of resolved.items) ids.push(row.workspaceId);
+  if (resolved.leading) ids.push(workspaceIdFromKey(resolved.leading.key));
+  for (const row of resolved.items) ids.push(workspaceIdFromKey(row.key));
   return ids;
 }
 
@@ -202,7 +206,7 @@ function childSectionsOf(section: SidebarSection | undefined): SidebarSection[] 
 }
 
 function rowWorkspaceIds(rows: readonly SidebarRowPlacement[]): string[] {
-  return rows.map((row) => row.workspaceId);
+  return rows.map((row) => workspaceIdFromKey(row.key));
 }
 
 function sectionKeys(sections: readonly SidebarSection[]): string[] {
@@ -352,7 +356,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
 
       const workspaces = findSection(projection.sections, "section:workspaces")!;
       const resolvedWorkspaces = resolveSectionVisibility(workspaces.rows, activeKey);
-      expect(resolvedWorkspaces.leading?.workspaceId).toBe("unpinned");
+      expect(resolvedWorkspaces.leading?.key).toBe("srv:unpinned");
       expect(resolvedWorkspaces.leading?.project?.name).toBe("Project");
       expect(resolvedWorkspaces.items).toEqual([]);
 
@@ -444,7 +448,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       );
       const section = findSection(projection.sections, "project:project")!;
       const resolved = resolveSectionVisibility(section.rows, "srv:w-8");
-      expect(resolved.leading?.workspaceId).toBe("w-8");
+      expect(resolved.leading?.key).toBe("srv:w-8");
       expect(projection.shortcuts.shortcutIndexByWorkspaceKey.get("srv:w-8")).toBe(8);
       expect(rowWorkspaceIds(resolved.items)).toEqual([
         "w-1",
@@ -790,19 +794,18 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
     });
 
     it("resolves preferred online capable host imperatively for multi-host project and No project create targets", () => {
+      const host1 = { serverId: "srv-1", projectId: "prj-1", iconWorkingDir: "/repo/a" };
+      const host2 = { serverId: "srv-2", projectId: "prj-2", iconWorkingDir: "/repo/b" };
       const target = {
         kind: "inProject" as const,
-        hosts: [
-          { serverId: "srv-1", projectId: "prj-1", iconWorkingDir: "/repo/a" },
-          { serverId: "srv-2", projectId: "prj-2", iconWorkingDir: "/repo/b" },
-        ],
-        connectedServerIds: ["srv-2"],
+        fallbackHost: host1,
+        connectedHosts: [host2],
         displayName: "Project",
         testID: "test",
         ghostTestID: "ghost",
       };
       expect(resolveProjectCreateHost(target, "srv-2").serverId).toBe("srv-2");
-      // Offline active host falls back to the first capable host.
+      // Offline active host falls back to fallbackHost.
       expect(resolveProjectCreateHost(target, "srv-1").serverId).toBe("srv-1");
       expect(resolveProjectCreateHost(target, null).serverId).toBe("srv-1");
 

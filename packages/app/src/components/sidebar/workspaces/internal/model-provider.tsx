@@ -23,8 +23,6 @@ import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
-import { areSidebarWorkspaceEntriesEqual } from "@/hooks/sidebar-workspaces-view-model";
-import { useShowShortcutBadges } from "@/hooks/use-show-shortcut-badges";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import {
@@ -44,6 +42,7 @@ import {
   useHostRuntimeConnectionStatuses,
   useHosts,
 } from "@/runtime/host-runtime";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
@@ -115,6 +114,51 @@ class ExternalValueStore<T> {
   }
 }
 
+class KeyedListeners {
+  private readonly listenersByKey = new Map<string, Set<() => void>>();
+
+  subscribeKey = (key: string, listener: () => void) => {
+    let listeners = this.listenersByKey.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      this.listenersByKey.set(key, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.listenersByKey.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.listenersByKey.delete(key);
+      }
+    };
+  };
+
+  subscribeKeys = (keys: readonly string[], listener: () => void) => {
+    const unsubscribes = keys.map((key) => this.subscribeKey(key, listener));
+    return () => {
+      for (const unsubscribe of unsubscribes) {
+        unsubscribe();
+      }
+    };
+  };
+
+  notifyKeys(keys: readonly string[]): void {
+    if (this.listenersByKey.size === 0 || keys.length === 0) return;
+    const notified = new Set<() => void>();
+    for (const key of keys) {
+      const listeners = this.listenersByKey.get(key);
+      if (!listeners) continue;
+      for (const listener of listeners) {
+        if (!notified.has(listener)) {
+          notified.add(listener);
+          listener();
+        }
+      }
+    }
+  }
+}
+
 export interface SidebarEntriesStore {
   getSnapshot: () => ReadonlyMap<string, SidebarWorkspaceEntry>;
   getEntry: (workspaceKey: string) => SidebarWorkspaceEntry | undefined;
@@ -126,7 +170,7 @@ export interface SidebarEntriesStore {
 class SidebarEntriesStoreController implements SidebarEntriesStore {
   private snapshot: ReadonlyMap<string, SidebarWorkspaceEntry>;
   private readonly allListeners = new Set<() => void>();
-  private readonly keyListeners = new Map<string, Set<() => void>>();
+  private readonly keyedListeners = new KeyedListeners();
 
   constructor(initialSnapshot: ReadonlyMap<string, SidebarWorkspaceEntry>) {
     this.snapshot = initialSnapshot;
@@ -143,91 +187,33 @@ class SidebarEntriesStoreController implements SidebarEntriesStore {
     };
   };
 
-  subscribeKey = (workspaceKey: string, listener: () => void) => {
-    let listeners = this.keyListeners.get(workspaceKey);
-    if (!listeners) {
-      listeners = new Set();
-      this.keyListeners.set(workspaceKey, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      const current = this.keyListeners.get(workspaceKey);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) {
-        this.keyListeners.delete(workspaceKey);
-      }
-    };
-  };
+  subscribeKey = this.keyedListeners.subscribeKey;
 
-  subscribeKeys = (keys: readonly string[], listener: () => void) => {
-    for (const key of keys) {
-      let listeners = this.keyListeners.get(key);
-      if (!listeners) {
-        listeners = new Set();
-        this.keyListeners.set(key, listeners);
-      }
-      listeners.add(listener);
-    }
-    return () => {
-      for (const key of keys) {
-        const listeners = this.keyListeners.get(key);
-        if (!listeners) continue;
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          this.keyListeners.delete(key);
-        }
-      }
-    };
-  };
+  subscribeKeys = this.keyedListeners.subscribeKeys;
 
   publish(nextSnapshot: ReadonlyMap<string, SidebarWorkspaceEntry>): void {
     const prevSnapshot = this.snapshot;
     if (prevSnapshot === nextSnapshot) return;
 
-    let allUnchanged = prevSnapshot.size === nextSnapshot.size;
-    let reconciled: Map<string, SidebarWorkspaceEntry> | null = null;
     const changedKeys: string[] = [];
-
     for (const [key, nextEntry] of nextSnapshot) {
-      const prevEntry = prevSnapshot.get(key);
-      if (prevEntry === nextEntry) continue;
-      if (prevEntry && areSidebarWorkspaceEntriesEqual(prevEntry, nextEntry)) {
-        // Value-identical fresh object (e.g. after remounting the visual producer on drawer
-        // reopen): preserve the committed entry reference so unchanged rows do not re-render.
-        reconciled ??= new Map(nextSnapshot);
-        reconciled.set(key, prevEntry);
-        continue;
-      }
-      allUnchanged = false;
-      changedKeys.push(key);
-    }
-    for (const key of prevSnapshot.keys()) {
-      if (!nextSnapshot.has(key)) {
-        allUnchanged = false;
+      if (prevSnapshot.get(key) !== nextEntry) {
         changedKeys.push(key);
       }
     }
-    if (allUnchanged) return;
+    for (const key of prevSnapshot.keys()) {
+      if (!nextSnapshot.has(key)) {
+        changedKeys.push(key);
+      }
+    }
+    if (changedKeys.length === 0) return;
 
-    this.snapshot = reconciled ?? nextSnapshot;
+    this.snapshot = nextSnapshot;
 
     for (const listener of this.allListeners) {
       listener();
     }
-
-    if (this.keyListeners.size === 0 || changedKeys.length === 0) return;
-    const notified = new Set<() => void>();
-    for (const key of changedKeys) {
-      const listeners = this.keyListeners.get(key);
-      if (!listeners) continue;
-      for (const listener of listeners) {
-        if (!notified.has(listener)) {
-          notified.add(listener);
-          listener();
-        }
-      }
-    }
+    this.keyedListeners.notifyKeys(changedKeys);
   }
 }
 
@@ -251,7 +237,7 @@ function areWorkspaceRefsEqual(a: WorkspaceRef | null, b: WorkspaceRef | null): 
 
 class SidebarSelectionStoreController {
   private snapshot: SidebarSelectionSnapshot = EMPTY_SELECTION_SNAPSHOT;
-  private readonly keyListeners = new Map<string, Set<() => void>>();
+  private readonly keyedListeners = new KeyedListeners();
 
   getEffectiveKey = (): string | null => this.snapshot.effectiveKey;
 
@@ -261,43 +247,9 @@ class SidebarSelectionStoreController {
 
   isKeySelected = (workspaceKey: string): boolean => this.snapshot.effectiveKey === workspaceKey;
 
-  subscribeKey = (workspaceKey: string, listener: () => void) => {
-    let listeners = this.keyListeners.get(workspaceKey);
-    if (!listeners) {
-      listeners = new Set();
-      this.keyListeners.set(workspaceKey, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      const current = this.keyListeners.get(workspaceKey);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) {
-        this.keyListeners.delete(workspaceKey);
-      }
-    };
-  };
+  subscribeKey = this.keyedListeners.subscribeKey;
 
-  subscribeKeys = (keys: readonly string[], listener: () => void) => {
-    for (const key of keys) {
-      let listeners = this.keyListeners.get(key);
-      if (!listeners) {
-        listeners = new Set();
-        this.keyListeners.set(key, listeners);
-      }
-      listeners.add(listener);
-    }
-    return () => {
-      for (const key of keys) {
-        const listeners = this.keyListeners.get(key);
-        if (!listeners) continue;
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          this.keyListeners.delete(key);
-        }
-      }
-    };
-  };
+  subscribeKeys = this.keyedListeners.subscribeKeys;
 
   publish(next: { raw: WorkspaceRef | null; effective: WorkspaceRef | null }): void {
     const prev = this.snapshot;
@@ -315,21 +267,11 @@ class SidebarSelectionStoreController {
       effectiveKey: nextEffectiveKey,
     };
 
-    if (effectiveEqual || this.keyListeners.size === 0) return;
-    const notified = new Set<() => void>();
-    const notifyKey = (key: string | null) => {
-      if (key === null) return;
-      const listeners = this.keyListeners.get(key);
-      if (!listeners) return;
-      for (const listener of listeners) {
-        if (!notified.has(listener)) {
-          notified.add(listener);
-          listener();
-        }
-      }
-    };
-    notifyKey(prevEffectiveKey);
-    notifyKey(nextEffectiveKey);
+    if (effectiveEqual) return;
+    const changedKeys: string[] = [];
+    if (prevEffectiveKey !== null) changedKeys.push(prevEffectiveKey);
+    if (nextEffectiveKey !== null) changedKeys.push(nextEffectiveKey);
+    this.keyedListeners.notifyKeys(changedKeys);
   }
 }
 
@@ -488,7 +430,11 @@ function areListMetasEqual(a: SidebarListMeta, b: SidebarListMeta): boolean {
 
 const SidebarModelStoresContext = createContext<SidebarModelStores | null>(null);
 
-function useSidebarFilteredData(options: { entriesEnabled: boolean; demandEnabled: boolean }) {
+function useSidebarFilteredData(options: {
+  entriesEnabled: boolean;
+  demandEnabled: boolean;
+  initialPreviousEntries?: ReadonlyMap<string, SidebarWorkspaceEntry>;
+}) {
   const list = useSidebarWorkspacesList({ enabled: true, demandEnabled: options.demandEnabled });
   const showBackground = useSidebarViewStore((state) => state.showBackground);
   const groupMode = useSidebarViewStore((state) => state.groupMode);
@@ -535,10 +481,17 @@ function useSidebarFilteredData(options: { entriesEnabled: boolean; demandEnable
 
   const needsEntries =
     options.entriesEnabled || groupMode !== "project" || hasActiveLabelFilter || !showBackground;
-  const workspaceEntriesByKey = useSidebarWorkspaceEntries(list.workspacePlacements, needsEntries);
+  const workspaceEntriesByKey = useSidebarWorkspaceEntries(
+    list.workspacePlacements,
+    needsEntries,
+    options.initialPreviousEntries,
+  );
 
   const filteredWorkspaceEntriesByKey = useMemo(() => {
     if (!needsEntries) return EMPTY_WORKSPACE_ENTRIES;
+    if (showBackground && !hasActiveProjectFilter && !hasActiveLabelFilter) {
+      return workspaceEntriesByKey;
+    }
     const byProject = filterWorkspacesByProjects({
       workspaces: [...workspaceEntriesByKey.values()],
       projectFilters: resolvedProjectFilters,
@@ -548,7 +501,15 @@ function useSidebarFilteredData(options: { entriesEnabled: boolean; demandEnable
       ...labelFilter,
     });
     return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
-  }, [showBackground, labelFilter, needsEntries, resolvedProjectFilters, workspaceEntriesByKey]);
+  }, [
+    hasActiveLabelFilter,
+    hasActiveProjectFilter,
+    labelFilter,
+    needsEntries,
+    resolvedProjectFilters,
+    showBackground,
+    workspaceEntriesByKey,
+  ]);
 
   const visibleWorkspaceKeysRef = useRef<Set<string>>(new Set());
   const visibleWorkspaceKeys = useMemo(() => {
@@ -639,10 +600,10 @@ type SidebarFilteredData = ReturnType<typeof useSidebarFilteredData>;
 /**
  * Mounted while the visual sidebar is active (docked or settled overlay), or during cold-hidden
  * startup until the first loaded snapshot has been committed.
- * Owns every visual subscription (directory demand, entries, pins, selection, badges, icons,
- * host capabilities, shortcut badges) and publishes structurally shared immutable snapshots.
- * Unmounting detaches all subscriptions while leaving the last committed snapshot intact so the
- * retained native view keeps its geometry, scroll range, and gesture host with zero offscreen work.
+ * Owns structural placement, live entries, badges, icons, and host capabilities, publishing
+ * structurally shared immutable snapshots. Unmounting detaches all subscriptions while leaving
+ * the last committed snapshot intact so the retained native view keeps its geometry, scroll
+ * range, and gesture host with zero offscreen work.
  */
 function SidebarVisualProducer({
   stores,
@@ -652,7 +613,11 @@ function SidebarVisualProducer({
   demandEnabled: boolean;
 }) {
   const queryClient = useContext(QueryClientContext);
-  const data = useSidebarFilteredData({ entriesEnabled: true, demandEnabled });
+  const data = useSidebarFilteredData({
+    entriesEnabled: true,
+    demandEnabled,
+    initialPreviousEntries: stores.entriesStore.getSnapshot(),
+  });
   const shouldShowHostLabels = shouldShowSidebarHostLabels({
     projects: data.filteredProjects,
     unownedWorkspaces: data.filteredUnownedWorkspaces,
@@ -1071,7 +1036,6 @@ export function useSidebarVisualSnapshot(): SidebarVisualSnapshot {
 
 const NOOP_SUBSCRIBE = () => NOOP;
 const GET_EMPTY_ENTRIES = () => EMPTY_WORKSPACE_ENTRIES;
-const GET_NULL_SHORTCUT = () => null;
 
 export function useSidebarWorkspaceEntry(workspaceKey: string): SidebarWorkspaceEntry | undefined {
   const stores = useSidebarModelStores();
@@ -1101,24 +1065,41 @@ export function useIsSidebarRowSelected(workspaceKey: string): boolean {
 
 export function useSidebarRowShortcut(workspaceKey: string): number | null {
   const stores = useSidebarModelStores();
-  const showShortcutBadges = useShowShortcutBadges();
   const subscribe = useCallback(
-    (listener: () => void) =>
-      showShortcutBadges ? stores.shortcutStore.subscribe(listener) : NOOP,
-    [showShortcutBadges, stores],
+    (listener: () => void) => {
+      let unsubscribeShortcuts: (() => void) | null = null;
+      const syncShortcutsSubscription = () => {
+        const showing = useKeyboardShortcutsStore.getState().showShortcutBadges;
+        if (showing && !unsubscribeShortcuts) {
+          unsubscribeShortcuts = stores.shortcutStore.subscribe(listener);
+        } else if (!showing && unsubscribeShortcuts) {
+          unsubscribeShortcuts();
+          unsubscribeShortcuts = null;
+        }
+      };
+      syncShortcutsSubscription();
+      const unsubscribeKeyboard = useKeyboardShortcutsStore.subscribe((state, prevState) => {
+        if (state.showShortcutBadges === prevState.showShortcutBadges) return;
+        syncShortcutsSubscription();
+        listener();
+      });
+      return () => {
+        unsubscribeKeyboard();
+        unsubscribeShortcuts?.();
+      };
+    },
+    [stores],
   );
   const getSnapshot = useCallback(
     () =>
-      stores.shortcutStore
-        .getSnapshot()
-        .shortcutModel.shortcutIndexByWorkspaceKey.get(workspaceKey) ?? null,
+      useKeyboardShortcutsStore.getState().showShortcutBadges
+        ? (stores.shortcutStore
+            .getSnapshot()
+            .shortcutModel.shortcutIndexByWorkspaceKey.get(workspaceKey) ?? null)
+        : null,
     [stores, workspaceKey],
   );
-  return useSyncExternalStore(
-    subscribe,
-    showShortcutBadges ? getSnapshot : GET_NULL_SHORTCUT,
-    showShortcutBadges ? getSnapshot : GET_NULL_SHORTCUT,
-  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function useSidebarEntriesMap(
