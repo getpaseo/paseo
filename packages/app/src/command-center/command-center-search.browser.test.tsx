@@ -1,7 +1,7 @@
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ArchivedWorkspacePayload } from "@getpaseo/protocol/messages";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
@@ -467,6 +467,51 @@ describe("CommandCenter jank-free search", () => {
       serverId: SERVER_ID,
       workspaceId: "active-1",
     });
+  });
+
+  it("finds workspaces with no project, active and archived, without drawing a project", async () => {
+    const scratch: WorkspaceDescriptor = {
+      ...activeWorkspaceDescriptor(),
+      id: "scratch-1",
+      projectId: null,
+      projectDisplayName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: "directory",
+      workspaceDirectory: "/home/me/.paseo/workspaces/scratch-1",
+      name: "Scratch notes",
+    };
+    const workspaces = [activeWorkspaceDescriptor(), scratch];
+    setHostRuntimeState(SERVER_ID, { client: createFakeArchiveClient(requests, workspaces) });
+    seedSessionWorkspaces(SERVER_ID, new Map(workspaces.map((entry) => [entry.id, entry])));
+    const archivedScratch: ArchivedWorkspacePayload = {
+      ...archivedPayload("scratch-old", "Scratch spike", "2026-12-01T10:00:00.000Z"),
+      projectId: null,
+      projectName: null,
+      branch: null,
+    };
+    keepArchiveHead(SERVER_ID, [archivedScratch]);
+    const view = mountCommandCenter();
+
+    const input = await view.findByTestId("command-center-input");
+    await userEvent.fill(input, "scratch");
+    await resolveArchiveRequest(requests, "scratch", {
+      workspaces: [archivedScratch],
+      hasMore: false,
+    });
+
+    const activeRow = await view.findByTestId(`command-center-workspace-${SERVER_ID}:scratch-1`);
+    const archivedRow = await view.findByTestId(
+      `command-center-workspace-${SERVER_ID}:scratch-old`,
+    );
+    for (const row of [activeRow, archivedRow]) {
+      expect(within(row).getByTestId("command-center-no-project-icon")).toBeTruthy();
+      expect(row.textContent).not.toContain("paseo");
+    }
+
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(view.queryByTestId("command-center-panel")).toBeNull());
+    expect(getLastWorkspaceSelection()).toEqual({ serverId: SERVER_ID, workspaceId: "scratch-1" });
   });
 
   it("shows row-shaped skeleton on initial Archived tab load, supports empty state, search, and inline unarchive", async () => {

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { Agent as IpcAgent } from "undici";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -425,17 +426,17 @@ async function callBrowserTool(client, name, args = {}) {
   return mcpPayload(await client.callTool({ name, args }), name);
 }
 
-function readLocalCredentialHeaders(paseoHome) {
-  const token = fs.readFileSync(path.join(paseoHome, "local-credential"), "utf8").trim();
-  return { headers: { Authorization: `Bearer ${token}` } };
+function ownerRequest(paseoHome) {
+  const pidLock = JSON.parse(fs.readFileSync(path.join(paseoHome, "paseo.pid"), "utf8"));
+  return { dispatcher: new IpcAgent({ socketPath: pidLock.ownerEndpoint }) };
 }
 
 async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
   const transport = new StreamableHTTPClientTransport(
     new URL(
-      `http://127.0.0.1:${daemonPort}/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
+      `http://127.0.0.1:${daemonPort}/_internal/mcp/agents?callerAgentId=${encodeURIComponent(callerAgentId)}`,
     ),
-    { requestInit: readLocalCredentialHeaders(paseoHome) },
+    { requestInit: ownerRequest(paseoHome) },
   );
   return experimental_createMCPClient({ transport });
 }
@@ -684,8 +685,8 @@ async function verifyLocalUploadContainment({ client, targetUrl, workspaceDir, r
 
 async function createCallerAgent(daemonPort, paseoHome, workspaceId = workspaceIds[0]) {
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${daemonPort}/mcp/agents`),
-    { requestInit: readLocalCredentialHeaders(paseoHome) },
+    new URL(`http://127.0.0.1:${daemonPort}/_internal/mcp/agents`),
+    { requestInit: ownerRequest(paseoHome) },
   );
   const client = await experimental_createMCPClient({ transport });
   try {

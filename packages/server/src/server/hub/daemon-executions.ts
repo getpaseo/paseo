@@ -200,7 +200,7 @@ export class DaemonExecutions implements HubExecutionAgents {
           toolPolicy: unattendedToolPolicy(input.toolPolicy),
         },
         worktree: toCreateAgentWorktree(input.worktree),
-        notifyOnFinish: false,
+        subscribe: false,
         owner,
         onWorktreeCreated: (worktree) => {
           createdWorktree = worktree;

@@ -1,7 +1,7 @@
 import type { AgentSessionConfig, McpServerConfig } from "./agent-sdk-types.js";
 
 export const PASEO_MCP_SERVER_NAME = "paseo";
-const PASEO_MCP_PATHNAME = "/mcp/agents";
+const PASEO_MCP_PATHNAMES = new Set(["/_internal/mcp/agents", "/mcp/agents"]);
 
 export function hasInternalPaseoMcpServer(config: AgentSessionConfig): boolean {
   const paseoServer = config.mcpServers?.[PASEO_MCP_SERVER_NAME];
@@ -36,7 +36,7 @@ export function withRuntimePaseoMcpServer(params: {
   mcpBaseUrl: string | null;
   /**
    * Per-agent capability token authenticating the injected connection to the
-   * daemon's `/mcp/agents` endpoint and binding the caller identity server-side.
+   * daemon's `/_internal/mcp/agents` endpoint and binding the caller identity server-side.
    */
   mcpAuthToken: string | null;
 }): AgentSessionConfig {
@@ -66,7 +66,7 @@ function isInternalPaseoMcpServer(config: McpServerConfig): boolean {
   }
 
   try {
-    return new URL(config.url).pathname === PASEO_MCP_PATHNAME;
+    return PASEO_MCP_PATHNAMES.has(new URL(config.url).pathname);
   } catch {
     return false;
   }

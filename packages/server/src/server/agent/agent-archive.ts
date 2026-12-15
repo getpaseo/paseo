@@ -6,15 +6,21 @@ interface BuildArchivedAgentRecordOptions {
   archivedAt: string;
   /** When this archive happened. Re-archiving keeps the original archivedAt but still records it. */
   updatedAt: string;
+  /** Queued message IDs admitted before this archive whose durable clear is pending. */
+  archivedQueueIds?: readonly string[];
 }
 
 export function buildArchivedAgentRecord(
   record: StoredAgentRecord,
   options: BuildArchivedAgentRecordOptions,
 ): ArchivedStoredAgentRecord {
+  const archivedQueueIds = Array.from(
+    new Set([...(record.archivedQueueIds ?? []), ...(options.archivedQueueIds ?? [])]),
+  );
   return {
     ...record,
     archivedAt: options.archivedAt,
+    ...(archivedQueueIds.length ? { archivedQueueIds } : {}),
     updatedAt: latestTimestamp(record.updatedAt, options.updatedAt),
     lastStatus: normalizeArchivedStatus(record.lastStatus),
     requiresAttention: false,

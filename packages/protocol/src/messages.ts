@@ -51,6 +51,25 @@ import {
 } from "./tunnels.js";
 export * from "./tunnels.js";
 import {
+  McpServerAccessChangedSchema,
+  McpServerAccessListRequestSchema,
+  McpServerAccessListResponseSchema,
+  McpServerApprovalCodesCreateRequestSchema,
+  McpServerApprovalCodesCreateResponseSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalsDecideResponseSchema,
+  McpServerConfigureRequestSchema,
+  McpServerConfigureResponseSchema,
+  McpServerCredentialsRevokeRequestSchema,
+  McpServerCredentialsRevokeResponseSchema,
+  McpServerGetStatusRequestSchema,
+  McpServerGetStatusResponseSchema,
+  McpServerStatusChangedSchema,
+  McpServerTokensCreateRequestSchema,
+  McpServerTokensCreateResponseSchema,
+} from "./mcp-server.js";
+export * from "./mcp-server.js";
+import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
   PluginListingDetailSchema,
@@ -1080,6 +1099,12 @@ export const AgentSnapshotPayloadSchema = z.object({
    * notification from. Absent from a daemon that predates it; clients then use `backgroundWork`.
    */
   waitingOn: z.number().int().nonnegative().optional(),
+  /**
+   * Subset of `waitingOn` backed by work on this host (counted background work plus local awaited
+   * agents, excluding remote-host subscriptions). Used by cross-host subscribers so mutual
+   * cross-host subscriptions cannot cycle. Absent from older daemons.
+   */
+  localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
   capabilities: AgentCapabilityFlagsSchema,
@@ -2765,8 +2790,8 @@ export const WorkspaceRecoveryRestoreResponseSchema = z.object({
 
 export const ArchivedWorkspacePayloadSchema = z.object({
   workspaceId: z.string(),
-  projectId: z.string(),
-  projectName: z.string(),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
   name: z.string(),
   branch: z.string().nullable(),
   archivedAt: z.string(),
@@ -3421,6 +3446,10 @@ export const WorkspaceCreateRequestSchema = z.object({
       projectId: z.string().optional(),
     }),
     z.object({
+      // Daemon allocates an isolated directory under $PASEO_HOME/workspaces/<workspaceId>.
+      kind: z.literal("managed_directory"),
+    }),
+    z.object({
       kind: z.literal("worktree"),
       // The project whose repo the worktree is cut from.
       cwd: z.string().optional(),
@@ -4031,6 +4060,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposuresListRequestSchema,
   TunnelExposureOpenRequestSchema,
   TunnelExposureCloseRequestSchema,
+  McpServerGetStatusRequestSchema,
+  McpServerConfigureRequestSchema,
+  McpServerAccessListRequestSchema,
+  McpServerTokensCreateRequestSchema,
+  McpServerCredentialsRevokeRequestSchema,
+  McpServerApprovalsDecideRequestSchema,
+  McpServerApprovalCodesCreateRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -4567,6 +4603,10 @@ export const ServerInfoStatusPayloadSchema = z
         pluginNotifications: z.boolean().optional(),
         // COMPAT(tunnelProviders): added in v0.18.0, remove gate after 2027-06-01.
         tunnelProviders: z.boolean().optional(),
+        // COMPAT(mcpServer): added in v0.21.4, remove gate after 2027-06-14.
+        mcpServer: z.boolean().optional(),
+        // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
+        mcpServerOAuth: z.boolean().optional(),
         // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
         // Daemons with tunnelProviders but not this flag neither report a script's tunnel
         // nor close it when the service stops.
@@ -4722,6 +4762,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentMessageQueue: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
+        // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
+        projectlessWorkspaces: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: z.boolean().optional(),
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.
@@ -5051,8 +5093,8 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Informational creation ancestry; independent of placement and lifecycle.
     parentWorkspaceId: z.string().optional(),
     id: z.string(),
-    projectId: z.string(),
-    projectDisplayName: z.string(),
+    projectId: z.string().nullable(),
+    projectDisplayName: z.string().nullable(),
     // COMPAT(projectCustomName): added in v0.1.76, drop the optional gate when floor >= v0.1.76.
     // When the user has renamed a project, projectDisplayName carries the resolved
     // value (customName) and projectCustomName mirrors the raw override so the
@@ -5061,14 +5103,14 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Identifies the project's stored custom icon; null means automatic.
     // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
     projectCustomIconRevision: z.string().nullable().optional(),
-    projectRootPath: z.string(),
+    projectRootPath: z.string().nullable(),
     workspaceDirectory: z.string().optional(),
     // COMPAT(workspaceSetupObservation): added in v0.12.0, remove optional after 2027-04-19.
     setupStatus: z.enum(["running", "completed", "failed", "blocked"]).nullable().optional(),
     // COMPAT(worktreeSlug): added in v0.2.6, remove optional after 2027-01-31.
     // Present only for Paseo-owned worktrees; this is the basename of their root directory.
     worktreeSlug: z.string().optional(),
-    projectKind: z.enum(["git", "non_git", "directory"]),
+    projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
     // COMPAT(workspaces): keep legacy directory workspace kind parseable.
     workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
     name: z.string(),
@@ -5135,7 +5177,7 @@ export const WorkspaceDescriptorPayloadSchema = z
   })
   .transform((workspace) => ({
     ...workspace,
-    workspaceDirectory: workspace.workspaceDirectory ?? workspace.projectRootPath,
+    workspaceDirectory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? "",
   }));
 
 export const AgentUpdateMessageSchema = z.object({
@@ -5204,7 +5246,7 @@ export type AgentSearchMatch = z.infer<typeof AgentSearchMatchSchema>;
 
 const AgentDirectoryResponseEntrySchema = z.object({
   agent: AgentSnapshotPayloadSchema,
-  project: ProjectPlacementPayloadSchema,
+  project: ProjectPlacementPayloadSchema.nullable(),
   // Legacy relevance metadata remains accepted from older daemons.
   // Current history responses use the requested chronological sort.
   searchScore: z.number().optional(),
@@ -8506,6 +8548,15 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposureChangedSchema,
   TunnelExposureOpenResponseSchema,
   TunnelExposureCloseResponseSchema,
+  McpServerGetStatusResponseSchema,
+  McpServerStatusChangedSchema,
+  McpServerConfigureResponseSchema,
+  McpServerAccessListResponseSchema,
+  McpServerAccessChangedSchema,
+  McpServerTokensCreateResponseSchema,
+  McpServerCredentialsRevokeResponseSchema,
+  McpServerApprovalsDecideResponseSchema,
+  McpServerApprovalCodesCreateResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,
@@ -9352,6 +9403,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.pluginTimelineItems]: z.boolean().optional(),
       [CLIENT_CAPS.timelineProviderSwitches]: z.boolean().optional(),
       [CLIENT_CAPS.backgroundAgents]: z.boolean().optional(),
+      [CLIENT_CAPS.projectlessWorkspaces]: z.boolean().optional(),
       [CLIENT_CAPS.browserHost]: BrowserAutomationHostCapabilitySchema.optional(),
       // COMPAT(frameCodecs): added in v0.20.0, keep optional while older clients omit frame codecs.
       [CLIENT_CAPS.frameCodecs]: z.array(z.string().min(1)).optional(),

@@ -420,7 +420,7 @@ test("Hub-dispatched root executions and MCP-spawned subagents auto-deny unexpec
         provider: "codex/gpt-5.4",
         title: "Hub reviewer subagent",
         modeId: "default",
-        notifyOnFinish: true,
+        subscribe: true,
         initialPrompt: "Run echo hello",
       });
 

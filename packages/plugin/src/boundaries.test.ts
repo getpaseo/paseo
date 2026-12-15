@@ -929,6 +929,21 @@ describe("plugin subscription SDK boundary", () => {
 });
 
 describe("sidebar data SDK boundary", () => {
+  it("keeps a project's kind non-null while a workspace may have no project", () => {
+    expect(
+      typeErrors(`
+      import type { PluginProjectSnapshot, PluginWorkspaceSnapshot } from "@getpaseo/plugin";
+      function read(project: PluginProjectSnapshot, workspace: PluginWorkspaceSnapshot) {
+        const kind: "git" | "non_git" | "directory" = project.kind;
+        const workspaceProjectKind: PluginProjectSnapshot["kind"] | null = workspace.projectKind;
+        // @ts-expect-error a project always has a kind
+        const missing: PluginProjectSnapshot["kind"] = null;
+        void kind; void workspaceProjectKind; void missing;
+      }
+    `),
+    ).toEqual([]);
+  });
+
   it("accepts references and preserves string-id panel consumers", () => {
     expect(
       typeErrors(`
@@ -938,6 +953,15 @@ describe("sidebar data SDK boundary", () => {
         const snapshot: PluginWorkspaceSnapshot | null = useWorkspace(workspace);
         const workspaceIssues: unknown = snapshot?.metadata.issues;
         void workspaceIssues;
+        if (snapshot) {
+          const owner: ProjectRef | null = snapshot.project;
+          const projectFields: [string | null, string | null, string | null, "git" | "non_git" | "directory" | null] = [snapshot.projectId, snapshot.projectDisplayName, snapshot.projectRootPath, snapshot.projectKind];
+          // @ts-expect-error a workspace may belong to no project
+          const projectKey: string = snapshot.project.key;
+          void owner; void projectFields; void projectKey;
+        }
+        const ownedBy: readonly WorkspaceRef[] = useWorkspaces({ where: item => item.project?.key === "project-key" });
+        void ownedBy;
         const title: string | null = useWorkspace("workspace", item => item.name);
         const status = useAgent(agent, item => ({ status: item.status }), (a, b) => a?.status === b?.status);
         const agentSnapshot = useAgent(agent);
@@ -1721,6 +1745,50 @@ describe("project icon SDK boundary", () => {
         return () => {};
       }
       function navigationRefCheck() {}
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("usage source SDK boundary", () => {
+  it("accepts UsageSourceRegistration with and without optional locatorEnvKeys", () => {
+    expect(
+      typeErrors(`
+      import { z } from "zod";
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
+
+      export default function contribute(server: PluginServerContext) {
+        const legacy: UsageSourceRegistration = {
+          id: "legacy-usage",
+          label: "Legacy",
+          providers: ["acme"],
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        };
+        server.registerUsageSource(legacy);
+        server.registerUsageSource({
+          id: "declared-usage",
+          label: "Declared",
+          provider: "acme",
+          providers: ["acme"],
+          locatorEnvKeys: ["ACME_CONFIG_DIR"] as const,
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        });
+        server.registerUsageSource({
+          id: "bad-locator-keys",
+          label: "Bad",
+          // @ts-expect-error locatorEnvKeys must be string[]
+          locatorEnvKeys: [123],
+          input: z.object({}),
+          discover: async () => [],
+          fetch: async () => ({ status: "available", windows: [] }),
+        });
+        return () => {};
+      }
     `),
     ).toEqual([]);
   });

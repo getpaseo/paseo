@@ -325,11 +325,10 @@ test("supervised daemon exits non-zero without boot-looping when a required plug
       )
       .toBe(true);
 
-    const token = (await readFile(path.join(paseoHome, "local-credential"), "utf8")).trim();
     const client = new DaemonClient({
       url: `ws://${listen}/ws`,
       appVersion: "0.20.4",
-      authToken: token,
+
       reconnect: { enabled: false },
     });
     await client.connect();

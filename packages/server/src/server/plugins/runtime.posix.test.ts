@@ -2335,6 +2335,37 @@ export default function contribute(server) {
   }
 });
 
+it.each([
+  { label: "empty string", value: '[""]' },
+  { label: "whitespace-only string", value: '["   "]' },
+  { label: "non-string element", value: "[123]" },
+])("rejects invalid locatorEnvKeys ($label) at usage source registration", async ({ value }) => {
+  const directory = await createPlugin(
+    "invalid-locator-env-keys",
+    `
+export default function contribute(server) {
+  server.registerUsageSource({
+    id: "invalid-locators",
+    label: "Invalid locators",
+    locatorEnvKeys: ${value},
+    input: { parseAsync: async (value) => value },
+    discover: async () => [],
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  return () => {};
+}
+`,
+  );
+  const runtime = createTestRuntime();
+  try {
+    await expect(runtime.startPlugin("invalid-locator-env-keys", directory)).rejects.toThrow(
+      "Invalid usage source: invalid-locators",
+    );
+  } finally {
+    await runtime.stopAll();
+  }
+});
+
 const examplesDirectory = fileURLToPath(
   new URL("../../../../../plugin-examples/", import.meta.url),
 );

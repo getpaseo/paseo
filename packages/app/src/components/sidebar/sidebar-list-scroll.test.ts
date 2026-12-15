@@ -107,21 +107,12 @@ describe("sidebar native scroll gesture exclusivity", () => {
       "closeGestureRef",
     );
 
-    const workspaceList = parseTsx("../sidebar-workspace-list.tsx");
-    const workspaceDraggableLists = collectJsxOpeningElements(workspaceList, "DraggableList");
-    // Workspace list inside a project, project list, and pinned chats list.
-    expect(workspaceDraggableLists).toHaveLength(3);
-    for (const list of workspaceDraggableLists) {
-      expect(getJsxAttributeExpression(workspaceList, list, "simultaneousGestureRef")).toBe(
-        "parentGestureRef",
-      );
-    }
-
-    const statusList = parseTsx("./sidebar-status-list.tsx");
-    const statusDraggableLists = collectJsxOpeningElements(statusList, "DraggableList");
-    expect(statusDraggableLists).toHaveLength(1);
+    const dragSequence = parseTsx("./workspaces/internal/sidebar-drag-sequence.tsx");
+    const draggableLists = collectJsxOpeningElements(dragSequence, "DraggableList");
+    // Single drag adapter used for pins, manual workspace children, and whole projects.
+    expect(draggableLists).toHaveLength(1);
     expect(
-      getJsxAttributeExpression(statusList, statusDraggableLists[0], "simultaneousGestureRef"),
+      getJsxAttributeExpression(dragSequence, draggableLists[0], "simultaneousGestureRef"),
     ).toBe("parentGestureRef");
 
     const nativeDraggableList = parseTsx("../draggable-list.native.tsx");

@@ -91,7 +91,9 @@ describe("daemon web UI bootstrap", () => {
       webUi: { enabled: true, distDir },
     });
     const origin = `http://127.0.0.1:${daemonHandle.port}`;
-    const metadata = await fetch(`${origin}/.well-known/oauth-protected-resource/mcp/agents`);
+    const metadata = await fetch(
+      `${origin}/.well-known/oauth-protected-resource/_internal/mcp/agents`,
+    );
     expect(metadata.status).toBe(404);
     expect(metadata.headers.get("content-type")).toBe("application/json; charset=utf-8");
     expect(await metadata.json()).toEqual({ error: "Not found" });

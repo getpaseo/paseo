@@ -170,11 +170,19 @@ async function main(): Promise<void> {
       : undefined,
     restartOnCrash: true,
     logFile: supervisorLogFile,
-    onWorkerReady: async ({ listen, serverId }) => {
-      await updatePidLock(paseoHome, { listen, serverId }, { ownerPid: process.pid });
+    onWorkerReady: async ({ listen, serverId, ownerEndpoint }) => {
+      await updatePidLock(
+        paseoHome,
+        { listen, serverId, ...(ownerEndpoint ? { ownerEndpoint } : {}) },
+        { ownerPid: process.pid },
+      );
     },
     onWorkerExit: () =>
-      updatePidLock(paseoHome, { listen: null, serverId: null }, { ownerPid: process.pid }),
+      updatePidLock(
+        paseoHome,
+        { listen: null, serverId: null, ownerEndpoint: undefined },
+        { ownerPid: process.pid },
+      ),
     onSupervisorExit: releaseLock,
     cleanupTerminals: async (log) => {
       const result = await reapTerminalWorkers({ paseoHome, log });

@@ -25,6 +25,7 @@ import {
 } from "./state";
 import { isWeb } from "@/constants/platform";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+export { selectPresentedMobilePanel } from "./state";
 export type {
   DesktopSidebarState,
   LeftSidebarPresentation,
@@ -73,6 +74,8 @@ export interface PanelState {
   // Actions
   toggleFocusMode: () => void;
   exitFocusMode: () => void;
+  closeWorkspaceSidebar: () => void;
+  finishWorkspaceClose: (revision: number) => void;
   showMobileAgent: () => void;
   showMobileAgentList: () => void;
   snapMobileAgentList: () => void;
@@ -153,6 +156,22 @@ export const usePanelStore = create<PanelState>()(
             : state,
         ),
 
+      closeWorkspaceSidebar: () =>
+        set((state) => {
+          if (state.mobilePanel.target !== "agent-list") return state;
+          return {
+            mobilePanel: {
+              ...setMobilePanelTarget(state.mobilePanel, "agent"),
+              closingWorkspaceSidebar: true,
+            },
+          };
+        }),
+      finishWorkspaceClose: (revision) =>
+        set((state) => {
+          if (!state.mobilePanel.closingWorkspaceSidebar || state.mobilePanel.revision !== revision)
+            return state;
+          return { mobilePanel: { target: "agent", revision } };
+        }),
       showMobileAgent: () => set((state) => setMobilePanelTargetPatch(state, "agent")),
 
       showMobileAgentList: () => set((state) => setMobilePanelTargetPatch(state, "agent-list")),

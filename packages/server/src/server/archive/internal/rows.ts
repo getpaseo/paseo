@@ -34,16 +34,29 @@ export function projectNamesOf(projects: readonly PersistedProjectRecord[]): Map
 
 /**
  * Archived workspaces the host can still restore, latest archive first. A workspace whose
- * project was removed is left out.
+ * project was removed is left out. A projectless workspace has no project to lose, and a client
+ * that cannot show one never counts it toward a page (`includeProjectless: false`).
  */
 export function archivedCandidates(
   workspaces: readonly PersistedWorkspaceRecord[],
   projectNames: ReadonlyMap<string, string>,
+  options: { includeProjectless: boolean } = { includeProjectless: true },
 ): ArchivedRecord[] {
   return workspaces
     .filter(isArchived)
-    .filter((workspace) => projectNames.has(workspace.projectId))
+    .filter((workspace) =>
+      workspace.projectId === null
+        ? options.includeProjectless
+        : projectNames.has(workspace.projectId),
+    )
     .sort(latestArchiveFirst);
+}
+
+export function projectNameOf(
+  workspace: PersistedWorkspaceRecord,
+  projectNames: ReadonlyMap<string, string>,
+): string | null {
+  return workspace.projectId === null ? null : (projectNames.get(workspace.projectId) ?? null);
 }
 
 /**
@@ -80,7 +93,7 @@ export async function agentsOfWorkspaces(
 
 export function toArchivedWorkspacePayload(input: {
   workspace: ArchivedRecord;
-  projectName: string;
+  projectName: string | null;
   agents: readonly StoredAgentRecord[];
 }): ArchivedWorkspacePayload {
   return {

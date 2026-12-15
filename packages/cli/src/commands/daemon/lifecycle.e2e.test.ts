@@ -239,7 +239,7 @@ describe.concurrent("daemon lifecycle", () => {
     }
   }, 30_000);
 
-  test("local status uses the credential and reports the server id of a password-protected daemon", async () => {
+  test("local status and restart use IPC while explicit loopback requires the password", async () => {
     const f = await fixture();
     const home = f.homes[0]!;
     try {
@@ -249,7 +249,16 @@ describe.concurrent("daemon lifecycle", () => {
       config.daemon.auth = { password: await hashDaemonPassword("secret") };
       await writeFile(configPath, JSON.stringify(config));
       await f.ok(["start", "--home", home, "--timeout", "30"]);
-      const authenticated = await f.liveStatus(home, { PASEO_PASSWORD: "secret" });
+      const local = await f.liveStatus(home);
+      const args = ["daemon", "status", "--host", local.listen];
+      const denied = await f.run(["--json", ...args], { PASEO_HOME: home });
+      expect(denied.code).toBe(1);
+      expect(denied.stderr).toContain("AUTH_REQUIRED");
+      const authenticated = await f.ok(args, { PASEO_PASSWORD: "secret" });
+      expect(authenticated.serverId).toBe(local.serverId);
+      const restarted = await f.ok(["restart", "--home", home, "--timeout", "30"]);
+      expect(restarted.previousWorkerPid).toBe(local.workerPid);
+      expect(restarted.workerPid).not.toBe(local.workerPid);
       expect(await f.ok(["daemon", "status", "--home", home])).toMatchObject({
         connectedDaemon: "reachable",
         serverId: authenticated.serverId,
