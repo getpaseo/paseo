@@ -384,6 +384,52 @@ describe("ToastViewport", () => {
     expect(alert.getBoundingClientRect().top).toBe(defaultTop);
     expect(Number.parseFloat(getComputedStyle(slot).left)).toBe(defaultLeft);
   });
+
+  it("updates a toast in place with the same updateKey without resetting its dismiss timer", () => {
+    vi.useFakeTimers();
+    const { api: toast } = mountToastHost();
+    const updateKey = {};
+    let dismissCount = 0;
+
+    act(() => {
+      toast.show("Workspace archived", {
+        durationMs: 6000,
+        updateKey,
+        onDismiss: () => {
+          dismissCount += 1;
+        },
+      });
+    });
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(shownMessage()).toBe("Workspace archived");
+    expect(dismissCount).toBe(0);
+
+    // Updating in place with the same updateKey updates copy without resetting the 6s timer.
+    act(() => {
+      toast.show("Workspace archived. Folder left behind", {
+        variant: "warning",
+        durationMs: 6000,
+        updateKey,
+        onDismiss: () => {
+          dismissCount += 1;
+        },
+      });
+    });
+    expect(shownMessage()).toBe("Workspace archived. Folder left behind");
+    expect(dismissCount).toBe(0);
+
+    // Only the remaining 2000ms elapses before the toast dismisses.
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(dismissCount).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(dismissCount).toBe(1);
+  });
 });
 
 function readOpacity(element: HTMLElement): number {

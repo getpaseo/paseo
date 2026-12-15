@@ -15,13 +15,13 @@ import {
   createBackingFromDescriptor,
   isBackingUnreferenced,
   resolveBackingDescriptorByPath,
+  resolveKnownWorkspaceBackingPath,
   resolveWorkspaceBackingDescriptor,
-  runBackingTeardownAndDisposal,
-  type ResolvedWorkspaceBacking,
   type WorkspaceBacking,
   type WorkspaceBackingDisposeOptions,
   type WorkspaceBackingDisposeResult,
-  type WorkspaceBackingRestoreInspection,
+  type WorkspaceBackingPrepareDisposalOptions,
+  type WorkspaceBackingPrepareDisposalResult,
 } from "./internal/backing.js";
 import {
   createBackingDisposalCheck,
@@ -38,7 +38,8 @@ export type {
   WorkspaceBacking,
   WorkspaceBackingDisposeOptions,
   WorkspaceBackingDisposeResult,
-  WorkspaceBackingRestoreInspection,
+  WorkspaceBackingPrepareDisposalOptions,
+  WorkspaceBackingPrepareDisposalResult,
 };
 export { formatArchiveWarningsSummary };
 
@@ -91,8 +92,10 @@ export interface WorkspaceArchive {
   archive(request: WorkspaceArchiveRequest): Promise<WorkspaceArchiveRunResult>;
 }
 
+export type WorkspaceArchiveFactory = (dependencies: ArchiveDependencies) => WorkspaceArchive;
+
 interface ResolvedArchiveTarget {
-  resolvedBacking: ResolvedWorkspaceBacking | null;
+  backing: WorkspaceBacking | null;
   teardownTargets: Array<{ workspaceId: string; cwd: string }>;
   checkoutWorkspaceIds: string[];
   setupWorkspaceIds: string[];
@@ -104,6 +107,10 @@ export async function resolveWorkspaceBackingKey(
   workspace: ActiveWorkspaceRef,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
 ): Promise<string> {
+  const knownPath = resolveKnownWorkspaceBackingPath(workspace, dependencies.paseoHome);
+  if (knownPath !== null) {
+    return backingKeyForPath(knownPath);
+  }
   const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
   return backingKeyForPath(descriptor.path);
 }
@@ -112,6 +119,10 @@ export async function resolveWorkspaceBackingDirectoryPath(
   workspace: ActiveWorkspaceRef,
   dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
 ): Promise<string> {
+  const knownPath = resolveKnownWorkspaceBackingPath(workspace, dependencies.paseoHome);
+  if (knownPath !== null) {
+    return knownPath;
+  }
   return (await resolveWorkspaceBackingDescriptor(workspace, dependencies)).path;
 }
 
@@ -126,6 +137,24 @@ export function createWorkspaceArchive(
     inspectOptions?: { actorAgentId?: string; signal?: AbortSignal },
   ): Promise<WorkspaceArchiveInspectEntry[]> {
     const signal = inspectOptions?.signal ?? new AbortController().signal;
+    const queuedRecoveryIds = new Set<string>();
+    const waitForPendingRecovery = dependencies.workspaceArchiveOperations?.waitForPendingRecovery;
+    if (waitForPendingRecovery) {
+      const states = await Promise.all(
+        workspaceIds.map(async (workspaceId) => ({
+          workspaceId,
+          state: await waitForPendingRecovery.call(
+            dependencies.workspaceArchiveOperations,
+            workspaceId,
+          ),
+        })),
+      );
+      for (const { workspaceId, state } of states) {
+        if (state === "queued") {
+          queuedRecoveryIds.add(workspaceId);
+        }
+      }
+    }
     const activeWorkspaces = await dependencies.listActiveWorkspaces();
     const activeById = new Map(activeWorkspaces.map((w) => [w.workspaceId, w]));
     const inspectedSet = new Set(workspaceIds);
@@ -147,22 +176,24 @@ export function createWorkspaceArchive(
             error: `Workspace not found: ${workspaceId}`,
           };
         }
-        if (persisted?.archivedAt && !activeRecord) {
-          // An Undo may have queued a restore behind this workspace's archive. The archive runs
-          // its checks after that restore, and reports `blocked` if anything would be lost.
-          return { workspaceId, warnings: [], error: null };
+        if (persisted?.archivedAt && !activeRecord && !queuedRecoveryIds.has(workspaceId)) {
+          return {
+            workspaceId,
+            warnings: [],
+            error: "Workspace is already archived",
+          };
         }
         const record = activeRecord ?? persisted!;
         const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
-        const resolved = createBackingFromDescriptor(descriptor, dependencies);
+        const { backing } = createBackingFromDescriptor(descriptor, dependencies);
         const willDispose =
-          resolved.backing.ownedByPaseo &&
-          (await isBackingUnreferenced(activeWorkspaces, descriptor, inspectedSet, dependencies));
+          backing.ownedByPaseo &&
+          (await isBackingUnreferenced(activeWorkspaces, backing.path, inspectedSet, dependencies));
         const warnings = await runArchiveChecks(
           checks,
           {
             workspaceIds: [workspaceId],
-            backing: resolved.backing,
+            backing,
             willDispose,
             actorAgentId: inspectOptions?.actorAgentId,
           },
@@ -198,11 +229,11 @@ export function createWorkspaceArchive(
       // Run the safety check phase inside the lane and backing gate before any mutation.
       if (!request.force) {
         const willDispose =
-          target.resolvedBacking !== null &&
-          target.resolvedBacking.backing.ownedByPaseo &&
+          target.backing !== null &&
+          target.backing.ownedByPaseo &&
           (await isBackingUnreferenced(
             target.activeWorkspaces,
-            target.resolvedBacking.descriptor,
+            target.backing.path,
             new Set(targetWorkspaceIds),
             dependencies,
           ));
@@ -215,7 +246,7 @@ export function createWorkspaceArchive(
           checks,
           {
             workspaceIds: targetWorkspaceIds,
-            backing: target.resolvedBacking?.backing ?? null,
+            backing: target.backing,
             willDispose,
             actorAgentId: request.actorAgentId,
           },
@@ -258,25 +289,10 @@ export function createWorkspaceArchive(
         );
         checkpoint();
 
-        const mainRepoRoot = target.resolvedBacking?.descriptor.mainRepoRoot ?? null;
-        if (mainRepoRoot) {
-          try {
-            await dependencies.workspaceGitService.getSnapshot(mainRepoRoot, {
-              force: true,
-              reason: "archive-worktree",
-            });
-          } catch (error) {
-            dependencies.sessionLogger?.warn(
-              { err: error, cwd: mainRepoRoot, requestId: request.requestId },
-              "Failed to force-refresh workspace git snapshot after archiving",
-            );
-          }
-        }
-
-        if (target.resolvedBacking !== null) {
-          const removal = await runBackingTeardownAndDisposal({
+        if (target.backing !== null) {
+          const removal = await disposeBackingAfterRecordArchive({
+            backing: target.backing,
             dependencies,
-            resolved: target.resolvedBacking,
             teardownTargets: target.teardownTargets,
             checkoutWorkspaceIds: target.checkoutWorkspaceIds,
             archivedWorkspaceIds,
@@ -320,6 +336,63 @@ export function createWorkspaceArchive(
   return { inspect, archive };
 }
 
+async function disposeBackingAfterRecordArchive(input: {
+  backing: WorkspaceBacking;
+  dependencies: ArchiveDependencies;
+  teardownTargets: ReadonlyArray<{ workspaceId: string; cwd: string }>;
+  checkoutWorkspaceIds: readonly string[];
+  archivedWorkspaceIds: readonly string[];
+  requestId: string;
+  force: boolean;
+  signal: AbortSignal;
+  checkpoint: () => void;
+}): Promise<{
+  removedDirectory: boolean;
+  directoryLeftBehind?: { path: string; reason: string };
+}> {
+  const { backing, dependencies, requestId, force, signal, checkpoint } = input;
+  await backing.onRecordsArchived({ requestId });
+
+  const archivedWorkspaceIdSet = new Set(input.archivedWorkspaceIds);
+  const prepared = await backing.prepareDisposal({
+    teardownTargets: input.teardownTargets.filter((item) =>
+      archivedWorkspaceIdSet.has(item.workspaceId),
+    ),
+    checkoutWorkspaceIds: input.checkoutWorkspaceIds,
+    requestId,
+    checkpoint,
+  });
+  if (prepared.status === "failed") {
+    return { removedDirectory: false, directoryLeftBehind: prepared.directoryLeftBehind };
+  }
+  if (!backing.ownedByPaseo) {
+    return { removedDirectory: false };
+  }
+
+  const remainingActive = await dependencies.listActiveWorkspaces();
+  const unreferenced = await isBackingUnreferenced(
+    remainingActive,
+    backing.path,
+    archivedWorkspaceIdSet,
+    dependencies,
+  );
+  if (!unreferenced) {
+    return { removedDirectory: false };
+  }
+
+  // Last chance to keep the directory. Teardown commands already ran, so a cancel here restores
+  // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
+  checkpoint();
+  const disposal = await backing.dispose({ force, signal });
+  if (disposal.status === "disposed") {
+    return { removedDirectory: true };
+  }
+  return {
+    removedDirectory: false,
+    directoryLeftBehind: { path: backing.path, reason: disposal.reason },
+  };
+}
+
 async function resolveScopeBackingKey(
   dependencies: ArchiveDependencies,
   scope: ArchiveScope,
@@ -333,11 +406,10 @@ async function resolveScopeBackingKey(
     if (!record) {
       return null;
     }
-    const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
-    return createBackingFromDescriptor(descriptor, dependencies).backing.key;
+    return resolveWorkspaceBackingKey(record, dependencies);
   }
   const descriptor = await resolveBackingDescriptorByPath(scope.targetPath, dependencies);
-  return createBackingFromDescriptor(descriptor, dependencies).backing.key;
+  return backingKeyForPath(descriptor.path);
 }
 
 async function listActiveWorkspacesOnBacking(
@@ -384,7 +456,7 @@ async function resolveArchiveTarget(
         "Workspace not found for archive-by-scope; skipping",
       );
       return {
-        resolvedBacking: null,
+        backing: null,
         teardownTargets: [],
         checkoutWorkspaceIds: [],
         setupWorkspaceIds: [],
@@ -405,7 +477,7 @@ async function resolveArchiveTarget(
         ...activeOnCheckout.map((workspace) => workspace.workspaceId),
       ]),
     );
-    const resolvedBacking = createBackingFromDescriptor(
+    const { backing } = createBackingFromDescriptor(
       {
         ...descriptor,
         untrustedSource: firstUntrustedSource(
@@ -416,7 +488,7 @@ async function resolveArchiveTarget(
       dependencies,
     );
     return {
-      resolvedBacking,
+      backing,
       teardownTargets: isArchived ? [] : [{ workspaceId, cwd: record.cwd }],
       checkoutWorkspaceIds,
       setupWorkspaceIds: [workspaceId],
@@ -443,7 +515,7 @@ async function resolveArchiveTarget(
   const resolvedDescriptor = record
     ? await resolveWorkspaceBackingDescriptor(record, dependencies)
     : descriptor;
-  const resolvedBacking = createBackingFromDescriptor(
+  const { backing } = createBackingFromDescriptor(
     {
       ...resolvedDescriptor,
       untrustedSource: firstUntrustedSource(null, targetWorkspaces),
@@ -451,7 +523,7 @@ async function resolveArchiveTarget(
     dependencies,
   );
   return {
-    resolvedBacking,
+    backing,
     teardownTargets: targetWorkspaces.map((workspace) => ({
       workspaceId: workspace.workspaceId,
       cwd: workspace.cwd,

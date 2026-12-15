@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { ForgeService } from "../../services/forge-service.js";
 import { createWorktree } from "../../utils/worktree.js";
 import { WorkspaceAutomationBlockedError } from "../workspace-automation-gate.js";
+import { createWorkspaceArchive } from "../workspace-archive/index.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { AgentManager, AgentManagerEvent, AgentSubscriber } from "./agent-manager.js";
@@ -113,7 +114,8 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
     archiveSnapshot: vi.fn(async () => ({})),
   } as unknown as AgentManager;
   const emitAgentRemove = vi.fn(async () => undefined);
-  const dispatch = new CreateAgentLifecycleDispatch({
+  const logger = pino({ level: "silent" });
+  const workspaceArchive = createWorkspaceArchive({
     lifecycle: null,
     paseoHome,
     getWorkspace: async (id) => (id === workspace.workspaceId ? workspace : null),
@@ -126,20 +128,26 @@ async function createUntrustedWorktreeFixture(slug: string, markerName: string) 
       getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
     } as unknown as WorkspaceGitService,
-    createPaseoWorktreeWorkflow: vi.fn(),
-    archiveAgentForClose: vi.fn(async () => undefined),
     findWorkspaceIdForCwd: async () => workspace.workspaceId,
     listActiveWorkspaces: async () => activeWorkspaces.filter((w) => !archived.has(w.workspaceId)),
     archiveWorkspaceRecord: async (id) => {
       archived.add(id);
     },
-    emit: vi.fn(),
-    emitAgentRemove,
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
     markWorkspaceArchiving: vi.fn(),
     clearWorkspaceArchiving: vi.fn(),
     killTerminalsForWorkspace: vi.fn(async () => undefined),
-    logger: pino({ level: "silent" }),
+    sessionLogger: logger,
+  });
+  const dispatch = new CreateAgentLifecycleDispatch({
+    paseoHome,
+    agentManager,
+    workspaceArchive,
+    createPaseoWorktreeWorkflow: vi.fn(),
+    archiveAgentForClose: vi.fn(async () => undefined),
+    emit: vi.fn(),
+    emitAgentRemove,
+    logger,
   });
 
   return {

@@ -276,7 +276,12 @@ import {
   unarchiveWorkspaceAgents,
   type ArchiveDependencies,
 } from "./workspace-archive-service.js";
-import { createWorkspaceArchive, formatArchiveWarningsSummary } from "./workspace-archive/index.js";
+import {
+  createWorkspaceArchive,
+  formatArchiveWarningsSummary,
+  type WorkspaceArchive,
+  type WorkspaceArchiveFactory,
+} from "./workspace-archive/index.js";
 import { createArchiveHeads, listArchivedWorkspaces, type ArchiveHeads } from "./archive/index.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
 import {
@@ -349,7 +354,6 @@ import {
   handleWorkspaceSetupRunRequest as handleWorkspaceSetupRunRequestMessage,
 } from "./worktree-session.js";
 import {
-  archiveByScope,
   resolveWorkspaceBackingPath,
   type ActiveWorkspaceRef,
 } from "./workspace-archive-service.js";
@@ -370,6 +374,12 @@ function resolveWorkspaceArchiveOperations(
   operations: WorkspaceArchiveOperations | undefined,
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
+}
+
+function resolveWorkspaceArchiveFactory(
+  factory: WorkspaceArchiveFactory | undefined,
+): WorkspaceArchiveFactory {
+  return factory ?? createWorkspaceArchive;
 }
 import { WorktreeRequestError } from "./worktree-errors.js";
 import { toWireError } from "./wire-error.js";
@@ -694,6 +704,8 @@ export interface SessionOptions {
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
   /** Shared by every session so an undo from any connection reaches the archive it cancels. */
   workspaceArchiveOperations?: WorkspaceArchiveOperations;
+  /** Centralized daemon WorkspaceArchive factory so plugin archive checks plug in at one place. */
+  createWorkspaceArchive?: WorkspaceArchiveFactory;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -1015,6 +1027,7 @@ export class Session {
   private readonly unsubscribeSetupObservation: () => void;
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly workspaceArchiveOperations: WorkspaceArchiveOperations;
+  private readonly workspaceArchiveFactory: WorkspaceArchiveFactory;
   private readonly workspaceGitObserver: WorkspaceGitObserverService;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
@@ -1088,6 +1101,7 @@ export class Session {
       workspaceSetupObservation,
       workspaceSetupRuntime,
       workspaceArchiveOperations,
+      createWorkspaceArchive: workspaceArchiveFactory,
       onBranchChanged,
       getDaemonTcpPort,
       getDaemonTcpHost,
@@ -1492,34 +1506,16 @@ export class Session {
       logger: this.sessionLogger,
     });
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
+    this.workspaceArchiveFactory = resolveWorkspaceArchiveFactory(workspaceArchiveFactory);
     this.createAgentLifecycleDispatch = new CreateAgentLifecycleDispatch({
-      lifecycle: this.commandLifecycle,
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
-      worktreeManagers: this.pluginRuntime,
-      workspaceArchiveOperations: this.workspaceArchiveOperations,
-      getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
-      assertWorkspaceAutomationAllowed: (workspaceId) =>
-        assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
-      isCheckoutUntrusted: (checkoutPath) =>
-        isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
       agentManager: this.agentManager,
-      agentStorage: this.agentStorage,
-      github: this.github,
-      workspaceGitService: this.workspaceGitService,
+      workspaceArchive: this.createWorkspaceArchive(),
       createPaseoWorktreeWorkflow: (input) => this.createPaseoWorktreeWorkflow(input),
       archiveAgentForClose: (agentId) => this.archiveAgentForClose(agentId),
-      findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-      listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-      archiveWorkspaceRecord: (workspaceId) => this.archiveWorkspaceRecord(workspaceId),
       emit: (message) => this.emit(message),
       emitAgentRemove: (agentId) => this.agentUpdates.removeAgent(agentId),
-      emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
-      markWorkspaceArchiving: (workspaceIds, archivingAt) =>
-        this.markWorkspaceArchiving(workspaceIds, archivingAt),
-      clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
-      killTerminalsForWorkspace: (workspaceId) =>
-        this.terminalController.killTerminalsForWorkspace(workspaceId),
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
@@ -6457,34 +6453,12 @@ export class Session {
   ): Promise<void> {
     return handleWorktreeArchiveRequest(
       {
-        lifecycle: this.commandLifecycle,
-        paseoHome: this.paseoHome,
-        paseoWorktreesBaseRoot: this.worktreesRoot,
-        worktreeManagers: this.pluginRuntime,
-        workspaceArchiveOperations: this.workspaceArchiveOperations,
-        github: this.github,
+        ...this.buildWorkspaceArchiveDependencies(),
         workspaceGitService: this.workspaceGitService,
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        findWorkspaceIdForCwd: (cwd) => this.findWorkspaceIdForCwd(cwd),
-        getWorkspace: (workspaceId) => this.workspaceRegistry.get(workspaceId),
-        listActiveWorkspaces: () => this.listActiveWorkspaceRefs(),
-        archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-          this.archiveWorkspaceRecord(workspaceId, archivedAt),
+        workspaceArchive: this.createWorkspaceArchive(),
         emit: (message) => this.emit(message),
-        emitWorkspaceUpdatesForWorkspaceIds: this.publishWorkspaceArchiveUpdates,
-        markWorkspaceArchiving: (workspaceIds, archivingAt) =>
-          this.markWorkspaceArchiving(workspaceIds, archivingAt),
-        clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
-        killTerminalsForWorkspace: (workspaceId) =>
-          this.terminalController.killTerminalsForWorkspace(workspaceId),
-        assertWorkspaceAutomationAllowed: (workspaceId) =>
-          assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
-        isCheckoutUntrusted: (checkoutPath) =>
-          isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
         // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
         skipBuiltInChecks: !this.supports(CLIENT_CAPS.workspaceArchiveWarnings),
-        sessionLogger: this.sessionLogger,
       },
       msg,
     );
@@ -9514,12 +9488,15 @@ export class Session {
     };
   }
 
+  private createWorkspaceArchive(): WorkspaceArchive {
+    return this.workspaceArchiveFactory(this.buildWorkspaceArchiveDependencies());
+  }
+
   private async handleWorkspaceArchiveInspectRequest(
     request: Extract<SessionInboundMessage, { type: "workspace.archive.inspect.request" }>,
   ): Promise<void> {
     try {
-      const workspaceArchive = createWorkspaceArchive(this.buildWorkspaceArchiveDependencies());
-      const results = await workspaceArchive.inspect(request.workspaceIds);
+      const results = await this.createWorkspaceArchive().inspect(request.workspaceIds);
       this.emit({
         type: "workspace.archive.inspect.response",
         payload: {
@@ -9560,7 +9537,7 @@ export class Session {
           if (!existing) {
             throw new Error(`Workspace not found: ${request.workspaceId}`);
           }
-          return archiveByScope(this.buildWorkspaceArchiveDependencies(), {
+          return this.createWorkspaceArchive().archive({
             scope: { kind: "workspace", workspaceId: existing.workspaceId },
             force: request.force,
             requestId: request.requestId,

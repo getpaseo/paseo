@@ -3,6 +3,7 @@ export {
   archiveWorkspaceWithUndo,
   archiveWorkspacesWithUndo,
   hasUndoableWorkspaceArchive,
+  presentWorkspaceDirectoryLeftBehindNotice,
   undoLatestWorkspaceArchive,
   type UndoableWorkspaceArchiveClient,
   type UndoableWorkspaceArchiveEntryInput,
@@ -10,6 +11,7 @@ export {
   type WorkspaceArchiveBatchFailure,
   type WorkspaceArchiveBatchResult,
 } from "./internal/undo-window";
+export { DIRECTORY_LEFT_BEHIND_TOAST_DURATION_MS } from "./internal/directory-left-behind-notices";
 export { WorkspaceArchiveUndoShortcutHost } from "./internal/undo-shortcut-host";
 export { supportsWorkspaceArchiveUndo } from "./internal/capability";
 export {

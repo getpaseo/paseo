@@ -39,7 +39,7 @@ export interface ArchiveDependencies {
   paseoWorktreesBaseRoot?: string;
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   workspaceArchiveOperations?: Pick<WorkspaceArchiveOperations, "withCheckout"> &
-    Partial<Pick<WorkspaceArchiveOperations, "withBacking">>;
+    Partial<Pick<WorkspaceArchiveOperations, "withBacking" | "waitForPendingRecovery">>;
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">;
   agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;

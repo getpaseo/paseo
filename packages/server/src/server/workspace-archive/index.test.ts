@@ -17,7 +17,11 @@ import { createWorktree } from "../../utils/worktree.js";
 import type { ForgeService } from "../../services/forge-service.js";
 import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../workspace-archive-service.js";
-import { createWorkspaceArchive } from "./index.js";
+import {
+  createWorkspaceArchive,
+  resolveWorkspaceBackingDirectoryPath,
+  resolveWorkspaceBackingKey,
+} from "./index.js";
 
 const tempDirs: string[] = [];
 
@@ -210,20 +214,153 @@ describe("WorkspaceArchive safety engine", () => {
     expect(existsSync(worktree.worktreePath)).toBe(false);
   });
 
-  test("inspecting an archived workspace leaves the warnings to the archive", async () => {
-    // Undo queues a restore behind the archive's teardown, so the workspace is still archived when
-    // it is archived again. The archive checks the workspace once the restore has run.
+  test("inspecting a truly archived workspace returns an error", async () => {
     const { paseoHome } = createGitRepo();
     const { deps } = createDeps({ paseoHome, activeWorkspaces: [] });
     deps.getWorkspace = async () =>
-      ({ workspaceId: "wks_restoring", archivedAt: "2026-12-15T00:00:00.000Z" }) as Awaited<
+      ({ workspaceId: "wks_archived", archivedAt: "2026-12-15T00:00:00.000Z" }) as Awaited<
         ReturnType<NonNullable<ArchiveDependencies["getWorkspace"]>>
       >;
     const archive = createWorkspaceArchive(deps);
 
-    expect(await archive.inspect(["wks_restoring"])).toEqual([
-      { workspaceId: "wks_restoring", warnings: [], error: null },
+    expect(await archive.inspect(["wks_archived"])).toEqual([
+      { workspaceId: "wks_archived", warnings: [], error: "Workspace is already archived" },
     ]);
+  });
+
+  test("inspecting a workspace with an in-flight Undo restore awaits recovery and returns real warnings", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "undo-inspect-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "undo-inspect-wt", baseBranch: "main" },
+    });
+    writeFileSync(path.join(worktree.worktreePath, "dirty.txt"), "unsaved\n");
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_restoring",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const operations = new WorkspaceArchiveOperations();
+    let archivedAt: string | null = "2026-12-15T00:00:00.000Z";
+    const { deps } = createDeps({
+      paseoHome,
+      activeWorkspaces: [],
+      workspaceArchiveOperations: operations,
+    });
+    deps.listActiveWorkspaces = async () => (archivedAt ? [] : [workspace]);
+    deps.getWorkspace = async () =>
+      ({ ...workspace, archivedAt }) as Awaited<
+        ReturnType<NonNullable<ArchiveDependencies["getWorkspace"]>>
+      >;
+    const archive = createWorkspaceArchive(deps);
+
+    let releaseRestore!: () => void;
+    const restoreGate = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    const undoPromise = operations.undo("wks_restoring", async () => {
+      await restoreGate;
+      archivedAt = null;
+    });
+
+    let inspectSettled = false;
+    const inspectPromise = archive.inspect(["wks_restoring"]).then((result) => {
+      inspectSettled = true;
+      return result;
+    });
+
+    // While Undo restore is still running, inspect must wait instead of returning empty warnings.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inspectSettled).toBe(false);
+
+    releaseRestore();
+    await undoPromise;
+
+    expect(await inspectPromise).toEqual([
+      {
+        workspaceId: "wks_restoring",
+        warnings: [
+          expect.objectContaining({
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 1, deletions: 0 },
+          }),
+        ],
+        error: null,
+      },
+    ]);
+  });
+
+  test("inspecting a workspace whose Undo is queued behind an in-flight archive checks disk without deadlocking", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "undo-queued-behind-teardown",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "undo-queued-behind-teardown", baseBranch: "main" },
+    });
+    writeFileSync(path.join(worktree.worktreePath, "dirty.txt"), "unsaved\n");
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_queued_undo",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const operations = new WorkspaceArchiveOperations();
+    const archivedAt = "2026-12-15T00:00:00.000Z";
+    const { deps } = createDeps({
+      paseoHome,
+      activeWorkspaces: [],
+      workspaceArchiveOperations: operations,
+    });
+    deps.listActiveWorkspaces = async () => [];
+    deps.getWorkspace = async () =>
+      ({ ...workspace, archivedAt }) as Awaited<
+        ReturnType<NonNullable<ArchiveDependencies["getWorkspace"]>>
+      >;
+    const archive = createWorkspaceArchive(deps);
+
+    let releaseTeardown!: () => void;
+    const teardownGate = new Promise<void>((resolve) => {
+      releaseTeardown = resolve;
+    });
+    const runningArchive = operations.archive("wks_queued_undo", async () => {
+      await teardownGate;
+      return {
+        status: "archived",
+        archivedAt,
+        archivedAgentIds: [],
+        archivedWorkspaceIds: ["wks_queued_undo"],
+        removedDirectory: false,
+      };
+    });
+    const queuedUndo = operations.undo("wks_queued_undo", async () => undefined);
+
+    // Inspect must return real warnings immediately without waiting for teardownGate to release.
+    const inspected = await archive.inspect(["wks_queued_undo"]);
+    expect(inspected).toEqual([
+      {
+        workspaceId: "wks_queued_undo",
+        warnings: [
+          expect.objectContaining({
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 1, deletions: 0 },
+          }),
+        ],
+        error: null,
+      },
+    ]);
+
+    releaseTeardown();
+    await Promise.all([runningArchive, queuedUndo]);
   });
 
   test("evaluates willDispose against workspaces outside the inspected set for shared worktrees", async () => {
@@ -771,5 +908,183 @@ describe("WorkspaceArchive safety engine", () => {
       expect(readFileSync(path.join(nested, "kept.txt"), "utf8")).toBe("x");
       expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
     });
+  });
+
+  test("resolves known workspace backing paths without async filesystem I/O before checkout gates", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "fast-path-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "fast-path-wt", baseBranch: "main" },
+    });
+    const managedDir = path.join(paseoHome, "workspaces", "wks_1111111111111111");
+    mkdirSync(managedDir, { recursive: true });
+
+    const cases: ActiveWorkspaceRef[] = [
+      {
+        workspaceId: "wks_wt",
+        cwd: worktree.worktreePath,
+        kind: "worktree",
+        worktreeRoot: worktree.worktreePath,
+        isPaseoOwnedWorktree: true,
+        mainRepoRoot: repoDir,
+      },
+      {
+        workspaceId: "wks_local",
+        cwd: repoDir,
+        kind: "local_checkout",
+        worktreeRoot: repoDir,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: repoDir,
+      },
+      {
+        workspaceId: "wks_managed",
+        cwd: managedDir,
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        isPaseoOwnedDirectory: true,
+        mainRepoRoot: null,
+      },
+    ];
+
+    for (const workspace of cases) {
+      let pathResolvedInMicrotasks = false;
+      const pathPromise = resolveWorkspaceBackingDirectoryPath(workspace, { paseoHome }).then(
+        (resolvedPath) => {
+          pathResolvedInMicrotasks = true;
+          return resolvedPath;
+        },
+      );
+      let keyResolvedInMicrotasks = false;
+      const keyPromise = resolveWorkspaceBackingKey(workspace, { paseoHome }).then((key) => {
+        keyResolvedInMicrotasks = true;
+        return key;
+      });
+
+      // Drain microtasks without yielding to the libuv I/O poll phase.
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+
+      expect(pathResolvedInMicrotasks, `backing path for ${workspace.workspaceId}`).toBe(true);
+      expect(keyResolvedInMicrotasks, `backing key for ${workspace.workspaceId}`).toBe(true);
+      await Promise.all([pathPromise, keyPromise]);
+    }
+  });
+
+  test("protects a built-in Paseo worktree when an active workspace lives inside a subdirectory", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "builtin-nested-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "builtin-nested-wt", baseBranch: "main" },
+    });
+    const nestedDir = path.join(worktree.worktreePath, "packages", "sub");
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(path.join(nestedDir, "keep.txt"), "nested-active\n");
+
+    const outerWorktree: ActiveWorkspaceRef = {
+      workspaceId: "wks_outer_wt",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const nestedWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_nested_dir",
+      cwd: nestedDir,
+      kind: "directory",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    };
+    const { deps } = createDeps({
+      paseoHome,
+      activeWorkspaces: [outerWorktree, nestedWorkspace],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    expect(await archive.inspect([outerWorktree.workspaceId])).toEqual([
+      { workspaceId: outerWorktree.workspaceId, warnings: [], error: null },
+    ]);
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: outerWorktree.workspaceId },
+      force: true,
+      requestId: "req-builtin-nested",
+    });
+
+    expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(readFileSync(path.join(nestedDir, "keep.txt"), "utf8")).toBe("nested-active\n");
+  });
+
+  test("serializes concurrent archive of a nested child and its enclosing managed directory so the managed dir is not orphaned", async () => {
+    const { paseoHome } = createGitRepo();
+    const managedDir = path.join(paseoHome, "workspaces", "wks_parent1111111111");
+    const nestedDir = path.join(managedDir, "app");
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(path.join(nestedDir, "index.ts"), "export {};\n");
+
+    const parentWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_parent1111111111",
+      cwd: managedDir,
+      kind: "directory",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      isPaseoOwnedDirectory: true,
+      mainRepoRoot: null,
+    };
+    const childWorkspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_child2222222222",
+      cwd: nestedDir,
+      kind: "directory",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    };
+
+    const { deps, spies } = createDeps({
+      paseoHome,
+      activeWorkspaces: [parentWorkspace, childWorkspace],
+    });
+    let releaseChildArchive!: () => void;
+    const childPaused = new Promise<void>((resolve) => {
+      const originalArchiveRecord = spies.archiveWorkspaceRecord.getMockImplementation()!;
+      spies.archiveWorkspaceRecord.mockImplementation(async (workspaceId: string) => {
+        if (workspaceId === childWorkspace.workspaceId) {
+          resolve();
+          await new Promise<void>((resume) => {
+            releaseChildArchive = resume;
+          });
+        }
+        await originalArchiveRecord(workspaceId);
+      });
+    });
+
+    const archive = createWorkspaceArchive(deps);
+    // Start archiving child first, pause mid-archive, then start archiving enclosing managed parent.
+    const childArchive = archive.archive({
+      scope: { kind: "workspace", workspaceId: childWorkspace.workspaceId },
+      requestId: "req-child",
+    });
+    await childPaused;
+
+    const parentArchive = archive.archive({
+      scope: { kind: "workspace", workspaceId: parentWorkspace.workspaceId },
+      force: true,
+      requestId: "req-parent",
+    });
+
+    // Give parent a moment to reach its backing gate before letting child finish.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    releaseChildArchive();
+
+    const [childResult, parentResult] = await Promise.all([childArchive, parentArchive]);
+    expect(childResult).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(parentResult).toMatchObject({ status: "archived", removedDirectory: true });
+    expect(existsSync(managedDir)).toBe(false);
   });
 });

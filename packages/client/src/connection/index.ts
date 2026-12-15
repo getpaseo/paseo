@@ -160,7 +160,8 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.workspaceWaitingStatus]: true,
   // COMPAT(projectlessWorkspaces): opt-in per consumer, since a workspace may then have no project.
   // The app and CLI opt in; other SDK consumers keep receiving project-owned workspaces only.
-  // COMPAT(workspaceArchiveWarnings): opt-in per consumer in Phase 1 (CLI opts in; App opts in during Phase 2).
+  // COMPAT(workspaceArchiveWarnings): opt-in per consumer, since warned archives block with warnings.
+  // The app and CLI opt in; other SDK consumers keep legacy non-blocking behavior until they opt in.
 } satisfies Record<
   Exclude<
     ClientCapability,

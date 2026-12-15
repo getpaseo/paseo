@@ -15,7 +15,11 @@ import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { getCurrentWorkspaceArchiveImpact } from "@/workspace/archive-impact";
-import { archiveWorkspaceWithUndo, supportsWorkspaceArchiveUndo } from "@/workspace/archive-undo";
+import {
+  archiveWorkspaceWithUndo,
+  presentWorkspaceDirectoryLeftBehindNotice,
+  supportsWorkspaceArchiveUndo,
+} from "@/workspace/archive-undo";
 import { parseWorkspaceRef } from "@/workspace/ref";
 import {
   confirmWorkspaceArchiveWarnings,
@@ -203,7 +207,14 @@ async function archiveWorkspaceRecord(
       });
     } else {
       // COMPAT(workspaceArchiveUndo): hosts before v0.15.3 cannot undo; remove after 2027-05-06.
-      await archiveWorkspaceOptimistically({ client, workspace, force: options?.force });
+      const outcome = await archiveWorkspaceOptimistically({
+        client,
+        workspace,
+        force: options?.force,
+      });
+      if (outcome.status === "archived" && outcome.directoryLeftBehind) {
+        presentWorkspaceDirectoryLeftBehindNotice(toast, outcome.directoryLeftBehind);
+      }
       purgeArchivedWorkspaceState(workspace);
     }
   } catch (error) {

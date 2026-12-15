@@ -4,13 +4,16 @@ import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 import {
-  archiveByScope,
   resolveWorkspaceIdAtPath,
   type ArchivedWorkspaceResult,
   type ArchiveDependencies,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
-import { formatArchiveWarningsSummary } from "../workspace-archive/index.js";
+import {
+  createWorkspaceArchive,
+  formatArchiveWarningsSummary,
+  type WorkspaceArchive,
+} from "../workspace-archive/index.js";
 import type {
   CreatePaseoWorktreeInput,
   CreatePaseoWorktreeResult,
@@ -98,6 +101,7 @@ export interface ArchiveCommandDependencies extends Omit<
     WorkspaceGitService,
     "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
   >;
+  workspaceArchive?: WorkspaceArchive;
 }
 
 export interface ArchiveCommandInput {
@@ -137,6 +141,8 @@ export async function archiveCommand(
     worktreesRoot: dependencies.paseoWorktreesBaseRoot,
   });
 
+  const workspaceArchive = dependencies.workspaceArchive ?? createWorkspaceArchive(dependencies);
+
   if (scope === "worktree") {
     if (!ownership.allowed) {
       return {
@@ -147,7 +153,7 @@ export async function archiveCommand(
       };
     }
 
-    const result = await archiveByScope(dependencies, {
+    const result = await workspaceArchive.archive({
       scope: { kind: "worktree", targetPath },
       force: input.force,
       requestId: input.requestId,
@@ -186,7 +192,7 @@ export async function archiveCommand(
     };
   }
 
-  const result = await archiveByScope(dependencies, {
+  const result = await workspaceArchive.archive({
     scope: { kind: "workspace", workspaceId },
     force: input.force,
     requestId: input.requestId,

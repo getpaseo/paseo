@@ -10,6 +10,11 @@ import {
   type WorkspaceArchiveOutcome,
   type WorkspaceDirectoryLeftBehind,
 } from "@/workspace/workspace-archive";
+import {
+  flushDirectoryLeftBehindNotices,
+  formatDirectoryLeftBehindMessage,
+  presentDirectoryLeftBehindNotice,
+} from "./directory-left-behind-notices";
 import { WorkspaceArchivedToast } from "./workspace-archived-toast";
 
 /** How long the archived toast, and with it the chance to undo, stays up. */
@@ -36,8 +41,8 @@ interface UndoWindowEntry extends UndoableWorkspaceArchiveEntryInput {
 
 type ArchivedWorkspaceOutcome = Extract<WorkspaceArchiveOutcome, { status: "archived" }>;
 
-/** What the Undo toast says besides the archived count. */
-interface ToastNote {
+/** Derived presentation for an Undo toast besides the archived count. */
+interface DerivedToastNote {
   message?: string;
   variant: "default" | "warning" | "error";
 }
@@ -45,31 +50,59 @@ interface ToastNote {
 interface UndoWindowInput {
   entries: UndoWindowEntry[];
   toast: ToastApi;
+  onDirectoryLeftBehindAfterClose: (
+    toast: ToastApi,
+    directory: WorkspaceDirectoryLeftBehind,
+  ) => void;
+  onSettled: (toast: ToastApi) => void;
 }
 
-let latest: UndoWindow | null = null;
+/** Active Undo window per toast host, so independent hosts (sidebar vs app-shell) stay isolated. */
+const activeWindowByHost = new WeakMap<ToastApi, UndoWindow>();
+/** Open Undo windows in open order; Cmd+Z undoes the most recently opened live window. */
+const openWindows: UndoWindow[] = [];
+
+function registerOpenWindow(window: UndoWindow, toast: ToastApi): void {
+  activeWindowByHost.set(toast, window);
+  openWindows.push(window);
+}
+
+function unregisterOpenWindow(window: UndoWindow, toast: ToastApi): void {
+  if (activeWindowByHost.get(toast) === window) {
+    activeWindowByHost.delete(toast);
+  }
+  const index = openWindows.lastIndexOf(window);
+  if (index >= 0) {
+    openWindows.splice(index, 1);
+  }
+}
+
+function isWindowActiveOnHost(window: UndoWindow, toast: ToastApi): boolean {
+  return window.phase === "open" && activeWindowByHost.get(toast) === window;
+}
+
+function handleUndoWindowSettled(toast: ToastApi): void {
+  if (!activeWindowByHost.has(toast)) {
+    flushDirectoryLeftBehindNotices(toast);
+  }
+}
 
 /**
- * Notes from archives that finished while another archive's Undo toast was up. A note on that
- * toast would sit next to an Undo for a different workspace, so it waits until no Undo is up.
+ * Reports a post-archive directory-left-behind diagnostic on `toast`. Defers it on `toast`'s queue
+ * when an Undo toast currently owns `toast`, and otherwise shows it immediately.
  */
-const heldNotes: Array<{ message: string; toast: ToastApi }> = [];
-
-/** Shows the held notes together, since the toast host shows one toast at a time. */
-function showHeldNotes(): void {
-  if (latest !== null) return;
-  const notes = heldNotes.splice(0);
-  const last = notes.at(-1);
-  if (!last) return;
-  const message = notes.map((note) => note.message).join("\n");
-  last.toast.show(message, { variant: "warning" });
+export function presentWorkspaceDirectoryLeftBehindNotice(
+  toast: ToastApi,
+  directory: WorkspaceDirectoryLeftBehind,
+): void {
+  presentDirectoryLeftBehindNotice(toast, directory, { defer: activeWindowByHost.has(toast) });
 }
 
 /**
  * One archive batch's chance to be undone. It opens when the row(s) hide and closes when its toast
- * leaves the screen (timeout, replaced by another toast, or undo).
+ * leaves the screen (timeout, replaced by another toast on the same host, or undo).
  *
- * - `open`: undo is offered.
+ * - `open`: undo is offered on this batch's toast host.
  * - `closed`: undo is no longer offered; the archive stands.
  * - `undone`: the user took the archive back.
  */
@@ -77,7 +110,8 @@ class UndoWindow {
   phase: "open" | "closed" | "undone" = "open";
   private dismissToast: DismissToast = () => {};
   private toastToken: object | null = null;
-  private toastNote: ToastNote = { variant: "default" };
+  private toastUpdateKey: object = {};
+  private partialFailure: string | null = null;
   /** Folders this batch's archives left on disk, listed together on its Undo toast. */
   private readonly foldersLeftBehind: string[] = [];
 
@@ -85,17 +119,38 @@ class UndoWindow {
 
   static open(input: UndoWindowInput): UndoWindow {
     const window = new UndoWindow(input);
-    // Takes over Undo before its toast replaces the previous one, so the previous window closes
-    // knowing a newer Undo is up.
-    latest = window;
-    window.showToast(window.toastNote);
+    // Claim this toast host before `show` replaces any previous window on the same host, so the
+    // previous window settles knowing a newer Undo owns this host.
+    registerOpenWindow(window, input.toast);
+    window.renderToast({ refreshTimer: true });
     return window;
   }
 
-  private showToast(note: ToastNote): void {
+  private deriveToastNote(): DerivedToastNote {
+    const parts: string[] = [];
+    if (this.partialFailure !== null) {
+      parts.push(this.partialFailure);
+    }
+    parts.push(...this.foldersLeftBehind);
+    let variant: DerivedToastNote["variant"] = "default";
+    if (this.partialFailure !== null) {
+      variant = "error";
+    } else if (this.foldersLeftBehind.length > 0) {
+      variant = "warning";
+    }
+    return {
+      message: parts.length > 0 ? parts.join("\n") : undefined,
+      variant,
+    };
+  }
+
+  private renderToast(options: { refreshTimer: boolean }): void {
     const token = {};
     this.toastToken = token;
-    this.toastNote = note;
+    if (options.refreshTimer) {
+      this.toastUpdateKey = {};
+    }
+    const note = this.deriveToastNote();
     const remainingCount = this.input.entries.filter((entry) => !entry.failed).length;
     this.dismissToast = this.input.toast.show(
       <WorkspaceArchivedToast count={remainingCount} message={note.message} onUndo={this.undo} />,
@@ -104,9 +159,10 @@ class UndoWindow {
         layout: "action",
         durationMs: WORKSPACE_ARCHIVE_UNDO_WINDOW_MS,
         testID: "workspace-archived-toast",
+        updateKey: this.toastUpdateKey,
         onDismiss: () => {
-          // Replacing our own toast in place (for example to surface a partial failure) must not
-          // close the undo window or purge surviving workspaces.
+          // Replacing our own toast on a fake host that ignores updateKey must not close the undo
+          // window or purge surviving workspaces.
           if (this.toastToken !== token) return;
           this.close();
         },
@@ -119,46 +175,44 @@ class UndoWindow {
    * workspaces that did archive. Returns false once the window is closed, undone, or superseded.
    */
   showPartialFailure(message: string): boolean {
-    if (this.phase !== "open" || latest !== this) return false;
-    this.showToast({ message, variant: "error" });
+    if (!isWindowActiveOnHost(this, this.input.toast)) return false;
+    this.partialFailure = message;
+    this.renderToast({ refreshTimer: false });
     return true;
   }
 
   /**
    * Adds workspaces to this window while Undo is offered, so one Undo restores all of them.
-   * Returns false once Undo is no longer offered.
+   * Returns false once Undo is no longer offered on this host.
    */
   join(entries: readonly UndoWindowEntry[]): boolean {
-    if (this.phase !== "open" || latest !== this) return false;
+    if (!isWindowActiveOnHost(this, this.input.toast)) return false;
     this.input.entries.push(...entries);
-    this.showToast(this.toastNote);
+    this.renderToast({ refreshTimer: true });
     return true;
   }
 
   /** The host finished archiving this entry. It commits now if undo is no longer offered. */
   entryFinished(entry: UndoWindowEntry, outcome: ArchivedWorkspaceOutcome): void {
     entry.archived = true;
-    if (outcome.directoryLeftBehind) this.showDirectoryLeftBehind(outcome.directoryLeftBehind);
+    if (outcome.directoryLeftBehind) {
+      this.recordDirectoryLeftBehind(outcome.directoryLeftBehind);
+    }
     if (this.phase === "closed") this.commitEntry(entry);
   }
 
   /**
-   * The workspace is archived but its directory is still on disk. Says so on this archive's Undo
-   * toast while it is up. Otherwise it gets a toast of its own, once no other archive's Undo is up.
+   * Records a folder that stayed on disk after archive. Renders on this batch's Undo toast while
+   * it owns its host; delegates to the host notice presenter once this Undo window has closed.
    */
-  private showDirectoryLeftBehind(directory: WorkspaceDirectoryLeftBehind): void {
+  private recordDirectoryLeftBehind(directory: WorkspaceDirectoryLeftBehind): void {
     if (this.phase === "undone") return;
-    // The host logs the reason. The toast names the folder, which is what you clean up.
-    const message = i18n.t("sidebar.workspace.toasts.archivedDirectoryLeftBehind", {
-      path: directory.path,
-    });
-    if (this.phase === "open" && latest === this) {
-      this.foldersLeftBehind.push(message);
-      this.showToast({ message: this.foldersLeftBehind.join("\n"), variant: "warning" });
+    if (isWindowActiveOnHost(this, this.input.toast)) {
+      this.foldersLeftBehind.push(formatDirectoryLeftBehindMessage(directory));
+      this.renderToast({ refreshTimer: false });
       return;
     }
-    heldNotes.push({ message, toast: this.input.toast });
-    showHeldNotes();
+    this.input.onDirectoryLeftBehindAfterClose(this.input.toast, directory);
   }
 
   /** The archive failed on the host. Dismisses the toast once every entry has failed. */
@@ -173,11 +227,11 @@ class UndoWindow {
   readonly close = (): void => {
     if (this.phase !== "open") return;
     this.phase = "closed";
-    this.release();
+    unregisterOpenWindow(this, this.input.toast);
     for (const entry of this.input.entries) {
       if (entry.archived) this.commitEntry(entry);
     }
-    showHeldNotes();
+    this.input.onSettled(this.input.toast);
   };
 
   /** Commits unless the workspace is back by now, for example restored from another client. */
@@ -191,9 +245,9 @@ class UndoWindow {
   readonly undo = (): boolean => {
     if (this.phase !== "open") return false;
     this.phase = "undone";
-    this.release();
+    unregisterOpenWindow(this, this.input.toast);
     this.dismissToast();
-    showHeldNotes();
+    this.input.onSettled(this.input.toast);
     const undoable = this.input.entries.filter((entry) => !entry.failed);
     void (async () => {
       const results = await Promise.allSettled(
@@ -209,10 +263,6 @@ class UndoWindow {
     })();
     return true;
   };
-
-  private release(): void {
-    if (latest === this) latest = null;
-  }
 }
 
 export interface WorkspaceArchiveBatchFailure {
@@ -285,7 +335,12 @@ async function archiveInUndoWindow(input: {
   if (input.joining?.join(windowEntries)) {
     window = input.joining;
   } else {
-    window = UndoWindow.open({ entries: windowEntries, toast });
+    window = UndoWindow.open({
+      entries: windowEntries,
+      toast,
+      onDirectoryLeftBehindAfterClose: presentWorkspaceDirectoryLeftBehindNotice,
+      onSettled: handleUndoWindowSettled,
+    });
   }
 
   const failures: WorkspaceArchiveBatchFailure[] = [];
@@ -344,9 +399,10 @@ export async function archiveWorkspaceWithUndo(input: {
 
 /** Undoes the most recent archive while its toast is up. Returns false when there is none. */
 export function undoLatestWorkspaceArchive(): boolean {
+  const latest = openWindows.at(-1);
   return latest ? latest.undo() : false;
 }
 
-export function hasUndoableWorkspaceArchive(): boolean {
-  return latest !== null;
+export function hasUndoableWorkspaceArchive(toast?: ToastApi): boolean {
+  return toast ? activeWindowByHost.has(toast) : openWindows.length > 0;
 }

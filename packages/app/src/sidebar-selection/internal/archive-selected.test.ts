@@ -754,6 +754,48 @@ describe("archiveSelectedWorkspaces on a host that checks archives", () => {
       batches: [[["w1", false]]],
     });
   });
+
+  it("dispatches nested child workspaces before their enclosing ancestor in bulk archive", async () => {
+    const parent = makeEntry({
+      workspaceId: "wks_parent",
+      workspaceDirectory: "/home/.paseo/workspaces/wks_parent",
+    });
+    const child = makeEntry({
+      workspaceId: "wks_child",
+      workspaceDirectory: "/home/.paseo/workspaces/wks_parent/app",
+    });
+    const host = createInspectingHost({
+      wks_parent: [
+        {
+          code: "directory.not_empty",
+          params: { entries: 1 },
+          message: "This workspace's folder contains 1 item that will be permanently deleted.",
+        },
+      ],
+    });
+    const { batches, archiveWithUndo } = recordArchiveBatches();
+
+    const ok = await archiveSelectedWorkspaces({
+      workspaces: [parent, child],
+      toast: createFakeToast().toast,
+      onArchiveStarted: vi.fn(),
+      deps: inspectingDeps({
+        client: host.client,
+        confirmArchiveWarnings: async () => true,
+        archiveWithUndo,
+      }),
+    });
+
+    expect({ ok, batches }).toEqual({
+      ok: true,
+      batches: [
+        [
+          ["wks_child", false],
+          ["wks_parent", true],
+        ],
+      ],
+    });
+  });
 });
 
 describe("archiveSelectedWorkspaces on a host that does not check archives", () => {

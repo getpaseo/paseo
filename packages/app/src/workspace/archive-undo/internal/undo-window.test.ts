@@ -87,6 +87,9 @@ function createToastHost() {
     get shownVariant() {
       return shown?.options?.variant ?? null;
     },
+    get shownDurationMs() {
+      return shown?.options?.durationMs ?? null;
+    },
     /** The text on the shown toast: a plain message, or the message the archived toast renders. */
     get shownMessage() {
       const content = shown?.content;
@@ -153,7 +156,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  undoLatestWorkspaceArchive();
+  while (undoLatestWorkspaceArchive()) {
+    // Drain any open undo windows across hosts.
+  }
   clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "a" });
   clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "b" });
   clearWorkspaceArchivePending({ serverId: SERVER_ID, workspaceId: "c" });
@@ -687,5 +692,152 @@ describe("archiveWorkspacesWithUndo", () => {
     toast.timeOut();
     expect(committed).toEqual(["a"]);
     expect(undoLatestWorkspaceArchive()).toBe(false);
+  });
+
+  it("combines partialFailure and directoryLeftBehind in one batch without overwriting or downgrading error", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const entry = (workspaceId: string) => ({
+      client: host.client,
+      workspace: { serverId: SERVER_ID, workspaceId },
+      onArchiveCommitted: () => {},
+    });
+
+    // Order 1: directoryLeftBehind arrives first, then showPartialFailure is called.
+    const firstBatch = archiveWorkspacesWithUndo({
+      entries: [entry("a"), entry("b")],
+      toast: toast.api,
+    });
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    host.finishArchive("b", { error: "busy" });
+    const firstResult = await firstBatch;
+    expect(firstResult.showPartialFailure("busy")).toBe(true);
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "error",
+      message: "busy\nWorkspace archived. Its folder is still on disk: /repo/project/a",
+    });
+    toast.timeOut();
+
+    // Order 2: showPartialFailure is set first, then another entry finishes with directoryLeftBehind.
+    getHostRuntimeStore().acceptWorkspaceSnapshots(SERVER_ID, [
+      workspace("a"),
+      workspace("b"),
+      workspace("c"),
+    ]);
+    const secondBatch = archiveWorkspacesWithUndo({
+      entries: [entry("a"), entry("b")],
+      toast: toast.api,
+    });
+    host.finishArchive("a");
+    host.finishArchive("b", { error: "disk full" });
+    const secondResult = await secondBatch;
+    expect(secondResult.showPartialFailure("disk full")).toBe(true);
+    const joined = secondResult.archiveMore([entry("c")]);
+    host.finishArchive("c", { directoryLeftBehind: { path: "/repo/project/c", reason: "EBUSY" } });
+    await joined;
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "error",
+      message: "disk full\nWorkspace archived. Its folder is still on disk: /repo/project/c",
+    });
+  });
+
+  it("isolates undo toasts and deferred folder notices across separate toast hosts", async () => {
+    const host = createClient();
+    const sidebarToast = createToastHost();
+    const appShellToast = createToastHost();
+
+    // Sidebar opens archive "a", then supersedes it with "b" so "a" is closed while "b" owns sidebarToast.
+    const sidebarFirst = startArchive({
+      host,
+      toast: sidebarToast,
+      workspaceId: "a",
+      committed: [],
+    });
+    const sidebarSecond = startArchive({
+      host,
+      toast: sidebarToast,
+      workspaceId: "b",
+      committed: [],
+    });
+    // App shell opens its own archive "c" on appShellToast.
+    const appShellArchive = startArchive({
+      host,
+      toast: appShellToast,
+      workspaceId: "c",
+      committed: [],
+    });
+
+    // "a" finishes late with a folder left behind -> held on sidebarToast (not shown yet).
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    await sidebarFirst;
+
+    // "b" finishes with a folder left behind -> still owns sidebarToast even though appShellToast opened later!
+    host.finishArchive("b", { directoryLeftBehind: { path: "/repo/project/b", reason: "EBUSY" } });
+    await sidebarSecond;
+
+    expect({
+      sidebar: {
+        toast: sidebarToast.shownTestID,
+        variant: sidebarToast.shownVariant,
+        message: sidebarToast.shownMessage,
+      },
+      appShell: {
+        toast: appShellToast.shownTestID,
+        variant: appShellToast.shownVariant,
+        message: appShellToast.shownMessage,
+      },
+    }).toEqual({
+      sidebar: {
+        toast: "workspace-archived-toast",
+        variant: "warning",
+        message: "Workspace archived. Its folder is still on disk: /repo/project/b",
+      },
+      appShell: {
+        toast: "workspace-archived-toast",
+        variant: "default",
+        message: null,
+      },
+    });
+
+    // Closing appShellToast's Undo must NOT flush sidebarToast's held note or clobber sidebarToast.
+    host.finishArchive("c");
+    await appShellArchive;
+    appShellToast.timeOut();
+    expect(appShellToast.shownMessage).toBeNull();
+    expect(sidebarToast.shownTestID).toBe("workspace-archived-toast");
+
+    // Closing sidebarToast's Undo flushes sidebarToast's held note on sidebarToast with readable duration.
+    sidebarToast.timeOut();
+    expect({
+      variant: sidebarToast.shownVariant,
+      message: sidebarToast.shownMessage,
+      durationMs: sidebarToast.shownDurationMs,
+    }).toEqual({
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      durationMs: 5000,
+    });
+  });
+
+  it("gives standalone and held directoryLeftBehind notices an explicit readable duration (>= 5000ms)", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    toast.timeOut();
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    await archive;
+
+    expect(toast.shownDurationMs).toBeGreaterThanOrEqual(5000);
   });
 });

@@ -15,6 +15,7 @@ import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import {
   archiveWorkspacesWithUndo,
   hasUndoableWorkspaceArchive,
+  presentWorkspaceDirectoryLeftBehindNotice,
   supportsWorkspaceArchiveUndo,
   type UndoableWorkspaceArchiveClient,
   type UndoableWorkspaceArchiveEntryInput,
@@ -215,6 +216,28 @@ interface PlannedArchiveResult {
   batch: WorkspaceArchiveBatch;
 }
 
+function directoryDepth(directory: string): number {
+  return directory
+    .replaceAll("\\", "/")
+    .split("/")
+    .filter((segment) => segment.length > 0).length;
+}
+
+/**
+ * Orders nested child workspaces before their enclosing ancestor so a bulk archive of a managed
+ * directory and a workspace nested inside it removes the child reference before the parent checks
+ * whether its folder can be disposed. Equal-depth siblings keep their selection order.
+ */
+function sortDeeperPathsFirst(
+  items: readonly PlannedWorkspaceArchive[],
+): PlannedWorkspaceArchive[] {
+  return [...items].sort(
+    (left, right) =>
+      directoryDepth(right.entry.workspaceDirectory) -
+      directoryDepth(left.entry.workspaceDirectory),
+  );
+}
+
 /**
  * Archives the planned workspaces. `archiveWithUndo` starts their Undo batch, or adds them to an
  * earlier one.
@@ -222,11 +245,13 @@ interface PlannedArchiveResult {
 async function archivePlanned(input: {
   items: readonly PlannedWorkspaceArchive[];
   archiveWithUndo: ArchiveWithUndo;
+  toast: ToastApi;
   deps: BulkArchiveWorkspacesDeps;
 }): Promise<PlannedArchiveResult> {
-  const { items, deps } = input;
-  const undoable = items.filter((item) => deps.supportsUndo(item.entry.serverId));
-  const legacy = items.filter((item) => !deps.supportsUndo(item.entry.serverId));
+  const { items, toast, deps } = input;
+  const ordered = sortDeeperPathsFirst(items);
+  const undoable = ordered.filter((item) => deps.supportsUndo(item.entry.serverId));
+  const legacy = ordered.filter((item) => !deps.supportsUndo(item.entry.serverId));
 
   const failures: PlannedArchiveFailure[] = [];
   let batch: WorkspaceArchiveBatch = {
@@ -263,7 +288,14 @@ async function archivePlanned(input: {
     ...legacy.map(async (item) => {
       const workspace = toTarget(item.entry);
       try {
-        await deps.archiveWithoutUndo({ client: item.client, workspace, force: item.force });
+        const outcome = await deps.archiveWithoutUndo({
+          client: item.client,
+          workspace,
+          force: item.force,
+        });
+        if (outcome.status === "archived" && outcome.directoryLeftBehind) {
+          presentWorkspaceDirectoryLeftBehindNotice(toast, outcome.directoryLeftBehind);
+        }
         deps.purgeWorkspaceState(workspace);
       } catch (error) {
         failures.push({ item, error });
@@ -343,6 +375,7 @@ export async function archiveSelectedWorkspaces(input: {
   const first = await archivePlanned({
     items: planned,
     archiveWithUndo: (entries) => deps.archiveWithUndo({ entries, toast }),
+    toast,
     deps,
   });
   const blocked: PlannedWorkspaceArchive[] = [];
@@ -382,6 +415,7 @@ export async function archiveSelectedWorkspaces(input: {
   const retry = await archivePlanned({
     items: blocked,
     archiveWithUndo: first.batch.archiveMore,
+    toast,
     deps,
   });
   reportArchiveFailures({

@@ -62,12 +62,18 @@ export interface ToastShowOptions {
   durationMs?: number | null;
   nativeAndroid?: boolean;
   testID?: string;
+  /**
+   * When the currently shown toast carries the same key, updates it in place (keeping its ID and
+   * dismiss timer without firing the previous `onDismiss`).
+   */
+  updateKey?: object;
   /** Runs once when this toast leaves the screen: timed out, dismissed, or replaced. */
   onDismiss?: () => void;
 }
 
 export interface ToastState {
   id: number;
+  updateKey?: object;
   content: ReactNode;
   nativeMessage: string | null;
   icon?: ReactNode;
@@ -201,6 +207,14 @@ const successIcon = (theme: Theme) => ({ color: theme.colors.primary });
 const warningIcon = (theme: Theme) => ({ color: theme.colors.palette.amber[500] });
 const errorIcon = (theme: Theme) => ({ color: theme.colors.destructive });
 
+function isInPlaceToastUpdate(current: ToastState | null, updateKey: object | undefined): boolean {
+  return updateKey !== undefined && current !== null && current.updateKey === updateKey;
+}
+
+function resolveToastDuration(options?: ToastShowOptions): number | null {
+  return options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
+}
+
 export function useToastHost(): {
   api: ToastApi;
   toast: ToastState | null;
@@ -211,13 +225,18 @@ export function useToastHost(): {
   const toastRef = useRef<ToastState | null>(null);
   const idRef = useRef(0);
 
-  const setToast = useCallback((next: ToastState | null) => {
-    const previous = toastRef.current;
-    if (previous === next) return;
-    toastRef.current = next;
-    setToastState(next);
-    previous?.onDismiss?.();
-  }, []);
+  const setToast = useCallback(
+    (next: ToastState | null, options?: { notifyPreviousDismiss?: boolean }) => {
+      const previous = toastRef.current;
+      if (previous === next) return;
+      toastRef.current = next;
+      setToastState(next);
+      if (options?.notifyPreviousDismiss !== false) {
+        previous?.onDismiss?.();
+      }
+    },
+    [],
+  );
 
   const dismiss = useCallback<DismissToastById>(
     (id) => {
@@ -234,30 +253,32 @@ export function useToastHost(): {
       }
 
       const variant = options?.variant ?? "default";
-      const durationMs =
-        options?.durationMs === undefined ? DEFAULT_DURATION_MS : options.durationMs;
-      const nativeAndroid = options?.nativeAndroid ?? false;
+      const durationMs = resolveToastDuration(options);
 
-      if (Platform.OS === "android" && nativeAndroid && nativeMessage) {
+      if (Platform.OS === "android" && options?.nativeAndroid && nativeMessage) {
         const duration =
           durationMs !== null && durationMs <= 2500 ? ToastAndroid.SHORT : ToastAndroid.LONG;
         ToastAndroid.showWithGravity(nativeMessage, duration, ToastAndroid.TOP);
         return noopDismiss;
       }
 
-      idRef.current += 1;
-      const id = idRef.current;
-      setToast({
-        id,
-        content,
-        nativeMessage,
-        icon: options?.icon,
-        variant,
-        layout: options?.layout,
-        durationMs,
-        testID: options?.testID,
-        onDismiss: options?.onDismiss,
-      });
+      const inPlace = isInPlaceToastUpdate(toastRef.current, options?.updateKey);
+      const id = inPlace ? toastRef.current!.id : (idRef.current += 1);
+      setToast(
+        {
+          id,
+          updateKey: options?.updateKey,
+          content,
+          nativeMessage,
+          icon: options?.icon,
+          variant,
+          layout: options?.layout,
+          durationMs,
+          testID: options?.testID,
+          onDismiss: options?.onDismiss,
+        },
+        { notifyPreviousDismiss: !inPlace },
+      );
       return () => dismiss(id);
     },
     [dismiss, setToast],
