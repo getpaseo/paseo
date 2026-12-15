@@ -78,6 +78,8 @@ class UndoWindow {
   private dismissToast: DismissToast = () => {};
   private toastToken: object | null = null;
   private toastNote: ToastNote = { variant: "default" };
+  /** Folders this batch's archives left on disk, listed together on its Undo toast. */
+  private readonly foldersLeftBehind: string[] = [];
 
   private constructor(private readonly input: UndoWindowInput) {}
 
@@ -151,7 +153,8 @@ class UndoWindow {
       path: directory.path,
     });
     if (this.phase === "open" && latest === this) {
-      this.showToast({ message, variant: "warning" });
+      this.foldersLeftBehind.push(message);
+      this.showToast({ message: this.foldersLeftBehind.join("\n"), variant: "warning" });
       return;
     }
     heldNotes.push({ message, toast: this.input.toast });

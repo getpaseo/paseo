@@ -469,6 +469,39 @@ describe("archiveWorkspacesWithUndo", () => {
     await second;
   });
 
+  it("lists every folder one batch leaves behind on its Undo toast", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const entry = (workspaceId: string) => ({
+      client: host.client,
+      workspace: { serverId: SERVER_ID, workspaceId },
+      onArchiveCommitted: () => {},
+    });
+
+    const batch = archiveWorkspacesWithUndo({
+      entries: [entry("a"), entry("b")],
+      toast: toast.api,
+    });
+    host.finishArchive("a", { directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" } });
+    host.finishArchive("b", { directoryLeftBehind: { path: "/repo/project/b", reason: "EBUSY" } });
+    await batch;
+
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+      undone: undoLatestWorkspaceArchive(),
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "warning",
+      message: [
+        "Workspace archived. Its folder is still on disk: /repo/project/a",
+        "Workspace archived. Its folder is still on disk: /repo/project/b",
+      ].join("\n"),
+      undone: true,
+    });
+  });
+
   it("lists every folder left behind while a newer archive's Undo was up on one toast", async () => {
     const host = createClient();
     const toast = createToastHost();
