@@ -1703,11 +1703,49 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
       }),
     ]);
 
-    // Session scope suppresses disk fallback for env tokens and wrapper commands.
+    // Session scope suppresses disk fallback for env tokens, foreign endpoints, and wrapper commands,
+    // including when those overrides arrive via scope.launch.env while scope.env is sanitized.
     for (const override of [
       { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup" } },
       { env: { ANTHROPIC_API_KEY: "sk-ant-api03-key" } },
       { env: { ANTHROPIC_AUTH_TOKEN: "bearer-proxy-token" } },
+      { env: { ANTHROPIC_BASE_URL: "https://llm-proxy.example" } },
+      { env: { CLAUDE_CODE_USE_BEDROCK: "1" } },
+      { env: { CLAUDE_CODE_USE_VERTEX: "true" } },
+      { env: { CLAUDE_CODE_USE_FOUNDRY: "yes" } },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            ANTHROPIC_BASE_URL: "https://llm-proxy.example",
+          },
+        },
+      },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            CLAUDE_CODE_USE_BEDROCK: "1",
+          },
+        },
+      },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            ANTHROPIC_API_KEY: "sk-ant-api03-key",
+          },
+        },
+      },
       {
         launch: {
           command: "/opt/homebrew/bin/teamcodex",
@@ -1736,6 +1774,31 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
           api,
         ),
       ).toEqual([]);
+    }
+
+    // First-party Anthropic base URL (with optional trailing slash) keeps local usage auth.
+    for (const baseUrl of ["https://api.anthropic.com", "https://api.anthropic.com/"]) {
+      expect(
+        await discover(
+          {
+            kind: "session",
+            provider: "claude",
+            env: { HOME: home, CLAUDE_CONFIG_DIR: customDir },
+            launch: {
+              command: "claude",
+              args: [],
+              env: { HOME: home, CLAUDE_CONFIG_DIR: customDir, ANTHROPIC_BASE_URL: baseUrl },
+            },
+          },
+          lookup,
+          api,
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          key: "work-account.org",
+          label: "work-account@example.test",
+        }),
+      ]);
     }
 
     // Global scope also suppresses local Claude disk fallback when configured provider uses a wrapper or env token.
@@ -1827,6 +1890,40 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
       ).toEqual([]);
       expect(await discover({ kind: "global", launch }, lookup, api)).toEqual([]);
     }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+it("configured pi session scopes without a selected model discover tilde PI_CODING_AGENT_DIR accounts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "usage-claude-pi-tilde-"));
+  try {
+    mkdirSync(join(home, "pi-work"), { recursive: true });
+    writeFileSync(
+      join(home, "pi-work", "auth.json"),
+      JSON.stringify({ anthropic: { type: "oauth", access: "pi-tilde-token" } }),
+    );
+    const api: typeof fetch = async () =>
+      new Response(JSON.stringify({ account: { uuid: "pi-acct" }, organization: { uuid: "org" } }));
+    const lookup = { home: "/unused-default-home", env: {}, platform: "linux" as const };
+    const env = { HOME: home, PI_CODING_AGENT_DIR: "~/pi-work" };
+
+    expect(await discover({ kind: "session", provider: "pi", env }, lookup, api)).toEqual([
+      expect.objectContaining({
+        key: "pi-acct.org",
+        provider: "pi",
+        input: expect.objectContaining({
+          route: { store: "pi", path: join(home, "pi-work", "auth.json") },
+        }),
+      }),
+    ]);
+    expect(
+      await discover(
+        { kind: "session", provider: "pi", model: "openai/gpt-5.4", env },
+        lookup,
+        api,
+      ),
+    ).toEqual([]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

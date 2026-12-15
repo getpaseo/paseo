@@ -37,7 +37,6 @@ import {
 } from "@/utils/host-route-browser";
 import { prepareWorkspaceTab } from "@/utils/prepare-workspace-tab";
 import { isWeb } from "@/constants/platform";
-import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
 import { RenderProfile } from "@/utils/render-profiler";
 
 function getParamValue(value: string | string[] | undefined): string {
@@ -216,18 +215,16 @@ function WorkspaceDeck() {
   return (
     <RenderProfile id="WorkspaceDeck">
       <View style={styles.deck}>
-        <WorkspaceSwitchDeck>
-          {renderedEntries.map(({ selection, active }) => {
-            return (
-              <WorkspaceDeckEntry
-                key={getWorkspaceSelectionKey(selection)}
-                selection={selection}
-                active={active}
-                onUnmountInactive={unmountWorkspaceSelection}
-              />
-            );
-          })}
-        </WorkspaceSwitchDeck>
+        {renderedEntries.map(({ selection, active }) => {
+          return (
+            <WorkspaceDeckEntry
+              key={getWorkspaceSelectionKey(selection)}
+              selection={selection}
+              active={active}
+              onUnmountInactive={unmountWorkspaceSelection}
+            />
+          );
+        })}
       </View>
     </RenderProfile>
   );
