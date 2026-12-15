@@ -32,6 +32,7 @@ import {
   type WorkspaceSwitchCommand,
 } from "@/mobile-panels/workspace-switch";
 import { SettledPanelContext, createSettledPanelStore } from "@/mobile-panels/settled-panel";
+import { AgentPanelContent, type ConversationSurface } from "@/panels/agent-panel";
 import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
 import { CompactViewportContext } from "@/shell-layout/viewport-context";
@@ -623,6 +624,15 @@ function createTestSwitchOverrides(onNavigate: () => void) {
   };
 }
 
+const UNAVAILABLE_TARGET = { kind: "agent", agentId: "missing-agent" } as const;
+const UNAVAILABLE_SURFACE: ConversationSurface = {
+  kind: "embed",
+  id: "unavailable-switch-test",
+  composer: null,
+  isActive: true,
+  claimFocus: () => {},
+};
+
 describe("persistent centered spinner host continuity", () => {
   it("keeps one unchanging spinner node across boot -> layout -> agent -> sync -> placement -> usable and restores local loaders after completion", async () => {
     const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
@@ -766,6 +776,111 @@ describe("persistent centered spinner host continuity", () => {
       .poll(() => container.querySelector('[data-testid="workspace-loading"]'))
       .not.toBeNull();
     expect(progressbars()).toHaveLength(2);
+  });
+
+  it("reaches IDLE after laidOut() when AgentSessionUnavailableState is the destination's only reporter", async () => {
+    const runtime = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      controllers: Map<string, HostRuntimeController>;
+    };
+    seededServerIds = [SERVER_A];
+    act(() => {
+      runtime.setHostsAndSync([makeHost(SERVER_A, "Offline Host")]);
+      const controller = runtime.controllers.get(SERVER_A) as unknown as {
+        updateSnapshot: (patch: Record<string, unknown>) => void;
+      };
+      controller?.updateSnapshot({
+        connectionStatus: "offline",
+        client: null,
+        lastError: "Connection refused",
+      });
+    });
+
+    const settledStore = createSettledPanelStore({ target: "agent-list", revision: 1 });
+    const container = document.createElement("div");
+    container.style.width = "390px";
+    container.style.height = "844px";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    let setOpening!: (opening: boolean) => void;
+    let triggerBegin!: () => void;
+    let triggerSettle!: () => void;
+    let triggerLayout!: () => void;
+    let getController!: () => ReturnType<typeof useWorkspaceSwitchControllerForTest>;
+
+    function UnavailableDestination({ opening }: { opening: boolean }) {
+      const dest = useWorkspaceSwitchDestination(SERVER_A, "ws-2", opening);
+      triggerLayout = () => dest?.laidOut();
+      return (
+        <SwitchDestinationProvider value={dest}>
+          {opening ? (
+            <AgentPanelContent
+              serverId={SERVER_A}
+              workspaceId="ws-2"
+              target={UNAVAILABLE_TARGET}
+              surface={UNAVAILABLE_SURFACE}
+              isPaneFocused
+            />
+          ) : null}
+        </SwitchDestinationProvider>
+      );
+    }
+
+    function Harness() {
+      const [opening, updateOpening] = useState(false);
+      setOpening = updateOpening;
+      const controller = useWorkspaceSwitchControllerForTest()!;
+      getController = () => controller;
+      triggerBegin = () => {
+        controller.begin({ serverId: SERVER_A, workspaceId: "ws-2" }, () => 2);
+      };
+      triggerSettle = () => {
+        settledStore.setState({ target: "agent", revision: 2 });
+      };
+      return (
+        <WorkspaceSwitchDeck>
+          <UnavailableDestination opening={opening} />
+        </WorkspaceSwitchDeck>
+      );
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const switchOverrides = createTestSwitchOverrides(() => setOpening(true));
+    act(() => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <I18nextProvider i18n={i18n}>
+            <SettledPanelContext.Provider value={settledStore}>
+              <WorkspaceSwitchProvider bindNavigation={false} overrides={switchOverrides}>
+                <Harness />
+              </WorkspaceSwitchProvider>
+            </SettledPanelContext.Provider>
+          </I18nextProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    const maskHost = () =>
+      container.querySelector<HTMLElement>('[data-testid="workspace-switch-mask"]')!;
+    const indicatorHost = () =>
+      container.querySelector<HTMLElement>('[data-testid="workspace-switch-indicator-host"]')!;
+
+    act(() => triggerBegin());
+    await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("1");
+    await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("1");
+
+    act(() => triggerSettle());
+    await expect
+      .poll(() => container.textContent)
+      .toContain(i18n.t("agentPanel.unavailable.reconnectingTo", { serverLabel: "Offline Host" }));
+    expect(getController()?.getSnapshot()?.stage).toBe("opening");
+
+    act(() => triggerLayout());
+    await expect.poll(() => getController()?.getSnapshot()).toBeNull();
+    await expect.poll(() => getComputedStyle(maskHost()).opacity).toBe("0");
+    await expect.poll(() => getComputedStyle(indicatorHost()).opacity).toBe("0");
   });
 });
 

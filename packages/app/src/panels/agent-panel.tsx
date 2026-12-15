@@ -2104,6 +2104,9 @@ function AgentSessionUnavailableState({
   isUnknownDaemon?: boolean;
   t: TFunction;
 }) {
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, SWITCH_ERROR_CONTENT);
+
   if (isUnknownDaemon) {
     return (
       <View style={styles.container}>
