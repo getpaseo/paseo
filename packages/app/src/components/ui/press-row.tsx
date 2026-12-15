@@ -77,7 +77,7 @@ export function PressRow({
         highlightStyle={highlightStyle}
         testID={pressTestID}
       />
-      <View style={[contentStyle, styles.passThrough]}>{children}</View>
+      <View style={[styles.content, contentStyle, styles.passThrough]}>{children}</View>
       {actions}
       {trailing ? <View style={[trailingStyle, styles.passThrough]}>{trailing}</View> : null}
     </View>
@@ -90,6 +90,9 @@ const styles = StyleSheet.create({
   },
   pressTarget: {
     ...StyleSheet.absoluteFill,
+  },
+  content: {
+    flexDirection: "row",
   },
   passThrough: {
     pointerEvents: "none",

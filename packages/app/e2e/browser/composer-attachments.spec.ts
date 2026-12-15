@@ -168,6 +168,12 @@ test.describe("Composer attachments", () => {
       expect(disclosureLineCount).toBeGreaterThan(1);
       await expect(page.getByText("Example conversation")).toHaveCount(0);
       traffic.expectSearchNotStarted();
+      await info.attach("cross-host-consent", {
+        body: await page
+          .getByTestId("combobox-desktop-container")
+          .screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
 
       await approveRemoteSearch.click();
       await expect(page.getByPlaceholder("Search conversations")).toBeVisible();
@@ -178,12 +184,13 @@ test.describe("Composer attachments", () => {
       await expect(page.getByTestId("plugin-attachment-source-host")).toHaveText("Secondary");
       await traffic.expectSearchStarted();
       await result.click();
-      await expect(page.getByTestId("composer-plugin-resource-attachment-pill")).toContainText(
-        "Secondary",
-      );
-      await expect(page.getByTestId("composer-plugin-resource-attachment-pill")).toContainText(
-        "Example conversation",
-      );
+      const attachment = page.getByTestId("composer-plugin-resource-attachment-pill");
+      await expect(attachment).toContainText("Secondary");
+      await expect(attachment).toContainText("Example conversation");
+      await info.attach("cross-host-attachment-chip", {
+        body: await attachment.screenshot({ animations: "disabled" }),
+        contentType: "image/png",
+      });
 
       await openRemotePicker();
       await approveRemoteSearch.click();

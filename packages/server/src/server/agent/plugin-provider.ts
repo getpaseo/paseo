@@ -260,7 +260,7 @@ class ProviderRuntime {
   }
 
   async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
-    const launch = await this.resolveEffectiveLaunch();
+    const launch = await this.resolveEffectiveLaunch({ probe: false });
     if (!launch?.resolved) return undefined;
     return toProviderLaunch(launch);
   }

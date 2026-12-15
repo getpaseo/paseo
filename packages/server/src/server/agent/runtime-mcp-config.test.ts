@@ -16,13 +16,13 @@ describe("withRuntimePaseoMcpServer", () => {
   test("injects the paseo MCP server without callerAgentId in the URL and with a bearer header", () => {
     const result = withRuntimePaseoMcpServer({
       config: BASE_CONFIG,
-      mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+      mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
       mcpAuthToken: "cap-token",
     });
 
     expect(result.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
       headers: { Authorization: "Bearer cap-token" },
     });
     expect(hasInternalPaseoMcpServer(result)).toBe(true);
@@ -31,13 +31,13 @@ describe("withRuntimePaseoMcpServer", () => {
   test("omits the header when no token is available", () => {
     const result = withRuntimePaseoMcpServer({
       config: BASE_CONFIG,
-      mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+      mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
       mcpAuthToken: null,
     });
 
     expect(result.mcpServers?.paseo).toEqual({
       type: "http",
-      url: "http://127.0.0.1:6767/mcp/agents",
+      url: "http://127.0.0.1:6767/_internal/mcp/agents",
     });
   });
 
@@ -58,7 +58,7 @@ describe("withRuntimePaseoMcpServer", () => {
       mcpServers: {
         paseo: {
           type: "http",
-          url: "http://127.0.0.1:6767/mcp/agents",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents",
           headers: { Authorization: "Bearer secret-agent-token" },
         },
         custom: {

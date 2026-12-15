@@ -12,7 +12,7 @@ import {
   type TestAgentClientOptions,
 } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { importSessionFromPersistence } from "../agent/provider-session-import.js";
 import { buildProviderRegistry } from "../agent/provider-registry.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
@@ -149,24 +149,19 @@ async function setup(
     async mcp(agentId?: string) {
       const server = recorder.launches.at(-1)!.config.mcpServers?.paseo;
       let url: string;
-      let headers: Record<string, string> | undefined;
+      let requestInit: RequestInit;
       if (agentId) {
-        url = `http://127.0.0.1:${daemon.port}/mcp/agents?callerAgentId=${agentId}`;
-        const localToken = readLocalCredential(daemon.paseoHome);
-        headers = localToken ? { Authorization: `Bearer ${localToken}` } : undefined;
+        url = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents?callerAgentId=${agentId}`;
+        const localRequest = ownerRequest(daemon.ownerEndpoint!);
+        requestInit = localRequest;
       } else {
         if (server?.type !== "http") throw new Error("Expected HTTP server");
         url = server.url;
-        headers = server.headers;
+        requestInit = { headers: server.headers };
       }
       const mcp = new Client({ name: "plugin-tools-test", version: "1" });
       mcps.push(mcp);
-      await mcp.connect(
-        new StreamableHTTPClientTransport(
-          new URL(url),
-          headers ? { requestInit: { headers } } : undefined,
-        ),
-      );
+      await mcp.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit }));
       return mcp;
     },
     async close() {

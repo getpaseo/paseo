@@ -5,6 +5,10 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import {
+  existsWorkspaceRegistryOnDisk,
+  loadWorkspaceRecords,
+} from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
@@ -53,7 +57,7 @@ const PersistedProjectRecordSchema = z.object({
 const PersistedWorkspaceRecordSchema = z.object({
   parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   cwd: z.string(),
   kind: z.enum(["local_checkout", "worktree", "directory"]),
   displayName: z.string(),
@@ -88,6 +92,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   isPaseoOwnedWorktree: z.boolean().default(false),
+  isPaseoOwnedDirectory: z.boolean().default(false),
   mainRepoRoot: z.string().nullable().default(null),
   worktreeManagerPluginId: z.string().min(1).optional(),
   createdAt: z.string(),
@@ -169,6 +174,7 @@ export interface WorkspaceRegistry {
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
+  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
@@ -210,16 +216,17 @@ export interface WorkspaceRegistry {
 type RegistryRecord = PersistedProjectRecord | PersistedWorkspaceRecord;
 
 class FileBackedRegistry<TRecord extends RegistryRecord> {
-  private readonly filePath: string;
+  protected readonly filePath: string;
   protected readonly logger: Logger;
   private readonly schema: z.ZodType<TRecord, unknown>;
   private readonly getId: (record: TRecord) => string;
   private readonly activeIds = new Set<string>();
   private loaded = false;
+  private loading: Promise<void> | null = null;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
-  private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
+  protected readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
   constructor(options: {
     filePath: string;
@@ -267,6 +274,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return this.cache.get(id) ?? null;
   }
 
+  peekSync(id: string): TRecord | null | undefined {
+    return this.loaded ? (this.cache.get(id) ?? null) : undefined;
+  }
+
   async upsert(record: TRecord): Promise<void> {
     const parsed = this.schema.parse(record);
     await this.mutateCache((records) => {
@@ -308,23 +319,39 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     });
   }
 
-  private async load(): Promise<void> {
-    if (this.loaded) {
-      return;
-    }
-
-    this.cache.clear();
+  /**
+   * The records on disk when the registry first loads. A subclass whose file needs stricter
+   * handling than "log and start empty" overrides this.
+   */
+  protected async readStoredRecords(): Promise<TRecord[]> {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
-      const parsed = z.array(this.schema).parse(JSON.parse(raw));
-      for (const record of parsed) {
-        this.cache.set(this.getId(record), record);
-      }
+      return z.array(this.schema).parse(JSON.parse(raw));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") {
         this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
+      return [];
+    }
+  }
+
+  private async load(): Promise<void> {
+    if (this.loaded) {
+      return;
+    }
+    // A failed load is retried by the next caller.
+    this.loading ??= this.loadFromDisk().finally(() => {
+      this.loading = null;
+    });
+    await this.loading;
+  }
+
+  private async loadFromDisk(): Promise<void> {
+    const records = await this.readStoredRecords();
+    this.cache.clear();
+    for (const record of records) {
+      this.cache.set(this.getId(record), record);
     }
     this.rebuildActiveIndex();
     this.loaded = true;
@@ -556,10 +583,17 @@ export class FileBackedWorkspaceRegistry
   private readonly settlingPublicationCounts = new Map<string, number>();
   private readonly deferredWaiters = new Map<string, Set<() => void>>();
 
+  private readonly legacyFilePath: string | null;
+
+  /**
+   * `filePath` is `workspaces.v2.json`. `legacyFilePath` is the `workspaces.json` it replaces,
+   * read once on the first start after an upgrade. See `workspace-registry-storage.ts`.
+   */
   constructor(
     filePath: string,
     logger: Logger,
     options?: {
+      legacyFilePath?: string;
       writeRecords?: (
         filePath: string,
         records: readonly PersistedWorkspaceRecord[],
@@ -573,6 +607,24 @@ export class FileBackedWorkspaceRegistry
       getId: (record) => record.workspaceId,
       component: "workspaces",
       writeRecords: options?.writeRecords,
+    });
+    this.legacyFilePath = options?.legacyFilePath ?? null;
+  }
+
+  override existsOnDisk(): Promise<boolean> {
+    return existsWorkspaceRegistryOnDisk({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+    });
+  }
+
+  protected override readStoredRecords(): Promise<PersistedWorkspaceRecord[]> {
+    return loadWorkspaceRecords({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+      schema: PersistedWorkspaceRecordSchema,
+      writeRecords: this.writeRecords,
+      logger: this.logger,
     });
   }
 
@@ -933,7 +985,7 @@ export function resolveProjectDisplayName(record: PersistedProjectRecord): strin
 export function createPersistedWorkspaceRecord(input: {
   parentWorkspaceId?: string;
   workspaceId: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   kind: PersistedWorkspaceKind;
   displayName: string;
@@ -942,6 +994,7 @@ export function createPersistedWorkspaceRecord(input: {
   worktreeRoot?: string | null;
   baseBranch?: string | null;
   isPaseoOwnedWorktree?: boolean;
+  isPaseoOwnedDirectory?: boolean;
   mainRepoRoot?: string | null;
   worktreeManagerPluginId?: string | null;
   createdAt: string;
@@ -963,6 +1016,7 @@ export function createPersistedWorkspaceRecord(input: {
     worktreeRoot: input.worktreeRoot ?? null,
     baseBranch: input.baseBranch ?? null,
     isPaseoOwnedWorktree: input.isPaseoOwnedWorktree ?? false,
+    isPaseoOwnedDirectory: input.isPaseoOwnedDirectory ?? false,
     mainRepoRoot: input.mainRepoRoot ?? null,
     ...(worktreeManagerPluginId ? { worktreeManagerPluginId } : {}),
     archivedAt: input.archivedAt ?? null,
