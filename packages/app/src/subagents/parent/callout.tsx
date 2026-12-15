@@ -44,7 +44,12 @@ export function ParentAgentCallout({
         style={[styles.callout, isCompact ? styles.calloutCompact : styles.calloutWide]}
         testID="parent-agent-callout"
       >
-        <StatusIcon statusBucket={parent.statusBucket} size={ICON_SIZE} backdrop="surface1">
+        <StatusIcon
+          statusBucket={parent.statusBucket}
+          waiting={parent.waiting}
+          size={ICON_SIZE}
+          backdrop="surface1"
+        >
           <ThemedParentIcon icon={parent.icon} size={ICON_SIZE} uniProps={foregroundColorMapping} />
         </StatusIcon>
         <Text style={styles.title} numberOfLines={1}>

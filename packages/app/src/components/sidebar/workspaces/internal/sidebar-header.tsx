@@ -570,6 +570,7 @@ function GroupHeaderMark({
           displayName={title}
           iconDataUri={mark.uri}
           statusBucket={mark.status}
+          waiting={mark.waiting}
           projectViewKey={mark.viewKey}
           backdrop={backdrop}
           isArchiving={isArchiving}
