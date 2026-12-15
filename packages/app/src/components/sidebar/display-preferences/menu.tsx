@@ -47,8 +47,9 @@ import {
 } from "@/components/ui/menu";
 import { HostMenuItem } from "@/components/hosts/host-menu-item";
 import { isWeb } from "@/constants/platform";
-import { useHosts } from "@/runtime/host-runtime";
-import { useSidebarDisplayModel } from "@/components/sidebar/sidebar-model";
+import { useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
+import { useHydratedWorkspaceServerIds } from "@/stores/session-store-hooks";
+import { useSidebarDisplayModel } from "@/components/sidebar/workspaces/model";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { useProjectIcons } from "@/projects/icons";
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
@@ -819,17 +820,18 @@ function ProjectFilterPage({
   hosts: ReturnType<typeof useHosts>;
 }): ReactElement {
   const { t } = useTranslation();
+  const serverIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
   const hiddenServerIds = useMemo(
-    () =>
-      hosts
-        .filter((host) => !preferences.hostFilters.includes(host.serverId))
-        .map((host) => host.serverId),
-    [hosts, preferences.hostFilters],
+    () => serverIds.filter((serverId) => !preferences.hostFilters.includes(serverId)),
+    [serverIds, preferences.hostFilters],
   );
   useAllDirectoryDemand({
     serverIds: hiddenServerIds,
     enabled: preferences.hostFilters.length > 0,
   });
+  const registryLoaded = useHostRegistryLoaded();
+  const hydratedServerIds = useHydratedWorkspaceServerIds(serverIds);
+  const waitingForProjects = !registryLoaded || hydratedServerIds.length !== serverIds.length;
   const iconTargets = useMemo(() => resolveSidebarProjectIconTargets(projects), [projects]);
   // Shares TanStack's cache with the sidebar's own call, so this subscribes rather than refetches.
   const iconByProjectViewKey = useProjectIcons({ projects: iconTargets });
@@ -844,12 +846,18 @@ function ProjectFilterPage({
       >
         {t("sidebar.display.projectFilter.all")}
       </MenuItem>
+      {waitingForProjects ? (
+        <MenuItem disabled testID="sidebar-project-filter-loading">
+          {t("common.loading")}
+        </MenuItem>
+      ) : null}
       {projects.map((project) => (
         <ProjectFilterItem
           key={project.viewKey}
           project={project}
           iconDataUri={iconByProjectViewKey.get(project.viewKey) ?? null}
           selected={resolvedProjectFilters.includes(project.viewKey)}
+          disabled={waitingForProjects}
           onToggle={preferences.toggleProjectFilter}
         />
       ))}
@@ -861,11 +869,13 @@ function ProjectFilterItem({
   project,
   iconDataUri,
   selected,
+  disabled,
   onToggle,
 }: {
   project: SidebarProjectEntry;
   iconDataUri: string | null;
   selected: boolean;
+  disabled: boolean;
   onToggle: Preferences["toggleProjectFilter"];
 }): ReactElement {
   const { viewKey, projectName: label } = project;
@@ -886,6 +896,7 @@ function ProjectFilterItem({
   return (
     <MenuItem
       selected={selected}
+      disabled={disabled}
       leading={leading}
       closeOnSelect={false}
       onSelect={handleSelect}

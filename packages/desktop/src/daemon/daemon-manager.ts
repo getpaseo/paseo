@@ -9,7 +9,6 @@ import {
   stopDaemonInstance,
   readDaemonInstance,
   isSameDaemonInstance,
-  readLocalCredentialForTarget,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
 import {
@@ -28,11 +27,7 @@ import {
   installCli,
   uninstallCli,
 } from "../integrations/cli-install/index.js";
-import {
-  openLocalTransportSession,
-  sendLocalTransportMessage,
-  closeLocalTransportSession,
-} from "./local-transport.js";
+import { windowTransport } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
   ExternalCliCommandError,
@@ -77,6 +72,7 @@ export interface DesktopDaemonStatus {
   serverId: string;
   status: DesktopDaemonState;
   listen: string | null;
+  ownerEndpoint?: string;
   hostname: string | null;
   pid: number | null;
   home: string;
@@ -126,13 +122,6 @@ function parseDesktopDaemonStopReason(
 
 function getPaseoHome(): string {
   return resolvePaseoHome(process.env);
-}
-
-/** The local credential, only when `listen` is the daemon this desktop app manages. */
-export async function readDesktopManagedLocalCredential(listen: string): Promise<string | null> {
-  const instance = await readDaemonInstance(getPaseoHome());
-  if (!instance?.desktopManaged) return null;
-  return readLocalCredentialForTarget(getPaseoHome(), listen);
 }
 
 function logFilePath(): string {
@@ -187,6 +176,7 @@ function statusFromDaemonProbe(
     serverId: typeof payload.serverId === "string" ? payload.serverId : "",
     status,
     listen: typeof payload.listen === "string" ? payload.listen : null,
+    ownerEndpoint: typeof payload.ownerEndpoint === "string" ? payload.ownerEndpoint : undefined,
     hostname:
       status === "running" && typeof payload.hostname === "string" ? payload.hostname : null,
     pid: processAlive && typeof payload.pid === "number" ? payload.pid : null,
@@ -412,7 +402,7 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
           "daemon",
           "stop",
           "--host",
-          ready.listen,
+          ready.ownerEndpoint ?? ready.listen,
           ...(keep ? ["--keep-terminals"] : []),
           "--json",
         ]);
@@ -512,10 +502,6 @@ export function createDaemonCommandHandlers(options?: {
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    desktop_local_credential: async (args) =>
-      typeof args?.listen === "string"
-        ? await readDesktopManagedLocalCredential(args.listen)
-        : null,
     start_desktop_daemon: () => startDaemon(),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(
@@ -549,18 +535,19 @@ export function createDaemonCommandHandlers(options?: {
       attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     garbage_collect_attachment_files: (args, context) =>
       attachments.garbageCollectManagedAttachmentFiles(args ?? {}, context?.senderWebContentsId),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
-    send_local_daemon_transport_message: async (args) => {
-      await sendLocalTransportMessage(
+    open_local_daemon_transport: (args, context) =>
+      windowTransport(context?.senderWebContentsId).open(args),
+    send_local_daemon_transport_message: (args, context) => {
+      return windowTransport(context?.senderWebContentsId).send(
         args as { sessionId: string; text?: string; binaryBase64?: string },
       );
     },
-    close_local_daemon_transport: (args) => {
+    close_local_daemon_transport: (args, context) => {
       const sessionId =
         typeof args === "object" && args !== null && "sessionId" in args
           ? (args as { sessionId: string }).sessionId
           : "";
-      if (sessionId) closeLocalTransportSession(sessionId);
+      if (sessionId) windowTransport(context?.senderWebContentsId).close(sessionId);
     },
     check_app_update: async (args) => {
       const currentVersion = resolveDesktopAppVersion();

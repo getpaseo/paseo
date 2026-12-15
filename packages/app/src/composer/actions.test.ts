@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
@@ -1049,8 +1051,6 @@ describe("enqueueComposerAgentMessage", () => {
   });
 
   it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
-    const { createAgentQueueModel } = await import("@/agent-queue/model");
-    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
     const daemon = await startAgentQueueDaemon();
     try {
       await daemon.publish("agent", {

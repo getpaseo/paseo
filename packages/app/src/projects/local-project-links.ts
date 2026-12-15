@@ -175,11 +175,23 @@ export function deriveProjectGitIdentity(input: {
 
 export function buildProjectLinkPlacements(input: {
   hosts: Iterable<ProjectLinkHostSnapshot>;
+  members?: Iterable<ProjectLinkPlacementRef>;
 }): ProjectLinkPlacement[] {
+  const memberIdsByHost = input.members ? new Map<string, Set<string>>() : null;
+  if (memberIdsByHost && input.members) {
+    for (const { serverId, projectId } of input.members) {
+      const ids = memberIdsByHost.get(serverId);
+      if (ids) ids.add(projectId);
+      else memberIdsByHost.set(serverId, new Set([projectId]));
+    }
+  }
   const placements: ProjectLinkPlacement[] = [];
   for (const host of input.hosts) {
-    const workspaces = Array.from(host.workspaces);
+    const memberIds = memberIdsByHost?.get(host.serverId);
+    if (memberIdsByHost && !memberIds) continue;
+    const workspacesByProject = indexProjectWorkspaces(host.workspaces, memberIds);
     for (const project of host.projects) {
+      if (memberIds && !memberIds.has(project.projectId)) continue;
       placements.push({
         serverId: host.serverId,
         serverName: host.serverName,
@@ -187,11 +199,29 @@ export function buildProjectLinkPlacements(input: {
         projectName: project.projectCustomName ?? project.projectDisplayName,
         projectRootPath: project.projectRootPath,
         projectKey: project.projectKey ?? null,
-        identity: resolveProjectGitIdentity({ project, workspaces }),
+        identity: resolveProjectGitIdentity({
+          project,
+          workspaces: workspacesByProject.get(project.projectId) ?? [],
+        }),
       });
     }
   }
   return placements.sort(compareProjectLinkPlacements);
+}
+
+function indexProjectWorkspaces(
+  workspaces: Iterable<WorkspaceDescriptor>,
+  memberIds?: ReadonlySet<string>,
+): Map<string, WorkspaceDescriptor[]> {
+  const byProject = new Map<string, WorkspaceDescriptor[]>();
+  for (const workspace of workspaces) {
+    const { projectId } = workspace;
+    if (projectId === null || (memberIds && !memberIds.has(projectId))) continue;
+    const matching = byProject.get(projectId);
+    if (matching) matching.push(workspace);
+    else byProject.set(projectId, [workspace]);
+  }
+  return byProject;
 }
 
 /**

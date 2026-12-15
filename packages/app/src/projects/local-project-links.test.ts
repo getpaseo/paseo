@@ -10,6 +10,7 @@ import {
   sameLocalProjectLinkIdentity,
 } from "./local-project-links";
 import { linkLocalProjects, unlinkLocalProject } from "./local-project-links-store";
+import { buildWorkspaceStructure } from "./workspace-structure";
 
 function project(input: {
   id: string;
@@ -121,6 +122,64 @@ function hosts() {
     },
   ];
 }
+
+test("verifies only saved placements when rebuilding the sidebar structure", () => {
+  const [desktop, laptop] = hosts();
+  const unrelated = Array.from({ length: 40 }, (_, index) => {
+    const root = `/repos/unrelated-${index}`;
+    return project({ id: `prj-unrelated-${index}`, root });
+  });
+  const unrelatedProject = unrelated[0]!;
+  let ownershipReads = 0;
+  const unrelatedWorkspace = workspace({
+    id: "ws-unrelated",
+    projectId: unrelatedProject.projectId,
+    projectRoot: unrelatedProject.projectRootPath,
+    worktreeRoot: unrelatedProject.projectRootPath,
+    remote: "https://github.com/acme/unrelated.git",
+  });
+  Object.defineProperties(unrelatedWorkspace, {
+    projectId: {
+      get() {
+        ownershipReads++;
+        return unrelatedProject.projectId;
+      },
+    },
+    gitRuntime: {
+      get() {
+        throw new Error("Unrelated Git facts should not be read by sidebar grouping");
+      },
+    },
+  });
+
+  const { projects } = buildWorkspaceStructure({
+    sessions: [
+      {
+        serverId: desktop!.serverId,
+        projects: [...desktop!.projects, ...unrelated],
+        workspaces: [...desktop!.workspaces, unrelatedWorkspace],
+      },
+      laptop!,
+    ],
+    localProjectLinks: [
+      {
+        id: "saved-link",
+        members: [
+          { serverId: desktop!.serverId, projectId: "prj-a" },
+          { serverId: laptop!.serverId, projectId: "prj-b" },
+        ],
+        identity: { repository: "github.com/acme/app", subdirectory: "packages/web" },
+      },
+    ],
+  });
+
+  expect(projects).toHaveLength(41);
+  expect(projects.find((entry) => entry.hosts.length === 2)?.workspaceKeys).toEqual([
+    "host-a:ws-a",
+    "host-b:ws-b",
+  ]);
+  expect(ownershipReads).toBeLessThanOrEqual(3);
+});
 
 function suggestionIncludesExistingLinkMembers(suggestion: {
   placements: Array<{ serverId: string }>;

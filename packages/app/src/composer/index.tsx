@@ -62,16 +62,17 @@ import {
   type ToolbarGlyph,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
-import { usePanelStore, type MobilePanelView } from "@/stores/panel-store";
+import {
+  selectPresentedMobilePanel,
+  usePanelStore,
+  type MobilePanelView,
+} from "@/stores/panel-store";
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import Square from "lucide-react-native/icons/square";
 import AudioLines from "lucide-react-native/icons/audio-lines";
-import CircleDot from "lucide-react-native/icons/circle-dot";
-import FileText from "lucide-react-native/icons/file-text";
-import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import ImageIcon from "lucide-react-native/icons/image";
 import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import Paperclip from "lucide-react-native/icons/paperclip";
@@ -170,7 +171,6 @@ import type {
   AttachmentMetadata,
   ComposerAttachment,
   UserComposerAttachment,
-  WorkspaceFileComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
 import { selectedFileFromWebFile, type SelectedFile } from "@/attachments/selected-file";
@@ -181,21 +181,14 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { insertAtSelection } from "@/composer/insert-text";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { forgeItemKey } from "@/composer/attachments/forge-item-key";
-import { RestoredAttachmentPill } from "@/composer/attachments/restored-pill";
+import { ComposerCompactAttachments } from "@/composer/attachments/compact-tray";
 import type { RestoredQueuedMessage } from "@/composer/queue/actions";
 import { ComposerQueueTrack } from "@/composer/queue/track";
 import { ComposerInputCap } from "@/composer/dock";
 import { useHostFeature } from "@/runtime/host-features";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
-import { getFileTypeLabel } from "@/attachments/file-types";
 import { ComposerGithubPicker } from "./github-picker";
-import {
-  AttachmentFrame,
-  AttachmentLabel,
-  AttachmentPill,
-  AttachmentThumbnail,
-} from "@/components/attachment-pill";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
@@ -207,13 +200,9 @@ import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
-import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
+import { usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
-import {
-  appendWorkspaceFileAttachment,
-  getWorkspaceFileAttachmentKey,
-  getWorkspaceFileAttachmentSubtitle,
-} from "@/attachments/workspace-file";
+import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import {
   resolveWorkspaceFileDrop,
   type WorkspaceFileDragPayload,
@@ -234,8 +223,6 @@ type AttachmentListUpdater =
 
 const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 const NO_PLUGIN_CLIENT_SLASH_COMMANDS: PluginClientSlashCommand[] = [];
-
-const noopCallback = () => {};
 
 function resolveIsComposerLocked(
   submitBehavior: "clear" | "preserve-and-lock",
@@ -426,131 +413,15 @@ function renderAttachmentTray(args: RenderAttachmentTrayArgs): ReactElement | nu
   } = args;
   if (selectedAttachments.length === 0 && pendingFiles.length === 0) return null;
   return (
-    <View style={styles.attachmentTray} testID="composer-attachment-tray">
-      {selectedAttachments.map((attachment, index) =>
-        renderComposerAttachmentPill({
-          serverId,
-          attachment,
-          index,
-          disabled: isComposerLocked,
-          onOpen: handleOpenAttachment,
-          onRemove: handleRemoveAttachment,
-          labels,
-        }),
-      )}
-      {pendingFiles.map(({ id, file }) => (
-        <AttachmentFrame key={id} testID="composer-pending-file-attachment">
-          <AttachmentLabel
-            icon={pendingFilePillIcon}
-            title={file.fileName}
-            subtitle={getFileTypeLabel(file.fileName) ?? ""}
-          />
-        </AttachmentFrame>
-      ))}
-    </View>
-  );
-}
-
-interface RenderComposerAttachmentPillArgs {
-  serverId: string;
-  attachment: ComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  labels: RenderAttachmentTrayArgs["labels"];
-}
-
-function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): ReactElement {
-  const { attachment, index, disabled, onOpen, onRemove, labels } = args;
-  if (attachment.kind === "image") {
-    return (
-      <ImageAttachmentPill
-        key={attachment.metadata.id}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openLabel={labels.openImage}
-        removeLabel={labels.removeImage}
-      />
-    );
-  }
-  if (attachment.kind === "file") {
-    return (
-      <FileAttachmentPill
-        key={attachment.attachment.id}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onRemove={onRemove}
-        removeLabel={labels.removeFile}
-      />
-    );
-  }
-  if (attachment.kind === "workspace_file") {
-    return (
-      <WorkspaceFileAttachmentPill
-        key={`workspace-file:${getWorkspaceFileAttachmentKey(attachment)}`}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onRemove={onRemove}
-        removeLabel={labels.removeFile}
-      />
-    );
-  }
-  if (composerWorkspaceAttachment.is(attachment)) {
-    return composerWorkspaceAttachment.renderPill({
-      attachment,
-      index,
-      disabled,
-      onOpen,
-      onRemove,
-    });
-  }
-  if (attachment.kind === "agent_attachment") {
-    const wire = attachment.attachment;
-    return (
-      <RestoredAttachmentPill
-        key={wire.type === "uploaded_file" ? wire.id : `${wire.type}:${index}`}
-        serverId={args.serverId}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openImageLabel={labels.openImage}
-        removeImageLabel={labels.removeImage}
-      />
-    );
-  }
-  if (attachment.kind === "plugin_resource") {
-    return (
-      <PluginResourceAttachmentPill
-        serverId={args.serverId}
-        key={`${attachment.pluginId}:${attachment.sourceId}:${attachment.item.id}`}
-        attachment={attachment}
-        index={index}
-        disabled={disabled}
-        onOpen={onOpen}
-        onRemove={onRemove}
-        openLabel={labels.openGithub}
-        removeLabel={labels.removeGithub}
-      />
-    );
-  }
-  return (
-    <GithubAttachmentPill
-      key={`${attachment.item.kind}:${attachment.item.number}`}
-      attachment={attachment}
-      index={index}
-      disabled={disabled}
-      onOpen={onOpen}
-      onRemove={onRemove}
-      openLabel={labels.openGithub}
-      removeLabel={labels.removeGithub}
+    <ComposerCompactAttachments
+      serverId={serverId}
+      attachments={selectedAttachments}
+      pendingFiles={pendingFiles.map(({ id, file }) => ({ id, fileName: file.fileName }))}
+      pendingIcon={pendingFilePillIcon}
+      isComposerLocked={isComposerLocked}
+      onOpen={handleOpenAttachment}
+      onRemove={handleRemoveAttachment}
+      labels={labels}
     />
   );
 }
@@ -678,172 +549,6 @@ function resolveMessageInputPassthroughAction(
     default:
       return null;
   }
-}
-
-interface ImageAttachmentPillProps {
-  attachment: Extract<ComposerAttachment, { kind: "image" }>;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  openLabel: string;
-  removeLabel: string;
-}
-
-function ImageAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-  openLabel,
-  removeLabel,
-}: ImageAttachmentPillProps) {
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID="composer-image-attachment-pill"
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={openLabel}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentThumbnail metadata={attachment.metadata} />
-    </AttachmentPill>
-  );
-}
-
-interface GithubAttachmentPillProps {
-  attachment: Extract<
-    ComposerAttachment,
-    { kind: "forge_change_request" | "forge_issue" | "github_pr" | "github_issue" }
-  >;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  openLabel: (kind: string, numberLabel: string) => string;
-  removeLabel: (kind: string, numberLabel: string) => string;
-}
-
-function GithubAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-  openLabel,
-  removeLabel,
-}: GithubAttachmentPillProps) {
-  const item = attachment.item;
-  const presentation = getForgePresentation(item.forge ?? "github");
-  const isChangeRequest = item.kind === "change_request";
-  const kindLabel = isChangeRequest ? presentation.changeRequestAbbrev : "issue";
-  const subtitleKind = isChangeRequest ? presentation.changeRequestAbbrev : "Issue";
-  const numberPrefix = isChangeRequest ? presentation.numberPrefix : presentation.issueNumberPrefix;
-  const handleOpen = useCallback(() => {
-    onOpen(attachment);
-  }, [onOpen, attachment]);
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  return (
-    <AttachmentPill
-      testID="composer-github-attachment-pill"
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={openLabel(kindLabel, `${numberPrefix}${item.number}`)}
-      removeAccessibilityLabel={removeLabel(kindLabel, `${numberPrefix}${item.number}`)}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={isChangeRequest ? githubPrPillIcon : githubIssuePillIcon}
-        title={item.title}
-        subtitle={`${subtitleKind} ${numberPrefix}${item.number}`}
-      />
-    </AttachmentPill>
-  );
-}
-
-interface FileAttachmentPillProps {
-  attachment: Extract<ComposerAttachment, { kind: "file" }>;
-  index: number;
-  disabled: boolean;
-  onRemove: (index: number) => void;
-  removeLabel: string;
-}
-
-function FileAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onRemove,
-  removeLabel,
-}: FileAttachmentPillProps) {
-  const { t } = useTranslation();
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [onRemove, index]);
-  const fileName = attachment.attachment.fileName;
-  return (
-    <AttachmentPill
-      testID="composer-file-attachment-pill"
-      onOpen={noopCallback}
-      onRemove={handleRemove}
-      openAccessibilityLabel={fileName}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={filePillIcon}
-        title={fileName}
-        subtitle={getFileTypeLabel(fileName) ?? t("message.attachments.file")}
-      />
-    </AttachmentPill>
-  );
-}
-
-interface WorkspaceFileAttachmentPillProps {
-  attachment: WorkspaceFileComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onRemove: (index: number) => void;
-  removeLabel: string;
-}
-
-function WorkspaceFileAttachmentPill({
-  attachment,
-  index,
-  disabled,
-  onRemove,
-  removeLabel,
-}: WorkspaceFileAttachmentPillProps) {
-  const handleRemove = useCallback(() => {
-    onRemove(index);
-  }, [index, onRemove]);
-  const fileName = attachment.path.split("/").pop() ?? attachment.path;
-  return (
-    <AttachmentPill
-      testID="composer-workspace-file-attachment-pill"
-      onOpen={noopCallback}
-      onRemove={handleRemove}
-      openAccessibilityLabel={fileName}
-      removeAccessibilityLabel={removeLabel}
-      disabled={disabled}
-    >
-      <AttachmentLabel
-        icon={filePillIcon}
-        title={fileName}
-        subtitle={getWorkspaceFileAttachmentSubtitle(attachment)}
-      />
-    </AttachmentPill>
-  );
 }
 
 interface ComposerProps {
@@ -1159,7 +864,7 @@ export function Composer({ isPaneFocused, ...props }: ComposerProps) {
   // user's own pane: closing the panel does not bring focus back.
   const isCompact = useIsCompactFormFactor();
   const paneHost = usePaneHost();
-  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
+  const mobilePanelTarget = usePanelStore(selectPresentedMobilePanel);
   const coveredByOverlayPanel = isCompact && isMobilePanelCoveringHost(mobilePanelTarget, paneHost);
   // Search from the sidebar uses the center pane as its context.
   const commandCenterPanel = mobilePanelTarget === "agent-list" ? "agent" : mobilePanelTarget;
@@ -2827,11 +2532,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   discPressed: {
     opacity: 0.7,
   },
-  attachmentTray: {
-    flexDirection: "row",
-    gap: theme.spacing[2],
-    flexWrap: "wrap",
-  },
   tooltipRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2873,13 +2573,10 @@ const styles = StyleSheet.create((theme: Theme) => ({
 
 const ThemedAttachmentSpinner = withUnistyles(LoadingSpinner);
 const ThemedArrowRightLeft = withUnistyles(ArrowRightLeft);
-const ThemedGitPullRequest = withUnistyles(GitPullRequest);
-const ThemedCircleDot = withUnistyles(CircleDot);
 const ThemedAudioLines = withUnistyles(AudioLines);
 const ThemedPaperclip = withUnistyles(Paperclip);
 const ThemedImageIcon = withUnistyles(ImageIcon);
 const ThemedClipboardPaste = withUnistyles(ClipboardPaste);
-const ThemedFileText = withUnistyles(FileText);
 const iconForegroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -2888,14 +2585,6 @@ function renderForgeAttachmentIcon(icon: string): ReactElement {
     <ForgeBrandIcon iconKind={icon} size={ICON_SIZE.md} uniProps={iconForegroundMutedMapping} />
   );
 }
-
-const githubPrPillIcon = (
-  <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-);
-const githubIssuePillIcon = (
-  <ThemedCircleDot size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
-);
-const filePillIcon = <ThemedFileText size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />;
 
 const pendingFilePillIcon = (
   <ThemedAttachmentSpinner size={18} uniProps={iconForegroundMutedMapping} />

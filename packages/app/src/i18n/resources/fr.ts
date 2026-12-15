@@ -234,6 +234,9 @@ export const fr: TranslationResources = {
       removeBrowserElement: "Retirer l’élément de navigateur joint",
       openReview: "Ouvrir la revue jointe",
       removeReview: "Retirer la revue jointe",
+      kindImage_one: "{{count}} image",
+      kindImage_other: "{{count}} images",
+      untitledImage: "Image",
     },
     errors: {
       removePluginCommandAttachments: "Retirez les pièces jointes pour exécuter /{{command}}.",

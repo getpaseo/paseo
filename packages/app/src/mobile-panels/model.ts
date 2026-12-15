@@ -217,3 +217,11 @@ export function getMobilePanelFrame(position: number, width: number) {
     rightTranslateX: Math.min(1, 1 - clampedPosition) * width,
   };
 }
+
+export function shouldMountExplorerContent(input: {
+  defer: boolean;
+  requested: boolean;
+  previewReady: boolean;
+}): boolean {
+  return !input.defer || input.requested || input.previewReady;
+}

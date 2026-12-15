@@ -5,7 +5,10 @@ import {
 import { useLocalProjectLinksStore } from "@/projects/local-project-links-store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { selectWorkspaceStructure } from "@/stores/session-store-hooks/selectors";
+import {
+  selectHydratedWorkspaceServerIds,
+  selectWorkspaceStructure,
+} from "@/stores/session-store-hooks/selectors";
 import type { SidebarSort } from "../sidebar-sort";
 import { useCallback, useMemo } from "react";
 import {
@@ -79,25 +82,24 @@ export function useSidebarDisplayPreferences(): SidebarDisplayPreferences {
   const toggleHostFilter = useSidebarViewStore((state) => state.toggleHostFilter);
   const clearHostFilters = useSidebarViewStore((state) => state.clearHostFilters);
   const toggleProjectFilter = useCallback((project: SidebarProjectFilterTarget) => {
-    const state = useSidebarViewStore.getState();
-    if (state.hostFilters.length === 0) {
-      state.toggleProjectFilter(project);
+    const runtime = getHostRuntimeStore();
+    if (!runtime.isHostRegistryLoaded()) return;
+    const serverIds = runtime.getHosts().map((host) => host.serverId);
+    const directory = useSessionStore.getState();
+    // A restored directory can paint before it knows about all the host's projects.
+    if (selectHydratedWorkspaceServerIds(directory, serverIds).length !== serverIds.length) {
       return;
     }
-    // Reuse the unscoped grouping at selection time so hidden directories stay off the render path.
-    const serverIds = getHostRuntimeStore()
-      .getHosts()
-      .map((host) => host.serverId);
+    // Resolve the latest full group even when this row only has the visible placements.
     const directoryProjects = selectWorkspaceStructure(
-      useSessionStore.getState(),
+      directory,
       serverIds,
       undefined,
       useLocalProjectLinksStore.getState().links,
     ).projects;
-    state.toggleProjectFilter(
-      project,
-      resolveSidebarProjectFilterHosts(project, directoryProjects),
-    );
+    useSidebarViewStore
+      .getState()
+      .toggleProjectFilter(project, resolveSidebarProjectFilterHosts(project, directoryProjects));
   }, []);
   const clearProjectFilters = useSidebarViewStore((state) => state.clearProjectFilters);
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);

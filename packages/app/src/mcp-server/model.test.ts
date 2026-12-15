@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type {
+  DaemonPermission,
   McpServerAccess,
+  McpServerApproval,
   McpServerStatus,
   SessionOutboundMessage,
 } from "@getpaseo/protocol/messages";
@@ -10,7 +12,7 @@ import {
   type McpServerConfigPatch,
   type McpServerObservation,
 } from "./model";
-import { fakeCredential, fakeStatus } from "./test-fixtures";
+import { fakeApproval, fakeCredential, fakeStatus } from "./test-fixtures";
 
 type Observer<Snapshot> = Parameters<McpServerObservation<Snapshot>["subscribe"]>[0];
 
@@ -42,7 +44,13 @@ class FakeClient implements McpServerClient {
   status = new FakeObservation<{ status: McpServerStatus }>();
   access = new FakeObservation<McpServerAccess>();
   configs: unknown[] = [];
-  constructor(private readonly features: { mcpServer?: boolean } = { mcpServer: true }) {}
+  decisions: unknown[] = [];
+  constructor(
+    private readonly features: { mcpServer?: boolean; mcpServerOAuth?: boolean } = {
+      mcpServer: true,
+      mcpServerOAuth: true,
+    },
+  ) {}
   getLastServerInfoMessage() {
     return { features: this.features };
   }
@@ -70,6 +78,23 @@ class FakeClient implements McpServerClient {
   async revokeMcpServerCredential() {
     return true;
   }
+  async decideMcpServerApproval(
+    input:
+      | { approvalId: string; decision: "approve"; permissions: DaemonPermission[] }
+      | { approvalId: string; decision: "deny" },
+  ) {
+    this.decisions.push(input);
+  }
+  async createMcpServerApprovalCode() {
+    return { code: "ABCDE-FGHJK", expiresAt: "2026-01-01T00:10:00.000Z" };
+  }
+}
+
+function accessChanged(approvals: McpServerApproval[]): SessionOutboundMessage {
+  return {
+    type: "mcp_server.access.changed",
+    payload: { subscriptionId: "sub-access", credentials: [], approvals },
+  };
 }
 
 function fakeHost(initial: FakeClient | null) {
@@ -111,7 +136,7 @@ describe("MCP Server model", () => {
     });
 
     client.status.snapshot({ status: fakeStatus({ enabled: false }) });
-    client.access.snapshot({ credentials: [] });
+    client.access.snapshot({ credentials: [], approvals: [] });
     client.status.update({
       type: "mcp_server.status.changed",
       payload: { subscriptionId: "sub-status", status: fakeStatus({ enabled: true }) },
@@ -123,8 +148,65 @@ describe("MCP Server model", () => {
     });
     expect(model.getSnapshot()).toMatchObject({
       status: { kind: "ready", value: { enabled: true } },
-      access: { kind: "ready", value: { credentials: [credential] } },
+      access: { kind: "ready", value: { credentials: [credential], approvals: [] } },
     });
+    stop();
+  });
+
+  it("treats a host from before sign-in as tokens only, with nothing waiting", () => {
+    const client = new FakeClient({ mcpServer: true });
+    const model = createMcpServerModel(fakeHost(client));
+    const stop = model.subscribe(() => {});
+    // That host's access snapshot has no approvals field.
+    client.access.snapshot({ credentials: [] });
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      signIn: false,
+      access: { kind: "ready", value: { credentials: [], approvals: [] } },
+      prompt: null,
+    });
+    stop();
+  });
+
+  it("prompts for each waiting sign-in until the owner decides, closes, or it expires", () => {
+    const client = new FakeClient();
+    const model = createMcpServerModel(fakeHost(client));
+    const stop = model.subscribe(() => {});
+    const first = fakeApproval("first");
+    const second = fakeApproval("second");
+    client.access.snapshot({ credentials: [], approvals: [first, second] });
+    const prompt = () => {
+      const state = model.getSnapshot();
+      return state.host === "online" ? (state.prompt?.id ?? null) : "not online";
+    };
+    expect(prompt()).toBe("first");
+
+    model.dismissPrompt("first");
+    expect(prompt()).toBe("second");
+    model.dismissPrompt("second");
+    expect(prompt()).toBeNull();
+
+    // Reopening one from settings shows that one, not the oldest.
+    model.reviewApproval("second");
+    expect(prompt()).toBe("second");
+
+    client.access.update(accessChanged([first]));
+    expect(prompt()).toBeNull();
+    client.access.update(accessChanged([]));
+    expect(prompt()).toBeNull();
+    stop();
+  });
+
+  it("sends the chosen permissions with an approval", async () => {
+    const client = new FakeClient();
+    const model = createMcpServerModel(fakeHost(client));
+    const stop = model.subscribe(() => {});
+    await model.approve("a1", ["daemon.read", "workspace.read"]);
+    await model.deny("a2");
+    expect(client.decisions).toEqual([
+      { approvalId: "a1", decision: "approve", permissions: ["daemon.read", "workspace.read"] },
+      { approvalId: "a2", decision: "deny" },
+    ]);
     stop();
   });
 
@@ -137,6 +219,7 @@ describe("MCP Server model", () => {
     expect(model.getSnapshot()).toMatchObject({
       status: { kind: "ready" },
       access: { kind: "error", message: "Permission denied" },
+      prompt: null,
     });
     stop();
   });

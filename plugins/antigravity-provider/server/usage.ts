@@ -105,6 +105,7 @@ export class Usage {
       icon: "icon.svg",
       input,
       provider: "antigravity",
+      locatorEnvKeys: ["ANTIGRAVITY_HOME"],
       // Each `agy -p /usage` refreshes the quota on Google's backend, and Google publishes no safe
       // polling interval. Google's CLI maintainers ask callers to run it only when the user asks.
       refresh: "manual",

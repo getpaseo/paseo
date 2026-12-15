@@ -10,7 +10,6 @@ import {
   expectProjectSettingsName,
   expectProjectWorkspaceCountForHost,
   expectSeparateProjects,
-  filterSidebarToHost,
   openCompactProjectSettings,
   openGroupedProjectSettings,
   openGroupedProjectWorkspace,
@@ -41,7 +40,12 @@ import {
 } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { closeSidebarDisplayPreferences, toggleProjectFilter } from "../support/helpers/sidebar";
+import { addConnectedHostsAndReload, waitForConnectedHost } from "../support/helpers/hosts";
+import {
+  closeSidebarDisplayPreferences,
+  openSidebarProjectFilter,
+  toggleProjectFilter,
+} from "../support/helpers/sidebar";
 import {
   closeProjectLinks,
   dismissCompactProjectLinksWithBackdrop,
@@ -514,23 +518,48 @@ test.describe("Sidebar project grouping", () => {
     });
   });
 
-  test("keeps a new project filter when only one host was visible at selection", async ({
+  test("waits for the hidden host before capturing project filter placements", async ({
     page,
     crossHostProject,
     unrelatedProject,
     unrelatedSecondaryProject,
   }) => {
-    await openScenario(page, crossHostProject);
     const serverId = getServerId();
     const [secondaryHost] = crossHostProject.hosts;
     const projectKey = crossHostProject.primaryProjectKey;
-    await filterSidebarToHost(page, serverId);
+    const gate = await installDaemonWebSocketGate(page, { port: secondaryHost.port });
+    gate.holdNextClientRequest("fetch_workspaces_request");
+    await openProjectDirectory(page);
+    await page.evaluate((hostId) => {
+      localStorage.setItem(
+        "sidebar-view",
+        JSON.stringify({
+          state: { groupMode: "none", hostFilters: [hostId], projectFilters: [] },
+          version: 9,
+        }),
+      );
+    }, serverId);
+    await addConnectedHostsAndReload(page, crossHostProject.hosts, {
+      primaryLabel: crossHostProject.primaryLabel,
+    });
+    await waitForConnectedHost(page, {
+      serverId: secondaryHost.serverId,
+      endpoint: `localhost:${secondaryHost.port}`,
+    });
     await expectSidebarProjectWorkspaces(page, {
       visible: ["Primary workspace", unrelatedProject.workspaceName],
       hidden: ["Secondary workspace"],
     });
 
-    await toggleSidebarProjectFilters(page, [projectKey]);
+    await openSidebarProjectFilter(page);
+    await gate.waitForHeldClientRequest();
+    const projectFilter = page.getByTestId(`sidebar-project-filter-${projectKey}`);
+    await expect(projectFilter).toBeDisabled();
+    await expect(page.getByTestId("sidebar-project-filter-loading")).toBeVisible();
+    gate.releaseHeldClientRequest();
+    await expect(projectFilter).toBeEnabled({ timeout: 30_000 });
+    await toggleProjectFilter(page, projectKey);
+    await closeSidebarDisplayPreferences(page);
     await expectProjectFilterIncludesPlacements(page, [
       { serverId, projectId: crossHostProject.primaryProjectId },
       { serverId: secondaryHost.serverId, projectId: crossHostProject.secondaryProjectId },

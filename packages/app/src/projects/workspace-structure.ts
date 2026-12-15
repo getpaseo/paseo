@@ -98,13 +98,13 @@ export function buildWorkspaceStructure(input: {
   const allocatedViewKeys = new Set(
     projectEntries.flatMap(({ project }) => (project.projectKey ? [project.projectKey] : [])),
   );
-  // Git facts only participate in the structural projection when saved local links need
-  // validation. Avoid recomputing every placement for people who have never linked projects.
+  // Rebuilds can run on workspace status updates. Only inspect Git facts for saved-link members.
   const projectLinkOverrides =
     localProjectLinks.length === 0
       ? new Map<string, ProjectLinkGroupingOverride>()
       : buildProjectLinkGroupingOverrides({
           placements: buildProjectLinkPlacements({
+            members: localProjectLinks.flatMap((link) => link.members),
             hosts: sessions.map((session) => ({
               serverId: session.serverId,
               serverName: "",
