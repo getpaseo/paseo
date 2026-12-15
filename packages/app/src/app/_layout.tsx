@@ -39,6 +39,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { AppState, View } from "react-native";
+import { bindNetworkChangeEvents } from "@/runtime/network-change";
 import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -297,6 +298,11 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
     return bindHostRuntimeAppState(store, AppState);
+  }, []);
+
+  useEffect(() => {
+    const store = getHostRuntimeStore();
+    return bindNetworkChangeEvents(() => store.handleNetworkChange());
   }, []);
 
   const [isWaitingForHost, setIsWaitingForHost] = useState(true);

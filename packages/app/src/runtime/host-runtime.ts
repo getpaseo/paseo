@@ -984,6 +984,21 @@ export class HostRuntimeController {
     this.activeClient?.ensureConnected(options);
   }
 
+  // The device changed networks or woke up. A live socket is verified right away; an offline
+  // host forgets its probe backoff and probes every connection now, since a route that failed
+  // on the old network (LAN, VPN, relay) may work on the new one.
+  handleNetworkChange(): void {
+    const wasOnline = isHostRuntimeConnected(this.snapshot);
+    this.ensureConnected({ verify: true });
+    if (!this.started || wasOnline) return;
+    const now = performance.now();
+    for (const connection of this.host.connections) {
+      this.connectionLastProbedAt.delete(connection.id);
+      this.connectionFirstSeenAt.set(connection.id, now);
+    }
+    void this.runProbeCycleNow();
+  }
+
   async reconnectVia(originServerId: string): Promise<void> {
     const routes = this.host.connections.filter(
       (connection) =>
@@ -3190,6 +3205,12 @@ export class HostRuntimeStore {
   ensureConnectedAll(options?: { verify?: boolean }): void {
     for (const controller of this.controllers.values()) {
       controller.ensureConnected(options);
+    }
+  }
+
+  handleNetworkChange(): void {
+    for (const controller of this.controllers.values()) {
+      controller.handleNetworkChange();
     }
   }
 
