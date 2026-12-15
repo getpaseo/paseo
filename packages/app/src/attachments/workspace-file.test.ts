@@ -86,6 +86,31 @@ describe("a sent workspace file", () => {
     }
   });
 
+  it("is not read from text that only looks like one", () => {
+    const text = "Workspace file: src/app.ts";
+    const base = { type: "text" as const, mimeType: "text/plain" as const, text };
+    expect(getSentWorkspaceFileSubtitle({ ...base, title: "Browser element · div" })).toBeNull();
+    expect(getSentWorkspaceFileSubtitle({ ...base, title: null })).toBeNull();
+    expect(
+      getSentWorkspaceFileSubtitle({ ...base, title: "app.ts", contextKind: "chat_history" }),
+    ).toBeNull();
+    expect(
+      getSentWorkspaceFileSubtitle({
+        ...base,
+        title: "app.ts",
+        externalResource: {
+          provider: "p",
+          providerLabel: "P",
+          resourceType: "r",
+          id: "1",
+          identifier: "P-1",
+          title: "app.ts",
+          url: "https://example.com",
+        },
+      }),
+    ).toBeNull();
+  });
+
   it("is null for other text attachments", () => {
     expect(
       getSentWorkspaceFileSubtitle({ type: "text", mimeType: "text/plain", text: "hello" }),
