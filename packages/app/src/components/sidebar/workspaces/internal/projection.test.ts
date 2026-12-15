@@ -6,7 +6,10 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { i18n } from "@/i18n/i18next";
-import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
+import {
+  resolveProjectCreateHost,
+  resolveSidebarProjectIconTargets,
+} from "@/utils/sidebar-project-row-model";
 import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
@@ -15,7 +18,6 @@ import {
   PINNED_EXPAND_KEY,
   resolveEffectiveSidebarSelection,
   resolveNoProjectCreateServerId,
-  resolveProjectCreateHost,
   resolveSectionVisibility,
 } from "./projection";
 import type { ProjectionInput, SidebarRowPlacement, SidebarSection } from "./types";

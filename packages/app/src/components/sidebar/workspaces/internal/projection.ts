@@ -19,6 +19,7 @@ import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import {
+  resolveCapableProjectHosts,
   resolveNoProjectNewWorkspaceServerId,
   type SidebarProjectHostTarget,
 } from "@/utils/sidebar-project-row-model";
@@ -405,17 +406,6 @@ export function resolveEffectiveSidebarSelection(input: {
     return null;
   }
   return input.selected;
-}
-
-export function resolveProjectCreateHost(
-  target: Extract<CreateTarget, { kind: "inProject" }>,
-  activeServerId: string | null,
-): SidebarProjectHostTarget {
-  if (activeServerId) {
-    const match = target.connectedHosts.find((host) => host.serverId === activeServerId);
-    if (match) return match;
-  }
-  return target.fallbackHost;
 }
 
 export function resolveNoProjectCreateServerId(
@@ -1148,31 +1138,6 @@ function buildWorkspacesSection(args: {
     case "none":
       return buildFlatWorkspacesSection(args);
   }
-}
-
-function resolveCapableProjectHosts(
-  project: SidebarProjectEntry,
-  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,
-): SidebarProjectHostTarget[] {
-  const hosts: SidebarProjectHostTarget[] = [];
-  for (const host of project.hosts) {
-    if (
-      host.worktreeSupport === "unsupported" &&
-      !supportsMultiplicityByServerId.get(host.serverId)
-    ) {
-      continue;
-    }
-    const iconWorkingDir = host.iconWorkingDir.trim();
-    if (!host.serverId || !iconWorkingDir) continue;
-    hosts.push({
-      serverId: host.serverId,
-      projectId: host.projectId,
-      iconWorkingDir,
-      customIconRevision: host.customIconRevision,
-      iconRevision: host.iconRevision,
-    });
-  }
-  return hosts;
 }
 
 function buildProjectModeBody(args: {

@@ -18,12 +18,9 @@ import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll"
 import { SidebarSectionBody } from "@/components/sidebar/sidebar-section-header";
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { useSidebarModelStores } from "./model-provider";
-import {
-  resolveProjectCreateHost,
-  resolveSectionVisibility,
-  type ResolvedSectionRows,
-} from "./projection";
+import { resolveSectionVisibility, type ResolvedSectionRows } from "./projection";
 import { SidebarDragSequence } from "./sidebar-drag-sequence";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarWorkspaceRow } from "./sidebar-workspace-row";
