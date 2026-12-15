@@ -24,7 +24,7 @@ In the app, open **Settings → Host → Tools & prompts**. Turn on **Enable too
 
 Depending on the provider, Paseo delivers tools through its native tool interface or MCP. The capabilities are the same. Start a new agent or reload an existing one after changing tool settings.
 
-When launching Claude, Paseo's built-in MCP tools require Claude Code `2.1.326` or later. If you are pinned to an older binary, set `agents.providers.claude.paseoTools.enabled` to `false` in `~/.paseo/config.json`.
+For Claude, Paseo delivers its built-in tools in-process through the Claude Agent SDK, so they work on older Claude Code binaries without extra configuration. External HTTP or stdio MCP servers injected by Paseo (such as custom or plugin MCP servers) require Claude Code `2.1.326` or later; on older binaries, Paseo skips those external servers with a warning in the session while keeping built-in Paseo tools and Claude Code's own `.mcp.json` working.
 
 If `daemon.tools` is absent, Paseo reads the older `daemon.mcp.injectIntoAgents` and `daemon.browserTools.enabled` settings.
 
