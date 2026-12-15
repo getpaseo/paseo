@@ -17,7 +17,7 @@ const changeRequestSnapshotSchema = changeRequestStatusSchema.extend({
   activity: z.array(
     z.object({
       id: z.string(),
-      kind: z.enum(["comment", "inline comment", "review", "approval"]),
+      kind: z.enum(["comment", "inline comment", "review", "approval", "merge queue removal"]),
       url: z.string(),
       message: z.string().optional(),
     }),

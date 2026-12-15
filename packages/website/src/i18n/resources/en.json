@@ -657,9 +657,14 @@
     "allReleases": "All releases are available on <github>GitHub</github>.",
     "releaseChannel": "Release channel",
     "stable": "Stable",
-    "beta": "Beta",
-    "betaWarning": "Beta builds ship ahead of stable and can break.",
-    "betaSettings": "Already running the desktop app? Set <setting>Settings → Release channel → Beta</setting> and it updates itself from here on."
+    "nightly": "Nightly",
+    "nightlyWarning": "A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.",
+    "nightlySettings": "Already running the desktop app? Choose <setting>Settings → About → Release channel → Nightly</setting>. Your Automatic updates setting still decides when a Nightly installs.",
+    "nightlyUnavailable": "No Nightly yet",
+    "nightlyAndroidNote": "Installs side-by-side as Paseo Nightly",
+    "nightlyIosNote": "Replaces App Store Paseo. Reinstall from the App Store to return to Stable.",
+    "reportIssue": "Report an issue",
+    "viewChanges": "View changes"
   },
   "thanks": {
     "metaTitle": "Thanks for downloading Paseo",

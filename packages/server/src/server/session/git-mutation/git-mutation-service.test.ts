@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
 import { afterEach, describe, expect, test } from "vitest";
-import type {
-  WorkspaceGitBranchValidationResult,
-  WorkspaceGitRuntimeSnapshot,
-  WorkspaceGitService,
+import {
+  WorkspaceGitServiceImpl,
+  type WorkspaceGitBranchValidationResult,
+  type WorkspaceGitRuntimeSnapshot,
+  type WorkspaceGitService,
 } from "../../workspace-git-service.js";
 import { createGitMutationService } from "./git-mutation-service.js";
 
@@ -173,6 +174,27 @@ describe("checkoutExistingBranch", () => {
     expect(headBranch(dir)).toBe("feature");
     expect(invalidateCalls).toEqual([{ cwd: dir }]);
     expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "switch-branch" });
+  });
+
+  test("rejects branch switches inside a non-git managed workspace even when PASEO_HOME sits inside an enclosing git repo", async () => {
+    const enclosingRepo = initRepo("feature");
+    const paseoHome = join(enclosingRepo, ".dev", "paseo-home");
+    const managedDir = join(paseoHome, "workspaces", "wks_1111111111111111");
+    mkdirSync(managedDir, { recursive: true });
+    const gitService = new WorkspaceGitServiceImpl({ logger, paseoHome });
+    try {
+      const service = createGitMutationService({
+        workspaceGitService: gitService,
+        logger,
+        paseoHome,
+      });
+      await expect(service.checkoutExistingBranch(managedDir, "feature")).rejects.toThrow(
+        /Branch not found|Not a git repository/i,
+      );
+      expect(headBranch(enclosingRepo)).toBe("main");
+    } finally {
+      gitService.dispose();
+    }
   });
 });
 

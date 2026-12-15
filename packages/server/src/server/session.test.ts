@@ -427,6 +427,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       listProviderSubagentActivity: vi.fn(() => []),
       getAgentBackgroundWorkSummary: () => undefined,
       getAgentWaitingOn: () => 0,
+      getAgentLocalWaitingOn: () => 0,
       subscribe: vi.fn(() => () => {}),
       ...options.agentManager,
     }),
@@ -7534,7 +7535,7 @@ describe("agent.queue RPCs and live updates in Session", () => {
       );
 
       // Clearing the queue (archive/delete) pushes tombstones for every item.
-      await agentMessages.clearRecipient("agent-1");
+      await agentMessages.clearRecipient("agent-1", "archived");
       await expect.poll(() => queueUpdates().length).toBe(3);
       expect(queueUpdates()[2]).toMatchObject({
         prevSeq: 4,

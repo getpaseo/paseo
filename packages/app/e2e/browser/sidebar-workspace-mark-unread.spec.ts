@@ -311,13 +311,19 @@ for (const [layout, width] of [
             }),
           )
           .toBe(true);
+        const clip = layout === "wide" ? { x: 310, y: 0, width: 790, height: 380 } : undefined;
         await page.screenshot({
           path: testInfo.outputPath(`${layout}-initial-agent-pending.png`),
           animations: "disabled",
-          clip: layout === "wide" ? { x: 310, y: 0, width: 790, height: 380 } : undefined,
+          clip,
         });
         delay.release();
-        await expect(markUnread).toBeVisible();
+        await expect(markUnread).toBeInViewport();
+        await page.screenshot({
+          path: testInfo.outputPath(`${layout}-initial-agent-settled.png`),
+          animations: "disabled",
+          clip,
+        });
       } finally {
         delay.release();
         await project.cleanup();

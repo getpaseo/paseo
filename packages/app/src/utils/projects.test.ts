@@ -137,6 +137,39 @@ describe("buildProjects", () => {
       project,
     );
   });
+
+  test("lists workspaces with no project on their host, apart from every project", () => {
+    const scratch: WorkspaceDescriptor = {
+      ...workspace("ws-scratch", "prj_a", "/home/me/.paseo/workspaces/ws-scratch"),
+      projectId: null,
+      projectDisplayName: null,
+      projectCustomName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: "directory",
+      name: "scratch",
+    };
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "local-a", "/a/app")],
+          workspaces: [workspace("ws-a", "prj_a", "/a/app"), scratch],
+        },
+      ],
+    });
+
+    expect(result.projects.map((project) => project.totalWorkspaceCount)).toEqual([1]);
+    expect(result.unownedWorkspaces).toEqual([
+      {
+        serverId: "host-a",
+        serverName: "Host A",
+        workspace: expect.objectContaining({ id: "ws-scratch", name: "scratch" }),
+      },
+    ]);
+  });
 });
 
 describe("workspace change request number", () => {
