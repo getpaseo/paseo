@@ -9339,6 +9339,7 @@ export class AgentManager {
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const shouldInjectMcp =
       Boolean(this.mcpBaseUrl) &&
+      storedConfig.internal !== true &&
       (generalEnabled || voiceActive) &&
       !storedConfig.mcpServers?.[PASEO_MCP_SERVER_NAME];
     const mcpAuthToken = shouldInjectMcp ? this.mcpTokenRegistry.issue(agentId) : null;
