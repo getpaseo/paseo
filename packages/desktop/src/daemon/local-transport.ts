@@ -1,4 +1,5 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
+import { readDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-files";
 import { connect } from "node:net";
 import type { WebContents } from "electron";
 import { WebSocket, type RawData } from "ws";
@@ -12,6 +13,7 @@ import {
 export interface LocalTransportTarget {
   transportType: "socket" | "pipe";
   transportPath: string;
+  serverId?: string;
 }
 
 export interface SshTransportTarget {
@@ -103,7 +105,15 @@ export function parseTransportTarget(value: unknown): TransportTarget {
     if (!transportPath) {
       throw new Error("Local transport path is required.");
     }
-    return { transportType: value.transportType, transportPath };
+    const serverId =
+      typeof value.serverId === "string" && value.serverId.trim().length > 0
+        ? value.serverId.trim()
+        : undefined;
+    return {
+      transportType: value.transportType,
+      transportPath,
+      ...(serverId ? { serverId } : {}),
+    };
   }
 
   if (value.transportType === "ssh") return parseSshTransportTarget(value);
@@ -155,13 +165,45 @@ export function buildSshArgs(target: SshTransportTarget): string[] {
 
 export { buildSshSpawnEnv, resolveSshFailureDetail };
 
+const WINDOWS_OWNER_PIPE_PREFIX = "\\\\.\\pipe\\paseo-owner-";
+
+/**
+ * Windows workers allocate a fresh random owner pipe on each start. When a
+ * Desktop client reconnects to a saved owner pipe for this home's daemon,
+ * follow the live `ownerEndpoint` published in `paseo.pid` without falling back
+ * to TCP. Custom pipes and other daemon identities dial `transportPath` as-is.
+ */
+export async function resolveLocalTransportSocketPath(
+  target: LocalTransportTarget,
+  readCurrentInstance: () => Promise<{
+    serverId?: string | null;
+    ownerEndpoint?: string;
+  } | null> = () => readDaemonInstance(resolvePaseoHome(process.env)),
+): Promise<string> {
+  if (
+    target.transportType !== "pipe" ||
+    !target.transportPath.startsWith(WINDOWS_OWNER_PIPE_PREFIX)
+  ) {
+    return target.transportPath;
+  }
+  const instance = await readCurrentInstance().catch(() => null);
+  if (!instance?.ownerEndpoint?.startsWith(WINDOWS_OWNER_PIPE_PREFIX)) {
+    return target.transportPath;
+  }
+  if (target.serverId && instance.serverId && instance.serverId !== target.serverId) {
+    return target.transportPath;
+  }
+  return instance.ownerEndpoint;
+}
+
 async function resolveTransportEndpoint(target: TransportTarget): Promise<TransportEndpoint> {
   if (target.transportType === "ssh") {
     return createSshProxy(target);
   }
+  const socketPath = await resolveLocalTransportSocketPath(target);
   return {
     url: `ws://localhost${WS_ENDPOINT_PATH}`,
-    socketPath: target.transportPath,
+    socketPath,
     close: () => undefined,
     failureDetail: () => null,
   };

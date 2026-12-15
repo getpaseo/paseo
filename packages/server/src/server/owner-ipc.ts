@@ -111,8 +111,10 @@ export async function removeStaleUnixSocket(socketPath: string): Promise<void> {
  *
  * - Unix: binds a mode 0600 socket inside a 0700 user-owned runtime directory
  *   (`$XDG_RUNTIME_DIR/paseo/` or `os.tmpdir()/paseo-<uid>/`) without mutating `$PASEO_HOME`.
- * - Windows: binds a fresh 128-bit random named pipe with default user-private DACL
- *   (`readableAll: false, writableAll: false`), requiring no subprocesses.
+ * - Windows: binds a fresh 128-bit random named pipe using libuv's default pipe DACL
+ *   (`readableAll: false, writableAll: false`), which grants Full Control only to the
+ *   current user, Administrators, and SYSTEM and denies write/connect from other users,
+ *   requiring no subprocesses.
  */
 export async function startOwnerListener(
   paseoHome: string,
