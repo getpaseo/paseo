@@ -165,6 +165,9 @@ export declare function useActionHandler(
   options?: PluginActionHandlerOptions,
 ): void;
 
+/** True only when this installation runs on the desktop app's local daemon. */
+export declare function useIsLocalDaemon(): boolean;
+
 /** Configured app host, including hosts that are currently disconnected. */
 export interface PluginHostSummary {
   readonly serverId: string;
