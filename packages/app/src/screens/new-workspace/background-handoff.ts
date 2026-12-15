@@ -27,7 +27,7 @@ export function handOffDraftMetadata(input: {
 interface WorkspaceDraftCleanupInput {
   draftId?: string;
   draftKey: string;
-  clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  clearDraft: (lifecycle: "sent" | "abandoned", expectedRevision?: number) => void;
   draftContextScopeKey: string | null;
 }
 
@@ -55,7 +55,7 @@ export function captureWorkspaceDraftCleanup(input: WorkspaceDraftCleanupInput):
     if (scopeKey) {
       useWorkspaceAttachmentsStore.getState().clearWorkspaceAttachments({ scopeKey });
     }
-    input.clearDraft("sent");
+    input.clearDraft("sent", draftVersion ?? 0);
   };
 }
 

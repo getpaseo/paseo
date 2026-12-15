@@ -184,4 +184,19 @@ describe("createWorkspaceAgentInBackground", () => {
     expect(draftText()).toBe("a newer workspace idea");
     expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[SCOPE_KEY]).toHaveLength(1);
   });
+
+  it("passes the captured revision when clearing a consumed draft", async () => {
+    const capturedRevision = useDraftStore.getState().drafts[DRAFT_KEY]?.version;
+    const calls: Array<{ lifecycle: "sent" | "abandoned"; expectedRevision?: number }> = [];
+    const clearConsumedDraft = captureWorkspaceDraftCleanup({
+      draftId: DRAFT_ID,
+      draftKey: DRAFT_KEY,
+      clearDraft: (lifecycle, expectedRevision) => {
+        calls.push({ lifecycle, expectedRevision });
+      },
+      draftContextScopeKey: SCOPE_KEY,
+    });
+    await run(async () => undefined, clearConsumedDraft);
+    expect(calls).toEqual([{ lifecycle: "sent", expectedRevision: capturedRevision }]);
+  });
 });

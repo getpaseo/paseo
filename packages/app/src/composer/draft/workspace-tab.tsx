@@ -529,12 +529,20 @@ export function WorkspaceDraftComposer({
           attachments: submission.attachments,
           cwd: submission.cwd,
         });
-    void createPromise.catch(() => {
-      restoreDraftText(submission.text, submittedRevision);
-      setDraftAttachments(composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments));
-      autoSubmitKeyRef.current = null;
-    });
+    void createPromise
+      .then(() => {
+        clearDraftInput("sent", submittedRevision);
+        return undefined;
+      })
+      .catch(() => {
+        restoreDraftText(submission.text, submittedRevision);
+        setDraftAttachments(
+          composerWorkspaceAttachment.userAttachmentsOnly(submission.attachments),
+        );
+        autoSubmitKeyRef.current = null;
+      });
   }, [
+    clearDraftInput,
     continueCreateFromAttempt,
     consumePendingAutoSubmit,
     draftId,
