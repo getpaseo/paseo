@@ -18,10 +18,6 @@ on:
         description: Plan the Nightly and show its notes without building or publishing.
         type: boolean
         default: true
-      include_mobile:
-        description: Include Android APK and iOS TestFlight Nightly lanes (otherwise gated by NIGHTLY_MOBILE_PUBLISH).
-        type: boolean
-        default: false
 
 concurrency:
   group: nightly
@@ -62,18 +58,11 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry_run }}
           ENABLED: ${{ vars.NIGHTLY_PUBLISH }}
-          MOBILE_ENABLED: ${{ vars.NIGHTLY_MOBILE_PUBLISH }}
-          INCLUDE_MOBILE_INPUT: ${{ inputs.include_mobile }}
         run: |
           if [[ "$ENABLED" == true && "$DRY_RUN" != true ]]; then
             echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "publish=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$MOBILE_ENABLED" == true || "$INCLUDE_MOBILE_INPUT" == true ]]; then
-            echo "include_mobile=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "include_mobile=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Read the Nightly record
@@ -98,16 +87,15 @@ jobs:
         id: plan
         env:
           RETRY_VERSION: ${{ inputs.retry_version }}
-          INCLUDE_MOBILE: ${{ steps.mode.outputs.include_mobile }}
         run: |
           set -euo pipefail
           if [[ -n "$RETRY_VERSION" ]]; then
-            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" --include-mobile "$INCLUDE_MOBILE" > nightly/plan.txt
+            node scripts/nightly-release.mjs retry --state nightly/nightly.json --version "$RETRY_VERSION" > nightly/plan.txt
           else
             # The builds run on main's head when they are dispatched and refuse any other
             # commit. A scheduled run's own commit is main when GitHub queued it, which can
             # be many minutes old, so plan resolves origin's main head now.
-            node scripts/nightly-release.mjs plan --state nightly/nightly.json --stable-tag "$STABLE_TAG" --include-mobile "$INCLUDE_MOBILE" > nightly/plan.txt
+            node scripts/nightly-release.mjs plan --state nightly/nightly.json --stable-tag "$STABLE_TAG" > nightly/plan.txt
           fi
           cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
           version="$(sed -n 's/^version=//p' nightly/plan.txt)"
@@ -211,7 +199,7 @@ jobs:
 
   android:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (vars.NIGHTLY_MOBILE_PUBLISH == 'true' || inputs.include_mobile == true) && contains(needs.plan.outputs.platforms, 'android')
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(needs.plan.outputs.platforms, 'android')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -250,7 +238,7 @@ jobs:
 
   ios:
     needs: plan
-    if: needs.plan.outputs.publish == 'true' && (vars.NIGHTLY_MOBILE_PUBLISH == 'true' || inputs.include_mobile == true) && ((needs.plan.outputs.action == 'build' && contains(needs.plan.outputs.platforms, 'ios')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))
+    if: needs.plan.outputs.publish == 'true' && ((needs.plan.outputs.action == 'build' && contains(needs.plan.outputs.platforms, 'ios')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -315,7 +303,7 @@ jobs:
 
   publish:
     needs: [plan, desktop, npm, android, ios]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true' && (vars.NIGHTLY_MOBILE_PUBLISH == 'true' || inputs.include_mobile == true))) }}
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

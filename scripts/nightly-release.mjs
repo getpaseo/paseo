@@ -166,7 +166,7 @@ function firstAvailability(state, number) {
  * same commit after main moves on. Notes compare with the newest Nightly a
  * platform published, because a Nightly that failed everywhere reached nobody.
  */
-export function planNightly({ state, git, source, stable, now, includeMobile = false }) {
+export function planNightly({ state, git, source, stable, now }) {
   const previous = newestPublished(state);
   if (previous?.commit === source) {
     return {
@@ -204,13 +204,11 @@ export function planNightly({ state, git, source, stable, now, includeMobile = f
     platforms: {},
   };
 
-  const platforms = includeMobile ? [...NIGHTLY_PLATFORMS] : [...CORE_NIGHTLY_PLATFORMS];
-
   return {
     action: "build",
     version,
     commit: source,
-    platforms,
+    platforms: [...NIGHTLY_PLATFORMS],
     state: { ...state, nightlies: [entry, ...state.nightlies] },
   };
 }
@@ -221,10 +219,9 @@ export function planNightly({ state, git, source, stable, now, includeMobile = f
  * Pending platforms (e.g. TestFlight builds awaiting Apple review) count as zero
  * exposure and remain eligible on retry.
  */
-export function retryNightly(state, version, { includeMobile = false } = {}) {
+export function retryNightly(state, version) {
   const entry = findNightly(state, version);
-  const candidates = includeMobile ? NIGHTLY_PLATFORMS : CORE_NIGHTLY_PLATFORMS;
-  const platforms = candidates.filter((platform) => !entry.platforms[platform]);
+  const platforms = NIGHTLY_PLATFORMS.filter((platform) => !entry.platforms[platform]);
   if (platforms.length === 0) {
     return { action: "skip", reason: `${version} is already available on every platform.` };
   }
@@ -705,14 +702,6 @@ function writeOutputs(outputs) {
   }
 }
 
-function parseBooleanOption(value) {
-  return (
-    String(value ?? "")
-      .trim()
-      .toLowerCase() === "true"
-  );
-}
-
 function createGhRunLookup(repository, workflow) {
   return {
     listRuns: () =>
@@ -750,7 +739,6 @@ function runCommand(command, options) {
     case "plan": {
       const statePath = requireOption(options, "state");
       const stableTag = requireOption(options, "stable-tag");
-      const includeMobile = parseBooleanOption(options["include-mobile"]);
       const git = createGit(options.cwd ?? process.cwd());
       const source = options.source || resolveMainHead(git);
       const plan = planNightly({
@@ -762,7 +750,6 @@ function runCommand(command, options) {
           version: parseReleaseVersion(stableTag.replace(/^v/, "")).version,
         },
         now: options.now ? new Date(options.now) : new Date(),
-        includeMobile,
       });
       writeFileSync(statePath, serializeNightlyState(plan.state));
       if (plan.action === "skip") {
@@ -783,10 +770,7 @@ function runCommand(command, options) {
     }
     case "retry": {
       const statePath = requireOption(options, "state");
-      const includeMobile = parseBooleanOption(options["include-mobile"]);
-      const retry = retryNightly(readState(statePath), requireOption(options, "version"), {
-        includeMobile,
-      });
+      const retry = retryNightly(readState(statePath), requireOption(options, "version"));
       if (retry.action === "skip") {
         writeOutputs({ action: "skip", reason: retry.reason });
         return;
