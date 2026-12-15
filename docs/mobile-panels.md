@@ -115,6 +115,12 @@ definition, no longer eligible to begin.
   provider's pans and the nearest explorer close pan. Browsers scroll an overflow container
   themselves and cancel the page's pointer stream, so the web `ScrollView` needs no gesture. The diff
   document's scroller differs on purpose: at its leading edge it waits for the explorer close pan.
+- On Android, Gesture Handler's root swallows the rest of a touch once a pan takes it, and Android
+  never sends CANCEL to the views below. The Gesture Handler patch sends CANCEL to the views the
+  touch went down on, including when the pan activates on the lift or Android cancels the touch.
+  Without it, chat text long-presses behind the open drawer and selects a word. A view that a
+  surviving native gesture still drives, such as a horizontal scroller, keeps its touch.
+  `InterceptedTouchCancelTest` in the patch covers both rules.
 - Navigation gestures accept touch pointers only. Mouse and pen fail at touch-down, so dragging a
   mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.

@@ -1,14 +1,32 @@
+diff --git a/node_modules/react-native-gesture-handler/android/build.gradle b/node_modules/react-native-gesture-handler/android/build.gradle
+index 6348d17..27b3604 100644
+--- a/node_modules/react-native-gesture-handler/android/build.gradle
++++ b/node_modules/react-native-gesture-handler/android/build.gradle
+@@ -169,6 +169,10 @@ android {
+         targetCompatibility JavaVersion.VERSION_1_8
+     }
+ 
++    testOptions {
++        unitTests.includeAndroidResources = true
++    }
++
+     if (isNewArchitectureEnabled()) {
+         externalNativeBuild {
+             cmake {
+@@ -232,6 +236,8 @@ def kotlin_version = safeExtGet('kotlinVersion', project.properties['RNGH_kotlin
+ 
+ dependencies {
+     implementation 'com.facebook.react:react-native:+' // from node_modules
++    testImplementation "junit:junit:4.13.2"
++    testImplementation "org.robolectric:robolectric:4.14.1"
+ 
+ 
+     if (shouldUseCommonInterfaceFromReanimated()) {
 diff --git a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
-index 8d78aea..b84d19e 100644
+index 8d78aea..3035476 100644
 --- a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
 +++ b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/core/GestureHandlerOrchestrator.kt
-@@ -2,11 +2,13 @@ package com.swmansion.gesturehandler.core
- 
- import android.graphics.Matrix
- import android.graphics.PointF
-+import android.util.SparseArray
- import android.view.MotionEvent
- import android.view.View
+@@ -7,6 +7,7 @@ import android.view.View
  import android.view.ViewGroup
  import android.widget.EditText
  import com.facebook.react.uimanager.RootView
@@ -16,13 +34,14 @@ index 8d78aea..b84d19e 100644
  import com.swmansion.gesturehandler.react.RNGestureHandlerRootHelper
  import com.swmansion.gesturehandler.react.RNGestureHandlerRootView
  import com.swmansion.gesturehandler.react.isHoverAction
-@@ -28,6 +30,10 @@ class GestureHandlerOrchestrator(
+@@ -28,6 +29,11 @@ class GestureHandlerOrchestrator(
    private val awaitingHandlers = arrayListOf<GestureHandler>()
    private val preparedHandlers = arrayListOf<GestureHandler>()
  
-+  // Used by `cancelTouchesInInterceptedViews`.
-+  private val viewsToCancel = arrayListOf<View>()
-+  private val pointerDownPoints = SparseArray<PointF>()
++  // Views under each pointer when it went down, kept until the next touch starts. The root can
++  // start intercepting on the event that ends a touch (a late UP or a system CANCEL), and these
++  // views still need their CANCEL then.
++  private val touchedViews = arrayListOf<View>()
 +
    // In `onHandlerStateChange` method we iterate through `awaitingHandlers`, but calling `tryActivate` may modify this list.
    // To avoid `ConcurrentModificationException` we iterate through copy. There is one more problem though - if handler was
@@ -31,43 +50,36 @@ index 8d78aea..b84d19e 100644
    fun onTouchEvent(event: MotionEvent): Boolean {
      isHandlingTouch = true
      val action = event.actionMasked
-+    trackPointerDownPoints(event)
++    recordTouchedViews(event)
      if (action == MotionEvent.ACTION_DOWN ||
        action == MotionEvent.ACTION_POINTER_DOWN ||
        action == MotionEvent.ACTION_HOVER_MOVE
-@@ -579,6 +586,115 @@ class GestureHandlerOrchestrator(
+@@ -579,6 +586,108 @@ class GestureHandlerOrchestrator(
    private fun shouldIgnoreSubtreeIfGestureHandlerRootView(view: View) =
      view is RNGestureHandlerRootView && view != wrapperView && view.isRootViewEnabled()
  
-+  private fun trackPointerDownPoints(event: MotionEvent) {
-+    val index = event.actionIndex
-+    when (event.actionMasked) {
-+      MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN ->
-+        pointerDownPoints.put(event.getPointerId(index), PointF(event.getX(index), event.getY(index)))
-+      MotionEvent.ACTION_POINTER_UP ->
-+        pointerDownPoints.remove(event.getPointerId(index))
-+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-+        pointerDownPoints.clear()
++  private fun recordTouchedViews(event: MotionEvent) {
++    val action = event.actionMasked
++    if (action == MotionEvent.ACTION_DOWN) {
++      touchedViews.clear()
++    }
++    if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
++      val index = event.actionIndex
++      tempCoords[0] = event.getX(index)
++      tempCoords[1] = event.getY(index)
++      collectViewsAtPoint(wrapperView, tempCoords, touchedViews)
 +    }
 +  }
 +
 +  fun cancelTouchesInInterceptedViews(event: MotionEvent) {
-+    viewsToCancel.clear()
-+    for (i in 0 until pointerDownPoints.size()) {
-+      val point = pointerDownPoints.valueAt(i)
-+      tempCoords[0] = point.x
-+      tempCoords[1] = point.y
-+      collectViewsAtPoint(wrapperView, tempCoords, viewsToCancel)
-+    }
-+
-+    if (viewsToCancel.isEmpty()) {
++    if (touchedViews.isEmpty()) {
 +      return
 +    }
 +
 +    val activeHandlers = gestureHandlers.filter { it.isActive }
 +    val cancelEvent = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
 +
-+    for (view in viewsToCancel) {
++    for (view in touchedViews) {
 +      if (view === wrapperView || isViewDrivenByActiveNativeGesture(view, activeHandlers)) {
 +        continue
 +      }
@@ -75,7 +87,7 @@ index 8d78aea..b84d19e 100644
 +    }
 +
 +    cancelEvent.recycle()
-+    viewsToCancel.clear()
++    touchedViews.clear()
 +  }
 +
 +  // Whether the view's touch is still owned by a NativeViewGestureHandler that survived arbitration.
@@ -177,7 +189,7 @@ index 51180b2..4509ff6 100644
 +fun MotionEvent.isButtonAction(): Boolean = actionMasked == MotionEvent.ACTION_BUTTON_PRESS ||
 +  actionMasked == MotionEvent.ACTION_BUTTON_RELEASE
 diff --git a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
-index 629c155..dc0790d 100644
+index 629c155..f99146b 100644
 --- a/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
 +++ b/node_modules/react-native-gesture-handler/android/src/main/java/com/swmansion/gesturehandler/react/RNGestureHandlerRootHelper.kt
 @@ -19,6 +19,7 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
@@ -188,13 +200,14 @@ index 629c155..dc0790d 100644
    private var passingTouch = false
  
    init {
-@@ -118,6 +119,14 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
+@@ -118,6 +119,15 @@ class RNGestureHandlerRootHelper(private val context: ReactContext, wrappedView:
      passingTouch = true
      orchestrator!!.onTouchEvent(event)
      passingTouch = false
 +
-+    // On the transition into interception, cancel the native views the pointers landed on - the
-+    // framework's ACTION_CANCEL never reaches them since RNGH ignores `onInterceptTouchEvent`.
++    // On the transition into interception, cancel the native views the touch went down on - the
++    // framework's ACTION_CANCEL never reaches them since RNGH ignores `onInterceptTouchEvent`. The
++    // transition can land on UP or CANCEL, which this root then swallows too.
 +    if (shouldIntercept && !wasIntercepting) {
 +      orchestrator!!.cancelTouchesInInterceptedViews(event)
 +    }
@@ -216,6 +229,201 @@ index 2801b8a..a978d3b 100644
        true
      } else {
        super.dispatchGenericMotionEvent(ev)
+diff --git a/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
+new file mode 100644
+index 0000000..c750eb3
+--- /dev/null
++++ b/node_modules/react-native-gesture-handler/android/src/test/java/com/swmansion/gesturehandler/core/InterceptedTouchCancelTest.kt
+@@ -0,0 +1,189 @@
++package com.swmansion.gesturehandler.core
++
++import android.app.Activity
++import android.os.Looper
++import android.os.SystemClock
++import android.view.MotionEvent
++import android.view.View
++import android.view.ViewConfiguration
++import android.view.ViewGroup
++import android.widget.FrameLayout
++import com.facebook.react.bridge.JavaOnlyMap
++import org.junit.Assert.assertEquals
++import org.junit.Before
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Robolectric
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++import java.time.Duration
++
++/**
++ * When the gesture handler root starts intercepting a touch, the views that received the touch's
++ * DOWN must get ACTION_CANCEL, whichever event the interception starts on.
++ *
++ * The root stops forwarding events once it intercepts, so a view that misses the CANCEL keeps its
++ * pending long-press callback. On Android a text view then selects a word after the finger has
++ * lifted, behind the drawer that took the swipe.
++ *
++ * Each test mirrors `RNGestureHandlerRootHelper.dispatchTouchEvent`: events reach the view only
++ * while the root is not intercepting, and the interception transition calls
++ * `cancelTouchesInInterceptedViews` with the event the orchestrator just processed.
++ */
++@RunWith(RobolectricTestRunner::class)
++@Config(manifest = Config.NONE, sdk = [34])
++class InterceptedTouchCancelTest {
++  private lateinit var wrapper: FrameLayout
++  private lateinit var target: RecordingView
++  private val handlersByView = HashMap<View, ArrayList<GestureHandler>>()
++  private lateinit var orchestrator: GestureHandlerOrchestrator
++  private var downTime = 0L
++
++  private class RecordingView(
++    activity: Activity,
++  ) : View(activity) {
++    val actions = mutableListOf<Int>()
++    var longClicks = 0
++
++    init {
++      setOnLongClickListener {
++        longClicks++
++        true
++      }
++    }
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++      actions.add(event.actionMasked)
++      return super.onTouchEvent(event)
++    }
++  }
++
++  private object AllPointerEvents : ViewConfigurationHelper {
++    override fun getPointerEventsConfigForView(view: View) = PointerEventsConfig.AUTO
++
++    override fun isViewClippingChildren(view: ViewGroup) = false
++  }
++
++  @Before
++  fun setUp() {
++    val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
++    wrapper = FrameLayout(activity)
++    target = RecordingView(activity)
++    wrapper.addView(target, FrameLayout.LayoutParams(SIZE, SIZE))
++    activity.setContentView(wrapper)
++    wrapper.measure(
++      View.MeasureSpec.makeMeasureSpec(SIZE * 4, View.MeasureSpec.EXACTLY),
++      View.MeasureSpec.makeMeasureSpec(SIZE * 4, View.MeasureSpec.EXACTLY),
++    )
++    wrapper.layout(0, 0, SIZE * 4, SIZE * 4)
++
++    val registry = object : GestureHandlerRegistry {
++      override fun getHandlersForView(view: View) = handlersByView[view]
++    }
++    orchestrator = GestureHandlerOrchestrator(wrapper, registry, AllPointerEvents, wrapper)
++    downTime = SystemClock.uptimeMillis()
++  }
++
++  @Test
++  fun heldFingerWithoutInterceptionLongPresses() {
++    dispatch(MotionEvent.ACTION_DOWN)
++
++    waitPastLongPressTimeout()
++
++    assertEquals(1, target.longClicks)
++  }
++
++  @Test
++  fun interceptionOnMoveCancelsTheTouchedView() {
++    dispatch(MotionEvent.ACTION_DOWN)
++
++    intercept(MotionEvent.ACTION_MOVE)
++    waitPastLongPressTimeout()
++
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
++    assertEquals(0, target.longClicks)
++  }
++
++  @Test
++  fun interceptionOnLateUpCancelsTheTouchedView() {
++    dispatch(MotionEvent.ACTION_DOWN)
++
++    intercept(MotionEvent.ACTION_UP)
++    waitPastLongPressTimeout()
++
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
++    assertEquals(0, target.longClicks)
++  }
++
++  @Test
++  fun interceptionOnSystemCancelCancelsTheTouchedView() {
++    dispatch(MotionEvent.ACTION_DOWN)
++
++    intercept(MotionEvent.ACTION_CANCEL)
++    waitPastLongPressTimeout()
++
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL), target.actions)
++    assertEquals(0, target.longClicks)
++  }
++
++  @Test
++  fun interceptionDoesNotCancelAViewItsActiveNativeGestureStillDrives() {
++    val nativeGesture = NativeViewGestureHandler()
++    NativeViewGestureHandler.Factory().setConfig(nativeGesture, JavaOnlyMap.of("shouldActivateOnStart", true))
++    handlersByView[target] = arrayListOf(nativeGesture)
++
++    orchestrator.onTouchEvent(event(MotionEvent.ACTION_DOWN))
++    intercept(MotionEvent.ACTION_MOVE)
++
++    assertEquals(GestureHandler.STATE_ACTIVE, nativeGesture.state)
++    assertEquals(false, target.actions.contains(MotionEvent.ACTION_CANCEL))
++  }
++
++  @Test
++  fun aNewTouchDoesNotCancelTheViewsOfThePreviousTouch() {
++    dispatch(MotionEvent.ACTION_DOWN)
++    dispatch(MotionEvent.ACTION_UP)
++    val outside = (SIZE * 3).toFloat()
++
++    downTime = SystemClock.uptimeMillis()
++    val down = event(MotionEvent.ACTION_DOWN, outside)
++    orchestrator.onTouchEvent(down)
++    wrapper.dispatchTouchEvent(down)
++    intercept(MotionEvent.ACTION_MOVE, outside)
++
++    assertEquals(listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP), target.actions)
++  }
++
++  // The root is not intercepting: the orchestrator sees the event, then the view hierarchy does.
++  private fun dispatch(action: Int) {
++    val event = event(action)
++    orchestrator.onTouchEvent(event)
++    wrapper.dispatchTouchEvent(event)
++  }
++
++  // The root starts intercepting on this event: the view hierarchy never sees it.
++  private fun intercept(
++    action: Int,
++    at: Float = INSIDE,
++  ) {
++    val event = event(action, at)
++    orchestrator.onTouchEvent(event)
++    orchestrator.cancelTouchesInInterceptedViews(event)
++  }
++
++  private fun event(
++    action: Int,
++    at: Float = INSIDE,
++  ): MotionEvent = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, at, at, 0)
++
++  private fun waitPastLongPressTimeout() {
++    shadowOf(Looper.getMainLooper())
++      .idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 100L))
++  }
++
++  private companion object {
++    const val SIZE = 200
++    const val INSIDE = SIZE / 2f
++  }
++}
 diff --git a/node_modules/react-native-gesture-handler/lib/commonjs/web/handlers/GestureHandler.js b/node_modules/react-native-gesture-handler/lib/commonjs/web/handlers/GestureHandler.js
 index 96c5227..cbf1a88 100644
 --- a/node_modules/react-native-gesture-handler/lib/commonjs/web/handlers/GestureHandler.js
