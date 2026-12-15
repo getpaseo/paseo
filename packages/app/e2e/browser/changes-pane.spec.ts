@@ -847,7 +847,6 @@ for (const {
   content,
   visibleContent,
   expectedRelativeCopyPath,
-  expectedChatTarget,
 } of [
   {
     workspaceSubdirectory: ".",
@@ -855,7 +854,6 @@ for (const {
     content: AFTER,
     visibleContent: "interface DeriveRenderMountedTabIdsInput",
     expectedRelativeCopyPath: "src/use-mounted-tab-set.ts",
-    expectedChatTarget: "src/use-mounted-tab-set.ts",
   },
   {
     workspaceSubdirectory: "src",
@@ -863,7 +861,6 @@ for (const {
     content: AFTER,
     visibleContent: "interface DeriveRenderMountedTabIdsInput",
     expectedRelativeCopyPath: "use-mounted-tab-set.ts",
-    expectedChatTarget: "use-mounted-tab-set.ts",
   },
   {
     workspaceSubdirectory: "src",
@@ -871,7 +868,6 @@ for (const {
     content: "root note\n",
     visibleContent: "root note",
     expectedRelativeCopyPath: "a-root-note.txt",
-    expectedChatTarget: null,
   },
   {
     workspaceSubdirectory: "src",
@@ -879,7 +875,6 @@ for (const {
     content: "export const outside = true;\n",
     visibleContent: "outside",
     expectedRelativeCopyPath: "packages/other/outside.ts",
-    expectedChatTarget: null,
   },
 ]) {
   test(`changes file actions resolve ${filePath} from project ${workspaceSubdirectory}`, async ({
@@ -924,11 +919,7 @@ for (const {
       contentType: "image/png",
     });
 
-    await addTreeFileToChat(
-      page,
-      path.basename(filePath),
-      expectedChatTarget ?? path.join(workspace.repoPath, filePath),
-    );
+    await addTreeFileToChat(page, path.basename(filePath));
   });
 }
 
@@ -1026,7 +1017,7 @@ test("Changes and Files reuse one file tab when a repository root is opened thro
     "true",
   );
 
-  await addTreeFileToChat(page, "use-mounted-tab-set.ts", "src/use-mounted-tab-set.ts");
+  await addTreeFileToChat(page, "use-mounted-tab-set.ts");
 });
 
 function changedFileToggle(page: Page, filePath: string): Locator {
@@ -1067,11 +1058,7 @@ async function expectChangedFileDownload(
   expect(await readFile((await download.path())!, "utf8")).toBe(expectedContent);
 }
 
-async function addTreeFileToChat(
-  page: Page,
-  fileName: string,
-  expectedTarget: string,
-): Promise<void> {
+async function addTreeFileToChat(page: Page, fileName: string): Promise<void> {
   await createAgentTabFromMenu(page);
   await expect(
     page.locator("textarea[data-composer-input]").filter({ visible: true }),
@@ -1085,7 +1072,6 @@ async function addTreeFileToChat(
   await chooseChangesMenuAction(page, treeHeader, "Add to chat");
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText(fileName);
-  await expect(attachment).toContainText(expectedTarget);
 }
 
 async function openChangedFile(

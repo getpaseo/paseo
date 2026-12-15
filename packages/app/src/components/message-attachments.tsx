@@ -24,8 +24,8 @@ export function CompactMessageAttachments({
   attachments: readonly AgentAttachment[];
   client?: DaemonClient | null;
   serverId?: string;
-  /** The room the line has inside the message's bubble. */
-  availableWidth: number;
+  /** The room the line has inside the message's bubble; a lone attachment does not need it. */
+  availableWidth?: number;
 }) {
   const { t } = useTranslation();
   const uploads = useMemo(() => images.filter(isDaemonUpload), [images]);

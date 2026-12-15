@@ -363,12 +363,16 @@ function UserMessageAttachments({
   availableWidth,
 }: UserMessageAttachmentsProps) {
   const style = useAttachmentPreviewStyle(hasText);
-  if (images.length === 0 && attachments.length === 0) {
+  const count = images.length + attachments.length;
+  if (count === 0) {
     return null;
   }
+  // A lone attachment is always a chip, so it paints with the message. Several wait for the room
+  // they are measured against; the placeholder holds the line's height until it is known.
+  const isSeveral = count > 1;
   return (
     <View style={style}>
-      {availableWidth === null ? (
+      {availableWidth === null && isSeveral ? (
         <View style={userMessageStylesheet.attachmentLinePlaceholder} />
       ) : (
         <CompactMessageAttachments
@@ -376,7 +380,7 @@ function UserMessageAttachments({
           attachments={attachments}
           client={client}
           serverId={serverId}
-          availableWidth={availableWidth}
+          availableWidth={availableWidth ?? undefined}
         />
       )}
     </View>
