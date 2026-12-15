@@ -666,16 +666,16 @@ test.describe("Mobile sidebar panelState transition", () => {
     await expectMobileAgentSidebarHidden(page);
   });
 
-  test("places the close button beside the first nav row instead of over it", async ({ page }) => {
+  test("places the close button beside the phone logo instead of over it", async ({ page }) => {
     await gotoAppShell(page);
     await openMobileAgentSidebar(page);
     await expectMobileAgentSidebarVisible(page);
 
-    // Usage leads the phone list by default.
-    const firstRow = await page.locator('[data-testid="sidebar-usage"]:visible').boundingBox();
+    // The Paseo logo leads the phone list on the close button's line.
+    const logo = await page.locator('[data-testid="sidebar-phone-logo"]:visible').boundingBox();
     const closeButton = await page.getByTestId("sidebar-close").boundingBox();
-    if (!firstRow || !closeButton) throw new Error("first nav row and close button must render");
-    expect(closeButton.x).toBeGreaterThanOrEqual(firstRow.x + firstRow.width);
+    if (!logo || !closeButton) throw new Error("phone logo and close button must render");
+    expect(closeButton.x).toBeGreaterThanOrEqual(logo.x + logo.width);
   });
 
   test("keeps a pinned workspace rendered while the retained sidebar is closed", async ({

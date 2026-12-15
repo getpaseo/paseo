@@ -172,8 +172,9 @@ test.describe("Tab creation", () => {
     const terminal = panel.getByRole("button", { name: /^Terminal/ });
     const diff = panel.getByRole("button", { name: /Diff/ });
     const shortcutPrefix = process.platform === "darwin" ? /⇧⌘/ : /Ctrl.*Shift/;
+    const terminalShortcut = process.platform === "darwin" ? /⌃⇧`/ : /Ctrl.*Shift.*`/;
     await expect(agent).toContainText(new RegExp(`${shortcutPrefix.source}.*A`));
-    await expect(terminal).toContainText(new RegExp(`${shortcutPrefix.source}.*T`));
+    await expect(terminal).toContainText(terminalShortcut);
     await expect(diff).toContainText(new RegExp(`${shortcutPrefix.source}.*G`));
     await expect(agent).toBeFocused();
 
@@ -195,8 +196,11 @@ test.describe("Tab creation", () => {
 
   test("the Command Center's New terminal row replaces a focused New tab", async ({ page }) => {
     await gotoWorkspace(page, workspace.workspaceId);
+    await expect.poll(async () => (await getTabTestIds(page)).length).toBeGreaterThan(0);
+    const initialTabs = (await getTabTestIds(page)).length;
     await openNewTabMenuWithShortcut(page);
-    const tabs = (await getTabTestIds(page)).length;
+    await expect.poll(async () => (await getTabTestIds(page)).length).toBe(initialTabs + 1);
+    const tabs = initialTabs + 1;
 
     await runCommandCenterItem(page, "New terminal");
 

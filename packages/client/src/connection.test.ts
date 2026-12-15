@@ -146,6 +146,8 @@ test("a plain client advertises every protocol capability and no host-owned capa
     const {
       browserHost: _browser,
       frameCodecs: _frameCodecs,
+      // COMPAT(projectlessWorkspaces): opt-in in Phase 1 until Phase 2 lands app UI.
+      projectlessWorkspaces: _projectlessWorkspaces,
       ...protocolCapabilities
     } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.

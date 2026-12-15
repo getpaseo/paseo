@@ -171,7 +171,7 @@ describe("panel-store wide navigation overlay", () => {
     expect(usePanelStore.getState().mobilePanel.immediate).toBe(true);
   });
 
-  it("publishes panel commands while the sidebar is suspended so settings transitions animate", () => {
+  it("publishes panel commands across overlay open and close transitions", () => {
     const panels = usePanelStore.getState();
     panels.showMobileAgentList();
     const targets: string[] = [];
@@ -258,4 +258,18 @@ describe("panel-store wide navigation overlay", () => {
       revision: opening.revision + 2,
     });
   });
+});
+it("keeps the sidebar presented through a workspace close and ignores stale settlements", () => {
+  const panels = usePanelStore.getState();
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  const closing = usePanelStore.getState();
+  expect(closing.mobilePanel.target).toBe("agent");
+  expect(selectIsAgentListOpen(closing, { isCompact: true })).toBe(true);
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  panels.finishWorkspaceClose(closing.mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(true);
+  panels.finishWorkspaceClose(usePanelStore.getState().mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(false);
 });

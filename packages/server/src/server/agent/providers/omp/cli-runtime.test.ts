@@ -529,6 +529,28 @@ describe("OMP CLI runtime", () => {
     ]);
   });
 
+  test("wraps OMP event filter RPC commands", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    replyToCommands(child, (command) => {
+      commands.push(command);
+      if (command.type === "set_event_filter") return { events: null, messageUpdates: "delta" };
+      return undefined;
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+
+    await expect(
+      session.setEventFilter({ events: null, messageUpdates: "delta" }),
+    ).resolves.toEqual({
+      events: null,
+      messageUpdates: "delta",
+    });
+
+    expect(commands.map(withoutRequestId)).toEqual([
+      { type: "set_event_filter", events: null, messageUpdates: "delta" },
+    ]);
+  });
+
   test("compact waits beyond the control-plane timeout for a late response", async () => {
     vi.useFakeTimers();
     const child = createOmpChild();

@@ -249,9 +249,10 @@ async function readSettledFrameBorder(page: Page): Promise<string> {
 }
 
 // Soft translucent `border` at rest, `borderFocus` while focused: neutral in both themes, never the accent.
+// Chromium serializes 0.109 (28/255) as 0.11 in computed styles.
 const FRAME_BORDERS = {
-  dark: { rest: "rgba(250, 250, 250, 0.035)", focus: "rgb(66, 70, 69)" },
-  light: { rest: "rgba(26, 26, 30, 0.063)", focus: "rgb(208, 208, 213)" },
+  dark: { rest: "rgba(250, 250, 250, 0.035)", focus: "rgba(250, 250, 250, 0.11)" },
+  light: { rest: "rgba(26, 26, 30, 0.063)", focus: "rgba(26, 26, 30, 0.18)" },
 } as const;
 
 for (const colorScheme of ["dark", "light"] as const) {

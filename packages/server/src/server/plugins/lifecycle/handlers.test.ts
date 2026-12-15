@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { describeHookWorkspace, validateBeforeResult, PluginHookHandlers } from "./index.js";
@@ -346,18 +346,31 @@ test("a waiting after hook propagates failures and stops later handlers", async 
   expect(received).toEqual(["/worktree"]);
 });
 
-test("checkout-branch hooks reject a branch-off baseRef", async () => {
-  const request = {
-    kind: "checkout-branch" as const,
-    repoRoot: "/repo",
-    sourceCheckout: "/repo",
-    branch: "feature",
-    slug: "feature",
-    path: "/work/feature",
-  };
-  await expect(
-    validateBeforeResult("worktree.create.before", request, { ...request, baseRef: "main" }),
-  ).rejects.toThrow(/baseRef/);
+test("checkout-branch hooks strip and warn on an unknown field while still enforcing worktree invariants", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const request = {
+      kind: "checkout-branch" as const,
+      repoRoot: "/repo",
+      sourceCheckout: "/repo",
+      branch: "feature",
+      slug: "feature",
+      path: "/work/feature",
+    };
+    await expect(
+      validateBeforeResult("worktree.create.before", request, { ...request, baseRef: "main" }),
+    ).resolves.toEqual(request);
+    expect(warn).toHaveBeenCalled();
+
+    await expect(
+      validateBeforeResult("worktree.create.before", request, {
+        ...request,
+        repoRoot: "/other",
+      }),
+    ).rejects.toThrow("worktree.create.before hooks cannot change repoRoot or sourceCheckout");
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("session-open instructions compose, survive old hooks, and are ignored for history", async () => {
@@ -435,10 +448,97 @@ test("a session-open hook can select a launch wrap", async () => {
   });
 });
 
-test("a session-open hook result with an unknown key fails the open", async () => {
-  await expect(invokeOpen([(request) => ({ ...request, notAHookField: true })])).rejects.toThrow(
-    /notAHookField/,
-  );
+test("before hook results strip and warn on unknown keys across all 6 hooks while enforcing read-only fields", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    // agent.open.before (local result schema + capabilities)
+    const opened = await invokeOpen([
+      (request) => ({
+        ...request,
+        notAHookField: true,
+        env: { HOOK: "1" },
+      }),
+    ]);
+    expect(opened).toMatchObject({ env: { HOOK: "1" } });
+    expect(opened).not.toHaveProperty("notAHookField");
+
+    // agent.create.before
+    const createReq = {
+      config: { provider: "claude", cwd: "/work/a" },
+      metadata: { a: 1 },
+      workspaceId: "wks_a",
+    };
+    const createRes = await validateBeforeResult("agent.create.before", createReq, {
+      ...createReq,
+      futureCreateField: "ok",
+    });
+    expect(createRes).toEqual(createReq);
+
+    // workspace.create.before
+    const wsReq = { source: { kind: "directory" as const, path: "/project" } };
+    const wsRes = await validateBeforeResult("workspace.create.before", wsReq, {
+      ...wsReq,
+      futureWorkspaceField: true,
+    });
+    expect(wsRes).toEqual(wsReq);
+
+    // terminal.create.before
+    const termReq = {
+      workspaceId: "wks_a",
+      cwd: "/work/a",
+      source: "client" as const,
+      name: "Shell",
+      command: null,
+      args: [],
+      input: null,
+      env: {},
+    };
+    const termRes = await validateBeforeResult("terminal.create.before", termReq, {
+      ...termReq,
+      env: { A: "1" },
+      futureTerminalField: 42,
+    });
+    expect(termRes).toEqual({ ...termReq, env: { A: "1" } });
+
+    // command.run.before
+    const cmdReq = {
+      workspaceId: null,
+      cwd: "/work/a",
+      purpose: "setup" as const,
+      command: "npm test",
+      env: {},
+    };
+    const cmdRes = await validateBeforeResult("command.run.before", cmdReq, {
+      ...cmdReq,
+      env: { B: "2" },
+      futureCommandField: "ignored",
+    });
+    expect(cmdRes).toEqual({ ...cmdReq, env: { B: "2" } });
+
+    expect(warn.mock.calls.length).toBeGreaterThanOrEqual(5);
+
+    // Launch-control fields on hooks that do not support them must fail closed instead of stripping.
+    await expect(
+      validateBeforeResult("agent.create.before", createReq, {
+        ...createReq,
+        wrap: ["/usr/bin/sandbox"],
+      }),
+    ).rejects.toThrow(/wrap/);
+    await expect(
+      validateBeforeResult("workspace.create.before", wsReq, {
+        ...wsReq,
+        wrap: ["/usr/bin/sandbox"],
+      }),
+    ).rejects.toThrow(/wrap/);
+    await expect(
+      validateBeforeResult("terminal.create.before", termReq, {
+        ...termReq,
+        mcpServers: { extra: { type: "stdio", command: "/bin/server" } },
+      }),
+    ).rejects.toThrow(/mcpServers/);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test.each<[string, OpenHookResult, Record<string, unknown>]>([
@@ -714,4 +814,41 @@ test("agent.open.before preserves omitted capabilities and rejects mutating capa
     paseo,
   );
   expect(afterInPlace).toMatchObject({ capabilities });
+
+  // Partial or newer capabilities object strips unknown keys with a warning and restores read-only capabilities.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const partialNewer = new PluginHookHandlers(() => {});
+    partialNewer.addHook("agent.open.before", async ({ request }) => {
+      return {
+        ...request,
+        capabilities: { tools: true, futureCapability: true },
+        env: { PARTIAL_CAPS: "1" },
+      } as never;
+    });
+    const partialResult = await partialNewer.invoke(
+      "partial-caps",
+      "agent.open.before",
+      inputWithCaps,
+      paseo,
+    );
+    expect(partialResult).toMatchObject({ env: { PARTIAL_CAPS: "1" }, capabilities });
+    expect(warn).toHaveBeenCalled();
+
+    // Partial capabilities that mutates a known field still fails tamper protection.
+    const partialMutated = new PluginHookHandlers(() => {});
+    partialMutated.addHook("agent.open.before", async ({ request }) => {
+      return {
+        ...request,
+        capabilities: { tools: false, futureCapability: true },
+      } as never;
+    });
+    await expect(
+      partialMutated.invoke("partial-mutated", "agent.open.before", inputWithCaps, paseo),
+    ).rejects.toThrow(
+      "agent.open.before hooks can only change env, tools, mcpServers, appendSystemPrompt, and wrap",
+    );
+  } finally {
+    warn.mockRestore();
+  }
 });

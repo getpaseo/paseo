@@ -59,11 +59,14 @@ type LoadedSnapshot =
   | { status: "malformed"; error: string }
   | { status: "error"; error: string };
 
+const MAX_CACHED_LAUNCHES = 256;
+
 export interface OmpUsageSourceOptions {
   timeoutMs?: number;
   killGraceMs?: number;
   baseEnv?: NodeJS.ProcessEnv;
   now?: () => number;
+  maxLaunches?: number;
 }
 
 function normalizeEnv(env: NodeJS.ProcessEnv): Record<string, string> {
@@ -619,12 +622,14 @@ export class OmpUsageSource {
   private readonly killGraceMs?: number;
   private readonly baseEnv: NodeJS.ProcessEnv;
   private readonly now: () => number;
+  private readonly maxLaunches: number;
 
   constructor(options: OmpUsageSourceOptions = {}) {
     this.timeoutMs = options.timeoutMs;
     this.killGraceMs = options.killGraceMs;
     this.baseEnv = options.baseEnv ?? process.env;
     this.now = options.now ?? Date.now;
+    this.maxLaunches = Math.max(1, options.maxLaunches ?? MAX_CACHED_LAUNCHES);
   }
 
   registration(): UsageSourceRegistration {
@@ -647,7 +652,7 @@ export class OmpUsageSource {
     if (scope.kind === "session" && scope.provider !== "omp") return [];
     const launch = resolveLaunch(scope, this.baseEnv);
     const locator = hashAccountKey(canonicalLaunchKey(launch));
-    this.launches.set(locator, launch);
+    this.rememberLaunch(locator, launch);
 
     const loaded = await this.loadSnapshot(locator, launch, options.signal);
     if (loaded.status === "unavailable" || loaded.status === "malformed") return [];
@@ -673,6 +678,7 @@ export class OmpUsageSource {
     const { launch: locator, accountKey } = inputSchema.parse(value);
     const launch = this.launches.get(locator);
     if (!launch) throw new Error("Oh My Pi launch no longer exists");
+    this.rememberLaunch(locator, launch);
 
     const loaded = await this.loadSnapshot(locator, launch, options.signal);
     if (loaded.status === "unavailable") {
@@ -688,6 +694,16 @@ export class OmpUsageSource {
     const entry = loaded.entries.get(accountKey);
     if (!entry) throw new Error("Oh My Pi account no longer exists");
     return entry.report;
+  }
+
+  private rememberLaunch(locator: string, launch: ProviderLaunch): void {
+    this.launches.delete(locator);
+    this.launches.set(locator, launch);
+    while (this.launches.size > this.maxLaunches) {
+      const oldestKey = this.launches.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.launches.delete(oldestKey);
+    }
   }
 
   private async loadSnapshot(

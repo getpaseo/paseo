@@ -4,14 +4,31 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ComponentType,
   type ReactElement,
+  type ReactNode,
 } from "react";
-import { Pressable, ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
+import {
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PressableStateCallbackType,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import Pencil from "lucide-react-native/icons/pencil";
 import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import {
+  openArchivedAgentInTab,
+  showAllArchivedAgents,
+  useArchivedAgentsLauncher,
+  type ArchivedAgent,
+} from "@/archived-agents";
+import { getCommandCenterIcon } from "@/command-center/icon";
+import { useProviderIcon } from "@/components/provider-icons";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { Shortcut } from "@/components/ui/shortcut";
 import { isWeb } from "@/constants/platform";
@@ -20,6 +37,7 @@ import { useActionHandler, useActionScope } from "@/actions";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { definePanel, type PanelIconProps } from "@/panels/panel-registry";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
+import { formatCompactTimeAgo } from "@/utils/time";
 import {
   useWorkspaceTabLaunchCatalog,
   type WorkspaceTabLaunchItem,
@@ -34,9 +52,12 @@ const extraMutedColorMapping = (theme: Theme) => ({
 /** Every launcher row leads with the same glyph box so labels share one rail. */
 const LAUNCHER_ICON_SIZE = ICON_SIZE.md;
 const LAUNCHER_MAX_WIDTH = 380;
+/** Cap top centering inset so launchers + up to 3 archived agent rows stay visible in an 800px window. */
+const MAX_TOP_SPACER_HEIGHT = SPACING[16];
 const EDIT_PROFILES_HIT_SIZE = ICON_SIZE.xs + SPACING[2];
 const ROW_DATA_SET = { newTabLauncherRow: "true" };
 const ROW_SELECTOR = '[data-new-tab-launcher-row="true"]';
+
 function LauncherIcon({
   Icon,
   color = "",
@@ -99,6 +120,10 @@ function editProfilesStyle({ pressed, hovered }: PressableStateCallbackType) {
   return [styles.editProfiles, (hovered || pressed) && styles.editProfilesHovered];
 }
 
+function showAllStyle({ pressed, hovered }: PressableStateCallbackType) {
+  return [styles.showAll, (hovered || pressed) && styles.showAllHovered];
+}
+
 function EditProfilesButton({ label, onPress }: { label: string; onPress: () => void }) {
   return (
     <Pressable
@@ -115,32 +140,121 @@ function EditProfilesButton({ label, onPress }: { label: string; onPress: () => 
   );
 }
 
+function ShowAllArchivedButton({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={showAllStyle}
+      testID="workspace-new-tab-archived-show-all"
+    >
+      {({ hovered, pressed }) => (
+        <Text style={[styles.showAllText, (hovered || pressed) && styles.showAllTextHovered]}>
+          {label}
+        </Text>
+      )}
+    </Pressable>
+  );
+}
+
+function NewTabRow({
+  label,
+  leading,
+  trailing,
+  disabled = false,
+  onPress,
+  testID,
+}: {
+  label: string;
+  leading: ReactNode;
+  trailing?: ReactNode;
+  disabled?: boolean;
+  onPress: () => void;
+  testID: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      dataSet={ROW_DATA_SET}
+      disabled={disabled}
+      onPress={onPress}
+      style={rowStyle}
+      tabIndex={-1}
+      testID={testID}
+    >
+      {leading}
+      <Text numberOfLines={1} style={styles.rowLabel}>
+        {label}
+      </Text>
+      {trailing}
+    </Pressable>
+  );
+}
+
 function LauncherRow({ item }: { item: WorkspaceTabLaunchItem }) {
   const { tabId } = usePaneContext();
   const handlePress = useCallback(() => {
     item.launch({ kind: "replace", tabId });
   }, [item, tabId]);
 
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={item.label}
-      dataSet={ROW_DATA_SET}
-      disabled={item.disabled}
-      onPress={handlePress}
-      style={rowStyle}
-      tabIndex={-1}
-      testID={`workspace-new-tab-${item.id}`}
-    >
+  const leading = (
+    <>
       {item.Icon ? <ThemedLauncherIcon Icon={item.Icon} uniProps={mutedColorMapping} /> : null}
       {item.terminalIconKey ? (
         <TerminalProfileIcon iconKey={item.terminalIconKey} size={LAUNCHER_ICON_SIZE} />
       ) : null}
-      <Text numberOfLines={1} style={styles.rowLabel}>
-        {item.label}
+    </>
+  );
+
+  const trailing = useMemo(
+    () => (item.shortcutActionId ? <LauncherShortcut actionId={item.shortcutActionId} /> : null),
+    [item.shortcutActionId],
+  );
+
+  return (
+    <NewTabRow
+      label={item.label}
+      leading={leading}
+      trailing={trailing}
+      disabled={item.disabled}
+      onPress={handlePress}
+      testID={`workspace-new-tab-${item.id}`}
+    />
+  );
+}
+
+function ArchivedAgentRow({ agent, replaceTabId }: { agent: ArchivedAgent; replaceTabId: string }) {
+  const { t } = useTranslation();
+  const title = agent.title || t("agentList.fallbackTitle");
+  const Icon = getCommandCenterIcon(useProviderIcon(agent.provider, agent.serverId));
+  const handlePress = useCallback(() => {
+    openArchivedAgentInTab({
+      serverId: agent.serverId,
+      workspaceId: agent.workspaceId,
+      agentId: agent.id,
+      replaceTabId,
+    });
+  }, [agent.id, agent.serverId, agent.workspaceId, replaceTabId]);
+  const leading = useMemo(() => <Icon size={LAUNCHER_ICON_SIZE} />, [Icon]);
+  const trailing = useMemo(
+    () => (
+      <Text style={styles.archivedTime} numberOfLines={1}>
+        {formatCompactTimeAgo(agent.archivedAt)}
       </Text>
-      {item.shortcutActionId ? <LauncherShortcut actionId={item.shortcutActionId} /> : null}
-    </Pressable>
+    ),
+    [agent.archivedAt],
+  );
+
+  return (
+    <NewTabRow
+      label={title}
+      leading={leading}
+      trailing={trailing}
+      onPress={handlePress}
+      testID={`workspace-new-tab-archived-${agent.id}`}
+    />
   );
 }
 
@@ -158,20 +272,50 @@ function useNewTabDescriptor() {
 }
 
 const NewTabPanel = memo(function NewTabPanel(): ReactElement {
-  const { host, serverId, tabId } = usePaneContext();
+  const { t } = useTranslation();
+  const { host, serverId, workspaceId, tabId } = usePaneContext();
   const { isInteractive, focusPane } = usePaneFocus();
   const containerRef = useRef<View | null>(null);
+  const [scrollViewportHeight, setScrollViewportHeight] = useState<number | null>(null);
+  const [launchersHeight, setLaunchersHeight] = useState<number | null>(null);
   const groups = useWorkspaceTabLaunchCatalog({
     serverId,
     purpose: host === "explorer" ? "supporting" : "primary",
     host,
     surface: "panel",
   });
+  const showArchivedAgents = host === "main";
+  const archivedWorkspace = useMemo(
+    () => (showArchivedAgents && serverId && workspaceId ? { serverId, workspaceId } : null),
+    [serverId, showArchivedAgents, workspaceId],
+  );
+  const archived = useArchivedAgentsLauncher(archivedWorkspace);
+  const showArchivedGroup = showArchivedAgents && archived.agents.length > 0;
   const itemsById = useMemo(
     () => new Map(groups.flatMap((group) => group.items).map((item) => [item.id, item])),
     [groups],
   );
   const handlesWorkspaceShortcuts = isInteractive && host === "main";
+
+  const handleScrollLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextHeight = event.nativeEvent.layout.height;
+    setScrollViewportHeight((current) => (current === nextHeight ? current : nextHeight));
+  }, []);
+
+  const handleLaunchersLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextHeight = event.nativeEvent.layout.height;
+    setLaunchersHeight((current) => (current === nextHeight ? current : nextHeight));
+  }, []);
+
+  // Lock the space above the launchers to half the remaining viewport (capped at 64px) so
+  // launchers stay pinned and 3 archived rows still clear the bottom edge at 1280x800.
+  const lockedTopHeight =
+    scrollViewportHeight !== null && launchersHeight !== null
+      ? Math.min(
+          MAX_TOP_SPACER_HEIGHT,
+          Math.max(0, (scrollViewportHeight - SPACING[6] * 2 - launchersHeight) / 2),
+        )
+      : null;
 
   useEffect(() => {
     if (!isWeb || !isInteractive) return;
@@ -239,8 +383,24 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
 
   return (
     <View ref={containerRef} style={styles.container} testID="workspace-new-tab-panel">
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <View style={styles.rail}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.scrollContent}
+        onLayout={handleScrollLayout}
+      >
+        <View
+          style={[
+            styles.topSpacer,
+            lockedTopHeight !== null
+              ? { flexGrow: 0, flexShrink: 0, flexBasis: "auto", height: lockedTopHeight }
+              : null,
+          ]}
+        />
+        <View
+          style={styles.rail}
+          onLayout={handleLaunchersLayout}
+          testID="workspace-new-tab-launchers"
+        >
           {groups.map((group) => (
             <View key={group.id} style={styles.group}>
               {group.label ? (
@@ -260,6 +420,35 @@ const NewTabPanel = memo(function NewTabPanel(): ReactElement {
             </View>
           ))}
         </View>
+        <View
+          style={[
+            styles.rail,
+            styles.bottomSlot,
+            lockedTopHeight !== null
+              ? { flexGrow: 0, flexShrink: 0, flexBasis: "auto", minHeight: lockedTopHeight }
+              : null,
+          ]}
+        >
+          {showArchivedGroup ? (
+            <View
+              style={[styles.group, styles.archivedGroup]}
+              testID="workspace-new-tab-archived-group"
+            >
+              <View style={styles.groupHeader}>
+                <Text style={styles.groupLabel}>{t("archivedAgents.title")}</Text>
+                {archived.hasMore ? (
+                  <ShowAllArchivedButton
+                    label={t("archivedAgents.showAll")}
+                    onPress={showAllArchivedAgents}
+                  />
+                ) : null}
+              </View>
+              {archived.agents.map((agent) => (
+                <ArchivedAgentRow key={agent.id} agent={agent} replaceTabId={tabId} />
+              ))}
+            </View>
+          ) : null}
+        </View>
       </ScrollView>
     </View>
   );
@@ -277,8 +466,19 @@ const styles = StyleSheet.create((theme) => ({
   scrollContent: {
     flexGrow: 1,
     alignItems: "center",
-    justifyContent: "center",
     padding: theme.spacing[6],
+  },
+  topSpacer: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    maxHeight: MAX_TOP_SPACER_HEIGHT,
+  },
+  bottomSlot: {
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 0,
+    minHeight: 0,
   },
   rail: {
     width: "100%",
@@ -287,6 +487,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   group: {
     gap: theme.spacing[1],
+  },
+  archivedGroup: {
+    paddingTop: theme.spacing[8],
   },
   row: {
     flexDirection: "row",
@@ -305,6 +508,10 @@ const styles = StyleSheet.create((theme) => ({
   rowFocused: { borderColor: theme.colors.borderAccent },
   rowPressed: { opacity: 0.85 },
   rowLabel: { flex: 1, color: theme.colors.foreground },
+  archivedTime: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   groupHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -315,7 +522,7 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
     // Without an explicit line height the font's ascent/descent split the text box
-    // unevenly and the label rides above the pencil beside it.
+    // unevenly and the label rides above the accessory beside it.
     lineHeight: EDIT_PROFILES_HIT_SIZE,
   },
   // The box is the hover target; the negative margin cancels its growth on every
@@ -335,5 +542,23 @@ const styles = StyleSheet.create((theme) => ({
   },
   editProfilesHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  showAll: {
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: 2,
+    marginHorizontal: -theme.spacing[1.5],
+    marginVertical: -2,
+    borderRadius: theme.borderRadius.md,
+  },
+  showAllHovered: {
+    backgroundColor: theme.colors.surface2,
+  },
+  showAllText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: EDIT_PROFILES_HIT_SIZE,
+  },
+  showAllTextHovered: {
+    color: theme.colors.foreground,
   },
 }));

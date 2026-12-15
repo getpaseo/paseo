@@ -18,8 +18,10 @@ import {
 
 const DISCORD_DESTINATION =
   /^https:\/\/(?:discord\.gg\/jz8T2uahpH|discord\.com\/invite\/jz8T2uahpH)(?:[/?#]|$)/;
+// The bug report form with the running version filled in. Signed out, GitHub wraps it in a
+// login redirect that keeps the query, URL-encoded.
 const GITHUB_ISSUE_DESTINATION =
-  /^https:\/\/github\.com\/(?:getpaseo\/paseo\/issues\/new(?:\/choose)?(?:[/?#]|$)|login\?return_to=https%3A%2F%2Fgithub\.com%2Fgetpaseo%2Fpaseo%2Fissues%2Fnew$)/;
+  /^https:\/\/github\.com\/(?:getpaseo\/paseo\/issues\/new\?template=bug-report\.yml&paseo-version=\d+\.\d+\.\d+|login\?return_to=https%3A%2F%2Fgithub\.com%2Fgetpaseo%2Fpaseo%2Fissues%2Fnew%3Ftemplate%3Dbug-report\.yml%26paseo-version%3D\d+\.\d+\.\d+)/;
 const CHANGELOG_DESTINATION = /^https:\/\/paseo\.sh\/changelog(?:[/?#]|$)/;
 // The name and the version are separate cells of a key/value row, so they meet with no space
 // between them in the row's text content.
@@ -215,7 +217,8 @@ test.describe("compact sidebar help", () => {
 });
 
 const MIN_TARGET_SIZE = 44;
-// Capsule buttons are one capsule pitch wide and meet with no gap, so the whole capsule presses.
+// Capsule buttons are 40×40 concentric circles centered inside the 46px interior (with vertical
+// hitSlop on native) and meet edge to edge so the whole capsule presses.
 const CAPSULE_PITCH = 40;
 
 async function expectFingerSizedFloatingControls(page: Page): Promise<void> {
@@ -231,10 +234,10 @@ async function expectFingerSizedFloatingControls(page: Page): Promise<void> {
   expect(boxes.map((box) => box.name)).toEqual(["Search", "Settings", "More", "New workspace"]);
   const capsule = boxes.slice(0, 3);
   const newWorkspace = boxes[3]!;
-  // Layout can report a 44pt box as 43.99999, so compare at a hundredth of a point.
+  // Layout can report a 40pt/44pt box as 39.99999/43.99999, so compare at a hundredth of a point.
   for (const box of capsule) {
-    expect(box.width).toBeGreaterThanOrEqual(CAPSULE_PITCH - 0.01);
-    expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_SIZE - 0.01);
+    expect(Math.abs(box.width - CAPSULE_PITCH)).toBeLessThan(0.01);
+    expect(Math.abs(box.height - CAPSULE_PITCH)).toBeLessThan(0.01);
   }
   for (const [index, box] of capsule.slice(1).entries()) {
     const previous = capsule[index]!;
@@ -245,11 +248,11 @@ async function expectFingerSizedFloatingControls(page: Page): Promise<void> {
 }
 
 /**
- * A tap near the bottom edge of More's target, below its glyph, still opens the sheet. The tap
+ * A tap near the bottom edge of More's circle, below its glyph, still opens the sheet. The tap
  * stays off the corners: the button and the capsule are rounded, and a rounded corner takes no taps.
  */
 async function tapMoreNearTargetEdge(page: Page): Promise<void> {
   const button = phoneFloatingControls(page).getByRole("button", { name: "More", exact: true });
-  await button.tap({ position: { x: CAPSULE_PITCH / 2, y: MIN_TARGET_SIZE - 3 } });
+  await button.tap({ position: { x: CAPSULE_PITCH / 2, y: CAPSULE_PITCH - 3 } });
   await expect(phoneMoreSheet(page)).toBeVisible();
 }

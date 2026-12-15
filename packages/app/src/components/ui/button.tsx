@@ -44,10 +44,23 @@ interface ButtonIconProps {
 }
 
 function ButtonIcon({ loading, leftIcon, iconSize, iconColor }: ButtonIconProps) {
+  const slotStyle = useMemo(
+    () =>
+      leftIcon
+        ? {
+            width: iconSize,
+            height: iconSize,
+            alignItems: "center" as const,
+            justifyContent: "center" as const,
+          }
+        : undefined,
+    [iconSize, leftIcon],
+  );
   if (loading) {
+    // Match the icon slot dimensions so swapping to a spinner keeps the button width locked.
     return (
-      <View>
-        <LoadingSpinner size="small" color={iconColor} />
+      <View style={slotStyle}>
+        <LoadingSpinner size={leftIcon ? iconSize : "small"} color={iconColor} />
       </View>
     );
   }
@@ -63,12 +76,14 @@ function ButtonIcon({ loading, leftIcon, iconSize, iconColor }: ButtonIconProps)
     !leftIcon.prototype?.isReactComponent &&
     leftIcon.length > 0
   ) {
-    return <View>{(leftIcon as (color: string) => ReactElement)(iconColor)}</View>;
+    return (
+      <View style={slotStyle}>{(leftIcon as (color: string) => ReactElement)(iconColor)}</View>
+    );
   }
 
   const Icon = leftIcon as ComponentType<{ color: string; size: number }>;
   return (
-    <View>
+    <View style={slotStyle}>
       <Icon color={iconColor} size={iconSize} />
     </View>
   );

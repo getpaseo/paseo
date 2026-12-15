@@ -3571,3 +3571,251 @@ test("grace-deadline timer does not race an in-flight refresh and stamp a newer 
     vi.useRealTimers();
   }
 });
+
+test("deduplicates concurrent shared-scope discovery and respects discoveryTtlMs, empty negative cache, and forceRefresh", async () => {
+  let now = 10_000;
+  let discoverCount = 0;
+  let globalAvailable = false;
+  let resolveSlowDiscover: (() => void) | null = null;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        if (resolveSlowDiscover) {
+          await new Promise<void>((resolve) => {
+            resolveSlowDiscover = resolve;
+          });
+        }
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Concurrent calls coalesce into a single discover() call and cache empty (negative) results.
+  let releasePending!: () => void;
+  resolveSlowDiscover = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releasePending = resolve;
+  });
+  registry.unregister("omp");
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        discoverCount += 1;
+        await gate;
+        return globalAvailable ? [{ key: "acct", input: { id: "acct" } }] : [];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const first = registry.listReports();
+  const second = registry.listReports();
+  expect(discoverCount).toBe(1);
+  releasePending();
+  await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+
+  // Empty result stays cached within discoveryTtlMs even if binary becomes available.
+  globalAvailable = true;
+  now += 30_000;
+  await expect(registry.listReports()).resolves.toEqual([]);
+  expect(discoverCount).toBe(1);
+
+  // forceRefresh: true bypasses the cached discovery immediately.
+  const forced = await registry.listReports({ forceRefresh: true });
+  expect(forced).toHaveLength(1);
+  expect(discoverCount).toBe(2);
+
+  // Cached non-empty discovery persists inside TTL and expires after TTL.
+  now += 30_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(2);
+  now += 35_000;
+  await registry.listReports();
+  expect(discoverCount).toBe(3);
+
+  // invalidateDiscovery clears cached discovery before TTL expires.
+  registry.invalidateDiscovery("omp");
+  await registry.listReports();
+  expect(discoverCount).toBe(4);
+});
+
+test("in-flight normal discovery cannot overwrite a newer forceRefresh result", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await new Promise<void>((resolve) => {
+            releaseOld = resolve;
+          });
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        return [{ key: "fresh", input: { id: "fresh" } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  const staleRequest = registry.listReports();
+  const forcedReports = await registry.listReports({ forceRefresh: true });
+  expect(forcedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+
+  releaseOld();
+  const staleReports = await staleRequest;
+  expect(staleReports.map((entry) => entry.id)).toEqual(["omp:stale"]);
+
+  // Cache must still hold the forced result, not the late-resolving stale result.
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh"]);
+  expect(callIndex).toBe(2);
+});
+
+test("concurrent forceRefresh discoveries share one forced probe", async () => {
+  let now = 10_000;
+  let releaseOld!: () => void;
+  const oldGate = new Promise<void>((resolve) => {
+    releaseOld = resolve;
+  });
+  let releaseForced!: () => void;
+  const forcedGate = new Promise<void>((resolve) => {
+    releaseForced = resolve;
+  });
+  let callIndex = 0;
+
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    undefined,
+    20_000,
+    60_000,
+  );
+  registry.register(
+    source({
+      id: "omp",
+      provider: "omp",
+      discover: async () => {
+        callIndex += 1;
+        if (callIndex === 1) {
+          await oldGate;
+          return [{ key: "stale", input: { id: "stale" } }];
+        }
+        await forcedGate;
+        return [{ key: `fresh-${callIndex}`, input: { id: `fresh-${callIndex}` } }];
+      },
+      fetch: async () => ({ status: "available", windows: [] }),
+    }),
+  );
+
+  // Start a normal discovery that hangs, then launch two concurrent forceRefresh requests.
+  const staleRequest = registry.listReports();
+  const forcedOne = registry.listReports({ forceRefresh: true });
+  const forcedTwo = registry.listReports({ forceRefresh: true });
+
+  releaseForced();
+  const [oneReports, twoReports] = await Promise.all([forcedOne, forcedTwo]);
+  expect(oneReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(twoReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+
+  releaseOld();
+  await staleRequest;
+  const cachedReports = await registry.listReports();
+  expect(cachedReports.map((entry) => entry.id)).toEqual(["omp:fresh-2"]);
+  expect(callIndex).toBe(2);
+});
+
+test("refreshing an expired discoveryCache key at capacity does not evict an unrelated entry", async () => {
+  let now = 0;
+  const sessions = new Map<
+    string,
+    { sessionKey: string; provider: string; env: Record<string, string> }
+  >();
+  for (let i = 0; i < 256; i += 1) {
+    sessions.set(`agent-${i}`, {
+      sessionKey: `session-${i}`,
+      provider: "omp",
+      env: { AGENT_INDEX: String(i) },
+    });
+  }
+
+  let discoverCountAgent0 = 0;
+  const registry = new UsageSourceRegistry(
+    () => now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => sessions.has(id),
+      usageSession: (id) => sessions.get(id) ?? null,
+    },
+    20_000,
+    100,
+  );
+  registry.register({
+    id: "omp",
+    label: "omp",
+    providers: ["omp"],
+    discover: async (scope) => {
+      const idx = scope.kind === "session" ? scope.env.AGENT_INDEX : "host";
+      if (idx === "0") {
+        discoverCountAgent0 += 1;
+      }
+      return [{ key: `acct-${idx}`, input: { idx } }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+
+  // Insert agent-0 first (expires at 100), then agents 1..254 (expire at 150).
+  await registry.listReports({ agentId: "agent-0" });
+  now = 50;
+  for (let i = 1; i < 255; i += 1) {
+    await registry.listReports({ agentId: `agent-${i}` });
+  }
+
+  // At now=110, refresh expired agent-0 below capacity so it updates in place at position 0 (expires at 210),
+  // then insert agent-255 to reach capacity 256.
+  now = 110;
+  await registry.listReports({ agentId: "agent-0" });
+  await registry.listReports({ agentId: "agent-255" });
+  expect(discoverCountAgent0).toBe(2);
+
+  // At now=160, agent-1 (expired, expiresAt=150) refreshes while cache is at capacity (256),
+  // and agent-0 at position 0 is still valid (expiresAt=210).
+  now = 160;
+  await registry.listReports({ agentId: "agent-1" });
+
+  // Refreshing agent-1 must not have evicted unrelated valid agent-0.
+  now = 170;
+  await registry.listReports({ agentId: "agent-0" });
+  expect(discoverCountAgent0).toBe(2);
+});

@@ -28,16 +28,15 @@ Every semantic target change increments `revision`. Repeating the current target
 Compact panel selection is not persisted; a cold start begins at `agent`.
 
 An overlay sidebar holds `agent-list`, and only a compact layout holds `file-explorer`.
-A compact Settings visit entered from the sidebar suspends it: the host stays mounted and
-laid out on native while input and activity stop. Its scroll position survives across the visit.
-Route changes and `onLayout` both precede native screen appearance, so the sidebar slides away
-using its existing `position` motion once Settings begins appearing on native (or lays out on
-web). Returning from the Settings root slides the sidebar back in over Settings first; Settings
-leaves the stack once the sidebar has settled over it. Widening or leaving for another destination
-discards the return.
+When compact Settings opens from the sidebar, route changes and `onLayout` precede native screen
+appearance, so the sidebar slides away using its existing `position` motion once Settings begins
+appearing on native (or lays out on web). Compact Settings root stays mounted as a peer screen
+behind the sidebar drawer (like Schedules): opening the sidebar via Back or left-edge swipe slides
+the sidebar over Settings without leaving `/settings`, and closing the sidebar reveals Settings
+again.
 
 `ShellLayoutProvider` (`packages/app/src/shell-layout/`) solves `leading` and `trailing`
-placements (`dock`, `overlay`, `hidden`, plus suspended compact Settings) synchronously from
+placements (`dock`, `overlay`, `hidden`) synchronously from
 `ViewportProvider`'s single atomic `ViewportSnapshot`. It exposes `effectiveOverlay` as the single
 read path and reconciles stale targets in `panel-store` through `reconcileOverlayIntent`. A stale
 `agent-list` would reopen the overlay on the next collapse; a stale `file-explorer` after widening
@@ -132,8 +131,8 @@ definition, no longer eligible to begin.
 - Sidebars render through `MobilePanelOverlay` inside one persistent `RegionSlot` (`packages/app/src/shell-layout/region-slot.tsx`); do not duplicate overlay lifecycle or motion styles in sidebar components. One persistent `LeftSidebar` switches `dock <-> overlay <-> hidden` in place across 600pt crossings so scroll offsets and RNGH gesture hosts survive Android in-place resizes. App chrome owns mounting and presentation; settled panel activity owns overlay work. Idle dock widths are committed synchronously by React from `ShellLayout`; `ResizableDockFrame` attaches Reanimated width only during an active resize-handle drag so `AnimatedPropsRegistry` never overrides a rotation or toggle width. On native, `react-native-screens` (`RNSScreenComponentDescriptor::adopt`) sizes each `<Screen>` from native `frameSize` rather than its parent View, so `ThemedStack`'s `screenLayout` renders `<CenterSlot>` inside each leaf `<Screen>` boundary (skipping `nestedNavigatorScreens`, whose inner `ThemedStack` owns its own leaf screens) to pin the idle settled center-row width from `ShellLayout` on Frame 1 across Workspace, Settings, Schedules, Projects, and Open Project; `CenterSlotActiveContext` prevents any nested `ThemedStack` inside an already-pinned screen from over-pinning a narrower sub-pane. Keep the native overlay laid out while hidden, as on compact layouts.
 - The overlay's backdrop covers the whole window; safe-area padding applies to the sidebar and
   workspace content only. It closes by swiping back, tapping the backdrop, or picking a destination:
-  workspace destinations close the overlay before navigating. Settings suspends the compact
-  sidebar for the duration of its visit instead.
+  workspace destinations close the overlay before navigating. Compact Settings stays mounted behind
+  the overlay just like other peer routes.
 - Animated panel nodes use React Native static styles plus inline theme values. Do not attach
   Unistyles-generated styles to those nodes; Unistyles and Reanimated patching the same Fabric node
   has caused native crashes.

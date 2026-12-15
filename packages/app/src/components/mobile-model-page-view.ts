@@ -24,6 +24,8 @@ import type { ProviderSelectorProvider } from "@/provider-selection/provider-sel
  * factors behave identically.
  */
 
+export const MOBILE_MODEL_PAGE_KEYBOARD_KEYS = ["ArrowDown", "ArrowUp", "Enter"] as const;
+
 export interface MobileModelPageInput<TProfile extends NavigableProfileRow = NavigableProfileRow> {
   providers: readonly ProviderSelectorProvider[];
   /** `null` when the surface offers no profiles. */
@@ -41,12 +43,15 @@ export interface MobileModelPageState {
   expandedKey: string | null;
   /** Folds the user opened or closed, by provider. Others follow the partition's default. */
   foldOverrides: Readonly<Record<string, boolean>>;
+  /** Keyboard-highlighted row key, or `null` when following the default. */
+  activeKey: string | null;
 }
 
 export type MobileModelPageAction =
   | { kind: "query"; query: string }
   | { kind: "toggleSection"; key: string }
-  | { kind: "toggleFold"; providerId: string; expanded: boolean };
+  | { kind: "toggleFold"; providerId: string; expanded: boolean }
+  | { kind: "setActive"; key: string | null };
 
 export interface MobileProfilesSection {
   kind: "profiles";
@@ -98,6 +103,7 @@ export function createMobileModelPageState<TProfile extends NavigableProfileRow>
     query: "",
     expandedKey: resolveInitialExpandedKey(input),
     foldOverrides: {},
+    activeKey: null,
   };
 }
 
@@ -107,18 +113,76 @@ export function reduceMobileModelPage(
 ): MobileModelPageState {
   switch (action.kind) {
     case "query":
-      return { ...state, query: action.query };
+      return { ...state, query: action.query, activeKey: null };
     case "toggleSection":
       return {
         ...state,
         expandedKey: state.expandedKey === action.key ? null : action.key,
+        activeKey: null,
       };
     case "toggleFold":
       return {
         ...state,
         foldOverrides: { ...state.foldOverrides, [action.providerId]: action.expanded },
       };
+    case "setActive":
+      return state.activeKey === action.key ? state : { ...state, activeKey: action.key };
   }
+}
+
+/** The flat list of keyboard-navigable rows visible in the current projection. */
+export function getMobileModelNavigableItems<TProfile extends NavigableProfileRow>(
+  projection: MobileModelPageProjection<TProfile>,
+): readonly ModelPickerListItem<TProfile>[] {
+  if (projection.kind === "search") return projection.items;
+  if (
+    projection.kind === "browse" &&
+    (projection.body?.kind === "provider" || projection.body?.kind === "profiles")
+  ) {
+    return projection.body.items;
+  }
+  return [];
+}
+
+/**
+ * Resolves the highlighted row key for keyboard navigation. In search mode on pointer/keyboard
+ * devices (`autoHighlightSearch`), defaults to the top result so Enter selects immediately.
+ */
+export function resolveMobileModelActiveKey<TProfile extends NavigableProfileRow>(
+  projection: MobileModelPageProjection<TProfile>,
+  requestedKey: string | null,
+  autoHighlightSearch: boolean,
+): string | null {
+  const items = getMobileModelNavigableItems(projection);
+  if (items.length === 0) return null;
+  if (requestedKey !== null && items.some((item) => item.key === requestedKey)) {
+    return requestedKey;
+  }
+  if (projection.kind === "search" && autoHighlightSearch) {
+    return items[0]?.key ?? null;
+  }
+  return null;
+}
+
+/** Moves the active row by one step (`1` down, `-1` up), wrapping around the visible list. */
+export function stepMobileModelActiveKey<TProfile extends NavigableProfileRow>(
+  projection: MobileModelPageProjection<TProfile>,
+  currentKey: string | null,
+  direction: 1 | -1,
+): string | null {
+  const items = getMobileModelNavigableItems(projection);
+  if (items.length === 0) return null;
+  const currentIndex =
+    currentKey === null ? -1 : items.findIndex((item) => item.key === currentKey);
+  if (currentIndex < 0) {
+    if (projection.kind === "browse" && projection.selectedIndex !== null) {
+      const next = (projection.selectedIndex + direction + items.length) % items.length;
+      return items[next]?.key ?? null;
+    }
+    return (direction > 0 ? items[0] : items[items.length - 1])?.key ?? null;
+  }
+  const nextIndex = (currentIndex + direction + items.length) % items.length;
+  return items[nextIndex]?.key ?? null;
 }
 
 export function buildMobileProfileListItems<TProfile extends NavigableProfileRow>(

@@ -76,7 +76,7 @@ function ThemeTile({
             <ThemePreview theme={previewTheme} />
           )}
         </View>
-        <Text style={styles.label} numberOfLines={1}>
+        <Text style={styles.label} numberOfLines={2}>
           {label}
         </Text>
       </PressHighlight>
@@ -134,15 +134,15 @@ const styles = StyleSheet.create((theme) => ({
   grid: {
     flexDirection: "row",
     flexWrap: "wrap",
-    margin: -theme.spacing[3] / 2,
+    margin: -theme.spacing[2] / 2,
   },
   cellCompact: {
-    width: "50%",
-    padding: theme.spacing[3] / 2,
+    width: "33.3333%",
+    padding: theme.spacing[2] / 2,
   },
   cellWide: {
-    width: "25%",
-    padding: theme.spacing[3] / 2,
+    width: "20%",
+    padding: theme.spacing[2] / 2,
   },
   tile: {
     padding: theme.spacing[1],
@@ -175,24 +175,24 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   previewSidebar: {
-    width: 36,
-    paddingHorizontal: 6,
-    paddingVertical: 8,
-    gap: 5,
+    width: 24,
+    paddingHorizontal: 4,
+    paddingVertical: 5,
+    gap: 3,
   },
   previewMain: {
     flex: 1,
-    padding: 8,
-    gap: 5,
+    padding: 5,
+    gap: 3,
   },
   previewLine: {
-    height: 4,
-    borderRadius: 2,
+    height: 3,
+    borderRadius: 1.5,
     opacity: 0.6,
   },
   previewTitle: {
     width: "55%",
-    height: 5,
+    height: 4,
     borderRadius: 2,
   },
   sidebarLineWide: { width: "100%" },
@@ -204,8 +204,8 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: "auto",
     alignSelf: "flex-end",
     width: "45%",
-    height: 10,
-    borderRadius: 5,
+    height: 7,
+    borderRadius: 3.5,
   },
   systemDarkHalf: {
     position: "absolute",
