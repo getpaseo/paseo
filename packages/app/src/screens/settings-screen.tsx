@@ -84,6 +84,7 @@ import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -748,23 +749,41 @@ function DesktopUpdateActionButtons({
   const { t } = useTranslation();
   const showScheduleButton = isUpdateActionable && (activeAgentCount > 0 || isWaitingForAgents);
 
+  const scheduleButton = (
+    <Button
+      variant="outline"
+      onPress={isWaitingForAgents ? onCancelScheduledInstall : onScheduleInstallWhenIdle}
+      disabled={isChecking || isInstalling}
+      testID="settings-about-update-when-idle"
+    >
+      {isWaitingForAgents
+        ? t("settings.about.updates.cancelScheduledUpdate")
+        : t("settings.about.updates.updateWhenIdle")}
+    </Button>
+  );
+
+  let scheduleControl: ReactNode = null;
+  if (showScheduleButton) {
+    scheduleControl = isWaitingForAgents ? (
+      scheduleButton
+    ) : (
+      <Tooltip>
+        <TooltipTrigger asChild>{scheduleButton}</TooltipTrigger>
+        <TooltipContent side="bottom" offset={8}>
+          <Text style={styles.aboutUpdateTooltipText}>
+            {t("settings.about.updates.updateWhenIdleTooltip")}
+          </Text>
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
   return (
     <View style={styles.aboutUpdateActions}>
       <Button variant="outline" onPress={onCheckForUpdates} disabled={isChecking || isInstalling}>
         {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
       </Button>
-      {showScheduleButton ? (
-        <Button
-          variant="outline"
-          onPress={isWaitingForAgents ? onCancelScheduledInstall : onScheduleInstallWhenIdle}
-          disabled={isChecking || isInstalling}
-          testID="settings-about-update-when-idle"
-        >
-          {isWaitingForAgents
-            ? t("settings.about.updates.cancelScheduledUpdate")
-            : t("settings.about.updates.updateWhenIdle")}
-        </Button>
-      ) : null}
+      {scheduleControl}
       <Button
         variant="default"
         onPress={onInstallUpdate}
@@ -2006,6 +2025,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
+  },
+  aboutUpdateTooltipText: {
+    fontSize: theme.fontSize.base,
+    color: theme.colors.popoverForeground,
   },
   aboutUpdateProgressTrack: {
     marginTop: theme.spacing[2],

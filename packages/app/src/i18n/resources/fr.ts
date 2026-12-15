@@ -3196,7 +3196,9 @@ export const fr: TranslationResources = {
         installMessage: "Paseo sera mis à jour sur cet ordinateur",
         installConfirm: "Installer la mise à jour",
         update: "Mettre à jour",
-        updateWhenIdle: "Mettre à jour une fois les agents terminés",
+        updateWhenIdle: "Mettre à jour à l'inactivité",
+        updateWhenIdleTooltip:
+          "Mettre la mise à jour en file d'attente jusqu'à ce que tous les agents actifs soient inactifs.",
         cancelScheduledUpdate: "Annuler la mise à jour planifiée",
         waitingForAgents_one:
           "En attente de la fin de {{count}} agent actif avant la mise à jour...",

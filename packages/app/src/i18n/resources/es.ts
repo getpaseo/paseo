@@ -3194,7 +3194,9 @@ export const es: TranslationResources = {
         installMessage: "Esto actualizaPaseoen esta computadora.",
         installConfirm: "Instalar actualización",
         update: "Actualizar",
-        updateWhenIdle: "Actualizar cuando terminen los agentes",
+        updateWhenIdle: "Actualizar al quedar inactivo",
+        updateWhenIdleTooltip:
+          "Poner la actualización en cola para cuando todos los agentes activos queden inactivos.",
         cancelScheduledUpdate: "Cancelar actualización programada",
         waitingForAgents_one:
           "Esperando a que termine {{count}} agente en ejecución antes de actualizar...",

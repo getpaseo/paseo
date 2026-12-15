@@ -3176,7 +3176,9 @@ export const ptBR: TranslationResources = {
         installMessage: "Isso atualiza o Paseo neste computador",
         installConfirm: "Instalar atualização",
         update: "Atualizar",
-        updateWhenIdle: "Atualizar quando os agentes terminarem",
+        updateWhenIdle: "Atualizar quando ocioso",
+        updateWhenIdleTooltip:
+          "Colocar a atualização na fila para ocorrer assim que todos os agentes ativos ficarem ociosos.",
         cancelScheduledUpdate: "Cancelar atualização agendada",
         waitingForAgents_one:
           "Aguardando {{count}} agente em execução terminar antes de atualizar...",

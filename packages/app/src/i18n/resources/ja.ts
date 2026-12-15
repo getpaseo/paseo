@@ -3155,7 +3155,9 @@ export const ja: TranslationResources = {
         installMessage: "このコンピューターのPaseoを更新します",
         installConfirm: "更新をインストール",
         update: "更新",
-        updateWhenIdle: "すべてのエージェント完了後にアップデート",
+        updateWhenIdle: "アイドル時にアップデート",
+        updateWhenIdleTooltip:
+          "アクティブなエージェントがすべてアイドル状態になったらアップデートを実行するよう予約します。",
         cancelScheduledUpdate: "予約済みアップデートをキャンセル",
         waitingForAgents_one:
           "アップデート前に実行中のエージェント {{count}} 件の完了を待っています...",

@@ -3187,7 +3187,9 @@ export const ru: TranslationResources = {
         installMessage: "Это обновит Paseo на этом компьютере.",
         installConfirm: "Установить обновление",
         update: "Обновить",
-        updateWhenIdle: "Обновить после завершения всех агентов",
+        updateWhenIdle: "Обновить при простое",
+        updateWhenIdleTooltip:
+          "Поставить обновление в очередь, чтобы оно выполнилось, когда все активные агенты перейдут в режим ожидания.",
         cancelScheduledUpdate: "Отменить запланированное обновление",
         waitingForAgents_one: "Ожидание завершения {{count}} активного агента перед обновлением...",
         waitingForAgents_other:
