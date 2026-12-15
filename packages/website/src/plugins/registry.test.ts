@@ -401,6 +401,43 @@ describe("plugin registry", () => {
     expect(pluginOverview(translated, "en")).toEqual({ raw: detail.readme, locale: "en" });
   });
 
+  it("falls back from a regional locale to its base language and ignores English overrides", () => {
+    const detail = {
+      ...plugin,
+      readme: "# Example\n\nEnglish body\n",
+      overviewTranslations: {
+        fr: "# Exemple\n\nTexte français\n",
+        ko: "# 예시\n\n한국어 본문\n",
+        "en-US": "# Stray override\n",
+      },
+    };
+    expect(pluginOverview(detail, "fr-CA" as never)).toEqual({
+      raw: "# Exemple\n\nTexte français\n",
+      locale: "fr-CA",
+    });
+    expect(pluginOverview(detail, "ko-KR" as never)).toEqual({
+      raw: "# 예시\n\n한국어 본문\n",
+      locale: "ko-KR",
+    });
+    expect(pluginOverview(detail, "en-US" as never)).toEqual({
+      raw: detail.readme,
+      locale: "en",
+    });
+    expect(
+      pluginOverview(
+        { ...detail, overviewTranslations: { fr: "# Exemple\n\nTexte français\n", "fr-CA": "  " } },
+        "fr-CA" as never,
+      ),
+    ).toEqual({
+      raw: "# Exemple\n\nTexte français\n",
+      locale: "fr-CA",
+    });
+    expect(pluginOverview(detail, "toString" as never)).toEqual({
+      raw: detail.readme,
+      locale: "en",
+    });
+  });
+
   it("searches the reader's language and English, but not other languages", () => {
     const theme: Plugin = {
       ...plugin,
