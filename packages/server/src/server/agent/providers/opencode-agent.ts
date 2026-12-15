@@ -482,7 +482,7 @@ const OpencodeToolPartSchema = z.union([
   OpencodeToolPartWithoutIdSchema,
 ]);
 
-const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform((part) => ({
+export const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform((part) => ({
   toolName: part.toolName,
   callId: part.callId,
   status: part.status,
@@ -492,16 +492,115 @@ const OpencodeToolPartTimelineEnvelopeSchema = OpencodeToolPartSchema.transform(
   metadata: part.metadata,
 }));
 
+export interface OpenCodeToolPartTimelineEnvelope {
+  toolName: string;
+  callId: string | undefined;
+  status: string | undefined;
+  input: unknown;
+  output: unknown;
+  error: unknown;
+  metadata: Record<string, unknown> | undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function parseOpenCodeToolPartEnvelope(
+  part: unknown,
+): OpenCodeToolPartTimelineEnvelope | null {
+  if (!isPlainRecord(part)) {
+    return null;
+  }
+
+  const rawTool = part.tool;
+  if (typeof rawTool !== "string") {
+    return null;
+  }
+  const toolName = rawTool.trim();
+  if (toolName.length === 0) {
+    return null;
+  }
+
+  const rawCallId = part.callID;
+  if (rawCallId !== undefined && typeof rawCallId !== "string") {
+    return null;
+  }
+  const rawId = part.id;
+  if (rawId !== undefined && typeof rawId !== "string") {
+    return null;
+  }
+
+  let status: string | undefined;
+  let input: unknown;
+  let output: unknown;
+  let error: unknown;
+  let metadata: Record<string, unknown> | undefined;
+
+  const rawState = part.state;
+  if (rawState !== undefined) {
+    if (!isPlainRecord(rawState)) {
+      return null;
+    }
+    const rawStatus = rawState.status;
+    if (rawStatus !== undefined && typeof rawStatus !== "string") {
+      return null;
+    }
+    const rawMetadata = rawState.metadata;
+    if (rawMetadata !== undefined && !isPlainRecord(rawMetadata)) {
+      return null;
+    }
+    status = rawStatus;
+    input = rawState.input;
+    output = rawState.output;
+    error = rawState.error;
+    metadata = rawMetadata;
+  }
+
+  let callId: string | undefined;
+  if (rawCallId !== undefined) {
+    const trimmedCallId = rawCallId.trim();
+    if (trimmedCallId.length > 0) {
+      callId = trimmedCallId;
+    }
+  }
+  if (callId === undefined && rawId !== undefined) {
+    const trimmedId = rawId.trim();
+    if (trimmedId.length > 0) {
+      callId = trimmedId;
+    }
+  }
+
+  return {
+    toolName,
+    callId,
+    status,
+    input,
+    output,
+    error,
+    metadata,
+  };
+}
+
 function mapOpenCodeToolPart(
   part: unknown,
   mcpServerNames: readonly string[],
 ): ToolCallTimelineItem | null {
-  const parsed = OpencodeToolPartTimelineEnvelopeSchema.safeParse(part);
-  if (!parsed.success) {
+  const parsed = parseOpenCodeToolPartEnvelope(part);
+  if (!parsed || parsed.callId === undefined) {
     return null;
   }
-  const mcp = readOpenCodeMcpTool(parsed.data.toolName, mcpServerNames);
-  return mapOpencodeToolCall({ ...parsed.data, mcp });
+  const mcp = readOpenCodeMcpTool(parsed.toolName, mcpServerNames);
+  return mapOpencodeToolCall({
+    toolName: parsed.toolName,
+    callId: parsed.callId,
+    status: parsed.status,
+    input: parsed.input,
+    output: parsed.output,
+    error: parsed.error,
+    metadata: parsed.metadata,
+    mcp,
+  });
 }
 
 function toOpenCodeMcpConfig(config: McpServerConfig): OpenCodeMcpConfig {
@@ -1388,6 +1487,7 @@ export const __openCodeInternals = {
   buildOpenCodeModelLookupKey,
   extractOpenCodeModelContextWindow,
   hasNormalizedOpenCodeUsage,
+  mapOpenCodeToolPart,
   mergeOpenCodeStepFinishUsage,
   parseOpenCodeModelLookupKey,
   resolveOpenCodeModelLookupKeyFromAssistantMessage,

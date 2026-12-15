@@ -1,7 +1,13 @@
 import { describe, expect, test } from "vitest";
 
+import { OmpTodoPhaseSchema, OmpTodoReminderEventSchema } from "./rpc-types.js";
 import { parseToolResult } from "./tool-call-detail.js";
-import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
+import {
+  isOmpTodoPhaseArray,
+  mapOmpTodoReminderEvent,
+  mapOmpTodoState,
+  mapOmpTodoToolResult,
+} from "./todo-mapper.js";
 
 const TODO_PHASES = [
   {
@@ -139,5 +145,59 @@ describe("OMP todo mapper", () => {
         }),
       ),
     ).toEqual({ type: "todo", items: [] });
+  });
+
+  test("matches Zod schemas across valid, unknown-key, empty, and malformed inputs", () => {
+    const phaseCases: unknown[] = [
+      [],
+      [{ name: "Empty", tasks: [], extraPhase: true }],
+      [
+        {
+          name: "P1",
+          tasks: [
+            { content: "a", status: "blocked", extraTask: 1 },
+            { content: "b", status: "blocked", blocker: "" },
+            { content: "c", status: "pending", blocker: "ignored-when-pending" },
+          ],
+          extraPhase: "ok",
+        },
+      ],
+      null,
+      undefined,
+      "not-array",
+      {},
+      [null],
+      [{ name: 123, tasks: [] }],
+      [{ name: "P1", tasks: "bad" }],
+      [{ name: "P1", tasks: [{ content: "a", status: "unknown" }] }],
+      [{ name: "P1", tasks: [{ content: "a", status: "blocked", blocker: null }] }],
+      [{ name: "P1", tasks: [{ content: "a", status: "blocked", blocker: 42 }] }],
+    ];
+    const phaseArraySchema = OmpTodoPhaseSchema.array();
+    for (const candidate of phaseCases) {
+      expect(isOmpTodoPhaseArray(candidate)).toBe(phaseArraySchema.safeParse(candidate).success);
+    }
+
+    const reminderCases: unknown[] = [
+      {
+        type: "todo_reminder",
+        todos: [{ content: "x", status: "blocked", extra: true }],
+        extraEvent: 1,
+      },
+      { type: "todo_reminder", todos: [] },
+      { type: "other_event", todos: [] },
+      { type: "todo_reminder", todos: [{ content: "x", status: "pending", blocker: 99 }] },
+      null,
+      [],
+    ];
+    for (const candidate of reminderCases) {
+      const zodRes = OmpTodoReminderEventSchema.safeParse(candidate);
+      const mapped = mapOmpTodoReminderEvent(candidate);
+      if (!zodRes.success || zodRes.data.todos.length === 0) {
+        expect(mapped).toBeNull();
+      } else {
+        expect(mapped).not.toBeNull();
+      }
+    }
   });
 });

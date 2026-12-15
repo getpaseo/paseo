@@ -228,6 +228,7 @@ export class OmpHistoryMapper {
     );
     const detail = this.mapToolDetail(message.toolCallId, tracked, result);
     if (!detail) return [];
+    const isError = isOmpToolFailure(tracked, result, Boolean(message.isError));
     const event: AgentStreamEvent = {
       type: "timeline",
       provider: this.provider,
@@ -235,9 +236,9 @@ export class OmpHistoryMapper {
         toToolResultTimelineItem({
           callId: this.resolveToolCallId(message.toolCallId, tracked),
           ...this.toolIdentity(tracked, result),
-          isError: isOmpToolFailure(tracked, result, Boolean(message.isError)),
+          isError,
           detail,
-          errorText: toolFailureMessage(result),
+          errorText: isError ? toolFailureMessage(result) : "",
         }),
         tracked,
       ),
