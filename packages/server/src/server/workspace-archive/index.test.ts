@@ -1,0 +1,455 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, test, vi } from "vitest";
+
+import { createWorktree } from "../../utils/worktree.js";
+import type { ForgeService } from "../../services/forge-service.js";
+import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
+import type { ActiveWorkspaceRef, ArchiveDependencies } from "../workspace-archive-service.js";
+import { createWorkspaceArchive } from "./index.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function createGitRepo(): { tempDir: string; repoDir: string; paseoHome: string } {
+  const tempDir = realpathSync.native(mkdtempSync(path.join(tmpdir(), "paseo-archive-safety-")));
+  tempDirs.push(tempDir);
+  const repoDir = path.join(tempDir, "repo");
+  const paseoHome = path.join(tempDir, ".paseo");
+  mkdirSync(repoDir, { recursive: true });
+  execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["config", "user.email", "test@example.com"], {
+    cwd: repoDir,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "pipe" });
+  writeFileSync(path.join(repoDir, "README.md"), "hello\n");
+  execFileSync("git", ["add", "README.md"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "init"], {
+    cwd: repoDir,
+    stdio: "pipe",
+  });
+  return { tempDir, repoDir, paseoHome };
+}
+
+function createDeps(input: {
+  paseoHome: string;
+  activeWorkspaces: ActiveWorkspaceRef[];
+  liveAgents?: Array<{ id: string; workspaceId?: string; lifecycle: string; internal?: boolean }>;
+  workspaceArchiveOperations?: WorkspaceArchiveOperations;
+}): {
+  deps: ArchiveDependencies;
+  spies: {
+    stopWorkspaceSetup: ReturnType<typeof vi.fn>;
+    markWorkspaceArchiving: ReturnType<typeof vi.fn>;
+    archiveAgent: ReturnType<typeof vi.fn>;
+    killTerminalsForWorkspace: ReturnType<typeof vi.fn>;
+    archiveWorkspaceRecord: ReturnType<typeof vi.fn>;
+  };
+} {
+  let active = [...input.activeWorkspaces];
+  const stopWorkspaceSetup = vi.fn(async () => undefined);
+  const markWorkspaceArchiving = vi.fn();
+  const archiveAgent = vi.fn(async () => undefined);
+  const killTerminalsForWorkspace = vi.fn(async () => undefined);
+  const archiveWorkspaceRecord = vi.fn(async (workspaceId: string) => {
+    active = active.filter((w) => w.workspaceId !== workspaceId);
+  });
+
+  const liveAgents = input.liveAgents ?? [];
+  const deps: ArchiveDependencies = {
+    paseoHome: input.paseoHome,
+    lifecycle: null,
+    workspaceArchiveOperations:
+      input.workspaceArchiveOperations ?? new WorkspaceArchiveOperations(),
+    github: { invalidate: vi.fn() } as unknown as ForgeService,
+    workspaceGitService: {
+      getSnapshot: vi.fn(async () => null),
+      invalidateWorktrees: vi.fn(),
+    },
+    agentManager: {
+      listAgents: vi.fn((opts?: { includeInternal?: boolean }) =>
+        liveAgents.filter((agent) => opts?.includeInternal === true || !agent.internal),
+      ) as unknown as ArchiveDependencies["agentManager"]["listAgents"],
+      getAgent: vi.fn((id: string) =>
+        liveAgents.find((a) => a.id === id),
+      ) as unknown as ArchiveDependencies["agentManager"]["getAgent"],
+      archiveAgent,
+      archiveSnapshot: vi.fn(async () => undefined),
+    },
+    agentStorage: {
+      listByWorkspace: vi.fn(async () => []),
+    },
+    findWorkspaceIdForCwd: vi.fn(async () => null),
+    listActiveWorkspaces: vi.fn(async () => active),
+    archiveWorkspaceRecord,
+    emitWorkspaceUpdatesForWorkspaceIds: vi.fn(async () => undefined),
+    markWorkspaceArchiving,
+    clearWorkspaceArchiving: vi.fn(),
+    killTerminalsForWorkspace,
+    stopWorkspaceSetup,
+    assertWorkspaceAutomationAllowed: vi.fn(async () => undefined),
+    isCheckoutUntrusted: vi.fn(async () => false),
+  };
+
+  return {
+    deps,
+    spies: {
+      stopWorkspaceSetup,
+      markWorkspaceArchiving,
+      archiveAgent,
+      killTerminalsForWorkspace,
+      archiveWorkspaceRecord,
+    },
+  };
+}
+
+describe("WorkspaceArchive safety engine", () => {
+  test("blocks non-forced archive on a dirty worktree with zero mutations", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "dirty-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "dirty-wt", baseBranch: "main" },
+    });
+    const dirtyFile = path.join(worktree.worktreePath, "untracked.txt");
+    writeFileSync(dirtyFile, "line 1\nline 2\n");
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_dirty",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps, spies } = createDeps({
+      paseoHome,
+      activeWorkspaces: [workspace],
+      liveAgents: [{ id: "agent-idle", workspaceId: "wks_dirty", lifecycle: "idle" }],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_dirty" },
+      requestId: "req-dirty",
+    });
+
+    expect(result.status).toBe("blocked");
+    if (result.status !== "blocked") throw new Error("expected blocked");
+    expect(result.warnings).toEqual([
+      {
+        code: "worktree.uncommitted_changes",
+        params: { files: 1, additions: 2, deletions: 0 },
+        message: "1 file has uncommitted changes that will be deleted.",
+      },
+    ]);
+    expect(spies.stopWorkspaceSetup).not.toHaveBeenCalled();
+    expect(spies.markWorkspaceArchiving).not.toHaveBeenCalled();
+    expect(spies.archiveAgent).not.toHaveBeenCalled();
+    expect(spies.killTerminalsForWorkspace).not.toHaveBeenCalled();
+    expect(spies.archiveWorkspaceRecord).not.toHaveBeenCalled();
+    expect(existsSync(dirtyFile)).toBe(true);
+  });
+
+  test("does not warn for unpushed commits in a clean worktree", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "unpushed-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "unpushed-wt", baseBranch: "main" },
+    });
+    writeFileSync(path.join(worktree.worktreePath, "committed.txt"), "saved\n");
+    execFileSync("git", ["add", "committed.txt"], { cwd: worktree.worktreePath, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "local commit"], {
+      cwd: worktree.worktreePath,
+      stdio: "pipe",
+    });
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_unpushed",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const archive = createWorkspaceArchive(deps);
+
+    const inspected = await archive.inspect(["wks_unpushed"]);
+    expect(inspected).toEqual([{ workspaceId: "wks_unpushed", warnings: [], error: null }]);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_unpushed" },
+      requestId: "req-unpushed",
+    });
+    expect(result).toMatchObject({
+      status: "archived",
+      archivedWorkspaceIds: ["wks_unpushed"],
+      removedDirectory: true,
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(false);
+  });
+
+  test("evaluates willDispose against workspaces outside the inspected set for shared worktrees", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "shared-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "shared-wt", baseBranch: "main" },
+    });
+    writeFileSync(path.join(worktree.worktreePath, "dirty.txt"), "unsaved\n");
+
+    const wsA: ActiveWorkspaceRef = {
+      workspaceId: "wks_a",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const wsB: ActiveWorkspaceRef = {
+      workspaceId: "wks_b",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [wsA, wsB] });
+    const archive = createWorkspaceArchive(deps);
+
+    expect(await archive.inspect(["wks_a"])).toEqual([
+      { workspaceId: "wks_a", warnings: [], error: null },
+    ]);
+    expect(await archive.inspect(["wks_b"])).toEqual([
+      { workspaceId: "wks_b", warnings: [], error: null },
+    ]);
+
+    const both = await archive.inspect(["wks_a", "wks_b"]);
+    expect(both).toEqual([
+      {
+        workspaceId: "wks_a",
+        warnings: [
+          expect.objectContaining({
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 1, deletions: 0 },
+          }),
+        ],
+        error: null,
+      },
+      {
+        workspaceId: "wks_b",
+        warnings: [
+          expect.objectContaining({
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 1, deletions: 0 },
+          }),
+        ],
+        error: null,
+      },
+    ]);
+
+    // Archiving the first sibling succeeds without warning and keeps the worktree.
+    const first = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_a" },
+      requestId: "req-a",
+    });
+    expect(first).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+
+    // Archiving the second (last) sibling now blocks on uncommitted changes.
+    const second = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_b" },
+      requestId: "req-b",
+    });
+    expect(second).toMatchObject({
+      status: "blocked",
+      warnings: [expect.objectContaining({ code: "worktree.uncommitted_changes" })],
+    });
+  });
+
+  test("blocks on running non-actor agents, excludes actorAgentId, and allows force", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_ext",
+      cwd: repoDir,
+      kind: "local_checkout",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: repoDir,
+    };
+    const { deps, spies } = createDeps({
+      paseoHome,
+      activeWorkspaces: [workspace],
+      liveAgents: [
+        { id: "agent-self", workspaceId: "wks_ext", lifecycle: "running" },
+        { id: "agent-other", workspaceId: "wks_ext", lifecycle: "running" },
+        { id: "agent-internal", workspaceId: "wks_ext", lifecycle: "running", internal: true },
+      ],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    const blockedAll = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_ext" },
+      requestId: "req-1",
+    });
+    expect(blockedAll).toEqual({
+      status: "blocked",
+      warnings: [
+        {
+          code: "agents.running",
+          params: { count: 2 },
+          message: "2 agents are still running and will be stopped.",
+        },
+      ],
+    });
+
+    const blockedOther = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_ext" },
+      actorAgentId: "agent-self",
+      requestId: "req-2",
+    });
+    expect(blockedOther).toEqual({
+      status: "blocked",
+      warnings: [
+        {
+          code: "agents.running",
+          params: { count: 1 },
+          message: "1 agent is still running and will be stopped.",
+        },
+      ],
+    });
+    expect(spies.archiveWorkspaceRecord).not.toHaveBeenCalled();
+
+    const forced = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_ext" },
+      force: true,
+      requestId: "req-3",
+    });
+    expect(forced).toMatchObject({ status: "archived", archivedWorkspaceIds: ["wks_ext"] });
+  });
+
+  test("allows an agent to archive its own workspace when no other agents are running", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_self",
+      cwd: repoDir,
+      kind: "local_checkout",
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({
+      paseoHome,
+      activeWorkspaces: [workspace],
+      liveAgents: [{ id: "agent-self", workspaceId: "wks_self", lifecycle: "running" }],
+    });
+    const archive = createWorkspaceArchive(deps);
+
+    const archived = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_self" },
+      actorAgentId: "agent-self",
+      requestId: "req-self",
+    });
+    expect(archived).toMatchObject({ status: "archived", archivedWorkspaceIds: ["wks_self"] });
+  });
+
+  test("compat skipBuiltInChecks preserves legacy directoryLeftBehind on dirty worktrees", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "compat-wt",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "compat-wt", baseBranch: "main" },
+    });
+    writeFileSync(path.join(worktree.worktreePath, "dirty.txt"), "keep\n");
+
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_compat",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_compat" },
+      skipBuiltInChecks: true,
+      requestId: "req-compat",
+    });
+
+    expect(result).toMatchObject({
+      status: "archived",
+      archivedWorkspaceIds: ["wks_compat"],
+      removedDirectory: false,
+      directoryLeftBehind: {
+        path: worktree.worktreePath,
+        reason: "The worktree has uncommitted changes.",
+      },
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+  });
+
+  test("surfaces WorktreeTeardownError in directoryLeftBehind (#8599)", async () => {
+    const { repoDir, paseoHome } = createGitRepo();
+    writeFileSync(
+      path.join(repoDir, "paseo.json"),
+      JSON.stringify({
+        worktree: { teardown: ["node -e \"console.error('boom'); process.exit(1)\""] },
+      }),
+    );
+    execFileSync("git", ["add", "paseo.json"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add failing teardown"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+
+    const worktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "teardown-fail",
+      paseoHome,
+      source: { kind: "branch-off", branchName: "teardown-fail", baseBranch: "main" },
+    });
+    const workspace: ActiveWorkspaceRef = {
+      workspaceId: "wks_td",
+      cwd: worktree.worktreePath,
+      kind: "worktree",
+      worktreeRoot: worktree.worktreePath,
+      isPaseoOwnedWorktree: true,
+      mainRepoRoot: repoDir,
+    };
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+    const archive = createWorkspaceArchive(deps);
+
+    const result = await archive.archive({
+      scope: { kind: "workspace", workspaceId: "wks_td" },
+      requestId: "req-td",
+    });
+
+    expect(result).toMatchObject({
+      status: "archived",
+      archivedWorkspaceIds: ["wks_td"],
+      removedDirectory: false,
+      directoryLeftBehind: {
+        path: worktree.worktreePath,
+        reason: expect.stringContaining("boom"),
+      },
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+  });
+});

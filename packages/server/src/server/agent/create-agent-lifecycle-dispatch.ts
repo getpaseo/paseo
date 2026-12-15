@@ -188,7 +188,7 @@ export class CreateAgentLifecycleDispatch {
       throw new Error("Auto-created worktree is not a Paseo-owned worktree");
     }
 
-    await archiveByScope(
+    const result = await archiveByScope(
       {
         lifecycle: this.dependencies.lifecycle,
         paseoHome: this.dependencies.paseoHome,
@@ -213,9 +213,21 @@ export class CreateAgentLifecycleDispatch {
       },
       {
         scope: { kind: "workspace", workspaceId: createdWorktree.workspace.workspaceId },
+        ...(options.agentId ? { actorAgentId: options.agentId } : {}),
         requestId: randomUUID(),
       },
     );
+    if (result.status === "blocked") {
+      this.dependencies.logger.warn(
+        {
+          workspaceId: createdWorktree.workspace.workspaceId,
+          agentId: options.agentId,
+          warnings: result.warnings,
+        },
+        "Skipped auto-archiving worktree because archive checks returned warnings",
+      );
+      return;
+    }
 
     if (options.agentId) {
       await this.dependencies.emitAgentRemove(options.agentId);

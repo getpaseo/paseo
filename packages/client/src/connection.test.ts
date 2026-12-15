@@ -148,6 +148,8 @@ test("a plain client advertises every protocol capability and no host-owned capa
       frameCodecs: _frameCodecs,
       // COMPAT(projectlessWorkspaces): opt-in in Phase 1 until Phase 2 lands app UI.
       projectlessWorkspaces: _projectlessWorkspaces,
+      // COMPAT(workspaceArchiveWarnings): opt-in in Phase 1 (CLI opts in; App opts in during Phase 2).
+      workspaceArchiveWarnings: _workspaceArchiveWarnings,
       ...protocolCapabilities
     } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.

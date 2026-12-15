@@ -118,6 +118,8 @@ function createHarness(overrides?: {
     overrides?.archiveByScope ??
       (async () =>
         ({
+          status: "archived",
+          archivedAt: "2026-12-15T00:00:00.000Z",
           archivedAgentIds: [],
           archivedWorkspaceIds: [],
           removedDirectory: false,

@@ -1247,11 +1247,36 @@ describe("archiveByScope", () => {
         force,
       });
 
-      expect(result).toMatchObject({ archivedWorkspaceIds: [], removedDirectory: removed });
       if (!removed) {
-        expect(result.directoryLeftBehind).toEqual({
-          path: worktree.worktreePath,
-          reason: "Git could not check the worktree for uncommitted changes.",
+        expect(result).toEqual({
+          status: "blocked",
+          warnings: [
+            {
+              code: "check_failed",
+              message: "Git could not check the worktree for uncommitted changes.",
+            },
+          ],
+        });
+        const legacyResult = await archiveByScope(dependencies, {
+          scope: { kind: "worktree", targetPath: worktree.worktreePath },
+          requestId: "req-zero-records-legacy",
+          force,
+          skipBuiltInChecks: true,
+        });
+        expect(legacyResult).toMatchObject({
+          status: "archived",
+          archivedWorkspaceIds: [],
+          removedDirectory: false,
+          directoryLeftBehind: {
+            path: worktree.worktreePath,
+            reason: "Git could not check the worktree for uncommitted changes.",
+          },
+        });
+      } else {
+        expect(result).toMatchObject({
+          status: "archived",
+          archivedWorkspaceIds: [],
+          removedDirectory: true,
         });
       }
       expect(existsSync(worktree.worktreePath)).toBe(!removed);

@@ -2016,7 +2016,7 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace. Keep worktrees with uncommitted changes unless force is true.",
+        "Archive a workspace. If archiving would delete or interrupt something, the call fails and lists the warnings without changing anything. Report them to the user. Pass force: true only when the user agreed or the work is known to be disposable.",
       inputSchema: { workspaceId: z.string().min(1), force: z.boolean().optional() },
       outputSchema: {
         workspaceId: z.string(),
@@ -2047,6 +2047,23 @@ function createToolCatalog(
           scope: { kind: "workspace", workspaceId: workspace.workspaceId },
         },
       );
+      if (result.status === "blocked") {
+        const message = [
+          "Archive blocked:",
+          ...result.warnings.map((warning) => `- ${warning.message}`),
+          "Nothing was changed.",
+        ].join("\n");
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+          structuredContent: ensureValidJson({
+            workspaceId,
+            blocked: true,
+            warnings: result.warnings,
+            error: message,
+          }),
+        };
+      }
       return {
         content: [],
         structuredContent: ensureValidJson({

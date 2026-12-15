@@ -1,10 +1,17 @@
 import { resolve } from "node:path";
 
+import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
+
 import { normalizePathForIdentity } from "../utils/path.js";
-import { type ArchiveResult, WorkspaceArchiveCanceledError } from "./workspace-archive-service.js";
+import {
+  type ArchivedWorkspaceResult,
+  type ArchiveResult,
+  WorkspaceArchiveCanceledError,
+} from "./workspace-archive-service.js";
 
 export type WorkspaceArchiveOutcome =
-  | { kind: "archived"; result: ArchiveResult }
+  | { kind: "archived"; result: ArchivedWorkspaceResult }
+  | { kind: "blocked"; warnings: WorkspaceArchiveWarning[] }
   | { kind: "canceled"; archivedAt: string };
 
 export interface WorkspaceArchiveUndoInput {
@@ -89,6 +96,9 @@ export class WorkspaceArchiveOperations {
       await settled(current?.done);
       try {
         const result = await run(controller.signal);
+        if (result.status === "blocked") {
+          return { kind: "blocked", warnings: result.warnings };
+        }
         return { kind: "archived", result };
       } catch (error) {
         if (!(error instanceof WorkspaceArchiveCanceledError)) throw error;
@@ -164,11 +174,11 @@ export class WorkspaceArchiveOperations {
   }
 
   /**
-   * Serialize mutations touching the same backing checkout directory across all daemon callers
+   * Serialize mutations touching the same backing identity across all daemon callers
    * (UI archive, CLI worktree archive, background auto-archive, undo, and recovery restore).
    */
-  withCheckout<T>(checkoutPath: string, run: () => Promise<T>): Promise<T> {
-    const key = normalizePathForIdentity(resolve(checkoutPath));
+  withBacking<T>(backingKey: string, run: () => Promise<T>): Promise<T> {
+    const key = backingKey;
     const previous = this.checkoutGates.get(key);
     let release!: () => void;
     const current = new Promise<void>((resolveGate) => {
@@ -191,6 +201,14 @@ export class WorkspaceArchiveOperations {
         release();
       }
     })();
+  }
+
+  /**
+   * Serialize mutations touching the same backing checkout directory across all daemon callers
+   * (UI archive, CLI worktree archive, background auto-archive, undo, and recovery restore).
+   */
+  withCheckout<T>(checkoutPath: string, run: () => Promise<T>): Promise<T> {
+    return this.withBacking(normalizePathForIdentity(resolve(checkoutPath)), run);
   }
 
   private claim(workspaceId: string, entry: LaneEntry): void {

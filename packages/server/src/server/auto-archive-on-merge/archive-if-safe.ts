@@ -104,7 +104,7 @@ export async function archiveIfSafe(input: {
       return;
     }
 
-    await deps.archiveByScope(
+    const result = await deps.archiveByScope(
       {
         lifecycle: options.lifecycle,
         paseoHome: options.paseoHome,
@@ -146,6 +146,19 @@ export async function archiveIfSafe(input: {
         requestId: "auto-archive-on-merge",
       },
     );
+    if (result.status === "blocked") {
+      log.info(
+        {
+          workspaceId,
+          cwd,
+          branch: pullRequest.headRefName,
+          pullRequestUrl: pullRequest.url,
+          warnings: result.warnings,
+        },
+        "Skipped auto-archive after PR merge because archive checks returned warnings",
+      );
+      return;
+    }
     log.info(
       { workspaceId, cwd, branch: pullRequest.headRefName, pullRequestUrl: pullRequest.url },
       "Auto-archived worktree after PR merge",
