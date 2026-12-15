@@ -1,5 +1,6 @@
 import { expect, test } from "../../app/e2e/support/fixtures";
 import { gotoAppShell, openSettings } from "../../app/e2e/support/helpers/app";
+import { seedWorkspace } from "../../app/e2e/support/helpers/seed-client";
 import { getServerId } from "../../app/e2e/support/helpers/server-id";
 import {
   openHostSection,
@@ -158,6 +159,69 @@ test.describe("Desktop updates", () => {
     const callout = page.getByTestId("update-callout");
     await expect(callout).toContainText("Downloading v1.2.3... 55%");
     await expect(callout.getByRole("button", { name: "Downloading..." })).toBeDisabled();
+  });
+
+  test("Update when idle waits for running local agents, shows sidebar status, and installs after settle", async ({
+    page,
+  }) => {
+    const serverId = getServerId();
+    const workspace = await seedWorkspace({ repoPrefix: "update-when-idle" });
+    try {
+      const agent = await workspace.client.createAgent({
+        provider: "mock",
+        cwd: workspace.repoPath,
+        workspaceId: workspace.workspaceId,
+        title: "Long running turn",
+        modeId: "load-test",
+        model: "ten-second-stream",
+        initialPrompt: "stream until finished",
+      });
+      await workspace.client.waitForAgentUpsert(
+        agent.id,
+        (snapshot) => snapshot.status === "running",
+      );
+
+      await installDesktopRuntime(page, {
+        serverId,
+        updateAvailable: true,
+        latestVersion: "1.2.3",
+        slowInstall: true,
+      });
+      await gotoAppShell(page);
+
+      const callout = page.getByTestId("update-callout");
+      await expect(callout).toBeVisible({ timeout: 15_000 });
+      await expect(callout.getByRole("button", { name: "Update when idle" })).toBeVisible();
+
+      await openDesktopAboutSettings(page);
+      const scheduleBtn = page.getByTestId("settings-about-update-when-idle");
+      await expect(scheduleBtn).toBeVisible();
+      await expect(scheduleBtn).toHaveText("Update when idle");
+
+      await scheduleBtn.hover();
+      await expect(
+        page.getByText("Queue update to happen once all active agents become idle."),
+      ).toBeVisible();
+
+      await scheduleBtn.click();
+      await expect(scheduleBtn).toHaveText("Cancel scheduled update");
+      await expect(
+        page.getByText("Waiting for 1 running agent to finish before updating..."),
+      ).toBeVisible();
+
+      await page.getByRole("button", { name: "Back" }).click();
+      await expect(callout).toBeVisible();
+      await expect(callout).toContainText("Update scheduled");
+      await expect(callout).toContainText(
+        "Waiting for 1 running agent to finish before installing v1.2.3.",
+      );
+      await expect(callout.getByTestId("update-callout-dismiss")).toHaveCount(0);
+
+      await workspace.client.waitForFinish(agent.id, 30_000);
+      await expectInstallInProgress(page);
+    } finally {
+      await workspace.cleanup();
+    }
   });
 });
 
