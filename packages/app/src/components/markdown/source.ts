@@ -264,7 +264,8 @@ export function prepareMarkdownSource(
       source,
     ) &&
     !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
-    !(httpsOnly && /\]|<[a-z]+:/i.test(source))
+    !(httpsOnly && /\]|<[a-z]+:/i.test(source)) &&
+    (httpsOnly || !source.includes("\\.") || preserveWindowsDotSeparators(source) === source)
   ) {
     return { images, ...metadata, render: () => source };
   }
@@ -385,6 +386,20 @@ export function prepareMarkdownSource(
     );
     if (text !== slice) edits.push({ start, end, text });
   }
+  function adaptWindowText(start: number, end: number) {
+    const slice = source.slice(start, end);
+    // Leave text that still contains & or ||, or overlaps math, to the
+    // existing adaptation. In other prose, double only the backslash
+    // before a dot inside an absolute Windows path so that separator
+    // survives Markdown.
+    const overlapsMath = mathRanges.some((range) => start < range.end && end > range.start);
+    const preserved =
+      httpsOnly || overlapsMath || slice.includes("&") || slice.includes("||")
+        ? slice
+        : preserveWindowsDotSeparators(slice);
+    if (preserved !== slice) edits.push({ start, end, text: preserved });
+    else adaptTextNode(start, end);
+  }
   function visit(node: Nodes, previous?: Nodes) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
@@ -406,7 +421,7 @@ export function prepareMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptTextNode(start, end);
+      if (node.type === "text") adaptWindowText(start, end);
     }
     if ("children" in node)
       node.children.forEach((child, index) => visit(child, node.children[index - 1]));
@@ -446,4 +461,18 @@ export function prepareMarkdownSource(
 
 function escapeMarkdownText(text: string): string {
   return text.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+}
+
+// Inside a recognized absolute Windows path, only backslash+dot is doubled.
+// CommonMark would otherwise read `\.` as an escape and drop the separator
+// before a dot-prefixed folder, so `C:\Work\.abc\xyz.md` becomes a link to
+// `C:\Work.abc\xyz.md`. Other escapes keep Markdown meaning.
+const DOT_SEGMENT_IN_WINDOWS_PATH = /\\(?=\.)/g;
+const ABSOLUTE_WINDOWS_PATH =
+  /(?:[A-Za-z]:[\\/]|\\\\[^\s\\/]+[\\/][^\s\\/]+)(?:[^\s\\/]+[\\/])*[^\s\\/]+/g;
+
+function preserveWindowsDotSeparators(text: string): string {
+  return text.replace(ABSOLUTE_WINDOWS_PATH, (path) =>
+    path.replace(DOT_SEGMENT_IN_WINDOWS_PATH, "\\\\"),
+  );
 }

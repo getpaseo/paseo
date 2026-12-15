@@ -167,6 +167,51 @@ it("preserves named and numeric entities as literal rendered text", () => {
   );
 });
 
+it("preserves the separator before dot-prefixed folders in plain Windows paths", async () => {
+  const path = String.raw`C:\Work\.abc\xyz.md`;
+  const prepared = prepareMarkdownSource(`Open ${path} or \`${path}\` now.`);
+  const tree = recognizeTextLinks(
+    await parseMarkdown(prepared.render(), { latexMath: false }),
+    prepared.linkRecognition.text,
+    prepared.linkRecognition.inlineCode,
+  );
+  const links: string[] = [];
+  function collect(node: ASTNode) {
+    if (node.type === "Link") links.push(String(node.attributes?.url));
+    node.children?.forEach(collect);
+  }
+  collect(tree);
+  expect(links).toContain(path);
+  expect(links).not.toContain(String.raw`C:\Work.abc\xyz.md`);
+});
+
+it("keeps ordinary Markdown escapes outside Windows paths", () => {
+  const source = String.raw`Escaped \. and \* stay, while C:\Work\file.md links.`;
+  expect(prepareMarkdownSource(source).render()).toBe(source);
+});
+
+it("keeps baseline rendering when a Windows path segment uses an entity", () => {
+  const source = String.raw`Open C:\Work&#46;abc\xyz.md now.`;
+  expect(prepareMarkdownSource(source).render()).toBe(String.raw`Open C:\Work\.abc\xyz.md now.`);
+});
+
+it("keeps baseline rendering when spoilers mix with a Windows path", () => {
+  const source = String.raw`Show ||words|| and C:\Work\.abc\xyz.md.`;
+  expect(prepareMarkdownSource(source).render()).toBe(
+    String.raw`Show \|\|words\|\| and C:\Work\.abc\xyz.md.`,
+  );
+});
+
+it("keeps baseline rendering when a Windows path sits inside math", () => {
+  const source = String.raw`Formula $C:\Work\.abc\xyz.md$ end.`;
+  expect(prepareMarkdownSource(source).render()).toBe(source);
+});
+
+it("keeps baseline rendering when math shares the sentence with a Windows path", () => {
+  const source = String.raw`Value $x$ at C:\Work\.abc\xyz.md end.`;
+  expect(prepareMarkdownSource(source).render()).toBe(source);
+});
+
 it("preserves empty table cells while escaping spoilers in cell text", () => {
   const source = "| A || B |\n| --- | --- | --- |\n| x || z |";
   expect(prepareMarkdownSource(source).render()).toBe(
