@@ -63,9 +63,7 @@ function AttachmentRow({
           <AttachmentLeadView lead={entry.lead} size={ROW_LEAD_SIZE} radius={6} />
         </View>
         <View style={styles.text}>
-          <Text style={styles.title} numberOfLines={2}>
-            {entry.title}
-          </Text>
+          <Text style={styles.title}>{entry.title}</Text>
           {detail ? <Text style={styles.type}>{detail}</Text> : null}
         </View>
       </PressHighlight>
