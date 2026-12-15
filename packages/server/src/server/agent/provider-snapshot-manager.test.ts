@@ -4515,3 +4515,48 @@ test("listProviderEnvironments resolves registration.command asynchronously for 
     rmSync(probeDir, { recursive: true, force: true });
   }
 });
+
+test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures", async () => {
+  const logger = createTestLogger();
+  const warn = vi.spyOn(logger, "warn");
+  const manager = new ProviderSnapshotManager({
+    logger,
+    providerOverrides: {
+      claude: { env: { CLAUDE_CONFIG_DIR: "/tmp/claude-healthy" } },
+      codex: { env: { CODEX_HOME: "/tmp/codex-broken" } },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async resolveUsageLaunch() {
+          throw new Error("boom resolving codex launch");
+        },
+      }),
+    },
+  });
+  try {
+    const envs = await manager.listProviderEnvironments();
+    expect(envs).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          provider: "claude",
+          launch: { command: "claude", args: [] },
+        }),
+        expect.objectContaining({
+          provider: "codex",
+          configuredEnvKeys: ["CODEX_HOME"],
+        }),
+      ]),
+    );
+    const codexEnv = envs.find((entry) => entry.provider === "codex");
+    expect(codexEnv?.launch).toBeUndefined();
+    expect(codexEnv?.env.CODEX_HOME).toBe("/tmp/codex-broken");
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "codex" }),
+      "Failed to resolve provider launch for usage discovery",
+    );
+  } finally {
+    warn.mockRestore();
+    await manager.shutdown();
+    manager.destroy();
+  }
+});

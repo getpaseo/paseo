@@ -687,8 +687,8 @@ of its agents run. The daemon dispatches that scope **only** to usage sources wh
 `providers` list explicitly includes that provider's base ID (or its own ID when it extends none),
 with no `model` and with `env` filtered to the standard OS/XDG locator variables (`HOME`,
 `USERPROFILE`, `USER`, `APPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`) plus
-any source-declared `locatorEnvKeys`. Auth tokens, API keys, and arbitrary env entries are stripped;
-only the source declaring `provider` (within the owning plugin or built-in plugins) also receives
+any source-declared `locatorEnvKeys`. Undeclared provider env entries (such as auth tokens, API keys,
+and arbitrary config vars) are stripped by default; only the source declaring `provider` (within the owning plugin or built-in plugins) also receives
 the provider's resolved `launch` (command, args, and full resolved env). The daemon sets the `harness` of each login found this way to the
 provider's label, so a failed login names its provider. A login that global discovery found first
 keeps its `harness`.

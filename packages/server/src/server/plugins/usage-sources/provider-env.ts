@@ -3,8 +3,9 @@
  * sources during host discovery. Source-specific locator variables are declared via
  * `UsageSourceRegistration.locatorEnvKeys`.
  *
- * Raw auth tokens, API keys, and arbitrary custom provider env vars are never
- * included here and never cross into usage source `env`.
+ * Only these base locator keys plus each source's explicitly declared `locatorEnvKeys`
+ * are forwarded into `scope.env`; undeclared provider env entries (such as auth tokens,
+ * API keys, and arbitrary custom variables) are excluded by default.
  */
 export const BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS = [
   "HOME",

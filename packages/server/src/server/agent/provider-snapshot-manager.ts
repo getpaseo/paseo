@@ -537,7 +537,17 @@ export class ProviderSnapshotManager {
         }
         const baseProvider = definition.derivedFromProviderId ?? provider;
         const client = this.ensureClient(provider, definition);
-        const resolvedLaunch = await client.resolveUsageLaunch?.();
+        let resolvedLaunch: Awaited<ReturnType<NonNullable<AgentClient["resolveUsageLaunch"]>>>;
+        if (client.resolveUsageLaunch) {
+          try {
+            resolvedLaunch = await client.resolveUsageLaunch();
+          } catch (error) {
+            this.logger.warn(
+              { provider, err: error },
+              "Failed to resolve provider launch for usage discovery",
+            );
+          }
+        }
         const env =
           resolvedLaunch?.env ?? createProviderEnv({ baseEnv: process.env, runtimeSettings });
         let launch: ProviderUsageEnvironment["launch"];

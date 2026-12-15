@@ -634,8 +634,8 @@ export function createPluginWorker(options: {
           id: source.id,
           label: source.label,
           provider: source.provider,
-          providers: source.providers ? [...source.providers] : undefined,
-          locatorEnvKeys: source.locatorEnvKeys ? [...source.locatorEnvKeys] : undefined,
+          providers: source.providers?.map((provider) => provider.trim()),
+          locatorEnvKeys: source.locatorEnvKeys?.map((key) => key.trim()),
           refresh: source.refresh,
           cacheTtlMs: source.cacheTtlMs,
           icon: source.icon
