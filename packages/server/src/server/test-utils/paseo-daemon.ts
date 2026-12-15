@@ -7,6 +7,7 @@ import pino from "pino";
 import {
   createPaseoDaemon,
   type PaseoDaemonConfig,
+  type PaseoDaemonDependencies,
   type PaseoOpenAIConfig,
   type PaseoSpeechConfig,
 } from "../bootstrap.js";
@@ -64,12 +65,14 @@ interface TestPaseoDaemonOptions {
   lazyTerminalWorker?: boolean;
   plugins?: PaseoDaemonConfig["plugins"];
   onLifecycleIntent?: PaseoDaemonConfig["onLifecycleIntent"];
+  startOwnerListener?: PaseoDaemonDependencies["startOwnerListener"];
 }
 
 export interface TestPaseoDaemon {
   config: PaseoDaemonConfig;
   daemon: Awaited<ReturnType<typeof createPaseoDaemon>>;
   port: number;
+  ownerEndpoint: string | undefined;
   paseoHome: string;
   workDir: string;
   close: () => Promise<void>;
@@ -118,6 +121,7 @@ export async function createTestPaseoDaemon(
       getTailscaleNetwork: options.getTailscaleNetwork,
       builtinPlugins: options.builtinPlugins ?? new BuiltinPluginLoader(undefined, []),
       lazyTerminalWorker: options.lazyTerminalWorker ?? true,
+      startOwnerListener: options.startOwnerListener,
       serverFeatureOverrides: {
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
@@ -143,6 +147,7 @@ export async function createTestPaseoDaemon(
         config,
         daemon,
         port: listenTarget.port,
+        ownerEndpoint: daemon.getOwnerEndpoint(),
         paseoHome,
         workDir,
         close,

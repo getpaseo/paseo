@@ -80,6 +80,7 @@ import { HostChooserModal, useHostChooser } from "@/hosts/host-chooser";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 import { ExternalProtocolPromptSheet } from "@/external-protocol";
 import { PluginExecutionApprovalSheet } from "@/plugins/execution-approval/sheet";
+import { McpServerApprovalPrompts } from "@/mcp-server";
 import {
   HEADER_INNER_HEIGHT,
   SETTINGS_DESKTOP_SPLIT_MIN_WIDTH,
@@ -143,7 +144,11 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
-import { usePanelStore, type LeftSidebarPresentation } from "@/stores/panel-store";
+import {
+  selectPresentedMobilePanel,
+  usePanelStore,
+  type LeftSidebarPresentation,
+} from "@/stores/panel-store";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
 import { getNextThemePreference } from "@/styles/theme";
 import { iconStrokeWidthForLayout } from "@/components/ui/control-geometry";
@@ -407,7 +412,7 @@ function AppShellLayoutProvider({
   const isWorkspaceFocusModeEnabled = isWorkspaceRoute && isFocusModeEnabled;
   const leadingWantedDocked = usePanelStore((state) => state.desktop.agentListOpen);
   const leadingPreferredWidth = usePanelStore((state) => state.sidebarWidth);
-  const mobilePanelTarget = usePanelStore((state) => state.mobilePanel.target);
+  const mobilePanelTarget = usePanelStore(selectPresentedMobilePanel);
   const explorerIntent = useActiveWorkspaceExplorerIntent({ enabled: isWorkspaceRoute });
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
   const { inSidebar: leadingUsageItemShown } = useUsageInSidebar();
@@ -576,6 +581,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <HostConfirmationSheet />
         <ExternalProtocolPromptSheet />
         <PluginExecutionApprovalSheet />
+        <McpServerApprovalPrompts />
         <ProviderSettingsHost />
         <WorkspaceSetupDialog />
         <KeyboardShortcutsDialog />

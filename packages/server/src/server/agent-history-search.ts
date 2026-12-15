@@ -1,9 +1,12 @@
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "@getpaseo/protocol/messages";
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 
 export interface AgentHistorySearchCandidate {
   agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  project: ProjectPlacementPayload | null;
+  /** Names a workspace without a project, which has no placement to read them from. */
+  workspace?: Pick<PersistedWorkspaceRecord, "title" | "displayName" | "branch"> | null;
 }
 
 export interface AgentHistorySearchScope {
@@ -17,17 +20,17 @@ export interface AgentHistorySearchScope {
 /** Search the names people recall, never an incomplete subset of transcripts. */
 export function matchesAgentHistoryQuery(
   query: string,
-  { agent, project }: AgentHistorySearchCandidate,
+  { agent, project, workspace }: AgentHistorySearchCandidate,
   scope: AgentHistorySearchScope = { oneWorkspace: false },
 ): boolean {
   const title = agent.title ?? "";
   const fields = scope.oneWorkspace
     ? [title]
     : [
-        project.workspaceName ?? "",
+        project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? "",
         title,
-        project.checkout.currentBranch ?? "",
-        project.projectName,
+        project?.checkout.currentBranch ?? workspace?.branch ?? "",
+        project?.projectName ?? "",
       ];
   return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
 }

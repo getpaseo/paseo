@@ -1,6 +1,6 @@
 import equal from "fast-deep-equal";
 import {
-  buildWorkspaceStructureProjects,
+  buildWorkspaceStructure,
   type WorkspaceSort,
   type WorkspaceStructure,
   type WorkspaceStructureProject,
@@ -27,7 +27,7 @@ export interface SidebarOrderSnapshot {
 }
 
 const EMPTY_WORKSPACE_KEYS: string[] = [];
-const EMPTY_WORKSPACE_STRUCTURE: WorkspaceStructure = { projects: [] };
+const EMPTY_WORKSPACE_STRUCTURE: WorkspaceStructure = { projects: [], unownedWorkspaceKeys: [] };
 
 export const workspaceEqualityFns = {
   identity: Object.is as (a: unknown, b: unknown) => boolean,
@@ -149,11 +149,11 @@ export function selectWorkspaceDirectoryServerIds(
   });
 }
 
-export function selectWorkspaceStructureProjects(
+export function selectWorkspaceStructure(
   state: SessionsSnapshot,
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
-): WorkspaceStructureProject[] {
+): WorkspaceStructure {
   const sessions: Array<{
     serverId: string;
     workspaces: Iterable<WorkspaceDescriptor>;
@@ -164,32 +164,33 @@ export function selectWorkspaceStructureProjects(
     const session = state.sessions[serverId];
     const workspaces = session?.workspaces;
     const projects = session?.projects;
-    if (!projects || projects.size === 0) {
+    // A host with no projects can still hold workspaces that belong to no project.
+    if ((!projects || projects.size === 0) && (!workspaces || workspaces.size === 0)) {
       continue;
     }
     sessions.push({
       serverId,
       workspaces: workspaces?.values() ?? [],
-      projects: projects.values(),
+      projects: projects?.values() ?? [],
     });
   }
 
   if (sessions.length === 0) {
-    return EMPTY_WORKSPACE_STRUCTURE.projects;
+    return EMPTY_WORKSPACE_STRUCTURE;
   }
 
-  return buildWorkspaceStructureProjects({ sessions, workspaceSort });
+  return buildWorkspaceStructure({ sessions, workspaceSort });
 }
 
-export function createWorkspaceStructureProjectsSelector(
+export function createWorkspaceStructureSelector(
   serverIds: readonly string[],
   workspaceSort?: WorkspaceSort,
-): (state: SessionsSnapshot) => WorkspaceStructureProject[] {
+): (state: SessionsSnapshot) => WorkspaceStructure {
   let previousInputs: Array<{
     workspaces: Map<string, WorkspaceDescriptor> | undefined;
     projects: Map<string, ProjectDescriptor> | undefined;
   }> | null = null;
-  let previousProjects: WorkspaceStructureProject[] | null = null;
+  let previousStructure: WorkspaceStructure | null = null;
 
   return (state) => {
     const inputs = serverIds.map((serverId) => ({
@@ -204,18 +205,25 @@ export function createWorkspaceStructureProjectsSelector(
           input.workspaces === priorInputs[index]?.workspaces &&
           input.projects === priorInputs[index]?.projects,
       );
-    if (unchanged && previousProjects) {
-      return previousProjects;
+    if (unchanged && previousStructure) {
+      return previousStructure;
     }
 
     previousInputs = inputs;
-    const next = selectWorkspaceStructureProjects(state, serverIds, workspaceSort);
-    const previousByKey = new Map(previousProjects?.map((project) => [project.viewKey, project]));
-    previousProjects = next.map((project) => {
+    const next = selectWorkspaceStructure(state, serverIds, workspaceSort);
+    const previousByKey = new Map(
+      previousStructure?.projects.map((project) => [project.viewKey, project]),
+    );
+    const projects = next.projects.map((project) => {
       const previous = previousByKey.get(project.viewKey);
       return previous && equal(previous, project) ? previous : project;
     });
-    return previousProjects;
+    const unownedWorkspaceKeys =
+      previousStructure && equal(previousStructure.unownedWorkspaceKeys, next.unownedWorkspaceKeys)
+        ? previousStructure.unownedWorkspaceKeys
+        : next.unownedWorkspaceKeys;
+    previousStructure = { projects, unownedWorkspaceKeys };
+    return previousStructure;
   };
 }
 
@@ -250,16 +258,16 @@ export function selectProjectOrder(state: SidebarOrderSnapshot): string[] {
 }
 
 export function composeWorkspaceStructure(input: {
-  projects: WorkspaceStructureProject[];
+  structure: WorkspaceStructure;
   projectOrder: readonly string[];
   workspaceOrderByProject?: Readonly<Record<string, string[]>>;
 }): WorkspaceStructure {
-  if (input.projects.length === 0) {
-    return EMPTY_WORKSPACE_STRUCTURE;
+  if (input.structure.projects.length === 0) {
+    return input.structure;
   }
 
   const orderedProjects = applyStoredOrdering({
-    items: input.projects,
+    items: input.structure.projects,
     storedOrder: input.projectOrder,
     getKey: (project) => project.viewKey,
   });
@@ -278,6 +286,7 @@ export function composeWorkspaceStructure(input: {
       });
       return orderedProject;
     }),
+    unownedWorkspaceKeys: input.structure.unownedWorkspaceKeys,
   };
 }
 
@@ -300,9 +309,9 @@ export function selectRecommendedProjectPaths(
   if (!workspaces) {
     return EMPTY_WORKSPACE_KEYS;
   }
-  return Array.from(workspaces.values())
-    .map((workspace) => workspace.projectRootPath)
-    .filter((path) => path.length > 0);
+  return Array.from(workspaces.values()).flatMap((workspace) =>
+    workspace.projectRootPath ? [workspace.projectRootPath] : [],
+  );
 }
 
 export function selectProjectRootPaths(state: SessionsSnapshot, serverId: string | null): string[] {

@@ -22,6 +22,7 @@ import {
   type DaemonClientConfig,
   type DaemonHelloRejection,
   type ConnectionState,
+  type FetchAgentsEntry,
   type FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -72,7 +73,6 @@ import {
   buildDesktopDaemonTransportUrl,
   createDesktopDaemonTransportFactory,
 } from "@/desktop/daemon/desktop-daemon-transport";
-import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import {
   useSessionStore,
@@ -637,9 +637,11 @@ function createDefaultDeps(
   resolveOrigin: (serverId: string) => DaemonClient | null = () => null,
 ): HostRuntimeControllerDeps {
   const browserHostRegistration = getDesktopBrowserHostRegistration();
-  const appCapabilities = browserHostRegistration
-    ? { [CLIENT_CAPS.browserHost]: browserHostRegistration }
-    : {};
+  const appCapabilities = {
+    // The app lists, opens and resumes workspaces that belong to no project.
+    [CLIENT_CAPS.projectlessWorkspaces]: true,
+    ...(browserHostRegistration ? { [CLIENT_CAPS.browserHost]: browserHostRegistration } : {}),
+  };
 
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
@@ -660,8 +662,6 @@ function createDefaultDeps(
         providerSnapshots: "wire",
         createPluginClientBundleStore: createHostPluginClientBundleStore,
         ...(host.password ? { password: host.password } : {}),
-        localCredential: () =>
-          readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
       } satisfies Omit<DaemonClientConfig, "url">;
       if (connection.type === "routed") {
         const origin = resolveOrigin(connection.originServerId);
@@ -679,6 +679,7 @@ function createDefaultDeps(
           url: buildDesktopDaemonTransportUrl({
             transportType: connection.type === "directSocket" ? "socket" : "pipe",
             transportPath: connection.path,
+            ...(host.serverId ? { serverId: host.serverId } : {}),
           }),
         });
       }
@@ -747,8 +748,6 @@ function createDefaultDeps(
       return connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(host.password ? { password: host.password } : {}),
-        localCredential: () =>
-          readDesktopManagedLocalCredential({ serverId: host.serverId, connection }),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         capabilities: appCapabilities,
         trace: createPerformanceTrace({ host: host.serverId, connection: connection.id }),
@@ -2592,6 +2591,7 @@ export class HostRuntimeStore {
     listenAddress: string;
     serverId: string;
     hostname: string | null;
+    prefer?: boolean;
   }): Promise<HostProfile> {
     const normalizedListenAddress = input.listenAddress.trim();
     const serverId = input.serverId.trim();
@@ -2606,6 +2606,7 @@ export class HostRuntimeStore {
       serverId,
       label: input.hostname ?? undefined,
       connection,
+      preferConnection: input.prefer,
     });
   }
 
@@ -2771,6 +2772,7 @@ export class HostRuntimeStore {
     label?: string;
     password?: string;
     connection: HostConnection;
+    preferConnection?: boolean;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
     const now = new Date().toISOString();
@@ -2779,6 +2781,7 @@ export class HostRuntimeStore {
       serverId: input.serverId,
       label: input.label,
       connection: input.connection,
+      preferConnection: input.preferConnection,
       password: input.password,
       now,
     });
@@ -3092,6 +3095,11 @@ export class HostRuntimeStore {
 
   acceptAgentSnapshot(serverId: string, agent: Agent): Agent {
     return this.requireDirectory(serverId).acceptAgent(agent);
+  }
+
+  /** Takes an agent fetched by id, so its pane can show it whether it is active or archived. */
+  acceptFetchedAgent(serverId: string, fetched: FetchAgentsEntry): Agent {
+    return this.requireDirectory(serverId).acceptFetchedAgent(fetched);
   }
 
   tryAcceptAgentSnapshot(serverId: string, agent: Agent): Agent | null {

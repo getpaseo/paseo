@@ -75,6 +75,7 @@ type HostSection =
   | "terminals"
   | "plugins"
   | "devices"
+  | "mcp-server"
   | "daemon";
 
 export async function openSettingsSection(page: Page, section: SettingsSection): Promise<void> {

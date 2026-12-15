@@ -7,8 +7,9 @@ import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
  * that draws the line agrees on what the branch, project and change request are.
  */
 export interface WorkspaceMetaFacts {
-  projectId: string;
-  projectName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectName: string | null;
   workspaceName: string;
   currentBranch: string | null;
   prHint: PrHint | null;
@@ -16,7 +17,11 @@ export interface WorkspaceMetaFacts {
   diffStat: { additions: number; deletions: number } | null;
 }
 
-export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string {
+/** Null when the workspace belongs to no project: there is no project to name. */
+export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string | null {
+  if (workspace.projectId === null) {
+    return null;
+  }
   return (
     workspace.projectCustomName ??
     workspace.projectDisplayName ??

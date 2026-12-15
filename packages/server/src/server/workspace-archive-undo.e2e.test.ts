@@ -1,4 +1,5 @@
 import { DaemonClient } from "./test-utils/daemon-client.js";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -651,3 +652,53 @@ test.skipIf(process.platform === "win32")(
   },
   60000,
 );
+
+test("archiving and restoring a projectless managed workspace keeps its directory intact", async () => {
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+  });
+  await client.connect();
+  try {
+    const created = await client.createWorkspace({
+      source: { kind: "managed_directory" },
+      title: "Standalone restore",
+    });
+    const workspace = created.workspace!;
+    expect(workspace.projectId).toBeNull();
+    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+
+    const agent = await client.createAgent({
+      ...getFullAccessConfig("codex"),
+      cwd: workspace.workspaceDirectory,
+      workspaceId: workspace.id,
+      title: "Standalone agent",
+    });
+
+    await client.archiveWorkspace(workspace.id);
+    expect(
+      (await client.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id),
+    ).toBe(false);
+    expect(
+      (await client.fetchAgents({ filter: { includeArchived: true } })).entries.find(
+        (entry) => entry.agent.id === agent.id,
+      )?.agent.archivedAt,
+    ).toEqual(expect.any(String));
+    // Legacy client without projectlessWorkspaces capability still omits it.
+    expect(await isWorkspaceActive(workspace.id)).toBe(false);
+    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+
+    await client.restoreWorkspace(workspace.id);
+    expect(
+      (await client.fetchWorkspaces()).entries.some((entry) => entry.id === workspace.id),
+    ).toBe(true);
+    expect(
+      (await client.fetchAgents({ filter: { includeArchived: true } })).entries.find(
+        (entry) => entry.agent.id === agent.id,
+      )?.agent.archivedAt,
+    ).toBeNull();
+    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+  } finally {
+    await client.close();
+  }
+}, 60000);

@@ -27,6 +27,7 @@ type WorkerLifecycleMessage =
       type: "paseo:ready";
       listen: string;
       serverId: string;
+      ownerEndpoint?: string;
     }
   | {
       type: "paseo:restart";
@@ -65,7 +66,11 @@ interface SupervisorOptions {
   } | null;
   spawn?: typeof spawn;
   fork?: typeof fork;
-  onWorkerReady?: (message: { listen: string; serverId: string }) => Promise<void> | void;
+  onWorkerReady?: (message: {
+    listen: string;
+    serverId: string;
+    ownerEndpoint?: string;
+  }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
   onSupervisorExit?: () => Promise<void> | void;
@@ -84,42 +89,54 @@ function describeExit(code: number | null, signal: NodeJS.Signals | null): strin
   return signal ?? (typeof code === "number" ? `code ${code}` : "unknown");
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+
+function parseReadyLifecycleMessage(
+  msg: Record<string, unknown>,
+): Extract<WorkerLifecycleMessage, { type: "paseo:ready" }> | null {
+  const listen = nonEmptyString(msg.listen);
+  const serverId = nonEmptyString(msg.serverId);
+  if (!listen || !serverId) return null;
+  if (msg.ownerEndpoint !== undefined && !nonEmptyString(msg.ownerEndpoint)) return null;
+  const ownerEndpoint = nonEmptyString(msg.ownerEndpoint);
+  return {
+    type: "paseo:ready",
+    listen,
+    serverId,
+    ...(ownerEndpoint ? { ownerEndpoint } : {}),
+  };
+}
+
 function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
   if (typeof msg !== "object" || msg === null || !("type" in msg)) {
     return null;
   }
-  const type = (msg as { type?: unknown }).type;
+  const record = msg as Record<string, unknown>;
+  const type = record.type;
+  if (type === "paseo:ready") {
+    return parseReadyLifecycleMessage(record);
+  }
+  const reason = nonEmptyString(record.reason);
   if (type === "paseo:shutdown") {
-    const { reason, keepTerminals } = msg as { reason?: unknown; keepTerminals?: unknown };
     return {
       type: "paseo:shutdown",
-      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
-      keepTerminals: keepTerminals === true,
+      ...(reason ? { reason } : {}),
+      keepTerminals: record.keepTerminals === true,
     };
   }
-  if (type === "paseo:ready") {
-    const { listen, serverId } = msg as { listen?: unknown; serverId?: unknown };
-    if (typeof listen !== "string" || listen.trim().length === 0) {
-      return null;
-    }
-    if (typeof serverId !== "string" || serverId.trim().length === 0) {
-      return null;
-    }
-    return { type: "paseo:ready", listen, serverId };
-  }
   if (type === "paseo:restart") {
-    const { reason, keepTerminals } = msg as { reason?: unknown; keepTerminals?: unknown };
     return {
       type: "paseo:restart",
-      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
-      keepTerminals: keepTerminals === true,
+      ...(reason ? { reason } : {}),
+      keepTerminals: record.keepTerminals === true,
     };
   }
   if (type === "paseo:fatal") {
-    const { reason } = msg as { reason?: unknown };
     return {
       type: "paseo:fatal",
-      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
+      ...(reason ? { reason } : {}),
       keepTerminals: false,
     };
   }
@@ -402,6 +419,9 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
             options.onWorkerReady?.({
               listen: lifecycleMessage.listen,
               serverId: lifecycleMessage.serverId,
+              ...(lifecycleMessage.ownerEndpoint
+                ? { ownerEndpoint: lifecycleMessage.ownerEndpoint }
+                : {}),
             }),
           )
           .catch((error) => {
