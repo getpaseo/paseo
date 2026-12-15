@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
-ARG NODE_IMAGE=node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
-FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS source-pack
+ARG NODE_IMAGE=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+# Build the workspace packages once, on the build host. The output is plain JS and is
+# the same for every target architecture.
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 
 ARG PASEO_VERSION
 
@@ -18,14 +20,40 @@ RUN set -eux; \
     npm ci
 
 RUN set -eux; \
-    mkdir -p /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/highlight --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/relay --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/protocol --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/client --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/plugin --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/server --pack-destination /tmp/paseo-packs; \
-    npm pack --workspace=@getpaseo/cli --pack-destination /tmp/paseo-packs
+    npm run build:server; \
+    npm run build:daemon-web-ui
+
+# Assemble the daemon's runtime closure on the target platform, from the root
+# package-lock.json, root overrides and root patches/, the way the Nix package does.
+# Only the daemon workspaces are installed, so native packages (node-pty, the sherpa
+# speech runtime) resolve for the architecture the image runs on.
+FROM ${NODE_IMAGE} AS closure
+
+ENV ONNXRUNTIME_NODE_INSTALL=skip
+
+WORKDIR /tmp/paseo-src
+COPY . .
+
+RUN set -eux; \
+    npm ci --ignore-scripts --include-workspace-root \
+      --workspace=@getpaseo/server \
+      --workspace=@getpaseo/cli; \
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
+
+COPY --from=build /tmp/paseo-src/packages/highlight/dist packages/highlight/dist
+COPY --from=build /tmp/paseo-src/packages/relay/dist packages/relay/dist
+COPY --from=build /tmp/paseo-src/packages/protocol/dist packages/protocol/dist
+COPY --from=build /tmp/paseo-src/packages/client/dist packages/client/dist
+COPY --from=build /tmp/paseo-src/packages/plugin/dist packages/plugin/dist
+COPY --from=build /tmp/paseo-src/packages/server/dist packages/server/dist
+COPY --from=build /tmp/paseo-src/packages/cli/dist packages/cli/dist
+
+RUN set -eux; \
+    mkdir -p /opt/paseo; \
+    node scripts/trace-daemon.mjs > daemon-files.txt; \
+    grep -v '^$' daemon-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C /opt/paseo; \
+    cp package.json /opt/paseo/; \
+    cp -r packages/server/dist/server/web-ui /opt/paseo/packages/server/dist/server/
 
 FROM ${NODE_IMAGE}
 
@@ -57,15 +85,14 @@ RUN set -eux; \
       tini; \
     rm -rf /var/lib/apt/lists/*
 
-COPY --from=source-pack /tmp/paseo-packs /tmp/paseo-packs
+COPY --from=closure /opt/paseo /opt/paseo
 RUN set -eux; \
-	npm install -g /tmp/paseo-packs/*.tgz; \
-    rm -rf /tmp/paseo-packs; \
-    npm cache clean --force; \
-    server_entry="$(npm root -g)/@getpaseo/server/dist/scripts/supervisor-entrypoint.js"; \
+    ln -s /opt/paseo/packages/cli/bin/paseo /usr/local/bin/paseo; \
+    server_entry=/opt/paseo/packages/server/dist/scripts/supervisor-entrypoint.js; \
     test -f "$server_entry"; \
     printf '%s\n' "$server_entry" > /etc/paseo-server-entry; \
-    node --check "$server_entry"
+    node --check "$server_entry"; \
+    paseo --version
 
 RUN set -eux; \
     existing_group="$(getent group 1000 | cut -d: -f1 || true)"; \

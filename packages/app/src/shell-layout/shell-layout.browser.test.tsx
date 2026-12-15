@@ -11,7 +11,7 @@ import { page } from "vitest/browser";
 import { FloatingHeaderLayout } from "@/components/floating-header";
 import { LeftSidebar, SidebarFooter } from "@/components/left-sidebar";
 import { EditingTextInput } from "@/components/ui/text-input";
-import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
@@ -115,6 +115,7 @@ const FOOTER_LABELS = {
   addProject: "Add project",
   hosts: "Hosts",
   schedules: "Schedules",
+  archived: "Archived",
   settings: "Settings",
   searchHosts: "Search hosts",
   usage: "Usage",
@@ -133,6 +134,7 @@ function SidebarFooterHarness({ queryClient }: { queryClient: QueryClient }) {
           <SidebarFooter
             handleOpenProject={NOOP}
             handleSchedules={NOOP}
+            handleArchived={NOOP}
             handleSettings={NOOP}
             labels={FOOTER_LABELS}
             handleAddHost={NOOP}
@@ -170,6 +172,7 @@ function SyncShellHarness({
           <SidebarFooter
             handleOpenProject={NOOP}
             handleSchedules={NOOP}
+            handleArchived={NOOP}
             handleSettings={NOOP}
             labels={FOOTER_LABELS}
             handleAddHost={NOOP}

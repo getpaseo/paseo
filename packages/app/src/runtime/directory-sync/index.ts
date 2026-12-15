@@ -119,6 +119,18 @@ interface AgentPageInfo {
   afterCursor?: string | null;
 }
 
+function acceptSnapshotWorkspace(
+  snapshot: WorkspaceDirectorySnapshot,
+  workspace: WorkspaceDescriptor,
+): void {
+  snapshot.workspaces.set(workspace.id, workspace);
+  (snapshot.touchedWorkspaceIds ??= new Set()).add(workspace.id);
+  // A workspace with no project touches no project.
+  if (workspace.projectId !== null) {
+    (snapshot.touchedProjectIds ??= new Set()).add(workspace.projectId);
+  }
+}
+
 function applyWorkspaceSnapshotPage(
   snapshot: WorkspaceDirectorySnapshot,
   payload: Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>,
@@ -127,10 +139,7 @@ function applyWorkspaceSnapshotPage(
   if (firstPage && payload.sync?.mode !== "changes") snapshot.workspaces.clear();
   if (firstPage) (snapshot.syncModes ??= {}).workspaces = payload.sync?.mode ?? "snapshot";
   for (const entry of payload.entries) {
-    const workspace = normalizeWorkspaceDescriptor(entry);
-    snapshot.workspaces.set(workspace.id, workspace);
-    (snapshot.touchedWorkspaceIds ??= new Set()).add(workspace.id);
-    (snapshot.touchedProjectIds ??= new Set()).add(workspace.projectId);
+    acceptSnapshotWorkspace(snapshot, normalizeWorkspaceDescriptor(entry));
   }
   for (const removal of payload.sync?.removals ?? []) {
     snapshot.workspaces.delete(removal.id);
@@ -597,6 +606,10 @@ export class DirectorySync {
     return this.agents.accept(agent);
   }
 
+  acceptFetchedAgent(fetched: FetchAgentsEntry): Agent {
+    return this.agents.acceptFetched(fetched);
+  }
+
   async fetchTimeline(
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
@@ -782,8 +795,8 @@ export class DirectorySync {
 
   private buildLegacyProjectSnapshot(snapshot: WorkspaceDirectorySnapshot): void {
     for (const workspace of snapshot.workspaces.values()) {
-      if (!snapshot.projects.has(workspace.projectId)) {
-        const project = legacyProjectDescriptorFromWorkspace(workspace);
+      const project = legacyProjectDescriptorFromWorkspace(workspace);
+      if (project && !snapshot.projects.has(project.projectId)) {
         snapshot.projects.set(project.projectId, project);
       }
     }
@@ -1193,14 +1206,20 @@ export class DirectorySync {
   }
 }
 
-function legacyProjectDescriptorFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor {
+// Hosts without project updates only send project-owned workspaces.
+function legacyProjectDescriptorFromWorkspace(
+  workspace: WorkspaceDescriptor,
+): ProjectDescriptor | null {
+  if (workspace.projectId === null) {
+    return null;
+  }
   return {
     projectId: workspace.projectId,
     projectKey: null,
-    projectDisplayName: workspace.projectDisplayName,
+    projectDisplayName: workspace.projectDisplayName ?? workspace.projectId,
     projectCustomName: workspace.projectCustomName ?? null,
-    projectRootPath: workspace.projectRootPath,
-    projectKind: workspace.projectKind,
+    projectRootPath: workspace.projectRootPath ?? workspace.workspaceDirectory,
+    projectKind: workspace.projectKind ?? "non_git",
   };
 }
 

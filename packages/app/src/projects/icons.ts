@@ -85,6 +85,17 @@ function areIconMapsEqual(
   return true;
 }
 
+/** A workspace with no project has no project icon. */
+export function projectIconForViewKey(
+  iconByProjectViewKey: ReadonlyMap<string, string | null>,
+  projectViewKey: string | null,
+): string | null {
+  if (projectViewKey === null) {
+    return null;
+  }
+  return iconByProjectViewKey.get(projectViewKey) ?? null;
+}
+
 export function stabilizeProjectIconMap(
   previous: Map<string, string | null> | null,
   next: Map<string, string | null>,

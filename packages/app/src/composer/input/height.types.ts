@@ -3,7 +3,7 @@ import type { TextStyle } from "react-native";
 export type ComposerHeightResult =
   | {
       mode: "intrinsic";
-      style: TextStyle;
+      style: { minHeight: number; maxHeight: number };
       scrollEnabled: true;
     }
   | {

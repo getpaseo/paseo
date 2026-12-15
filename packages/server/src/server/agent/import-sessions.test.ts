@@ -8,6 +8,7 @@ import {
   type ManagedImportableProviderSession,
 } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
+import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { createStoredAgentTimeline } from "./timeline/index.js";
 import { openTestTimelineDatabase } from "./timeline/testing.js";
 import type { FetchRecentProviderSessionsRequestMessage } from "@getpaseo/protocol/messages";
@@ -1593,4 +1594,96 @@ test("importProviderSession imports history once for an archived agent without s
     { type: "user_message", text: "Pre-existing turn", messageId: "disk-user-1" },
     { type: "assistant_message", text: "Pre-existing reply", messageId: "disk-assistant-1" },
   ]);
+});
+
+async function codexProfiles() {
+  const logger = createTestLogger();
+  const { storage } = await ProviderImportHarness.create();
+  const cwd = mkdtempSync(path.join(tmpdir(), "codex-profiles-"));
+  importTestDirectories.push(cwd);
+  const providers = new ProviderSnapshotManager({
+    logger,
+    providerOverrides: {
+      codex: { env: { CODEX_HOME: cwd } },
+      work: { label: "Work", extends: "codex", env: { CODEX_HOME: cwd } },
+      other: { label: "Other", extends: "codex", env: { CODEX_HOME: path.join(cwd, "other") } },
+    },
+  });
+  onTestFinished(() => providers.destroy());
+  const state = providers.getAgentManagerProviderState();
+  const manager = new AgentManager({
+    ...state,
+    logger,
+    registry: storage,
+    paseoToolsEnabled: false,
+  });
+  const owner = makeStoredProviderSession({
+    id: "owner",
+    sessionId: "thread",
+    cwd,
+    archivedAt: null,
+  });
+  await storage.upsert(owner);
+  return { manager, providers, storage, clients: state.clients, owner, cwd, logger };
+}
+
+test("Codex profiles filter imports only within the same home", async () => {
+  const { manager, providers, storage, cwd } = await codexProfiles();
+  const list = async (provider: string) => {
+    vi.spyOn(manager, "listImportableSessions").mockResolvedValue(
+      makeImportableSessionsResult([
+        makeImportableSession({
+          provider,
+          sessionId: "thread",
+          cwd,
+          lastActivityAt: "2026-04-30T10:00:00Z",
+        }),
+      ]),
+    );
+    return listImportableProviderSessions({
+      request: makeRequest({ providers: [provider] }),
+      agentManager: manager,
+      agentStorage: storage,
+      providerSnapshotManager: providers,
+    });
+  };
+  expect((await list("other")).entries).toHaveLength(1);
+  expect((await list("work")).filteredAlreadyImportedCount).toBe(1);
+});
+
+test("Codex profiles reject a stale import selection from the same home", async () => {
+  const { manager, storage, cwd, logger } = await codexProfiles();
+  vi.spyOn(manager, "importProviderSession").mockRejectedValue(new Error("unexpected import"));
+  await expect(
+    importProviderSession({
+      request: { requestId: "request", provider: "work", providerHandleId: "thread", cwd },
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      workspaceProvisioning: createImportWorkspace("ws"),
+    }),
+  ).rejects.toThrow("Provider session is already imported");
+});
+
+test("Codex profiles archive the native thread only for the last owner in its home", async () => {
+  const { manager, storage, clients, owner } = await codexProfiles();
+  const archive = vi.fn(async () => {});
+  for (const provider of ["work", "other", "codex"]) {
+    vi.spyOn(clients[provider]!, "archiveNativeSession").mockImplementation(archive);
+    if (provider === "codex") continue;
+    await storage.upsert({
+      ...owner,
+      id: provider,
+      provider,
+      config: { provider, cwd: owner.cwd },
+      persistence: { provider, sessionId: "thread" },
+    });
+  }
+  const now = new Date().toISOString();
+  await manager.archiveSnapshot("work", now);
+  expect(archive).not.toHaveBeenCalled();
+  await manager.archiveSnapshot("other", now);
+  expect(archive).toHaveBeenCalledOnce();
+  await manager.archiveSnapshot(owner.id, now);
+  expect(archive).toHaveBeenCalledTimes(2);
 });

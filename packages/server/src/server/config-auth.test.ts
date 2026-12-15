@@ -57,4 +57,42 @@ describe("daemon auth config", () => {
       await isBearerTokenValidAsync({ password: config.auth?.password, token: "from-env" }),
     ).toBe(true);
   });
+
+  test.each([undefined, ""])("treats %j as unset and keeps the persisted hash", async (value) => {
+    const paseoHome = await createPaseoHome({
+      version: 1,
+      daemon: { auth: { password: CONFIG_PASSWORD_HASH } },
+    });
+    const config = loadConfig(paseoHome, { env: { PASEO_PASSWORD: value } });
+    expect(config.auth).toEqual({ password: CONFIG_PASSWORD_HASH, managedByEnv: false });
+  });
+
+  test("leaves auth disabled when PASEO_PASSWORD is empty and nothing is persisted", async () => {
+    const paseoHome = await createPaseoHome({ version: 1 });
+    expect(loadConfig(paseoHome, { env: { PASEO_PASSWORD: "" } }).auth).toBeUndefined();
+  });
+
+  test.each([" ", "   ", "\t\n"])(
+    "rejects whitespace-only PASEO_PASSWORD %j instead of running without a password",
+    async (value) => {
+      const paseoHome = await createPaseoHome({ version: 1 });
+      expect(() => loadConfig(paseoHome, { env: { PASEO_PASSWORD: value } })).toThrow(
+        expect.objectContaining({ variable: "PASEO_PASSWORD", reason: "whitespace_only" }),
+      );
+    },
+  );
+
+  test("accepts a password of exactly 72 UTF-8 bytes", async () => {
+    const paseoHome = await createPaseoHome({ version: 1 });
+    const config = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "a".repeat(72) } });
+    expect(config.auth?.managedByEnv).toBe(true);
+  });
+
+  test("accepts a PASEO_PASSWORD over 72 UTF-8 bytes", async () => {
+    const paseoHome = await createPaseoHome({ version: 1 });
+    // Long generated secrets (for example `openssl rand -hex 64`) have always been accepted.
+    const config = loadConfig(paseoHome, { env: { PASEO_PASSWORD: "a".repeat(128) } });
+    expect(config.auth?.managedByEnv).toBe(true);
+    expect(config.auth?.password).toEqual(expect.any(String));
+  });
 });

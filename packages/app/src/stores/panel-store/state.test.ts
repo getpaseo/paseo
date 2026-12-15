@@ -259,3 +259,17 @@ describe("panel-store wide navigation overlay", () => {
     });
   });
 });
+it("keeps the sidebar presented through a workspace close and ignores stale settlements", () => {
+  const panels = usePanelStore.getState();
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  const closing = usePanelStore.getState();
+  expect(closing.mobilePanel.target).toBe("agent");
+  expect(selectIsAgentListOpen(closing, { isCompact: true })).toBe(true);
+  panels.showMobileAgentList();
+  panels.closeWorkspaceSidebar();
+  panels.finishWorkspaceClose(closing.mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(true);
+  panels.finishWorkspaceClose(usePanelStore.getState().mobilePanel.revision);
+  expect(selectIsAgentListOpen(usePanelStore.getState(), { isCompact: true })).toBe(false);
+});

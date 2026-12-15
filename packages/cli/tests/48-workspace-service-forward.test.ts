@@ -11,8 +11,10 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 import { waitForTerminalOutput } from "./helpers/terminal.ts";
 
-const ctx = await createE2ETestContext();
-const sdk = createPaseoClient({ url: `${ctx.wsUrl}/ws`, reconnect: { enabled: false } });
+const password = "workspace-forward-fixture";
+const forwardEnv = { PASEO_PASSWORD: password };
+const ctx = await createE2ETestContext({ env: forwardEnv });
+const sdk = createPaseoClient({ url: `${ctx.wsUrl}/ws`, password, reconnect: { enabled: false } });
 const cli = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const tsx = fileURLToPath(import.meta.resolve("tsx/cli"));
 
@@ -42,7 +44,10 @@ async function verifyPendingHandshakeCancellation(args: string[]): Promise<void>
   const child = spawn(
     process.execPath,
     ["--import", "tsx", cli, ...args, "--host", `127.0.0.1:${address.port}`],
-    { env: { ...process.env, PASEO_HOME: ctx.paseoHome }, stdio: ["ignore", "pipe", "pipe"] },
+    {
+      env: { ...process.env, ...forwardEnv, PASEO_HOME: ctx.paseoHome },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
   );
   const exited = once(child, "close");
   let stdout = "";
@@ -115,12 +120,14 @@ try {
   const command = ["script", "forward", "echo", ...selection];
   if (process.platform !== "win32") await verifyPendingHandshakeCancellation(command);
   const args = [...command, "--host", `127.0.0.1:${ctx.port}`];
-  const collision = await ctx.paseo([...args, "--local-port", String(servicePort)]);
+  const collision = await ctx.paseo([...args, "--local-port", String(servicePort)], {
+    env: forwardEnv,
+  });
   assert.notEqual(collision.exitCode, 0);
   assert.match(collision.stderr, /EADDRINUSE/);
 
   const child = spawn(process.execPath, [tsx, cli, ...args], {
-    env: { ...process.env, PASEO_HOME: ctx.paseoHome },
+    env: { ...process.env, ...forwardEnv, PASEO_HOME: ctx.paseoHome },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const exited = once(child, "close");

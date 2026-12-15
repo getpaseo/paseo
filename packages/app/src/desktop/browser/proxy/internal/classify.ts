@@ -203,6 +203,7 @@ function classifyRoutedHost(
     target: {
       via,
       serverId: host.serverId,
+      originServerId: origin.serverId,
       ...(origin.password ? { originPassword: origin.password } : {}),
     },
   };

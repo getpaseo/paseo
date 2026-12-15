@@ -4,7 +4,7 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import {
   composeWorkspaceStructure,
-  createWorkspaceStructureProjectsSelector,
+  createWorkspaceStructureSelector,
   selectHasHydratedWorkspaces,
   selectHydratedWorkspaceServerIds,
   selectWorkspaceDirectoryServerIds,
@@ -98,13 +98,13 @@ export function useWorkspaceStructure(
   serverIds: string[],
   workspaceSort?: WorkspaceSort,
 ): WorkspaceStructure {
-  const selectProjects = useMemo(
-    () => createWorkspaceStructureProjectsSelector(serverIds, workspaceSort),
+  const selectStructure = useMemo(
+    () => createWorkspaceStructureSelector(serverIds, workspaceSort),
     [serverIds, workspaceSort],
   );
-  const projects = useStoreWithEqualityFn(
+  const structure = useStoreWithEqualityFn(
     useSessionStore,
-    selectProjects,
+    selectStructure,
     workspaceEqualityFns.deep,
   );
   const projectOrder = useStoreWithEqualityFn(
@@ -118,11 +118,11 @@ export function useWorkspaceStructure(
   return useMemo(
     () =>
       composeWorkspaceStructure({
-        projects,
+        structure,
         projectOrder,
         workspaceOrderByProject,
       }),
-    [projectOrder, projects, workspaceOrderByProject],
+    [projectOrder, structure, workspaceOrderByProject],
   );
 }
 

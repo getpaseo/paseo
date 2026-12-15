@@ -11,6 +11,7 @@ export default function contribute(server: PluginServerContext) {
     icon: "icon.svg",
     provider: "claude",
     providers: ["claude", "pi"],
+    locatorEnvKeys: ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "PI_CODING_AGENT_DIR"],
     cacheTtlMs: CLAUDE_USAGE_CACHE_TTL_MS,
     input: inputSchema,
     discover: (scope) => discover(scope),

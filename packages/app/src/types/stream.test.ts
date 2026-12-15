@@ -2479,6 +2479,57 @@ describe("notification timeline items", () => {
     ]);
   });
 
+  it("keeps one live assistant row when a notification lands between chunks", () => {
+    let state: StreamItem[] = [];
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "First", messageId: "m1" },
+      },
+      new Date(1),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        item: { type: "notification", level: "info", message: "Working" },
+      },
+      new Date(2),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " second", messageId: "m1" },
+      },
+      new Date(3),
+      { source: "live" },
+    );
+
+    expect(
+      state.map((item) => {
+        if (item.kind === "assistant_message") {
+          return { kind: item.kind, text: item.text, messageId: item.messageId };
+        }
+        if (item.kind === "notification") {
+          return { kind: item.kind, message: item.message };
+        }
+        return { kind: item.kind };
+      }),
+    ).toEqual([
+      { kind: "assistant_message", text: "First second", messageId: "m1" },
+      { kind: "notification", message: "Working" },
+    ]);
+  });
+
   it("keeps repeated notifications with the same text in the same millisecond", () => {
     const timestamp = new Date("2026-07-26T10:00:00.000Z");
     const state = hydrateStreamState(

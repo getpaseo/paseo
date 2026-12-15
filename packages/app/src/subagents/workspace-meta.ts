@@ -41,13 +41,15 @@ export function selectSubagentMetaItems(input: {
   if (!facts) return null;
 
   const items: MetaRowItem[] = [];
-  const otherProject = crossHost || facts.projectId !== currentProjectId;
+  // Two workspaces with no project share nothing, so one is always elsewhere from the other.
+  const otherProject =
+    crossHost || facts.projectId === null || facts.projectId !== currentProjectId;
 
   if (crossHost) {
     items.push({ kind: "host" });
   }
   if (otherProject) {
-    items.push({ kind: "project", name: facts.projectName });
+    items.push({ kind: "project", name: facts.projectName ?? facts.workspaceName });
   }
   if (!facts.currentBranch && !otherProject) {
     // A folder that is not a git repository has no branch, so its name is all there is to say.

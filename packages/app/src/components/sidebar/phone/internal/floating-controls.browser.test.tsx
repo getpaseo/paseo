@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, waitFor } from "@testing-library/react";
@@ -5,6 +6,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { floatingBarClearance, floatingBarTop } from "@/components/ui/floating-bar";
 import {
   FLOATING_CAPSULE_BUTTON_HIT_SLOP,
   FLOATING_CAPSULE_END_INSET,
@@ -15,6 +17,7 @@ import {
 } from "@/components/ui/floating-control";
 import { iconButtonChromeHitSlop } from "@/components/ui/icon-button-chrome";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
 import { type PluginSidebarNavItem, type SidebarPlace } from "@/sidebar-nav";
 import { UsageSidebarRoot } from "@/usage";
@@ -33,11 +36,12 @@ interface Mounted {
 
 const mounted: Mounted[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
     entry.container.remove();
   }
+  await AsyncStorage.clear();
 });
 
 const NOOP = () => {};
@@ -56,7 +60,7 @@ const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem> = {
   entries: [],
 };
 
-function mountControls() {
+function mountControls(props?: { bottomSafeArea?: number; scrimOverhang?: number }) {
   const container = document.createElement("div");
   container.style.cssText = "position:relative;width:390px;height:200px";
   document.body.appendChild(container);
@@ -67,12 +71,13 @@ function mountControls() {
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
           <CoreRegistriesProvider>
-            <PortalProvider shouldAddRootHost={false}>
+            <PortalProvider>
               <UsageSidebarRoot>
                 <PhoneFloatingControls
                   more={EMPTY_MORE_PLACE}
                   actions={NOOP_ACTIONS}
-                  bottomSafeArea={0}
+                  bottomSafeArea={props?.bottomSafeArea ?? 0}
+                  scrimOverhang={props?.scrimOverhang}
                 />
               </UsageSidebarRoot>
             </PortalProvider>
@@ -169,5 +174,70 @@ describe("PhoneFloatingControls capsule buttons", () => {
         expect(getComputedStyle(button).backgroundColor).toBe(restBg);
       });
     }
+  });
+
+  it("keeps the 48px scrim overhang by default and collapses it to 0 when scrimOverhang={0}", () => {
+    const defaultContainer = mountControls({ bottomSafeArea: 34 });
+    const defaultBar = queryButton(defaultContainer, "sidebar-floating-bar");
+    expect(Math.round(defaultBar.getBoundingClientRect().height)).toBe(
+      floatingBarClearance(34, FLOATING_CONTROL_SIZE),
+    );
+
+    const boundedContainer = mountControls({ bottomSafeArea: 34, scrimOverhang: 0 });
+    const boundedBar = queryButton(boundedContainer, "sidebar-floating-bar");
+    expect(Math.round(boundedBar.getBoundingClientRect().height)).toBe(
+      floatingBarTop(34, FLOATING_CONTROL_SIZE),
+    );
+  });
+
+  it("omits Usage from MoreSheet when Usage in sidebar is enabled", async () => {
+    const container = mountControls();
+    fireEvent.click(queryButton(container, "sidebar-more"));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="sidebar-more-archived"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
+    expect(document.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();
+    const sheet = document.querySelector(
+      '[data-testid="sidebar-more-sheet-content"], [data-testid="sidebar-more-sheet"]',
+    )!;
+    const menuItems = Array.from(sheet.querySelectorAll('[role="menuitem"]')).map((node) =>
+      node.textContent?.trim(),
+    );
+    expect(menuItems).toEqual(["Archived", "Schedules", "Add project", "Help and support"]);
+  });
+
+  it("keeps the plain Usage item in MoreSheet when Usage in sidebar is disabled and opens Usage", async () => {
+    await AsyncStorage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        sidebarFooterItems: [{ key: "usage", visible: false }],
+      }),
+    );
+    const container = mountControls();
+    fireEvent.click(queryButton(container, "sidebar-more"));
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="sidebar-usage-icon"]')).not.toBeNull();
+    });
+    expect(document.querySelector('[data-testid="sidebar-usage"]')).toBeNull();
+    const sheet = document.querySelector(
+      '[data-testid="sidebar-more-sheet-content"], [data-testid="sidebar-more-sheet"]',
+    )!;
+    const menuItems = Array.from(sheet.querySelectorAll('[role="menuitem"]')).map((node) =>
+      node.textContent?.trim(),
+    );
+    expect(menuItems).toEqual([
+      "Usage",
+      "Archived",
+      "Schedules",
+      "Add project",
+      "Help and support",
+    ]);
+
+    fireEvent.click(document.querySelector<HTMLElement>('[data-testid="sidebar-usage-icon"]')!);
+    await waitFor(() => {
+      expect(document.querySelector('[data-testid="usage-modal"]')).not.toBeNull();
+    });
   });
 });

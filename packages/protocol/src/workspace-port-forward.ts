@@ -9,6 +9,7 @@ const target = z.union([
   z.object({
     via: z.string().trim().min(1),
     serverId: forwardId,
+    originServerId: forwardId.optional(),
     originPassword: z.string().optional(),
   }),
 ]);
