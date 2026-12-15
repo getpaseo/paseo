@@ -239,7 +239,7 @@ test("pending script restart survives removal of the compact header", async ({ p
   }
 });
 
-async function expectWorkspaceArchivedAndOtherRetained(input: {
+async function expectWorkspaceArchivedAndPriorPresent(input: {
   page: Page;
   workspaceA: Awaited<ReturnType<typeof seedWorkspace>>;
   workspaceB: Awaited<ReturnType<typeof seedWorkspace>>;
@@ -248,6 +248,9 @@ async function expectWorkspaceArchivedAndOtherRetained(input: {
     (url) => url.pathname.endsWith(`/workspace/${input.workspaceB.workspaceId}`),
     { timeout: 30_000 },
   );
+  await expect(input.page).toHaveURL((url) => url.pathname === "/new", {
+    timeout: 30_000,
+  });
   await expect
     .poll(
       async () => {
@@ -263,7 +266,7 @@ async function expectWorkspaceArchivedAndOtherRetained(input: {
     .toEqual({ hasA: true, hasB: false });
 }
 
-test("compact header menu archives the switched-to workspace and redirects while keeping the retained deck workspace intact", async ({
+test("compact header menu archives the switched-to workspace and redirects to /new without archiving the prior workspace", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -312,12 +315,12 @@ test("compact header menu archives the switched-to workspace and redirects while
       await expect(entryA).toBeHidden();
     });
 
-    await test.step("archive workspace B from its compact header menu and verify redirect and retained A", async () => {
+    await test.step("archive workspace B from its compact header menu and verify redirect to /new while A remains unarchived", async () => {
       await entryB.getByTestId("workspace-header-menu-trigger").click();
       await expect(compactWorkspaceMenu(page)).toBeVisible({ timeout: 10_000 });
       await menuRow(page, "Archive workspace").click();
 
-      await expectWorkspaceArchivedAndOtherRetained({ page, workspaceA, workspaceB });
+      await expectWorkspaceArchivedAndPriorPresent({ page, workspaceA, workspaceB });
     });
   } finally {
     await workspaceA.cleanup();
