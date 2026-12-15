@@ -1120,4 +1120,63 @@ describe("shared workspace row parity across grouping modes", () => {
       container.querySelector(`[data-testid="sidebar-workspace-row-${SERVER_A}:ws-2"]`),
     ).toBeNull();
   });
+
+  it("resets Show more expansion and scroll position on project <-> grouped transitions, preserving across status <-> none", async () => {
+    const pinnedWorkspaces = Array.from({ length: 22 }, (_, index) =>
+      makeWorkspace({
+        id: `ws-pin-${index + 1}`,
+        name: `Pinned ${index + 1}`,
+        pinnedAt: `2026-12-10T00:${String(22 - index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const pinnedKeys = pinnedWorkspaces.map((w) => `${SERVER_A}:${w.id}`);
+    const container = await mountSidebarWithCommand({
+      compact: false,
+      hosts: [{ serverId: SERVER_A, label: "Host A", workspaces: pinnedWorkspaces }],
+      groupMode: "project",
+      pinnedKeys,
+      command: NOOP_SWITCH_COMMAND,
+      readyTestId: "sidebar-pinned-show-more",
+    });
+
+    const scrollEl = () =>
+      container.querySelector<HTMLElement>(
+        '[data-testid^="sidebar-"][data-testid$="-list-scroll"]',
+      )!;
+    const showMoreButton = () =>
+      container.querySelector<HTMLElement>('[data-testid="sidebar-pinned-show-more"]')!;
+    const lastPinnedRow = () =>
+      container.querySelector<HTMLElement>(
+        `[data-testid="sidebar-workspace-row-${SERVER_A}:ws-pin-22"]`,
+      );
+
+    expect(lastPinnedRow()).toBeNull();
+
+    // Expand pinned in project mode and scroll down.
+    act(() => showMoreButton().click());
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    scrollEl().scrollTop = 120;
+    expect(scrollEl().scrollTop).toBeGreaterThan(0);
+
+    // Switch project -> status: collapses Show more and resets scroll to 0.
+    act(() => useSidebarViewStore.getState().setGroupMode("status"));
+    await expect.poll(() => lastPinnedRow()).toBeNull();
+    await expect.poll(() => scrollEl().scrollTop).toBe(0);
+
+    // Expand pinned in status mode, scroll down, then switch status -> none: preserves both.
+    act(() => showMoreButton().click());
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    scrollEl().scrollTop = 100;
+    const scrollBeforeNone = scrollEl().scrollTop;
+    expect(scrollBeforeNone).toBeGreaterThan(0);
+
+    act(() => useSidebarViewStore.getState().setGroupMode("none"));
+    await expect.poll(() => lastPinnedRow()).not.toBeNull();
+    expect(scrollEl().scrollTop).toBe(scrollBeforeNone);
+
+    // Switch none -> project: collapses Show more and resets scroll to 0 again.
+    act(() => useSidebarViewStore.getState().setGroupMode("project"));
+    await expect.poll(() => lastPinnedRow()).toBeNull();
+    await expect.poll(() => scrollEl().scrollTop).toBe(0);
+  });
 });

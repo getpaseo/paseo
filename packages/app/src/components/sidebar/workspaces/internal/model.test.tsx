@@ -2,8 +2,9 @@
  * @vitest-environment jsdom
  */
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -16,11 +17,11 @@ import {
   useSidebarDisplayModel,
   useSidebarListMeta,
   useSidebarModel,
-  useSidebarModelStores,
   useSidebarVisualSnapshot,
 } from "./model-provider";
 
 const SERVER_ID = "srv-model-test";
+const SERVER_ID_B = "srv-model-test-b";
 
 function makeWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
   return {
@@ -83,6 +84,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       useSidebarViewStore.getState().setGroupMode("project");
       setHostProfiles([]);
       useSessionStore.getState().clearSession(SERVER_ID);
+      useSessionStore.getState().clearSession(SERVER_ID_B);
     });
   });
 
@@ -178,6 +180,171 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     unsubUnchanged();
   });
 
+  it("primes a cold-hidden drawer (active=false from start) over a seeded store, then detaches offscreen visual work", () => {
+    act(() => {
+      seedTwoProjects();
+    });
+
+    let visualRenders = 0;
+    const { result } = renderHook(
+      () => {
+        visualRenders += 1;
+        return {
+          meta: useSidebarListMeta(),
+          visual: useSidebarVisualSnapshot(),
+          shortcuts: useSidebarModel(),
+        };
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider active={false} keyboardNavigationActive={false}>
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+
+    expect(result.current.meta.isInitialLoad).toBe(false);
+    expect(result.current.visual.projection.visibleKeys).toEqual([
+      `${SERVER_ID}:ws-1`,
+      `${SERVER_ID}:ws-2`,
+    ]);
+    expect(result.current.shortcuts.shortcutModel.shortcutTargets).toEqual([
+      { serverId: SERVER_ID, workspaceId: "ws-1" },
+      { serverId: SERVER_ID, workspaceId: "ws-2" },
+    ]);
+
+    const committedVisual = result.current.visual;
+    visualRenders = 0;
+
+    // Once primed, active=false detaches the visual producer so offscreen churn costs 0 renders.
+    act(() => {
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({
+              id: "ws-1",
+              projectId: "prj-1",
+              projectDisplayName: "Project 1",
+              status: "running",
+            }),
+          ],
+        ]),
+      );
+    });
+
+    expect(visualRenders).toBe(0);
+    expect(result.current.visual).toBe(committedVisual);
+  });
+
+  it("preserves exact section references across idle hide/reopen and includes icons and badges on first remount snapshot", () => {
+    const now = "2026-12-10T00:00:00.000Z";
+    act(() => {
+      setHostProfiles([
+        {
+          serverId: SERVER_ID,
+          label: "Host Alpha",
+          appearance: { ...defaultHostAppearance(), badgeDisplay: "name" },
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          serverId: SERVER_ID_B,
+          label: "Host Beta",
+          appearance: { ...defaultHostAppearance(), badgeDisplay: "name" },
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ]);
+      useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+      useSessionStore.getState().initializeSession(SERVER_ID_B, null as unknown as DaemonClient);
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [
+            "ws-1",
+            makeWorkspace({ id: "ws-1", projectId: "prj-1", projectDisplayName: "Project 1" }),
+          ],
+        ]),
+      );
+      seedSessionWorkspaces(
+        SERVER_ID_B,
+        new Map([
+          [
+            "ws-b",
+            makeWorkspace({ id: "ws-b", projectId: "prj-b", projectDisplayName: "Project B" }),
+          ],
+        ]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
+      useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID_B, true);
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID_B, true);
+    });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(["projectIcon", SERVER_ID, "pending", "prj-1"], {
+      mimeType: "image/png",
+      data: "AAAA",
+    });
+
+    let activeProp = true;
+    const snapshots: Array<ReturnType<typeof useSidebarVisualSnapshot>> = [];
+    const { result, rerender } = renderHook(
+      () => {
+        const snapshot = useSidebarVisualSnapshot();
+        snapshots.push(snapshot);
+        return snapshot;
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            <SidebarModelProvider active={activeProp} keyboardNavigationActive={false}>
+              {children}
+            </SidebarModelProvider>
+          </QueryClientProvider>
+        ),
+      },
+    );
+
+    const sectionsBeforeHide = result.current.projection.sections;
+    const workspacesBody = sectionsBeforeHide.find((s) => s.key === "section:workspaces")?.body[0];
+    expect(workspacesBody?.kind).toBe("sections");
+    if (workspacesBody?.kind === "sections") {
+      const prj1 = workspacesBody.items.find((s) => s.key === "project:prj-1");
+      expect(prj1?.header?.mark).toMatchObject({
+        kind: "icon",
+        uri: "data:image/png;base64,AAAA",
+      });
+      const rowsBlock = prj1?.body[0];
+      expect(rowsBlock?.kind).toBe("rows");
+      if (rowsBlock?.kind === "rows") {
+        expect(rowsBlock.items[0]?.hostBadge?.label).toBe("Host Alpha");
+      }
+    }
+
+    snapshots.length = 0;
+    activeProp = false;
+    rerender();
+    expect(result.current.projection.sections).toBe(sectionsBeforeHide);
+
+    activeProp = true;
+    rerender();
+    expect(result.current.projection.sections).toBe(sectionsBeforeHide);
+    // Every snapshot published on reopen already keeps icons and badges (no empty-icon first pass).
+    for (const snap of snapshots) {
+      expect(snap.projection.sections).toBe(sectionsBeforeHide);
+    }
+  });
+
   it("retains last committed visual snapshot while hidden (active=false), does zero offscreen work, and refreshes on reopen", () => {
     act(() => {
       useSidebarViewStore.getState().setGroupMode("status");
@@ -264,34 +431,27 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
 
     let activeProp = true;
     let visualRenders = 0;
-
-    function useProbe() {
-      const visual = useSidebarVisualSnapshot();
+    let latestVisual: ReturnType<typeof useSidebarVisualSnapshot> | null = null;
+    const VisualObserver = memo(function VisualObserver() {
+      latestVisual = useSidebarVisualSnapshot();
       visualRenders += 1;
-      return visual;
-    }
+      return null;
+    });
 
-    const { result: combined, rerender } = renderHook(
-      () => ({
-        shortcuts: useSidebarModel(),
-        stores: useSidebarModelStores(),
-      }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active={activeProp} keyboardNavigationActive>
-            {children}
-          </SidebarModelProvider>
-        ),
-      },
-    );
+    const { result: shortcuts, rerender } = renderHook(() => useSidebarModel(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <SidebarModelProvider active={activeProp} keyboardNavigationActive>
+          <VisualObserver />
+          {children}
+        </SidebarModelProvider>
+      ),
+    });
 
-    const visualBeforeHide = combined.current.stores.visualStore.getSnapshot();
-    const visualListener = vi.fn();
-    const unsubVisual = combined.current.stores.visualStore.subscribe(visualListener);
+    const visualBeforeHide = latestVisual;
 
     activeProp = false;
     rerender();
-    visualListener.mockClear();
+    visualRenders = 0;
 
     act(() => {
       seedSessionWorkspaces(
@@ -319,65 +479,12 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
       );
     });
 
-    // Shortcuts updated to put needs_input (ws-2) first, while visual store did NOT notify!
-    expect(combined.current.shortcuts.shortcutModel.shortcutTargets).toEqual([
+    // Shortcuts updated to put needs_input (ws-2) first, while visual observer rendered 0 times!
+    expect(shortcuts.current.shortcutModel.shortcutTargets).toEqual([
       { serverId: SERVER_ID, workspaceId: "ws-2" },
       { serverId: SERVER_ID, workspaceId: "ws-1" },
     ]);
-    expect(visualListener).toHaveBeenCalledTimes(0);
-    expect(combined.current.stores.visualStore.getSnapshot()).toBe(visualBeforeHide);
-    void useProbe;
-    void visualRenders;
-    unsubVisual();
-  });
-
-  it("resets Show more expansion and scrollResetVersion on project <-> grouped transitions, preserving across status <-> none", () => {
-    act(() => {
-      seedTwoProjects();
-    });
-
-    const { result } = renderHook(
-      () => ({
-        visual: useSidebarVisualSnapshot(),
-        stores: useSidebarModelStores(),
-      }),
-      {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <SidebarModelProvider active>{children}</SidebarModelProvider>
-        ),
-      },
-    );
-
-    expect(result.current.visual.scrollResetVersion).toBe(0);
-
-    // Expand pinned in project mode.
-    act(() => {
-      result.current.stores.toggleExpanded("pinned");
-    });
-    expect(result.current.stores.expandedStore.getSnapshot().keys.has("pinned")).toBe(true);
-
-    // Switch project -> status: resets expansion and bumps scrollResetVersion.
-    act(() => {
-      useSidebarViewStore.getState().setGroupMode("status");
-    });
-    expect(result.current.stores.expandedStore.getSnapshot().keys.size).toBe(0);
-    expect(result.current.visual.scrollResetVersion).toBe(1);
-
-    // Expand pinned in status mode, then switch status -> none: preserves pinned expansion & scrollResetVersion.
-    act(() => {
-      result.current.stores.toggleExpanded("pinned");
-    });
-    act(() => {
-      useSidebarViewStore.getState().setGroupMode("none");
-    });
-    expect(result.current.stores.expandedStore.getSnapshot().keys.has("pinned")).toBe(true);
-    expect(result.current.visual.scrollResetVersion).toBe(1);
-
-    // Switch none -> project: resets expansion and bumps scrollResetVersion again.
-    act(() => {
-      useSidebarViewStore.getState().setGroupMode("project");
-    });
-    expect(result.current.stores.expandedStore.getSnapshot().keys.size).toBe(0);
-    expect(result.current.visual.scrollResetVersion).toBe(2);
+    expect(visualRenders).toBe(0);
+    expect(latestVisual).toBe(visualBeforeHide);
   });
 });

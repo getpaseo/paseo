@@ -441,28 +441,11 @@ export function buildSidebarWorkspaceEntries(input: {
     : entries;
 }
 
-function areSidebarWorkspaceEntriesEqual(
+export function areSidebarWorkspaceEntriesEqual(
   left: SidebarWorkspaceEntry,
   right: SidebarWorkspaceEntry,
 ): boolean {
-  const keys = Object.keys(left) as Array<keyof SidebarWorkspaceEntry>;
-  if (keys.length !== Object.keys(right).length) return false;
-  return keys.every((key) => {
-    if (key !== "prHint") return Object.is(left[key], right[key]);
-    const leftHint = left.prHint;
-    const rightHint = right.prHint;
-    return (
-      leftHint === rightHint ||
-      (leftHint !== null &&
-        rightHint !== null &&
-        leftHint.url === rightHint.url &&
-        leftHint.number === rightHint.number &&
-        leftHint.state === rightHint.state &&
-        leftHint.checks === rightHint.checks &&
-        leftHint.checksStatus === rightHint.checksStatus &&
-        leftHint.reviewDecision === rightHint.reviewDecision)
-    );
-  });
+  return left === right || equal(left, right);
 }
 
 export function buildSidebarProjectsFromStructure(input: {

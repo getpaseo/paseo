@@ -69,7 +69,7 @@ describe("sidebar workspaces module boundaries", () => {
   });
 
   it("enforces the module boundary: no file outside components/sidebar/workspaces imports its internals", () => {
-    const appSrcDir = fileURLToPath(new URL("../../../../", import.meta.url));
+    const appSrcDir = fileURLToPath(new URL("../../../../../", import.meta.url));
     const workspacesDir = fileURLToPath(new URL("../", import.meta.url));
     const internalImportPattern = /(?:from|import\()\s*["'][^"']*sidebar\/workspaces\/internal\b/;
     const violations: string[] = [];

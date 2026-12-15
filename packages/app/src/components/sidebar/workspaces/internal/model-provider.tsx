@@ -9,7 +9,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { usePathname } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
@@ -72,7 +72,6 @@ const EMPTY_PROJECTION: SidebarProjection = {
   sections: [],
   visibleKeys: EMPTY_STRINGS,
   shortcuts: EMPTY_SHORTCUT_MODEL,
-  projectIconTargets: [],
   scrollTestID: "sidebar-project-workspace-list-scroll",
 };
 
@@ -473,59 +472,81 @@ function useSidebarFilteredData(options: { entriesEnabled: boolean }) {
   };
 }
 
+type SidebarFilteredData = ReturnType<typeof useSidebarFilteredData>;
+
 /**
- * Mounted ONLY while the visual sidebar is active (docked or settled overlay).
+ * Mounted while the visual sidebar is active (docked or settled overlay), or during cold-hidden
+ * startup until the first loaded snapshot has been committed.
  * Owns every visual subscription (directory demand, entries, pins, selection, badges, icons,
  * host capabilities, shortcut badges) and publishes structurally shared immutable snapshots.
  * Unmounting detaches all subscriptions while leaving the last committed snapshot intact so the
  * retained native view keeps its geometry, scroll range, and gesture host with zero offscreen work.
  */
 function SidebarVisualProducer({ stores }: { stores: SidebarModelStores }) {
-  const hasQueryClient = useContext(QueryClientContext) !== undefined;
-  return <SidebarVisualProducerCore stores={stores} hasQueryClient={hasQueryClient} />;
+  const queryClient = useContext(QueryClientContext);
+  const data = useSidebarFilteredData({ entriesEnabled: true });
+  const shouldShowHostLabels = shouldShowSidebarHostLabels({
+    projects: data.filteredProjects,
+    unownedWorkspaces: data.filteredUnownedWorkspaces,
+  });
+  const projectIconTargets = useMemo(
+    () => resolveSidebarProjectIconTargets(data.filteredProjects),
+    [data.filteredProjects],
+  );
+
+  if (queryClient) {
+    return (
+      <SidebarVisualProducerWithQuery
+        stores={stores}
+        data={data}
+        queryClient={queryClient}
+        shouldShowHostLabels={shouldShowHostLabels}
+        projectIconTargets={projectIconTargets}
+      />
+    );
+  }
+
+  return (
+    <SidebarVisualProducerCore
+      stores={stores}
+      data={data}
+      badges={EMPTY_BADGES}
+      icons={EMPTY_ICONS}
+    />
+  );
 }
 
-interface ResolvedQueryInputs {
-  badges: ReadonlyMap<string, HostBadgeModel>;
-  icons: ReadonlyMap<string, string | null>;
-}
-
-const EMPTY_QUERY_INPUTS: ResolvedQueryInputs = {
-  badges: EMPTY_BADGES,
-  icons: EMPTY_ICONS,
-};
-
-function SidebarQueryInputsResolver({
-  projectIconTargets,
+function SidebarVisualProducerWithQuery({
+  stores,
+  data,
+  queryClient,
   shouldShowHostLabels,
-  onResolved,
+  projectIconTargets,
 }: {
-  projectIconTargets: ReturnType<typeof resolveSidebarProjectIconTargets>;
+  stores: SidebarModelStores;
+  data: SidebarFilteredData;
+  queryClient: QueryClient;
   shouldShowHostLabels: boolean;
-  onResolved: React.Dispatch<React.SetStateAction<ResolvedQueryInputs>>;
-}): null {
+  projectIconTargets: ReturnType<typeof resolveSidebarProjectIconTargets>;
+}) {
   const rowItems = useSidebarRowItems();
   const badges = useHostBadges({ enabled: rowItems.host && shouldShowHostLabels });
-  const icons = useProjectIcons({ projects: projectIconTargets });
-  useIsomorphicLayoutEffect(() => {
-    onResolved((prev) =>
-      prev.badges === badges && prev.icons === icons ? prev : { badges, icons },
-    );
-  }, [badges, icons, onResolved]);
-  return null;
+  const icons = useProjectIcons({ projects: projectIconTargets, queryClient });
+  return <SidebarVisualProducerCore stores={stores} data={data} badges={badges} icons={icons} />;
 }
 
 function SidebarVisualProducerCore({
   stores,
-  hasQueryClient,
+  data,
+  badges,
+  icons,
 }: {
   stores: SidebarModelStores;
-  hasQueryClient: boolean;
-}) {
+  data: SidebarFilteredData;
+  badges: ReadonlyMap<string, HostBadgeModel>;
+  icons: ReadonlyMap<string, string | null>;
+}): null {
   const { t } = useTranslation();
-  const data = useSidebarFilteredData({ entriesEnabled: true });
-  const [queryInputs, setQueryInputs] = useState<ResolvedQueryInputs>(EMPTY_QUERY_INPUTS);
-  const { badges, icons } = queryInputs;
 
   const pathname = usePathname();
   const selectionEnabled = useSidebarWorkspaceHighlightEnabled(pathname);
@@ -602,16 +623,6 @@ function SidebarVisualProducerCore({
     }
     return set;
   }, [allRelevantServerIds, supportsPinningByServerId]);
-
-  const shouldShowHostLabels = shouldShowSidebarHostLabels({
-    projects: data.filteredProjects,
-    unownedWorkspaces: data.filteredUnownedWorkspaces,
-  });
-
-  const projectIconTargets = useMemo(
-    () => resolveSidebarProjectIconTargets(data.filteredProjects),
-    [data.filteredProjects],
-  );
 
   const hasProjectsBeforeFilter =
     data.list.projects.length > 0 || data.list.unownedWorkspaces.length > 0;
@@ -730,13 +741,7 @@ function SidebarVisualProducerCore({
     stores,
   ]);
 
-  return hasQueryClient ? (
-    <SidebarQueryInputsResolver
-      projectIconTargets={projectIconTargets}
-      shouldShowHostLabels={shouldShowHostLabels}
-      onResolved={setQueryInputs}
-    />
-  ) : null;
+  return null;
 }
 
 /**
@@ -805,11 +810,17 @@ export function SidebarModelProvider({
 }) {
   const [stores] = useState(createSidebarModelStores);
   const visualActive = active !== false;
-  const shortcutOnlyActive = !visualActive && keyboardNavigationActive;
+  const primed = useSyncExternalStore(
+    stores.listMetaStore.subscribe,
+    () => !stores.listMetaStore.getSnapshot().isInitialLoad,
+    () => !stores.listMetaStore.getSnapshot().isInitialLoad,
+  );
+  const shouldMountVisualProducer = visualActive || !primed;
+  const shortcutOnlyActive = !shouldMountVisualProducer && keyboardNavigationActive;
 
   return (
     <SidebarModelStoresContext.Provider value={stores}>
-      {visualActive ? <SidebarVisualProducer stores={stores} /> : null}
+      {shouldMountVisualProducer ? <SidebarVisualProducer stores={stores} /> : null}
       {shortcutOnlyActive ? <SidebarShortcutProducer stores={stores} /> : null}
       {children}
     </SidebarModelStoresContext.Provider>

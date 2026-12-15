@@ -181,14 +181,19 @@ function GroupSectionView({
 
   let content = null;
   if (section.body.length === 0) {
-    content = section.leading ? (
-      <View testID={section.leadingListTestID}>
-        <SidebarWorkspaceRow
-          row={section.leading}
-          onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
-        />
-      </View>
-    ) : null;
+    content = (
+      <>
+        {section.leading ? (
+          <View testID={section.leadingListTestID}>
+            <SidebarWorkspaceRow
+              row={section.leading}
+              onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
+            />
+          </View>
+        ) : null}
+        <SectionMoreLink section={section} onToggleMore={callbacks.onToggleMore} />
+      </>
+    );
   } else if (singlePlainRowsBlock) {
     content = (
       <View testID={singlePlainRowsBlock.testID}>
@@ -205,6 +210,7 @@ function GroupSectionView({
             onToggleWorkspacePin={callbacks.onToggleWorkspacePin}
           />
         ))}
+        <SectionMoreLink section={section} onToggleMore={callbacks.onToggleMore} />
       </View>
     );
   } else {
@@ -219,6 +225,7 @@ function GroupSectionView({
         {section.body.map((block, index) => (
           <SectionBlockView key={blockKey(block, index)} block={block} callbacks={callbacks} />
         ))}
+        <SectionMoreLink section={section} onToggleMore={callbacks.onToggleMore} />
       </>
     );
   }
@@ -245,7 +252,6 @@ function GroupSectionView({
         />
       ) : null}
       {content}
-      <SectionMoreLink section={section} onToggleMore={callbacks.onToggleMore} />
     </View>
   );
 }

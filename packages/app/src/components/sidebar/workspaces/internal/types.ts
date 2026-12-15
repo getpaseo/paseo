@@ -11,10 +11,7 @@ import type {
 } from "@/hooks/use-sidebar-workspaces-list";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
-import type {
-  SidebarProjectHostTarget,
-  SidebarProjectIconTarget,
-} from "@/utils/sidebar-project-row-model";
+import type { SidebarProjectHostTarget } from "@/utils/sidebar-project-row-model";
 import type { SidebarShortcutModel } from "@/utils/sidebar-shortcuts";
 
 export type WorkspaceRef = Pick<SidebarWorkspaceEntry, "serverId" | "workspaceId">;
@@ -119,7 +116,6 @@ export interface SidebarProjection {
   sections: readonly SidebarSection[];
   visibleKeys: readonly string[];
   shortcuts: SidebarShortcutModel;
-  projectIconTargets: SidebarProjectIconTarget[];
   scrollTestID: string;
 }
 

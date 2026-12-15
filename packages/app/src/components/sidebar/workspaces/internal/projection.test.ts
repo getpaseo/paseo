@@ -6,6 +6,7 @@ import type {
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
 import { i18n } from "@/i18n/i18next";
+import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
 import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
@@ -243,13 +244,14 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       const second = makeWorkspace("second", "needs_input", ["Backend"], "other-project", {
         projectName: "Other project",
       });
+      const projects = [
+        makeProject([first.placement], "project"),
+        makeProject([second.placement], "other-project", { projectName: "Other project" }),
+      ];
       const projection = buildSidebarProjection(
         baseInput({
           groupMode,
-          projects: [
-            makeProject([first.placement], "project"),
-            makeProject([second.placement], "other-project", { projectName: "Other project" }),
-          ],
+          projects,
           pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
           workspaceEntriesByKey: new Map([
             [first.entry.workspaceKey, first.entry],
@@ -262,7 +264,9 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         }),
       );
 
-      const covered = new Set(projection.projectIconTargets.map((target) => target.projectViewKey));
+      const covered = new Set(
+        resolveSidebarProjectIconTargets(projects).map((target) => target.projectViewKey),
+      );
       const renderedProjectKeys = new Set(
         collectAllRows(projection.sections).map((row) => row.entry.projectViewKey),
       );
@@ -928,6 +932,44 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       ]);
       expect(PINNED_EXPAND_KEY).toBe("pinned");
       expect(NO_PROJECT_GROUP_KEY).toBe("no-project");
+    });
+
+    it("reuses projection and section references when freshly constructed inputs are value-identical", () => {
+      const buildFreshInput = (): ProjectionInput => {
+        const first = makeWorkspace("first", "running", [], "project");
+        const badge = {
+          serverId: "srv",
+          label: "Srv",
+          color: "blue" as const,
+          icon: "laptop" as const,
+          showLabel: true,
+        };
+        return baseInput({
+          projects: [
+            {
+              ...makeProject([first.placement], "project"),
+              hosts: [
+                {
+                  serverId: "srv",
+                  projectId: "prj-project",
+                  iconWorkingDir: "/repo/project",
+                  worktreeSupport: "supported",
+                },
+              ],
+            },
+          ],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: new Map([[first.entry.workspaceKey, first.entry]]),
+          badges: new Map([["srv", badge]]),
+          icons: new Map([["project", "data:image/png;base64,AAAA"]]),
+        });
+      };
+
+      const firstProjection = buildSidebarProjection(buildFreshInput());
+      const secondProjection = buildSidebarProjection(buildFreshInput(), firstProjection);
+
+      expect(secondProjection).toBe(firstProjection);
+      expect(secondProjection.sections).toBe(firstProjection.sections);
     });
   });
 });

@@ -1,3 +1,4 @@
+import equal from "fast-deep-equal";
 import {
   createWorkspaceVisibilityPolicy,
   selectCollapsedRow,
@@ -7,6 +8,7 @@ import {
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
 import { buildStatusGroups, type StatusGroup } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
+import { areSidebarWorkspaceEntriesEqual } from "@/hooks/sidebar-workspaces-view-model";
 import { splitPinnedSidebarGroups, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import type {
   SidebarProjectEntry,
@@ -14,14 +16,13 @@ import type {
   SidebarWorkspaceEntry,
   SidebarWorkspacePlacement,
 } from "@/hooks/use-sidebar-workspaces-list";
+import type { HostBadgeModel } from "@/hosts/appearance";
 import { projectIconForViewKey } from "@/projects/icons";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import {
   buildSidebarProjectRowModel,
   resolveNoProjectNewWorkspaceServerId,
-  resolveSidebarProjectIconTargets,
-  type SidebarProjectIconTarget,
 } from "@/utils/sidebar-project-row-model";
 import {
   buildSidebarShortcutSections,
@@ -136,7 +137,23 @@ function areCreateTargetsEqual(a: CreateTarget | null, b: CreateTarget | null): 
 function areMenusEqual(a: ProjectHeaderMenu | null, b: ProjectHeaderMenu | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
-  return a.viewKey === b.viewKey && a.projectName === b.projectName && a.hosts === b.hosts;
+  return (
+    a.viewKey === b.viewKey &&
+    a.projectName === b.projectName &&
+    (a.hosts === b.hosts || equal(a.hosts, b.hosts))
+  );
+}
+
+function areHostBadgesEqual(a: HostBadgeModel | null, b: HostBadgeModel | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.serverId === b.serverId &&
+    a.label === b.label &&
+    a.color === b.color &&
+    a.icon === b.icon &&
+    a.showLabel === b.showLabel
+  );
 }
 
 function reuseHeader(prev: Header | null | undefined, next: Header | null): Header | null {
@@ -299,9 +316,9 @@ function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: Sidebar
       prev.project.icon === next.project.icon);
   if (
     prev.key === next.key &&
-    prev.entry === next.entry &&
+    (prev.entry === next.entry || areSidebarWorkspaceEntriesEqual(prev.entry, next.entry)) &&
     projectSame &&
-    prev.hostBadge === next.hostBadge &&
+    areHostBadgesEqual(prev.hostBadge, next.hostBadge) &&
     prev.canPin === next.canPin &&
     prev.selected === next.selected &&
     prev.shortcut === next.shortcut
@@ -417,15 +434,14 @@ function computeShortcutModel(
 
 /**
  * Lightweight projection for hidden hardware keyboard navigation: produces the exact same
- * shortcut targets and project icon targets as `buildSidebarProjection` without constructing
- * visual headers, rows, or badges.
+ * shortcut targets as `buildSidebarProjection` without constructing visual headers, rows,
+ * or badges.
  */
 export function buildSidebarShortcutsProjection(
   input: SidebarProjectionInput,
   previousShortcuts?: SidebarShortcutModel,
 ): {
   shortcuts: SidebarShortcutModel;
-  projectIconTargets: SidebarProjectIconTarget[];
 } {
   const pinnedGroups = splitPinnedSidebarGroups({
     projects: input.projects,
@@ -440,7 +456,6 @@ export function buildSidebarShortcutsProjection(
   );
   return {
     shortcuts,
-    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
   };
 }
 
@@ -667,7 +682,6 @@ export function buildSidebarProjection(
     keys: input.pinnedKeys,
     pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
   });
-  const projectIconTargets = resolveSidebarProjectIconTargets(input.projects);
   const dynamic = buildDynamicGrouping(input);
   const shortcuts = reuseShortcuts(
     previous?.shortcuts,
@@ -716,8 +730,7 @@ export function buildSidebarProjection(
     previous.sections === finalSections &&
     previous.visibleKeys === visibleKeys &&
     previous.shortcuts === shortcuts &&
-    previous.scrollTestID === scrollTestID &&
-    areArraysShallowEqual(previous.projectIconTargets, projectIconTargets)
+    previous.scrollTestID === scrollTestID
   ) {
     return previous;
   }
@@ -726,7 +739,6 @@ export function buildSidebarProjection(
     sections: finalSections,
     visibleKeys,
     shortcuts,
-    projectIconTargets,
     scrollTestID,
   };
 }
