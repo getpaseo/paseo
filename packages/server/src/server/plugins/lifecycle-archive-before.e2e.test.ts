@@ -116,7 +116,7 @@ test("plugin warnings block a non-forced archive, show in inspect, and force ski
 
   const blocked = await client.archiveWorkspace(workspaceId);
   expect(blocked.archivedAt).toBeNull();
-  expect(blocked.error).toBe(expectedWarning.message);
+  expect(blocked.error).toBe(`Preview Guard: ${expectedWarning.message}`);
   expect(blocked.warnings).toEqual([expectedWarning]);
   expect(await activeWorkspaceIds(client)).toContain(workspaceId);
   expect(await hookCalls(client, "preview-guard", "workspace.archive.before")).toEqual([
@@ -161,7 +161,7 @@ test("a throwing or invalid plugin check becomes an overridable check_failed war
     expect.arrayContaining([
       {
         code: "check_failed",
-        message: expect.stringContaining("preview service unreachable"),
+        message: "Couldn't check this workspace: preview service unreachable",
         plugin: { id: "broken-guard", name: "Broken Guard" },
       },
       {
@@ -229,7 +229,7 @@ test("a client without workspace_archive_warnings is still blocked by a plugin w
 
   const blocked = await legacy.archiveWorkspace(workspaceId);
   expect(blocked.archivedAt).toBeNull();
-  expect(blocked.error).toBe("Preview is live.");
+  expect(blocked.error).toBe("preview-guard: Preview is live.");
   expect(await activeWorkspaceIds(client)).toContain(workspaceId);
 }, 60_000);
 

@@ -33,6 +33,10 @@ describe("workspace archive command", () => {
         params: { count: 1 },
         message: "1 agent is still running and will be stopped.",
       },
+      {
+        message: "Preview is live.",
+        plugin: { id: "preview-guard", name: "Preview Guard" },
+      },
     ];
     const client = createFakeClient({
       archiveWorkspace: async () => ({
@@ -56,6 +60,7 @@ describe("workspace archive command", () => {
         "Archive blocked:",
         "  - 3 files have uncommitted changes that will be deleted.",
         "  - 1 agent is still running and will be stopped.",
+        "  - Preview Guard: Preview is live.",
         "Nothing was changed. Re-run with --force to archive anyway.",
       ].join("\n"),
       details: {

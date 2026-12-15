@@ -130,12 +130,16 @@ export async function runArchiveChecks(
   return results.flat();
 }
 
+/** One line for a client that shows only `error`. A plugin's warning names the plugin. */
 export function formatArchiveWarningsSummary(warnings: readonly WorkspaceArchiveWarning[]): string {
-  if (warnings.length === 0) {
+  const [first] = warnings;
+  if (!first) {
     return "Workspace archive was blocked.";
   }
-  if (warnings.length === 1) {
-    return warnings[0]!.message;
+  const firstLine = first.plugin ? `${first.plugin.name}: ${first.message}` : first.message;
+  const more = warnings.length - 1;
+  if (more === 0) {
+    return firstLine;
   }
-  return `${warnings[0]!.message} (+${warnings.length - 1} more warning${warnings.length - 1 === 1 ? "" : "s"})`;
+  return `${firstLine} (+${more} more warning${more === 1 ? "" : "s"})`;
 }

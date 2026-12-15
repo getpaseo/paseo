@@ -850,7 +850,7 @@ describe("workspace archive SDK boundary", () => {
     expect(
       typeErrors(`
       import type { PaseoApi, PaseoArchiveWarning, PaseoWorkspaceArchiveResult } from "@getpaseo/client";
-      async function archive(paseo: PaseoApi) {
+      async function archive(paseo: PaseoApi, forwardedRequestId?: string) {
         const result: PaseoWorkspaceArchiveResult = await paseo.workspaces.archive("wks", {
           force: true,
           requestId: "archive-1",
@@ -864,6 +864,10 @@ describe("workspace archive SDK boundary", () => {
         // Deprecated: a positional request id keeps compiling.
         await paseo.workspaces.archive("wks", "archive-2");
         await paseo.workspaces.ref("wks").archive("archive-3");
+        // Deprecated: an optional request id forwarded from a caller keeps compiling.
+        await paseo.workspaces.archive("wks", forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive(forwardedRequestId);
+        await paseo.workspaces.ref("wks").archive();
         // @ts-expect-error force is a boolean
         await paseo.workspaces.archive("wks", { force: "yes" });
         void message;

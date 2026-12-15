@@ -1628,7 +1628,8 @@ export default function contribute(server: { registerProvider(provider: Provider
       await expect(checked).resolves.toEqual([
         {
           code: "check_failed",
-          message: expect.stringContaining("timed out"),
+          // The plugin is named by `plugin`, so the message does not repeat it.
+          message: expect.stringMatching(/^Couldn't check this workspace: .*timed out/),
           plugin: { id: "silent-guard", name: "silent-guard" },
         },
       ]);

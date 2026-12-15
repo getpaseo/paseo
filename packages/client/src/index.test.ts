@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { afterEach, expect, test, vi } from "vitest";
 import { createPaseoApi, createPaseoClient } from "./index.js";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type { PaseoAgent, PaseoClient, PaseoWorkspace } from "./index.js";
 
@@ -645,6 +646,31 @@ test("workspace handles keep identity and refresh snapshots through existing dri
   expect(updates).toEqual(["sdk pushed"]);
 
   await client.close();
+});
+
+function sentHello(ws: FakeWebSocket): { capabilities: Record<string, unknown> } {
+  const hello = ws.sent
+    .map((frame) => parseSentFrame(frame))
+    .find((frame) => frame.type === "hello");
+  if (!hello) throw new Error("Expected a hello frame");
+  return hello as { capabilities: Record<string, unknown> };
+}
+
+test("createPaseoClient asks for archive warnings unless the caller opts out", async () => {
+  const { ws } = await connectClient();
+  expect(sentHello(ws).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(true);
+
+  const optedOut = createPaseoClient({
+    url: "ws://daemon.test",
+    webSocketFactory: (url) => new FakeWebSocket(url),
+    reconnect: { enabled: false },
+    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: false },
+  });
+  void optedOut.connect().catch(() => undefined);
+  const optedOutWs = FakeWebSocket.instances.at(-1)!;
+  optedOutWs.open();
+  expect(sentHello(optedOutWs).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(false);
+  await optedOut.close();
 });
 
 test("workspace archive sends force and returns the daemon's warnings", async () => {

@@ -983,7 +983,7 @@ export class PluginRuntime {
       return [
         {
           code: "check_failed",
-          message: `${loaded.name} could not check this workspace: ${describeError(error)}`,
+          message: `Couldn't check this workspace: ${describeError(error)}`,
           plugin,
         },
       ];

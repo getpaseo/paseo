@@ -19,6 +19,7 @@ import { WorkspaceArchiveOperations } from "../workspace-archive-operations.js";
 import type { ActiveWorkspaceRef, ArchiveDependencies } from "../workspace-archive-service.js";
 import {
   createWorkspaceArchive,
+  formatArchiveWarningsSummary,
   resolveWorkspaceBackingDirectoryPath,
   resolveWorkspaceBackingKey,
 } from "./index.js";
@@ -123,6 +124,22 @@ function createDeps(input: {
     },
   };
 }
+
+describe("formatArchiveWarningsSummary", () => {
+  test("names the plugin that reported the first warning and counts the rest", () => {
+    expect(
+      formatArchiveWarningsSummary([
+        { message: "Preview is live.", plugin: { id: "preview-guard", name: "Preview Guard" } },
+        { code: "directory.not_empty", message: "The folder has 2 items that will be deleted." },
+      ]),
+    ).toBe("Preview Guard: Preview is live. (+1 more warning)");
+    expect(
+      formatArchiveWarningsSummary([
+        { code: "directory.not_empty", message: "The folder has 2 items that will be deleted." },
+      ]),
+    ).toBe("The folder has 2 items that will be deleted.");
+  });
+});
 
 describe("WorkspaceArchive safety engine", () => {
   test("blocks non-forced archive on a dirty worktree with zero mutations", async () => {

@@ -1,3 +1,4 @@
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
@@ -265,7 +266,7 @@ export interface PaseoWorkspaceHandle {
   archive(options?: PaseoWorkspaceArchiveOptions): Promise<PaseoWorkspaceArchiveResult>;
   // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15.
   /** @deprecated Pass `{ requestId }` instead. */
-  archive(requestId: string): Promise<PaseoWorkspaceArchiveResult>;
+  archive(requestId: string | undefined): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Subscribes to already-emitted daemon workspace_update events for this id.
    * This returns a local unsubscribe function; it does not own app cache state or
@@ -302,7 +303,7 @@ export interface PaseoWorkspaceActions {
   /** @deprecated Pass `{ requestId }` instead. */
   archive(
     workspace: string | PaseoWorkspaceHandle,
-    requestId: string,
+    requestId: string | undefined,
   ): Promise<PaseoWorkspaceArchiveResult>;
   /**
    * Local event subscription over the low-level driver's workspace_update stream.
@@ -715,6 +716,8 @@ export interface PaseoClient extends PaseoApi {
 export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
   const daemonClient = new DaemonClient({
     ...config,
+    // The SDK's archive returns warnings and takes `force`, so it asks the daemon to check.
+    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true, ...config.capabilities },
     clientId: config.clientId ?? createGeneratedClientId(),
     clientType: "cli",
   });

@@ -25,7 +25,9 @@ const workspaceArchiveSchema: OutputSchema<WorkspaceArchiveResult> = {
 export function formatArchiveBlockedMessage(warnings: readonly WorkspaceArchiveWarning[]): string {
   return [
     "Archive blocked:",
-    ...warnings.map((warning) => `  - ${warning.message}`),
+    ...warnings.map((warning) =>
+      warning.plugin ? `  - ${warning.plugin.name}: ${warning.message}` : `  - ${warning.message}`,
+    ),
     "Nothing was changed. Re-run with --force to archive anyway.",
   ].join("\n");
 }
