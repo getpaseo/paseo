@@ -42,10 +42,27 @@ function findByLabel(label: string): HTMLElement {
   return found;
 }
 
+const isCollapsed = () => document.querySelector('[data-testid="attachment-summary"]') !== null;
+
+/** Layout settles after the first frame, when the line learns whether its chips fit. */
+const collapsed = () => expect.poll(isCollapsed).toBe(true);
+
 function press(element: HTMLElement) {
   act(() => {
     element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
+}
+
+/** A row too narrow for two chips, so several attachments collapse into the summary. */
+const NARROW = 150;
+
+function Row({ width, children }: { width: number; children: React.ReactNode }) {
+  const style = React.useMemo(() => ({ width }), [width]);
+  return <View style={style}>{children}</View>;
+}
+
+function inRow(width: number, children: React.ReactNode) {
+  return <Row width={width}>{children}</Row>;
 }
 
 const LONG_NAME = "data_cached_2026-12-10T07-30-00.csv";
@@ -76,7 +93,7 @@ const toolbarStyle = { height: 32 };
 const wrapperStyle = { flexShrink: 1, flexDirection: "column", gap: 12, padding: 8 } as const;
 const text = <View testID="text" style={textStyle} />;
 const toolbar = <View testID="toolbar" style={toolbarStyle} />;
-const tray = <CompactAttachments entries={sixFiles(noop)} fill />;
+const tray = <CompactAttachments entries={sixFiles(noop)} />;
 
 function CappedComposer() {
   return (
@@ -101,8 +118,9 @@ function CappedComposer() {
   );
 }
 
-it("is one summary line that keeps the composer's text and toolbar inside the cap", () => {
+it("is one summary line that keeps the composer's text and toolbar inside the cap", async () => {
   mount(<CappedComposer />);
+  await collapsed();
 
   const cap = find("cap").getBoundingClientRect();
   expect(find("toolbar").getBoundingClientRect().bottom).toBeLessThanOrEqual(cap.bottom);
@@ -122,9 +140,10 @@ it("is a chip for one attachment, with its remove button", () => {
   expect(onRemove).toHaveBeenCalledTimes(1);
 });
 
-it("opens the full list from the summary and removes from it", () => {
+it("opens the full list from the summary and removes from it", async () => {
   const onRemove = vi.fn();
-  mount(<CompactAttachments entries={sixFiles(onRemove)} />);
+  mount(inRow(NARROW, <CompactAttachments entries={sixFiles(onRemove)} />));
+  await collapsed();
 
   press(find("attachment-summary"));
   const list = find("attachment-list");
@@ -134,30 +153,32 @@ it("opens the full list from the summary and removes from it", () => {
   expect(onRemove).toHaveBeenCalledTimes(1);
 });
 
-it("offers no remove on a sent message's attachments", () => {
-  mount(<CompactAttachments entries={sixFiles(null)} />);
+it("offers no remove on a sent message's attachments", async () => {
+  mount(inRow(NARROW, <CompactAttachments entries={sixFiles(null)} />));
+  await collapsed();
 
   press(find("attachment-summary"));
   expect(find("attachment-list")).toBeTruthy();
   expect(document.querySelector('[aria-label^="Remove"]')).toBeNull();
 });
 
-it("does not reopen the list when attachments grow again after dropping to one", () => {
-  mount(<CompactAttachments entries={sixFiles(noop).slice(0, 2)} />);
+it("does not reopen the list when attachments grow again after dropping to one", async () => {
+  mount(inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />));
+  await collapsed();
   press(find("attachment-summary"));
   expect(find("attachment-list")).toBeTruthy();
 
   act(() =>
     root?.render(
       <CoreRegistriesProvider>
-        <CompactAttachments entries={sixFiles(noop).slice(0, 1)} />
+        {inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 1)} />)}
       </CoreRegistriesProvider>,
     ),
   );
   act(() =>
     root?.render(
       <CoreRegistriesProvider>
-        <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />
+        {inRow(NARROW, <CompactAttachments entries={sixFiles(noop).slice(0, 2)} />)}
       </CoreRegistriesProvider>,
     ),
   );
@@ -165,15 +186,63 @@ it("does not reopen the list when attachments grow again after dropping to one",
   expect(document.querySelector('[data-testid="attachment-list"]')).toBeNull();
 });
 
-it("tells same-named files apart in the list by their detail", () => {
+it("tells same-named files apart in the list by their detail", async () => {
   const entries = [
     { ...fileEntry("index.ts", noop), key: "src", type: "TS", detail: "src/index.ts" },
     { ...fileEntry("index.ts", noop), key: "tests", type: "TS", detail: "tests/index.ts" },
   ];
-  mount(<CompactAttachments entries={entries} />);
+  mount(inRow(NARROW, <CompactAttachments entries={entries} />));
+  await collapsed();
 
   press(find("attachment-summary"));
   const list = find("attachment-list").textContent ?? "";
   expect(list).toContain("src/index.ts");
   expect(list).toContain("tests/index.ts");
+});
+
+const pair = [fileEntry("a-report.csv", noop), fileEntry("b-notes.csv", noop)];
+
+function render(node: React.ReactNode) {
+  act(() => root?.render(<CoreRegistriesProvider>{node}</CoreRegistriesProvider>));
+}
+
+it("keeps individual chips while their widths and gap fit the row, down to exact equality", async () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+  await expect.poll(() => document.querySelectorAll('[data-testid^="entry-"]').length).toBe(2);
+  const first = find("entry-a-report.csv").getBoundingClientRect();
+  const second = find("entry-b-notes.csv").getBoundingClientRect();
+  const natural = second.right - first.left;
+
+  render(inRow(natural, <CompactAttachments entries={pair} />));
+  await expect
+    .poll(() => find("entry-b-notes.csv").getBoundingClientRect().width)
+    .toBeGreaterThan(0);
+  expect(isCollapsed()).toBe(false);
+  expect(find("entry-a-report.csv")).toBeTruthy();
+
+  render(inRow(natural - 1, <CompactAttachments entries={pair} />));
+  await expect.poll(isCollapsed).toBe(true);
+  expect(document.querySelector('[data-testid="entry-a-report.csv"]')).toBeNull();
+
+  render(inRow(natural, <CompactAttachments entries={pair} />));
+  await expect.poll(isCollapsed).toBe(false);
+});
+
+it("keeps the row one chip tall whichever way several attachments are shown", async () => {
+  mount(inRow(800, <CompactAttachments entries={pair} />));
+  await expect.poll(() => find("attachment-line").getBoundingClientRect().height).toBe(28);
+
+  render(inRow(NARROW, <CompactAttachments entries={pair} />));
+  await expect.poll(isCollapsed).toBe(true);
+  expect(find("attachment-line").getBoundingClientRect().height).toBe(28);
+});
+
+it("cuts a single long name to the row instead of wrapping", () => {
+  const long = fileEntry(`${"very-long-".repeat(12)}name.csv`, noop);
+  mount(inRow(800, <CompactAttachments entries={[long]} />));
+  expect(find(`entry-${long.title}`).getBoundingClientRect().width).toBeLessThanOrEqual(260);
+
+  render(inRow(120, <CompactAttachments entries={[long]} />));
+  expect(find(`entry-${long.title}`).getBoundingClientRect().width).toBeLessThanOrEqual(120);
+  expect(find(`entry-${long.title}`).getBoundingClientRect().height).toBeLessThanOrEqual(28);
 });

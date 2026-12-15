@@ -58,7 +58,11 @@ export function ComposerCompactAttachments(props: ComposerCompactAttachmentsProp
   const entries = useComposerAttachmentEntries(props);
   return (
     <View testID="composer-attachment-tray">
-      <CompactAttachments entries={entries} disabled={props.isComposerLocked} fill />
+      <CompactAttachments
+        entries={entries}
+        disabled={props.isComposerLocked}
+        listPlacement="top-start"
+      />
     </View>
   );
 }
@@ -291,6 +295,8 @@ function pluginEntry(input: {
   return contentEntry({
     key: `${attachment.pluginId}:${attachment.sourceId}:${attachment.item.id}`,
     content,
+    // The chip names the item and its identifier; the source's title is in the list's detail.
+    type: attachment.item.identifier.trim(),
     open,
     openLabel: labels.openGithub(content.sourceTitle, attachment.item.identifier),
     onRemove: remove,

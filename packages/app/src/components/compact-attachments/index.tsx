@@ -1,32 +1,40 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";
-import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { StyleSheet } from "react-native-unistyles";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import type { ComboboxDesktopPlacement } from "@/components/ui/combobox";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { AttachmentChip } from "./chip";
+import { CHIP_HEIGHT } from "./chip";
+import { AttachmentChips } from "./chips";
 import { describeKinds } from "./kinds";
-import { AttachmentList } from "./list";
+import { AttachmentListHost } from "./list-host";
 import { AttachmentSummary } from "./summary";
 import type { AttachmentEntry } from "./types";
 
 export type { AttachmentEntry } from "./types";
-
-const SHEET_CONTENT = { padding: 0, gap: 0 };
+export { CHIP_HEIGHT as ATTACHMENT_LINE_HEIGHT } from "./chip";
 
 /**
- * A phone's view of a message's attachments, in a draft and once it is sent: one attachment is a
- * chip, and several are one summary line that opens the full list in a sheet. The line takes the
- * same room however many attachments there are, so the text beside it keeps its space.
+ * A message's attachments, in a draft and once it is sent, on one line that is always one chip
+ * tall. One attachment is a chip. Several are chips side by side while they all fit the line, and
+ * one summary that opens the full list once they would not. Nothing about the width is fixed: a
+ * wider chat or composer shows more chips, and narrowing it folds them into the summary.
+ *
+ * `availableWidth` is the room a sent message's line may take, which its bubble cannot give since
+ * the bubble hugs the line. Without it the line fills the width of its parent, as the composer's does.
  */
 export function CompactAttachments({
   entries,
   disabled = false,
-  fill = false,
+  availableWidth,
+  listPlacement = "bottom-start",
 }: {
   entries: readonly AttachmentEntry[];
   disabled?: boolean;
-  /** Fill the width of the surface, as in the composer, rather than hug the content. */
-  fill?: boolean;
+  availableWidth?: number;
+  /** Where the list opens from the summary on a wide screen. */
+  listPlacement?: ComboboxDesktopPlacement;
 }) {
   const [viewedImage, setViewedImage] = useState<AttachmentMetadata | null>(null);
   const viewedImageSource = useMemo<ImageLightboxSource | null>(
@@ -38,17 +46,19 @@ export function CompactAttachments({
     openAttachmentEntry(entry, setViewedImage);
   }, []);
 
-  const [only] = entries;
-  if (!only) return null;
+  if (entries.length === 0) return null;
   return (
     <>
       {entries.length === 1 ? (
-        <AttachmentChip entry={only} disabled={disabled} onOpen={openEntry} />
+        <AttachmentLine availableWidth={availableWidth}>
+          <AttachmentChips entries={entries} disabled={disabled} onOpen={openEntry} />
+        </AttachmentLine>
       ) : (
-        <AttachmentSummaryWithList
+        <SeveralAttachments
           entries={entries}
           disabled={disabled}
-          fill={fill}
+          availableWidth={availableWidth}
+          listPlacement={listPlacement}
           onViewImage={setViewedImage}
         />
       )}
@@ -73,30 +83,63 @@ function openAttachmentEntry(
   open.run();
 }
 
+/** The one-chip-tall line every representation sits in, so the row never changes height. */
+function AttachmentLine({
+  availableWidth,
+  lineRef,
+  children,
+}: {
+  availableWidth: number | undefined;
+  lineRef?: React.RefObject<View | null>;
+  children: ReactNode;
+}) {
+  const style = useMemo(
+    () =>
+      availableWidth === undefined ? styles.line : [styles.lineHugs, { maxWidth: availableWidth }],
+    [availableWidth],
+  );
+  return (
+    <View ref={lineRef} style={style} testID="attachment-line">
+      {children}
+    </View>
+  );
+}
+
 /**
- * The summary line and the sheet it opens. It exists only while there are several attachments,
- * so the sheet's open state ends with them rather than reopening when more arrive.
+ * Several attachments: chips if they fit the line, the summary if they would wrap. A copy of the
+ * chips, wrapping and unseen, is laid out at the line's full width. Its height says which: one
+ * chip tall means every chip fits on one line, equal widths included.
+ *
+ * The line shows nothing until that first measurement, so a set that does not fit never flashes
+ * as chips. It exists only while there are several attachments, so the list's open state ends
+ * with them rather than reopening when more arrive.
  */
-function AttachmentSummaryWithList({
+function SeveralAttachments({
   entries,
   disabled,
-  fill,
+  availableWidth,
+  listPlacement,
   onViewImage,
 }: {
   entries: readonly AttachmentEntry[];
   disabled: boolean;
-  fill: boolean;
+  availableWidth: number | undefined;
+  listPlacement: ComboboxDesktopPlacement;
   onViewImage: (metadata: AttachmentMetadata) => void;
 }) {
   const { t } = useTranslation();
+  const lineRef = useRef<View>(null);
+  const [wraps, setWraps] = useState<boolean | null>(null);
   const [isListOpen, setIsListOpen] = useState(false);
   const countLabel = t("composer.queue.attachmentCount", { count: entries.length });
   const kindsLabel = useMemo(
     () => describeKinds(entries, (count) => t("composer.attachments.kindImage", { count })),
     [entries, t],
   );
-  const header = useMemo(() => ({ title: countLabel }), [countLabel]);
 
+  const handleMeasured = useCallback((event: LayoutChangeEvent) => {
+    setWraps(event.nativeEvent.layout.height > CHIP_HEIGHT * 1.5);
+  }, []);
   const closeList = useCallback(() => setIsListOpen(false), []);
   const openList = useCallback(() => setIsListOpen(true), []);
   const openEntry = useCallback(
@@ -107,25 +150,66 @@ function AttachmentSummaryWithList({
     },
     [closeList, onViewImage],
   );
+  const openChip = useCallback(
+    (entry: AttachmentEntry) => openAttachmentEntry(entry, onViewImage),
+    [onViewImage],
+  );
+  const probeStyle = useMemo(
+    () => [
+      styles.probe,
+      availableWidth === undefined ? styles.probeFills : { width: availableWidth },
+    ],
+    [availableWidth],
+  );
 
   return (
-    <>
-      <AttachmentSummary
-        entries={entries}
-        countLabel={countLabel}
-        kindsLabel={kindsLabel}
-        fill={fill}
-        onPress={openList}
-      />
-      <AdaptiveModalSheet
-        visible={isListOpen}
-        onClose={closeList}
-        header={header}
-        contentStyle={SHEET_CONTENT}
-        testID="attachment-sheet"
+    <AttachmentLine availableWidth={availableWidth} lineRef={lineRef}>
+      <View
+        style={probeStyle}
+        onLayout={handleMeasured}
+        pointerEvents="none"
+        aria-hidden
+        importantForAccessibility="no-hide-descendants"
       >
-        <AttachmentList entries={entries} disabled={disabled} onOpen={openEntry} />
-      </AdaptiveModalSheet>
-    </>
+        <AttachmentChips entries={entries} disabled onOpen={openChip} measuring />
+      </View>
+      {wraps === false ? (
+        <AttachmentChips entries={entries} disabled={disabled} onOpen={openChip} />
+      ) : null}
+      {wraps === true ? (
+        <>
+          <AttachmentSummary
+            entries={entries}
+            countLabel={countLabel}
+            kindsLabel={kindsLabel}
+            fill={availableWidth === undefined}
+            onPress={openList}
+          />
+          <AttachmentListHost
+            visible={isListOpen}
+            onClose={closeList}
+            title={countLabel}
+            entries={entries}
+            disabled={disabled}
+            onOpen={openEntry}
+            anchorRef={lineRef}
+            placement={listPlacement}
+          />
+        </>
+      ) : null}
+    </AttachmentLine>
   );
 }
+
+const styles = StyleSheet.create(() => {
+  const line = {
+    height: CHIP_HEIGHT,
+    flexDirection: "row",
+  } as const;
+  return {
+    line: { ...line, alignSelf: "stretch" },
+    lineHugs: { ...line, alignSelf: "flex-start" },
+    probe: { position: "absolute", top: 0, opacity: 0 },
+    probeFills: { left: 0, right: 0 },
+  };
+});

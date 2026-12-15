@@ -33,7 +33,6 @@ const noop = () => {};
 const toast = { show: () => noop, copied: noop, error: noop };
 const queryClient = new QueryClient();
 const expansion = createUserMessageExpansion();
-const columnStyle = { width: 361 };
 const files: AgentAttachment[] = Array.from({ length: 6 }, (_, i) => ({
   type: "uploaded_file",
   id: `file-${i}`,
@@ -63,10 +62,13 @@ const issues: AgentAttachment[] = [
 function SentMessage({
   message,
   attachments,
+  columnWidth,
 }: {
   message: string;
   attachments: AgentAttachment[];
+  columnWidth: number;
 }) {
+  const columnStyle = React.useMemo(() => ({ width: columnWidth }), [columnWidth]);
   return (
     <ViewportProvider>
       <QueryClientProvider client={queryClient}>
@@ -96,13 +98,24 @@ function bounds(testId: string): DOMRect {
   return found.getBoundingClientRect();
 }
 
-async function mountSent(attachments: AgentAttachment[]) {
-  await page.viewport(393, 852);
-  await expect.poll(() => Dimensions.get("window").width).toBe(393);
+/** A chat column `columnWidth` wide on a screen `viewportWidth` wide: a phone, or a split. */
+async function mountSent(
+  attachments: AgentAttachment[],
+  { viewportWidth, columnWidth }: { viewportWidth: number; columnWidth: number },
+) {
+  await page.viewport(viewportWidth, 852);
+  await expect.poll(() => Dimensions.get("window").width).toBe(viewportWidth);
   container = document.body.appendChild(document.createElement("div"));
   root = createRoot(container);
-  act(() => root?.render(<SentMessage message="Use these" attachments={attachments} />));
+  act(() =>
+    root?.render(
+      <SentMessage message="Use these" attachments={attachments} columnWidth={columnWidth} />,
+    ),
+  );
 }
+
+const hasSummary = () => container?.querySelector('[data-testid="attachment-summary"]') !== null;
+const hasChips = () => bounds("attachment-line").width > 0 && !hasSummary();
 
 function expectInsideColumn(testId: string) {
   const column = bounds("column");
@@ -112,11 +125,23 @@ function expectInsideColumn(testId: string) {
 }
 
 it("keeps a sent message's summary line inside the message column on a phone", async () => {
-  await mountSent([...issues, ...files]);
+  await mountSent([...issues, ...files], { viewportWidth: 393, columnWidth: 361 });
 
-  await expect
-    .poll(() => container?.querySelector('[data-testid="attachment-summary"]'))
-    .not.toBeNull();
+  await expect.poll(hasSummary).toBe(true);
+  expectInsideColumn("user-message");
+  expectInsideColumn("attachment-summary");
+});
+
+it("shows a short pair as chips in a roomy chat and as a summary in a narrow one", async () => {
+  const pair = files.slice(0, 2);
+  await mountSent(pair, { viewportWidth: 1000, columnWidth: 700 });
+  await expect.poll(hasChips).toBe(true);
+  expect(bounds("attachment-line").height).toBe(28);
+  expectInsideColumn("user-message");
+
+  act(() => root?.render(<SentMessage message="Use these" attachments={pair} columnWidth={200} />));
+  await expect.poll(hasSummary).toBe(true);
+  expect(bounds("attachment-line").height).toBe(28);
   expectInsideColumn("user-message");
   expectInsideColumn("attachment-summary");
 });

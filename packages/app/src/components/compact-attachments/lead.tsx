@@ -1,6 +1,8 @@
+import { useMemo } from "react";
 import { Image, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { useAttachmentImageSource } from "@/components/attachment-pill";
+import type { AttachmentMetadata } from "@/attachments/types";
+import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
 import type { AttachmentLead } from "./types";
 
 /** An attachment's leading glyph or image, in a square of `size`. */
@@ -40,6 +42,13 @@ function ImageLead({
     return <ImageLeadPlaceholder size={size} radius={radius} />;
   }
   return <Image source={source} style={[{ width: size, height: size, borderRadius: radius }]} />;
+}
+
+/** The image source of a stored attachment, null until its preview URL resolves. */
+function useAttachmentImageSource(metadata: AttachmentMetadata): { uri: string } | null {
+  const preview = useAttachmentPreviewUrl(metadata);
+  const uri = preview.status === "ready" ? preview.url : null;
+  return useMemo(() => (uri ? { uri } : null), [uri]);
 }
 
 function ImageLeadPlaceholder({ size, radius }: { size: number; radius: number }) {

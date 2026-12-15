@@ -12,17 +12,20 @@ function isDaemonUpload(image: UserMessageImageAttachment): image is DaemonUploa
   return image.storageType === "daemon-upload";
 }
 
-/** A sent message's images and attachments on a phone: see `CompactAttachments`. */
+/** A sent message's images and attachments: see `CompactAttachments`. */
 export function CompactMessageAttachments({
   images,
   attachments,
   client,
   serverId,
+  availableWidth,
 }: {
   images: readonly UserMessageImageAttachment[];
   attachments: readonly AgentAttachment[];
   client?: DaemonClient | null;
   serverId?: string;
+  /** The room the line has inside the message's bubble. */
+  availableWidth: number;
 }) {
   const { t } = useTranslation();
   const uploads = useMemo(() => images.filter(isDaemonUpload), [images]);
@@ -50,6 +53,8 @@ export function CompactMessageAttachments({
       return contentEntry({
         key: `${attachment.type}:${"number" in attachment ? attachment.number : index}`,
         content,
+        type:
+          attachment.type === "text" ? attachment.externalResource?.identifier.trim() : undefined,
         kind:
           attachment.type === "uploaded_file"
             ? fileKind(content.title, content.subtitle)
@@ -62,5 +67,5 @@ export function CompactMessageAttachments({
     });
     return [...imageEntries, ...attachmentEntries];
   }, [attachments, downloaded, images, t, uploads]);
-  return <CompactAttachments entries={entries} />;
+  return <CompactAttachments entries={entries} availableWidth={availableWidth} />;
 }

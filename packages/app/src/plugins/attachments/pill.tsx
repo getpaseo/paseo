@@ -1,9 +1,6 @@
-import { useInstalledPlugin } from "../registry";
 import type { InstalledPlugin } from "../types";
-import { useCallback, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { withUnistyles } from "react-native-unistyles";
-import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
-import type { ComposerAttachment } from "@/attachments/types";
 import type { AttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { PluginSerializableIcon } from "@getpaseo/plugin";
@@ -35,43 +32,4 @@ export function getPluginResourcePillContent(
     title: attachment.item.title,
     subtitle: `${sourceTitle} ${attachment.item.identifier}`,
   };
-}
-
-interface PluginResourceAttachmentPillProps {
-  serverId: string;
-  attachment: PluginResourceComposerAttachment;
-  index: number;
-  disabled: boolean;
-  onOpen: (attachment: ComposerAttachment) => void;
-  onRemove: (index: number) => void;
-  openLabel: (kind: string, identifier: string) => string;
-  removeLabel: (kind: string, identifier: string) => string;
-}
-
-export function PluginResourceAttachmentPill({
-  serverId,
-  attachment,
-  index,
-  disabled,
-  onOpen,
-  onRemove,
-  openLabel,
-  removeLabel,
-}: PluginResourceAttachmentPillProps) {
-  const plugin = useInstalledPlugin(serverId, attachment.pluginId);
-  const { sourceTitle, icon, title, subtitle } = getPluginResourcePillContent(attachment, plugin);
-  const handleOpen = useCallback(() => onOpen(attachment), [attachment, onOpen]);
-  const handleRemove = useCallback(() => onRemove(index), [index, onRemove]);
-  return (
-    <AttachmentPill
-      testID="composer-plugin-resource-attachment-pill"
-      onOpen={handleOpen}
-      onRemove={handleRemove}
-      openAccessibilityLabel={openLabel(sourceTitle, attachment.item.identifier)}
-      removeAccessibilityLabel={removeLabel(sourceTitle, attachment.item.identifier)}
-      disabled={disabled}
-    >
-      <AttachmentLabel icon={icon} title={title} subtitle={subtitle} />
-    </AttachmentPill>
-  );
 }

@@ -20,7 +20,7 @@ export function AttachmentSummary({
   entries: readonly AttachmentEntry[];
   countLabel: string;
   kindsLabel: string;
-  /** A draft fills the composer's width; a sent message hugs its content. */
+  /** Fill the room the row has, as in the composer, rather than hug the content. */
   fill: boolean;
   onPress: () => void;
 }) {
@@ -76,8 +76,8 @@ const styles = StyleSheet.create((theme) => {
     borderWidth: 0,
   } as const;
   return {
-    fill: { ...row, alignSelf: "stretch" },
-    hug: { ...row, alignSelf: "flex-start", maxWidth: "100%" },
+    fill: { ...row, flex: 1, minWidth: 0 },
+    hug: { ...row, flexShrink: 1, minWidth: 0 },
     pressed: { backgroundColor: theme.colors.surface2 },
     cluster: { flexDirection: "row", flexShrink: 0 },
     tile,
