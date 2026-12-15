@@ -1788,6 +1788,8 @@ export const fr: TranslationResources = {
         waitingDescriptionNoVersion_other:
           "En attente de la fin de {{count}} agents actifs avant l'installation.",
         cancelScheduled: "Annuler",
+        startingSoon: "Tous les agents sont inactifs. Démarrage de la mise à jour...",
+        checkingAgents: "Vérification des agents actifs avant l'installation...",
         installNow: "Mettre à jour maintenant",
         restartWarning:
           "La mise à jour de l’application arrêtera les agents en cours et fermera les sessions de terminal.",
@@ -3199,6 +3201,8 @@ export const fr: TranslationResources = {
         updateWhenIdle: "Mettre à jour à l'inactivité",
         updateWhenIdleTooltip:
           "Mettre la mise à jour en file d'attente jusqu'à ce que tous les agents actifs soient inactifs.",
+        startingSoon: "Tous les agents sont inactifs. Démarrage de la mise à jour...",
+        checkingAgents: "Vérification des agents actifs avant la mise à jour...",
         cancelScheduledUpdate: "Annuler la mise à jour planifiée",
         waitingForAgents_one:
           "En attente de la fin de {{count}} agent actif avant la mise à jour...",

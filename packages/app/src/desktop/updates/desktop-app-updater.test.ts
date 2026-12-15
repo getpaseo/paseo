@@ -619,10 +619,18 @@ describe("formatStatusText", () => {
 });
 
 describe("desktop app updater — schedule install when idle", () => {
-  it("arms waitingForAgents only when an update is available and clears on cancel or install", async () => {
+  it("arms waitingForAgents only when a readyToInstall update is available and clears on cancel or install", async () => {
     const { updater, port } = createUpdater();
 
-    updater.scheduleInstallWhenIdle();
+    updater.scheduleInstallWhenIdle({ releaseChannel: "stable" });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+
+    // Notify-mode update that is not downloaded yet cannot be scheduled as idle-install.
+    port.nextCheckResult(
+      buildFakeCheckResult({ hasUpdate: true, readyToInstall: false, downloading: false }),
+    );
+    await updater.checkForUpdates({ releaseChannel: "stable" });
+    updater.scheduleInstallWhenIdle({ releaseChannel: "stable" });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
 
     port.nextCheckResult(
@@ -630,28 +638,31 @@ describe("desktop app updater — schedule install when idle", () => {
     );
     await updater.checkForUpdates({ releaseChannel: "stable" });
 
-    updater.scheduleInstallWhenIdle();
+    updater.scheduleInstallWhenIdle({ releaseChannel: "stable" });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+    expect(updater.getSnapshot().scheduledReleaseChannel).toBe("stable");
 
     updater.cancelScheduledInstall();
     expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+    expect(updater.getSnapshot().scheduledReleaseChannel).toBeNull();
 
-    updater.scheduleInstallWhenIdle();
+    updater.scheduleInstallWhenIdle({ releaseChannel: "stable" });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
 
     port.nextInstallResult(buildFakeInstallResult({ installed: true }));
     await updater.installUpdate({ releaseChannel: "stable" });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+    expect(updater.getSnapshot().scheduledReleaseChannel).toBeNull();
   });
 
-  it("preserves waitingForAgents across silent checks that stay available and clears when up-to-date", async () => {
+  it("preserves waitingForAgents across same-channel checks that stay ready and clears on channel change or up-to-date", async () => {
     const { updater, port } = createUpdater();
     port.nextCheckResult(
       buildFakeCheckResult({ hasUpdate: true, readyToInstall: true, latestVersion: "1.2.3" }),
     );
     await updater.checkForUpdates({ releaseChannel: "stable" });
 
-    updater.scheduleInstallWhenIdle();
+    updater.scheduleInstallWhenIdle({ releaseChannel: "stable" });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
 
     port.nextCheckResult(
@@ -660,8 +671,23 @@ describe("desktop app updater — schedule install when idle", () => {
     await updater.checkForUpdates({ releaseChannel: "stable", intent: "automatic", silent: true });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
 
+    // Switching release channel clears the schedule even if the new channel also has a ready update.
+    port.nextCheckResult(
+      buildFakeCheckResult({
+        hasUpdate: true,
+        readyToInstall: true,
+        latestVersion: "2.0.0-nightly",
+      }),
+    );
+    await updater.checkForUpdates({ releaseChannel: "nightly", intent: "automatic", silent: true });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
+    expect(updater.getSnapshot().scheduledReleaseChannel).toBeNull();
+
+    updater.scheduleInstallWhenIdle({ releaseChannel: "nightly" });
+    expect(updater.getSnapshot().isWaitingForAgents).toBe(true);
+
     port.nextCheckResult(buildFakeCheckResult({ hasUpdate: false, readyToInstall: false }));
-    await updater.checkForUpdates({ releaseChannel: "stable", intent: "automatic", silent: true });
+    await updater.checkForUpdates({ releaseChannel: "nightly", intent: "automatic", silent: true });
     expect(updater.getSnapshot().isWaitingForAgents).toBe(false);
   });
 });

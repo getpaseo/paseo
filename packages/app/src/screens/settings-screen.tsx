@@ -96,9 +96,8 @@ import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
-import { selectActiveAgentCount } from "@/desktop/updates/active-agents";
+import { useLocalActiveAgentCount } from "@/desktop/updates/active-agents";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
-import { useSessionStore } from "@/stores/session-store";
 import {
   formatVersionWithPrefix,
   resolveReleaseChannelStatus,
@@ -738,7 +737,7 @@ function DesktopUpdateActionButtons({
   isUpdateActionable: boolean;
   isUpdateReady: boolean;
   isWaitingForAgents: boolean;
-  activeAgentCount: number;
+  activeAgentCount: number | null;
   hasDownloadProgress: boolean;
   actionableVersion: string | null | undefined;
   onCheckForUpdates: () => void;
@@ -747,7 +746,8 @@ function DesktopUpdateActionButtons({
   onCancelScheduledInstall: () => void;
 }) {
   const { t } = useTranslation();
-  const showScheduleButton = isUpdateActionable && (activeAgentCount > 0 || isWaitingForAgents);
+  const showScheduleButton =
+    isUpdateActionable && isUpdateReady && ((activeAgentCount ?? 0) > 0 || isWaitingForAgents);
 
   const scheduleButton = (
     <Button
@@ -801,6 +801,16 @@ function DesktopUpdateActionButtons({
   );
 }
 
+function getWaitingForAgentsHintText(t: TFunction, activeAgentCount: number | null): string {
+  if (activeAgentCount === 0) {
+    return t("settings.about.updates.startingSoon");
+  }
+  if (activeAgentCount === null) {
+    return t("settings.about.updates.checkingAgents");
+  }
+  return t("settings.about.updates.waitingForAgents", { count: activeAgentCount });
+}
+
 function DesktopAppUpdateRow() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useSettings();
@@ -810,7 +820,6 @@ function DesktopAppUpdateRow() {
     updateSettings: updateDesktopSettings,
   } = useDesktopSettings();
   const updateMode = desktopSettings.updates.mode;
-  const activeAgentCount = useSessionStore(selectActiveAgentCount);
   const {
     isDesktopApp,
     status,
@@ -826,6 +835,10 @@ function DesktopAppUpdateRow() {
     scheduleInstallWhenIdle,
     cancelScheduledInstall,
   } = useDesktopAppUpdater();
+  const isUpdateReady = availableUpdate?.readyToInstall === true;
+  const { activeAgentCount } = useLocalActiveAgentCount({
+    keepDemand: isDesktopApp && (isWaitingForAgents || isUpdateReady),
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -899,7 +912,6 @@ function DesktopAppUpdateRow() {
     [t],
   );
 
-  const isUpdateReady = availableUpdate?.readyToInstall === true;
   const isUpdateActionable = status === "available" && availableUpdate?.hasUpdate === true;
   const readyUpdateVersion = isUpdateReady ? availableUpdate?.latestVersion : null;
   const actionableVersion = isUpdateActionable ? availableUpdate?.latestVersion : null;
@@ -943,7 +955,7 @@ function DesktopAppUpdateRow() {
         ) : null}
         {isWaitingForAgents ? (
           <Text style={styles.aboutUpdateHint}>
-            {t("settings.about.updates.waitingForAgents", { count: activeAgentCount })}
+            {getWaitingForAgentsHintText(t, activeAgentCount)}
           </Text>
         ) : null}
         {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}

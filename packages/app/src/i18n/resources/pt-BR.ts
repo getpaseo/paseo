@@ -1784,6 +1784,8 @@ export const ptBR: TranslationResources = {
         waitingDescriptionNoVersion_other:
           "Aguardando {{count}} agentes em execução terminarem antes de instalar.",
         cancelScheduled: "Cancelar",
+        startingSoon: "Todos os agentes estão ociosos. Iniciando atualização...",
+        checkingAgents: "Verificando agentes em execução antes de instalar...",
         installNow: "Atualizar agora",
         restartWarning:
           "Atualizar o app vai interromper agentes em execução e fechar sessões de terminal.",
@@ -3179,6 +3181,8 @@ export const ptBR: TranslationResources = {
         updateWhenIdle: "Atualizar quando ocioso",
         updateWhenIdleTooltip:
           "Colocar a atualização na fila para ocorrer assim que todos os agentes ativos ficarem ociosos.",
+        startingSoon: "Todos os agentes estão ociosos. Iniciando atualização...",
+        checkingAgents: "Verificando agentes em execução antes de atualizar...",
         cancelScheduledUpdate: "Cancelar atualização agendada",
         waitingForAgents_one:
           "Aguardando {{count}} agente em execução terminar antes de atualizar...",

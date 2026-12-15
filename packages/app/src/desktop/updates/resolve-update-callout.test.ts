@@ -150,12 +150,36 @@ describe("resolveUpdateCalloutDescriptor", () => {
     ).toBe("desktop-update:available:1.2.4");
   });
 
-  it("builds a scheduled waiting descriptor with cancel and immediate install actions", () => {
+  it("offers Update when idle on the available callout when ready and local agents are active", () => {
+    const descriptor = resolveUpdateCalloutDescriptor(input({ activeAgentCount: 2 }));
+
+    expect(descriptor?.actions).toEqual([
+      { role: "schedule", label: "Update when idle" },
+      { role: "install", label: "Install & restart", variant: "primary", disabled: false },
+    ]);
+  });
+
+  it("does not offer Update when idle when the update is not downloaded yet", () => {
+    const descriptor = resolveUpdateCalloutDescriptor(
+      input({
+        activeAgentCount: 2,
+        availableUpdate: { latestVersion: "1.2.3", readyToInstall: false },
+      }),
+    );
+
+    expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
+      { role: "install", label: "Download", variant: "primary", disabled: false },
+    ]);
+  });
+
+  it("builds a non-dismissible scheduled waiting descriptor with cancel and immediate install actions", () => {
     const descriptor = resolveUpdateCalloutDescriptor(
       input({ isWaitingForAgents: true, activeAgentCount: 2 }),
     );
 
     expect(descriptor?.title).toBe("Update scheduled");
+    expect(descriptor?.dismissible).toBe(false);
     expect(descriptor?.body).toEqual({
       kind: "waiting",
       versionLabel: "v1.2.3",

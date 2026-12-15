@@ -1777,6 +1777,8 @@ export const ko: TranslationResources = {
         waitingDescriptionNoVersion_other:
           "설치 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중입니다.",
         cancelScheduled: "취소",
+        startingSoon: "모든 에이전트가 유휴 상태입니다. 업데이트를 시작하는 중...",
+        checkingAgents: "설치 전 실행 중인 에이전트를 확인하는 중...",
         installNow: "지금 업데이트",
         restartWarning: "앱을 업그레이드하면 실행 중인 에이전트가 중지되고 터미널 세션이 닫힙니다.",
       },
@@ -3210,6 +3212,8 @@ export const ko: TranslationResources = {
         updateWhenIdle: "유휴 상태일 때 업데이트",
         updateWhenIdleTooltip:
           "활성 에이전트가 모두 유휴 상태가 되면 업데이트가 실행되도록 예약합니다.",
+        startingSoon: "모든 에이전트가 유휴 상태입니다. 업데이트를 시작하는 중...",
+        checkingAgents: "업데이트 전 실행 중인 에이전트를 확인하는 중...",
         cancelScheduledUpdate: "예약된 업데이트 취소",
         waitingForAgents_one:
           "업데이트 전 실행 중인 에이전트 {{count}}개가 완료되기를 기다리는 중...",

@@ -146,8 +146,8 @@ export function useDesktopAppUpdater(): UseDesktopAppUpdaterReturn {
     if (!isDesktopApp) {
       return;
     }
-    updater.scheduleInstallWhenIdle();
-  }, [isDesktopApp, updater]);
+    updater.scheduleInstallWhenIdle({ releaseChannel });
+  }, [isDesktopApp, releaseChannel, updater]);
 
   const cancelScheduledInstall = useCallback(() => {
     if (!isDesktopApp) {
@@ -155,6 +155,25 @@ export function useDesktopAppUpdater(): UseDesktopAppUpdaterReturn {
     }
     updater.cancelScheduledInstall();
   }, [isDesktopApp, updater]);
+
+  useEffect(() => {
+    if (!snapshot.isWaitingForAgents) {
+      return;
+    }
+    if (
+      updateMode === "off" ||
+      (snapshot.scheduledReleaseChannel !== null &&
+        snapshot.scheduledReleaseChannel !== releaseChannel)
+    ) {
+      updater.cancelScheduledInstall();
+    }
+  }, [
+    releaseChannel,
+    snapshot.isWaitingForAgents,
+    snapshot.scheduledReleaseChannel,
+    updateMode,
+    updater,
+  ]);
 
   useEffect(() => {
     if (!isDesktopApp) {

@@ -13,24 +13,45 @@ import {
   type UpdateCalloutActionDescriptor,
   type UpdateCalloutBody,
 } from "@/desktop/updates/resolve-update-callout";
-import { selectActiveAgentCount } from "@/desktop/updates/active-agents";
+import {
+  countActiveAgentsForServer,
+  useLocalActiveAgentCount,
+} from "@/desktop/updates/active-agents";
+import {
+  createIdleInstallScheduler,
+  type IdleInstallScheduler,
+} from "@/desktop/updates/idle-install-scheduler";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { openChangelog } from "@/changelog";
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
+function renderWaitingBody(
+  body: Extract<UpdateCalloutBody, { kind: "waiting" }>,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  if (body.activeAgentCount === 0) {
+    return t("desktop.updates.callout.startingSoon");
+  }
+  if (body.activeAgentCount === null) {
+    return t("desktop.updates.callout.checkingAgents");
+  }
+  return body.versionLabel
+    ? t("desktop.updates.callout.waitingDescription", {
+        count: body.activeAgentCount,
+        version: body.versionLabel,
+      })
+    : t("desktop.updates.callout.waitingDescriptionNoVersion", {
+        count: body.activeAgentCount,
+      });
+}
+
 function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation>["t"]): ReactNode {
   if (body.kind === "waiting") {
-    return body.versionLabel
-      ? t("desktop.updates.callout.waitingDescription", {
-          count: body.activeAgentCount,
-          version: body.versionLabel,
-        })
-      : t("desktop.updates.callout.waitingDescriptionNoVersion", {
-          count: body.activeAgentCount,
-        });
+    return renderWaitingBody(body, t);
   }
   if (body.kind === "downloading") {
     return (
@@ -54,7 +75,13 @@ function renderBody(body: UpdateCalloutBody, t: ReturnType<typeof useTranslation
 
 function materializeActions(
   actions: readonly UpdateCalloutActionDescriptor[],
-  handlers: { changelog: () => void; install: () => void; retry: () => void; cancel: () => void },
+  handlers: {
+    changelog: () => void;
+    install: () => void;
+    retry: () => void;
+    cancel: () => void;
+    schedule: () => void;
+  },
 ): SidebarCalloutAction[] {
   return actions.map((action) => ({
     label: action.label,
@@ -68,7 +95,6 @@ export function UpdateCalloutSource() {
   const { t } = useTranslation();
   const callouts = useSidebarCallouts();
   const { theme } = useUnistyles();
-  const activeAgentCount = useSessionStore(selectActiveAgentCount);
   const {
     isDesktopApp,
     updateMode,
@@ -79,11 +105,20 @@ export function UpdateCalloutSource() {
     errorMessage,
     checkForUpdates,
     installUpdate,
+    scheduleInstallWhenIdle,
     cancelScheduledInstall,
     isInstalling,
     isWaitingForAgents,
   } = useDesktopAppUpdater();
+  const isReadyToInstall =
+    status === "available" &&
+    availableUpdate?.hasUpdate === true &&
+    availableUpdate.readyToInstall === true;
+  const { activeAgentCount, localServerId } = useLocalActiveAgentCount({
+    keepDemand: isDesktopApp && (isWaitingForAgents || isReadyToInstall),
+  });
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const idleSchedulerRef = useRef<IdleInstallScheduler | null>(null);
 
   const install = useStableEvent(() => {
     void installUpdate();
@@ -94,22 +129,50 @@ export function UpdateCalloutSource() {
   const cancel = useStableEvent(() => {
     cancelScheduledInstall();
   });
+  const schedule = useStableEvent(() => {
+    scheduleInstallWhenIdle();
+  });
+
+  const isStillIdleForInstall = useStableEvent(() => {
+    if (!isDesktopApp || !isWaitingForAgents || isInstalling || !isReadyToInstall) {
+      return false;
+    }
+    if (localServerId === null) {
+      return activeAgentCount === 0;
+    }
+    const hostSnapshot = getHostRuntimeStore().getSnapshot(localServerId);
+    if (
+      hostSnapshot?.connectionStatus !== "online" ||
+      hostSnapshot.agentDirectoryStatus !== "ready"
+    ) {
+      return false;
+    }
+    return countActiveAgentsForServer(useSessionStore.getState(), localServerId) === 0;
+  });
 
   useEffect(() => {
-    if (!isDesktopApp || !isWaitingForAgents || isInstalling) return;
-    if (status !== "available" || availableUpdate?.hasUpdate !== true) return;
-    if (activeAgentCount === 0) {
-      void installUpdate();
-    }
-  }, [
-    activeAgentCount,
-    availableUpdate,
-    installUpdate,
-    isDesktopApp,
-    isInstalling,
-    isWaitingForAgents,
-    status,
-  ]);
+    const scheduler = createIdleInstallScheduler({
+      isReadyToInstall: isStillIdleForInstall,
+      onInstall: install,
+    });
+    idleSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      if (idleSchedulerRef.current === scheduler) {
+        idleSchedulerRef.current = null;
+      }
+    };
+  }, [install, isStillIdleForInstall]);
+
+  useEffect(() => {
+    const readyNow =
+      isDesktopApp &&
+      isWaitingForAgents &&
+      !isInstalling &&
+      isReadyToInstall &&
+      activeAgentCount === 0;
+    idleSchedulerRef.current?.sync(readyNow);
+  }, [activeAgentCount, isDesktopApp, isInstalling, isReadyToInstall, isWaitingForAgents]);
   useEffect(() => {
     if (!isDesktopApp || isLoadingSettings || updateMode === "off") return;
 
@@ -142,6 +205,7 @@ export function UpdateCalloutSource() {
     return callouts.show({
       id: descriptor.id,
       dismissalKey: descriptor.dismissalKey,
+      dismissible: descriptor.dismissible,
       priority: descriptor.priority,
       title: descriptor.title,
       description: renderBody(descriptor.body, t),
@@ -154,6 +218,7 @@ export function UpdateCalloutSource() {
         install,
         retry,
         cancel,
+        schedule,
       }),
       testID: descriptor.testID,
     });
@@ -169,6 +234,7 @@ export function UpdateCalloutSource() {
     isInstalling,
     isWaitingForAgents,
     retry,
+    schedule,
     status,
     theme.colors.foregroundMuted,
     theme.iconSize.sm,

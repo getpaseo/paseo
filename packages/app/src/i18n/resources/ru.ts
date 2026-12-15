@@ -1778,13 +1778,23 @@ export const ru: TranslationResources = {
         waitingTitle: "Обновление запланировано",
         waitingDescription_one:
           "Ожидание завершения {{count}} активного агента перед установкой {{version}}.",
+        waitingDescription_few:
+          "Ожидание завершения {{count}} активных агентов перед установкой {{version}}.",
+        waitingDescription_many:
+          "Ожидание завершения {{count}} активных агентов перед установкой {{version}}.",
         waitingDescription_other:
           "Ожидание завершения {{count}} активных агентов перед установкой {{version}}.",
         waitingDescriptionNoVersion_one:
           "Ожидание завершения {{count}} активного агента перед установкой.",
+        waitingDescriptionNoVersion_few:
+          "Ожидание завершения {{count}} активных агентов перед установкой.",
+        waitingDescriptionNoVersion_many:
+          "Ожидание завершения {{count}} активных агентов перед установкой.",
         waitingDescriptionNoVersion_other:
           "Ожидание завершения {{count}} активных агентов перед установкой.",
         cancelScheduled: "Отмена",
+        startingSoon: "Все агенты в режиме ожидания. Запуск обновления...",
+        checkingAgents: "Проверка активных агентов перед установкой...",
         installNow: "Обновить сейчас",
         restartWarning:
           "При обновлении приложения работающие агенты будут остановлены, а сеансы терминала закрыты.",
@@ -3190,8 +3200,13 @@ export const ru: TranslationResources = {
         updateWhenIdle: "Обновить при простое",
         updateWhenIdleTooltip:
           "Поставить обновление в очередь, чтобы оно выполнилось, когда все активные агенты перейдут в режим ожидания.",
+        startingSoon: "Все агенты в режиме ожидания. Запуск обновления...",
+        checkingAgents: "Проверка активных агентов перед обновлением...",
         cancelScheduledUpdate: "Отменить запланированное обновление",
         waitingForAgents_one: "Ожидание завершения {{count}} активного агента перед обновлением...",
+        waitingForAgents_few: "Ожидание завершения {{count}} активных агентов перед обновлением...",
+        waitingForAgents_many:
+          "Ожидание завершения {{count}} активных агентов перед обновлением...",
         waitingForAgents_other:
           "Ожидание завершения {{count}} активных агентов перед обновлением...",
         updateTo: "Обновить до {{version}}",

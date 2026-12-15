@@ -1795,6 +1795,8 @@ export const es: TranslationResources = {
         waitingDescriptionNoVersion_other:
           "Esperando a que terminen {{count}} agentes en ejecución antes de instalar.",
         cancelScheduled: "Cancelar",
+        startingSoon: "Todos los agentes están inactivos. Iniciando actualización...",
+        checkingAgents: "Comprobando agentes en ejecución antes de instalar...",
         installNow: "Actualizar ahora",
         restartWarning:
           "La actualización de la aplicación dejará de ejecutar agentes y cerrará sesiones de terminal.",
@@ -3197,6 +3199,8 @@ export const es: TranslationResources = {
         updateWhenIdle: "Actualizar al quedar inactivo",
         updateWhenIdleTooltip:
           "Poner la actualización en cola para cuando todos los agentes activos queden inactivos.",
+        startingSoon: "Todos los agentes están inactivos. Iniciando actualización...",
+        checkingAgents: "Comprobando agentes en ejecución antes de actualizar...",
         cancelScheduledUpdate: "Cancelar actualización programada",
         waitingForAgents_one:
           "Esperando a que termine {{count}} agente en ejecución antes de actualizar...",

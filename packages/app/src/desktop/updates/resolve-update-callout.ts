@@ -4,12 +4,12 @@ import { i18n } from "@/i18n/i18next";
 
 export type UpdateCalloutBody =
   | { kind: "available"; versionLabel: string | null; readyToInstall?: boolean }
-  | { kind: "waiting"; versionLabel: string | null; activeAgentCount: number }
+  | { kind: "waiting"; versionLabel: string | null; activeAgentCount: number | null }
   | { kind: "downloading"; versionLabel: string | null; percent: number }
   | { kind: "installing" }
   | { kind: "error"; message: string };
 
-export type UpdateCalloutActionRole = "changelog" | "install" | "retry" | "cancel";
+export type UpdateCalloutActionRole = "changelog" | "install" | "retry" | "cancel" | "schedule";
 
 export interface UpdateCalloutActionDescriptor {
   role: UpdateCalloutActionRole;
@@ -21,6 +21,7 @@ export interface UpdateCalloutActionDescriptor {
 export interface UpdateCalloutDescriptor {
   id: "desktop-update";
   dismissalKey: string;
+  dismissible?: boolean;
   priority: number;
   title: string;
   body: UpdateCalloutBody;
@@ -35,7 +36,7 @@ export interface ResolveUpdateCalloutInput {
   status: DesktopAppUpdateStatus;
   isInstalling: boolean;
   isWaitingForAgents?: boolean;
-  activeAgentCount?: number;
+  activeAgentCount?: number | null;
   availableUpdate: { latestVersion?: string | null; readyToInstall?: boolean } | null;
   downloadProgress?: DesktopAppUpdateDownloadProgress | null;
   errorMessage: string | null;
@@ -50,7 +51,7 @@ function resolveCalloutPresentation(input: {
   isError: boolean;
   isInstalling: boolean;
   isWaitingForAgents: boolean;
-  activeAgentCount: number;
+  activeAgentCount: number | null;
   readyToInstall: boolean;
   latestVersion: string | null;
   downloadProgress: DesktopAppUpdateDownloadProgress | null | undefined;
@@ -107,6 +108,54 @@ function resolveInstallActionLabel(input: {
   return i18n.t("desktop.updates.callout.downloadAndRestart");
 }
 
+function resolveCalloutActions(input: {
+  isWaitingForAgents: boolean;
+  isError: boolean;
+  isDownloading: boolean;
+  isInstalling: boolean;
+  readyToInstall: boolean;
+  activeAgentCount: number | null;
+}): UpdateCalloutActionDescriptor[] {
+  if (input.isWaitingForAgents) {
+    return [
+      { role: "cancel", label: i18n.t("desktop.updates.callout.cancelScheduled") },
+      {
+        role: "install",
+        label: i18n.t("desktop.updates.callout.installNow"),
+        variant: "primary",
+        disabled: false,
+      },
+    ];
+  }
+
+  if (input.isError) {
+    return [
+      { role: "changelog", label: i18n.t("desktop.updates.callout.whatsNew") },
+      { role: "retry", label: i18n.t("common.actions.retry"), variant: "primary" },
+    ];
+  }
+
+  const canScheduleIdle =
+    !input.isInstalling && input.readyToInstall && (input.activeAgentCount ?? 0) > 0;
+  const secondaryAction: UpdateCalloutActionDescriptor = canScheduleIdle
+    ? { role: "schedule", label: i18n.t("settings.about.updates.updateWhenIdle") }
+    : { role: "changelog", label: i18n.t("desktop.updates.callout.whatsNew") };
+
+  return [
+    secondaryAction,
+    {
+      role: "install",
+      label: resolveInstallActionLabel({
+        isDownloading: input.isDownloading,
+        isInstalling: input.isInstalling,
+        readyToInstall: input.readyToInstall,
+      }),
+      variant: "primary",
+      disabled: input.isInstalling,
+    },
+  ];
+}
+
 export function resolveUpdateCalloutDescriptor(
   input: ResolveUpdateCalloutInput,
 ): UpdateCalloutDescriptor | null {
@@ -119,9 +168,9 @@ export function resolveUpdateCalloutDescriptor(
   const isInstalling = input.isInstalling;
   const isDownloading = isInstalling && input.downloadProgress != null;
   const isAvailable = !isInstalling && !isError;
-  const isWaitingForAgents = isAvailable && input.isWaitingForAgents === true;
-  const activeAgentCount = input.activeAgentCount ?? 0;
   const readyToInstall = input.availableUpdate?.readyToInstall !== false;
+  const isWaitingForAgents = isAvailable && readyToInstall && input.isWaitingForAgents === true;
+  const activeAgentCount = input.activeAgentCount ?? null;
 
   const latestVersion =
     input.availableUpdate?.latestVersion ?? input.downloadProgress?.version ?? null;
@@ -139,34 +188,19 @@ export function resolveUpdateCalloutDescriptor(
     errorMessage: input.errorMessage,
   });
 
-  const actions: UpdateCalloutActionDescriptor[] = [];
-  if (isWaitingForAgents) {
-    actions.push(
-      { role: "cancel", label: i18n.t("desktop.updates.callout.cancelScheduled") },
-      {
-        role: "install",
-        label: i18n.t("desktop.updates.callout.installNow"),
-        variant: "primary",
-        disabled: false,
-      },
-    );
-  } else {
-    actions.push({ role: "changelog", label: i18n.t("desktop.updates.callout.whatsNew") });
-    if (isError) {
-      actions.push({ role: "retry", label: i18n.t("common.actions.retry"), variant: "primary" });
-    } else {
-      actions.push({
-        role: "install",
-        label: resolveInstallActionLabel({ isDownloading, isInstalling, readyToInstall }),
-        variant: "primary",
-        disabled: isInstalling,
-      });
-    }
-  }
+  const actions = resolveCalloutActions({
+    isWaitingForAgents,
+    isError,
+    isDownloading,
+    isInstalling,
+    readyToInstall,
+    activeAgentCount,
+  });
 
   return {
     id: "desktop-update",
     dismissalKey,
+    ...(isWaitingForAgents ? { dismissible: false } : {}),
     priority: 200,
     title,
     body,

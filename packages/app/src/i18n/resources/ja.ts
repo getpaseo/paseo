@@ -1770,6 +1770,8 @@ export const ja: TranslationResources = {
         waitingDescriptionNoVersion_other:
           "インストールする前に、実行中のエージェント {{count}} 件の完了を待っています。",
         cancelScheduled: "キャンセル",
+        startingSoon: "すべてのエージェントがアイドル状態です。アップデートを開始しています...",
+        checkingAgents: "インストール前に実行中のエージェントを確認しています...",
         installNow: "今すぐアップデート",
         restartWarning:
           "アプリを更新すると、実行中のエージェントが停止しターミナルセッションが閉じられます。",
@@ -3158,6 +3160,8 @@ export const ja: TranslationResources = {
         updateWhenIdle: "アイドル時にアップデート",
         updateWhenIdleTooltip:
           "アクティブなエージェントがすべてアイドル状態になったらアップデートを実行するよう予約します。",
+        startingSoon: "すべてのエージェントがアイドル状態です。アップデートを開始しています...",
+        checkingAgents: "アップデート前に実行中のエージェントを確認しています...",
         cancelScheduledUpdate: "予約済みアップデートをキャンセル",
         waitingForAgents_one:
           "アップデート前に実行中のエージェント {{count}} 件の完了を待っています...",

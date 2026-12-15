@@ -1782,6 +1782,8 @@ export const en = {
         waitingDescriptionNoVersion_other:
           "Waiting for {{count}} running agents to finish before installing.",
         cancelScheduled: "Cancel",
+        startingSoon: "All agents are idle. Starting update...",
+        checkingAgents: "Checking running agents before installing...",
         installNow: "Update now",
         restartWarning: "Upgrading the app will stop running agents and close terminal sessions.",
       },
@@ -3291,6 +3293,8 @@ export const en = {
         update: "Update",
         updateWhenIdle: "Update when idle",
         updateWhenIdleTooltip: "Queue update to happen once all active agents become idle.",
+        startingSoon: "All agents are idle. Starting update...",
+        checkingAgents: "Checking running agents before updating...",
         cancelScheduledUpdate: "Cancel scheduled update",
         waitingForAgents_one: "Waiting for {{count}} running agent to finish before updating...",
         waitingForAgents_other: "Waiting for {{count}} running agents to finish before updating...",
@@ -4079,15 +4083,30 @@ type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`
 type HeartbeatCountPluralKey = `heartbeatCount_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DesktopUpdateCalloutPluralKey =
+  `${"waitingDescription" | "waitingDescriptionNoVersion"}_${PluralCategory}`;
+type SettingsAboutUpdatesPluralKey = `waitingForAgents_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
 export type TranslationResources = TranslationResourcesBase & {
+  desktop: TranslationResourcesBase["desktop"] & {
+    updates: TranslationResourcesBase["desktop"]["updates"] & {
+      callout: TranslationResourcesBase["desktop"]["updates"]["callout"] &
+        Partial<Record<DesktopUpdateCalloutPluralKey, string>>;
+    };
+  };
   providerUsage: TranslationResourcesBase["providerUsage"] & {
     duration: TranslationResourcesBase["providerUsage"]["duration"] &
       Partial<Record<DurationPluralKey, string>>;
     timing: TranslationResourcesBase["providerUsage"]["timing"] &
       Partial<Record<AgoPluralKey, string>>;
+  };
+  settings: TranslationResourcesBase["settings"] & {
+    about: TranslationResourcesBase["settings"]["about"] & {
+      updates: TranslationResourcesBase["settings"]["about"]["updates"] &
+        Partial<Record<SettingsAboutUpdatesPluralKey, string>>;
+    };
   };
   sidebar: TranslationResourcesBase["sidebar"] &
     Partial<Record<HeartbeatCountPluralKey, string>> & {

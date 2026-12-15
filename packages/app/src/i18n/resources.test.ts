@@ -243,6 +243,21 @@ describe("translation resources", () => {
         expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
       }
     }
+
+    const updateKeys = [
+      "desktop.updates.callout.waitingDescription",
+      "desktop.updates.callout.waitingDescriptionNoVersion",
+      "settings.about.updates.waitingForAgents",
+    ] as const;
+    for (const key of updateKeys) {
+      for (let count = 0; count <= 120; count++) {
+        const opts = { count, version: "v1.2.3" };
+        expect(arabic(key, opts), `ar ${key} ${count}`).not.toBe(english(key, opts));
+        expect(arabic(key, opts), `ar ${key} ${count}`).toMatch(/[\u0600-\u06FF]/);
+        expect(russian(key, opts), `ru ${key} ${count}`).not.toBe(english(key, opts));
+        expect(russian(key, opts), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
+      }
+    }
   });
 
   it("keeps non-English supported languages translated beyond fallback labels", () => {
