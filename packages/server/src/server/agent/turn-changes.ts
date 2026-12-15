@@ -175,10 +175,11 @@ export async function releaseTurnComparison(cwd: string, agentId: string, includ
     timeout: 2_000,
     acceptExitCodes: [0, 128],
   });
-  if (query.exitCode !== 0) return;
+  if (query.exitCode !== 0) return false;
   await git(["update-ref", "--stdin"], {
     cwd,
     timeout: 2_000,
     input: `delete ${ref}/before\ndelete ${ref}/after\n${includePending ? `delete ${ref}/pending\n` : ""}`,
   });
+  return true;
 }

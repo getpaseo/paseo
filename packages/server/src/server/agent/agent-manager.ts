@@ -5518,7 +5518,9 @@ export class AgentManager {
         const cwd = baseline?.checkoutRoot ?? record.latestTurnChanges?.checkoutRoot ?? record.cwd;
         // Before runs resume, any pending ref is stale. A crash between persisting a
         // replacement marker and pinning its tree can leave the previous commit in the ref.
-        const released = await releaseTurnBaseline(cwd, record.id);
+        const released = record.latestTurnChanges
+          ? await releaseTurnBaseline(cwd, record.id)
+          : await releaseTurnComparison(cwd, record.id, true);
         if (released && baseline)
           await registry.upsert({ ...record, pendingTurnBaseline: undefined });
       } catch (error) {

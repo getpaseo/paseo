@@ -19262,6 +19262,77 @@ test("turn capture recovers a pinned pre-acceptance baseline with capture disabl
   }
 });
 
+test("turn capture startup removes superseded refs and preserves a valid comparison", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-recover-comparisons-"));
+  onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
+  const root = join(scratch, "repo");
+  const cwd = join(scratch, "checkout");
+  mkdirSync(root);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  git("init", "-b", "main");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.com",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "initial",
+  );
+  git("worktree", "add", "--detach", cwd, "main");
+
+  const before = (await turnChanges.captureTurnTree(cwd))!;
+  writeFileSync(join(cwd, "file.txt"), "settled turn\n");
+  const after = (await turnChanges.captureTurnTree(cwd))!;
+  const latestTurnChanges = {
+    turnId: "settled",
+    before: before.commit,
+    after: after.commit,
+    checkoutRoot: cwd,
+  };
+  const registry = new AgentStorage(join(scratch, "agents"), logger);
+  const now = new Date().toISOString();
+  const seedAgent = async (id: string, comparison?: typeof latestTurnChanges) => {
+    await turnChanges.retainTurnBaseline(cwd, id, before.commit);
+    await turnChanges.retainTurnComparison(cwd, id, latestTurnChanges);
+    await turnChanges.retainTurnBaseline(cwd, id, after.commit);
+    await registry.upsert(
+      parseStoredAgentRecord({
+        id,
+        provider: "codex",
+        cwd,
+        createdAt: now,
+        updatedAt: now,
+        lastStatus: comparison ? "idle" : "running",
+        latestTurnChanges: comparison,
+        pendingTurnBaseline: after,
+      }),
+    );
+  };
+
+  const refs = () => git("for-each-ref", "--format=%(objectname) %(refname)").trim().split("\n");
+  await seedAgent("pre-acceptance", latestTurnChanges);
+  const preservedRefs = refs().filter((ref) => !ref.endsWith("/pending"));
+  expect(preservedRefs).toHaveLength(3); // The branch and two comparison refs.
+  await seedAgent("accepted");
+  expect(refs()).toHaveLength(7);
+
+  const restartedStorage = new AgentStorage(join(scratch, "agents"), logger);
+  const restarted = new AgentManager({ registry: restartedStorage, logger });
+  await restarted.recoverTurnBaselines();
+  expect(refs()).toEqual(preservedRefs);
+  expect((await restartedStorage.get("accepted"))?.latestTurnChanges).toBeUndefined();
+  expect((await restartedStorage.get("accepted"))?.pendingTurnBaseline).toBeUndefined();
+  expect((await restartedStorage.get("pre-acceptance"))?.latestTurnChanges).toEqual(
+    latestTurnChanges,
+  );
+  expect((await restartedStorage.get("pre-acceptance"))?.pendingTurnBaseline).toBeUndefined();
+
+  await restarted.recoverTurnBaselines();
+  expect(refs()).toEqual(preservedRefs);
+});
+
 async function seedMismatchedTurnBaseline() {
   const scratch = mkdtempSync(join(tmpdir(), "paseo-turn-recover-mismatch-"));
   onTestFinished(() => rmSync(scratch, { recursive: true, force: true }));
