@@ -2,7 +2,7 @@ import type { PluginTab } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { usePaneContext } from "@/panels/pane-context";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 
 export interface PanelInstanceIdentity {
   serverId: string;
@@ -44,7 +44,7 @@ function buildWorkspacePanelKey(workspaceKey: string, tabId: string): string {
 }
 
 export function buildPanelInstanceKey(identity: PanelInstanceIdentity): string {
-  return buildWorkspacePanelKey(buildWorkspaceTabPersistenceKey(identity) ?? "", identity.tabId);
+  return buildWorkspacePanelKey(parseWorkspaceRef(identity)?.key ?? "", identity.tabId);
 }
 
 /** Looks a panel up by the workspace key the layout store uses. */

@@ -24,7 +24,8 @@ import { SubagentsTrack } from "@/subagents/track";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
 
@@ -77,7 +78,7 @@ export const AgentTracks = memo(function AgentTracks({
   );
   const isCompact = useIsCompactFormFactor();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
-  const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+  const workspaceKey = parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
   const canDetachSubagents = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentDetach === true,
   );

@@ -12,7 +12,7 @@ import invariant from "tiny-invariant";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import {
@@ -209,7 +209,7 @@ function buildCommandRowState(args: BuildCommandRowPropsArgs) {
 
 function useWorkspaceSetupSnapshot(serverId: string, workspaceId: string, enabled: boolean) {
   const client = useHostRuntimeClient(serverId);
-  const key = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
+  const key = parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
   const snapshot = useWorkspaceSetupStore((state) => (key ? (state.snapshots[key] ?? null) : null));
   const applySnapshot = useWorkspaceSetupStore((state) => state.applySnapshot);
   const [error, setError] = useState<string | null>(null);

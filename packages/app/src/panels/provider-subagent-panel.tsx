@@ -37,7 +37,7 @@ import type { StreamItem } from "@/types/stream";
 import { deriveSubagentStatusBucket } from "@/subagents";
 import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 
 const EMPTY_PERMISSIONS = new Map<string, PendingPermission>();
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
@@ -117,6 +117,10 @@ function useProviderSubagentDescriptor(
   };
 }
 
+function resolveWorkspaceKey(serverId: string, workspaceId: string): string | null {
+  return parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
+}
+
 function ProviderSubagentPanel() {
   const { t } = useTranslation();
   const { serverId, workspaceId, tabId, target, openFileInWorkspace, openTab } = usePaneContext();
@@ -148,10 +152,7 @@ function ProviderSubagentPanel() {
     providerParentSubagentId: target.subagentId,
   });
   const childTrackClearance = resolveChildTrackClearance(childRows.length, isCompact);
-  const sheetTabFor = useSubagentSheetTab(
-    buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
-    tabId,
-  );
+  const sheetTabFor = useSubagentSheetTab(resolveWorkspaceKey(serverId, workspaceId), tabId);
   const openProviderChild = useCallback(
     (parentAgentId: string, subagentId: string) => {
       openTab({ kind: "provider_subagent", parentAgentId, subagentId });

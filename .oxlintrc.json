@@ -700,6 +700,17 @@
       }
     },
     {
+      "files": [
+        "packages/app/src/screens/workspace/**/*.{ts,tsx}",
+        "packages/app/src/panels/**/*.{ts,tsx}",
+        "packages/app/src/composer/**/*.{ts,tsx}",
+        "packages/app/src/agent-stream/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "paseo/no-active-workspace-below-deck": "error"
+      }
+    },
+    {
       "files": ["**/e2e/**/fixtures.ts"],
       "rules": {
         "no-empty-pattern": "off"

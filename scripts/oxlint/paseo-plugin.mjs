@@ -34,6 +34,86 @@ export const NO_RAW_SETTINGS_ROW_MESSAGE =
   "SettingsSwitch, SettingsSelect, SettingsInput, SettingsAction, or SettingsDetailRow from " +
   "@/components/settings instead.";
 
+const FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS = new Set([
+  "useActiveWorkspaceSelection",
+  "useActiveWorkspaceRef",
+  "useActiveWorkspaceArchive",
+  "getFocusedWorkspaceSelection",
+  "useLocalSearchParams",
+  "usePathname",
+]);
+
+export const NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE =
+  "Code below the workspace deck must use its enclosing WorkspaceRef (from props or " +
+  "useWorkspaceRef()), not route or global active-workspace readers.";
+
+export const NO_INLINE_WORKSPACE_KEY_MESSAGE =
+  "Do not build a workspace key with a template literal. Use WorkspaceRef.key (from props, " +
+  "useWorkspaceRef(), or workspaceRef()/parseWorkspaceRef() in @/workspace/ref).";
+
+function extractNamedExpression(node) {
+  if (!node) return null;
+  if (node.type === "ChainExpression") return extractNamedExpression(node.expression);
+  if (node.type === "TSNonNullExpression" || node.type === "TSAsExpression") {
+    return extractNamedExpression(node.expression);
+  }
+  if (node.type === "LogicalExpression") {
+    return extractNamedExpression(node.left) ?? extractNamedExpression(node.right);
+  }
+  if (node.type === "Identifier") return node.name;
+  if (node.type === "MemberExpression" && (!node.computed || node.property.type === "Literal")) {
+    const name = propertyName(node.property);
+    return typeof name === "string" ? name : null;
+  }
+  return null;
+}
+
+const noActiveWorkspaceBelowDeck = {
+  create(context) {
+    return {
+      ImportDeclaration(node) {
+        if (node.importKind === "type") return;
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.type === "ImportSpecifier" &&
+            specifier.importKind !== "type" &&
+            FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS.has(propertyName(specifier.imported))
+          ) {
+            context.report({ node: specifier, message: NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE });
+          }
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (node.exportKind === "type" || !node.source) return;
+        for (const specifier of node.specifiers) {
+          if (
+            specifier.exportKind !== "type" &&
+            FORBIDDEN_ACTIVE_WORKSPACE_IMPORTS.has(propertyName(specifier.local))
+          ) {
+            context.report({ node: specifier, message: NO_ACTIVE_WORKSPACE_BELOW_DECK_MESSAGE });
+          }
+        }
+      },
+      TemplateLiteral(node) {
+        for (let index = 0; index + 1 < node.expressions.length; index += 1) {
+          if (node.quasis[index + 1]?.value.raw !== ":") continue;
+          const leftName = extractNamedExpression(node.expressions[index]);
+          const rightName = extractNamedExpression(node.expressions[index + 1]);
+          if (
+            leftName &&
+            rightName &&
+            /serverid$/i.test(leftName) &&
+            /workspaceid$/i.test(rightName)
+          ) {
+            context.report({ node, message: NO_INLINE_WORKSPACE_KEY_MESSAGE });
+            return;
+          }
+        }
+      },
+    };
+  },
+};
+
 const noRawTextInput = {
   create(context) {
     return {
@@ -307,6 +387,7 @@ const noRawSettingsRow = {
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-active-workspace-below-deck": noActiveWorkspaceBelowDeck,
     "no-raw-pressable": noRawPressable,
     "no-raw-settings-row": noRawSettingsRow,
     "no-raw-text-input": noRawTextInput,

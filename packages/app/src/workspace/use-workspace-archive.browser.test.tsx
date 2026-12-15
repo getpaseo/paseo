@@ -14,6 +14,8 @@ import { seedSessionWorkspaces } from "@/test/seed-session";
 import { TURN_LIVENESS_IDLE, type TurnLiveness } from "@/timeline/turn-liveness";
 import type { HostProfile } from "@/types/host-connection";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
+import { workspaceRef } from "@/workspace/ref";
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -323,5 +325,89 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
     expect(message).toContain("Uncommitted changes (5 added lines, 1 deleted line)");
     expect(message).toContain("2 unpushed commits");
     expect(message).toContain("2 running agents will be stopped");
+  });
+
+  it("archives the explicitly targeted workspace ref rather than the route selection", async () => {
+    const archiveWorkspace = vi.fn(async () => ({
+      requestId: "req-explicit",
+      workspaceId: WORKSPACE_ID,
+      archivedAt: "2026-12-10T00:00:00.000Z",
+      error: null,
+    }));
+    const client = {
+      isConnected: true,
+      getLastServerInfoMessage: () => null,
+      supportsBackgroundWorkspaces: () => false,
+      on: () => () => {},
+      subscribeRawMessages: () => () => {},
+      observeEvents: () => ({ subscribe: () => () => {}, release: async () => {} }),
+      archiveWorkspace,
+      undoWorkspaceArchive: vi.fn(async () => {}),
+    } as unknown as DaemonClient;
+
+    const target = makeWorkspace({ workspaceKind: "local_checkout" });
+    const other: WorkspaceDescriptor = {
+      ...target,
+      id: "ws-other",
+      workspaceDirectory: "/repo/paseo/ws-other",
+      name: "other-branch",
+    };
+
+    const runtime = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      controllers: Map<string, HostRuntimeController>;
+    };
+    act(() => {
+      runtime.setHostsAndSync([makeHost()]);
+      const controller = runtime.controllers.get(SERVER_ID) as unknown as {
+        updateSnapshot: (patch: Record<string, unknown>) => void;
+      };
+      controller?.updateSnapshot({ connectionStatus: "online", client });
+      useSessionStore.getState().initializeSession(SERVER_ID, client, 1);
+      useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+        serverId: SERVER_ID,
+        hostname: "localhost",
+        version: "0.21.0",
+        features: { workspaceArchiveUndo: true },
+      });
+      seedSessionWorkspaces(
+        SERVER_ID,
+        new Map([
+          [target.id, target],
+          [other.id, other],
+        ]),
+      );
+      useSessionStore.getState().setAgents(SERVER_ID, new Map());
+    });
+
+    const actionRef: { current: ReturnType<typeof useWorkspaceArchiveAction> | null } = {
+      current: null,
+    };
+    function Harness() {
+      actionRef.current = useWorkspaceArchiveAction(workspaceRef(SERVER_ID, WORKSPACE_ID));
+      return null;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <Providers>
+          <Harness />
+        </Providers>,
+      );
+    });
+
+    expect(actionRef.current?.canArchive).toBe(true);
+    let started = false;
+    await act(async () => {
+      started = actionRef.current?.archive() ?? false;
+    });
+    expect(started).toBe(true);
+    await expect.poll(() => archiveWorkspace.mock.calls.length).toBe(1);
+    expect(archiveWorkspace).toHaveBeenCalledWith(WORKSPACE_ID);
   });
 });

@@ -30,7 +30,7 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
   AssistantMessage,
@@ -539,10 +539,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       void revealDirectory(directoryPath);
       openExplorerSidebarView({
         isCompact: isMobile,
-        workspaceKey: buildWorkspaceTabPersistenceKey({
-          serverId: resolvedServerId,
-          workspaceId: context.workspaceId ?? "",
-        }),
+        workspaceKey:
+          parseWorkspaceRef({
+            serverId: resolvedServerId,
+            workspaceId: context.workspaceId,
+          })?.key ?? null,
         view: "files",
       });
     });

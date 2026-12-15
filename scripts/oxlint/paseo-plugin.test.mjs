@@ -300,3 +300,76 @@ test("repository config enforces no-raw-settings-row across packages/app/src wit
     assert.match(rejected.output, /no-raw-settings-row/);
   }
 });
+
+for (const source of [
+  'import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store"; export { useActiveWorkspaceSelection };',
+  'import { useActiveWorkspaceRef } from "@/stores/navigation-active-workspace-store"; export { useActiveWorkspaceRef };',
+  'import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive"; export { useActiveWorkspaceArchive };',
+  'import { getFocusedWorkspaceSelection } from "@/navigation/workspace-route-navigation"; export { getFocusedWorkspaceSelection };',
+  'import { useLocalSearchParams } from "expo-router"; export { useLocalSearchParams };',
+  'import { usePathname } from "expo-router"; export { usePathname };',
+  'export { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";',
+]) {
+  test(`active workspace / route import below deck is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-active-workspace-below-deck");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-active-workspace-below-deck/);
+    assert.match(result.output, /WorkspaceRef/);
+  });
+}
+
+for (const source of [
+  "export function key(serverId: string, workspaceId: string) { return `${serverId}:${workspaceId}`; }",
+  "export function key(normalizedServerId: string, normalizedWorkspaceId: string) { return `prefix:${normalizedServerId}:${normalizedWorkspaceId}:tab`; }",
+  "export function key(ref: { serverId: string; workspaceId: string }) { return `${ref.serverId}:${ref.workspaceId}`; }",
+  'export function key(serverId: string, workspaceId: string | null) { return `${serverId}:${workspaceId ?? ""}`; }',
+]) {
+  test(`inline workspace key template below deck is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-active-workspace-below-deck");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-active-workspace-below-deck/);
+    assert.match(result.output, /WorkspaceRef\.key/);
+  });
+}
+
+test("WorkspaceRef usage, type-only imports, and non-workspace key templates are allowed below deck", () => {
+  const result = lint(
+    'import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";\n' +
+      'import { useWorkspaceRef } from "@/workspace/context";\n' +
+      "export type Selection = ActiveWorkspaceSelection;\n" +
+      "export function keys(serverId: string, agentId: string, tabId: string) {\n" +
+      "  const ref = useWorkspaceRef();\n" +
+      "  return [`${ref.key}:${tabId}`, `${serverId}:${agentId}`];\n" +
+      "}\n",
+    "paseo/no-active-workspace-below-deck",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("repository config enforces no-active-workspace-below-deck in workspace subtree only", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const source =
+    'import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";\n' +
+    "export { useActiveWorkspaceSelection };\n";
+  for (const filename of [
+    "packages/app/src/screens/workspace/probe.tsx",
+    "packages/app/src/panels/probe.tsx",
+    "packages/app/src/composer/probe.tsx",
+    "packages/app/src/agent-stream/probe.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-active-workspace-below-deck/);
+  }
+  for (const filename of [
+    "packages/app/src/app/_layout.tsx",
+    "packages/app/src/command-center/probe.tsx",
+    "packages/app/src/shell-layout/probe.ts",
+  ]) {
+    const allowed = lintWithConfig(source, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});

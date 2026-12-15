@@ -15,7 +15,7 @@ import { terminalTabLabel } from "@/panels/tab-labels";
 import { queryClient } from "@/data/query-client";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory, useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -91,7 +91,7 @@ function TerminalPanel() {
     }
     showExplorerSidebar({
       isCompact,
-      workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+      workspaceKey: parseWorkspaceRef({ serverId, workspaceId })?.key ?? null,
     });
   }, [isCompact, serverId, workspaceId, workspaceDirectory]);
   const handleOpenBrowserUrl = useCallback(

@@ -53,14 +53,14 @@ import {
   useSheetPaneBridge,
   type SheetPaneHost,
 } from "@/screens/workspace/sheet-pane";
+import { useWorkspaceRef, WorkspaceProvider } from "@/workspace/context";
+import { workspaceRef } from "@/workspace/ref";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAssistantFileLinkActions, type InlinePathTarget } from "@/assistant-file-links";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const WORKSPACE_REF = workspaceRef("host", "workspace");
 const SHEET_PANE_HOST: SheetPaneHost = {
-  workspaceKey: "host:workspace",
-  serverId: "host",
-  workspaceId: "workspace",
   isWorkspaceFocused: true,
   buildContent: () => {
     throw new Error("The environment probe builds no pane content");
@@ -168,6 +168,7 @@ describe("workspace sheet environment", () => {
     const opened: Array<{ root: string; path: string }> = [];
     function useEnvironment() {
       return {
+        workspace: useWorkspaceRef(),
         session: useComposerEditingSession("chat"),
         cache: useDiffDocumentWorkspaceCache(),
         files: useAssistantFileLinkEnvironment(),
@@ -192,9 +193,11 @@ describe("workspace sheet environment", () => {
     }
     function Capture() {
       return (
-        <SheetPaneHostProvider value={SHEET_PANE_HOST}>
-          <CaptureBridge />
-        </SheetPaneHostProvider>
+        <WorkspaceProvider workspace={WORKSPACE_REF}>
+          <SheetPaneHostProvider value={SHEET_PANE_HOST}>
+            <CaptureBridge />
+          </SheetPaneHostProvider>
+        </WorkspaceProvider>
       );
     }
     function Source({ workspaceRoot, active }: { workspaceRoot: string; active: boolean }) {
@@ -236,6 +239,8 @@ describe("workspace sheet environment", () => {
       <QueryClientProvider client={queryClient}>{bridge(sheetContent)}</QueryClientProvider>,
     );
     const pane = observations.get("pane")!;
+    expect(observations.get("sheet")?.workspace).toBe(WORKSPACE_REF);
+    expect(observations.get("sheet")?.workspace).toBe(pane.workspace);
     expect(observations.get("sheet")?.session).toBe(pane.session);
     expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/before");

@@ -20,7 +20,8 @@ import {
   type WorkspaceTabLaunchItem,
   type WorkspaceTabLaunchPurpose,
 } from "@/workspace-tabs/launcher";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import type { PaneHost } from "@/panels/panel-manifest";
 import type { PanelIconProps } from "@/panels/panel-registry";
 
@@ -104,20 +105,13 @@ export function WorkspaceNewTabMenuContent({
 }) {
   const { t } = useTranslation();
   const showRecoveryRows = host === "main" && Boolean(workspaceId);
-  const workspaceKey = useMemo(
-    () =>
-      showRecoveryRows && workspaceId
-        ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
-        : null,
+  const workspace = useMemo(
+    () => (showRecoveryRows && workspaceId ? parseWorkspaceRef({ serverId, workspaceId }) : null),
     [serverId, showRecoveryRows, workspaceId],
   );
+  const workspaceKey = workspace?.key ?? null;
   const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspaceKey);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => (showRecoveryRows && workspaceId ? { serverId, workspaceId } : null),
-      [serverId, showRecoveryRows, workspaceId],
-    ),
-  );
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   const handleReopenClosedTab = useCallback(() => {
     if (workspaceKey) {
       void reopenClosedWorkspaceTab(workspaceKey);

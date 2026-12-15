@@ -117,7 +117,8 @@ import {
   useSessionStore,
 } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { useActionHandler } from "@/actions";
@@ -881,9 +882,12 @@ function ChatAgentContent({
   const hasHydratedHistoryBefore =
     hasAppliedAuthoritativeHistory || replicaTimelineStatus === "painted";
 
+  const workspaceKey = parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
   const focusRequest = useWorkspaceLayoutStore((state) => {
     const request = state.focusRequest;
-    return request?.workspaceKey === `${serverId}:${workspaceId}` && request.tabId === tabId
+    return workspaceKey !== null &&
+      request?.workspaceKey === workspaceKey &&
+      request.tabId === tabId
       ? request
       : null;
   });
@@ -1946,6 +1950,7 @@ function PaneAgentComposer(props: AgentComposerProps) {
   const paneContext = usePaneContext();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const { workspaceId, tabId, retargetCurrentTab } = paneContext;
+  const workspaceKey = parseWorkspaceRef({ serverId, workspaceId })?.key ?? null;
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);
   const hideWorkspaceAgent = useWorkspaceLayoutStore((state) => state.hideAgent);
@@ -1966,11 +1971,11 @@ function PaneAgentComposer(props: AgentComposerProps) {
       }
       openWorkspaceChanges({
         isCompact: isCompactFormFactor,
-        workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+        workspaceKey,
         preferences: openInSidePane,
       });
     },
-    [isCompactFormFactor, openInSidePane, serverId, workspaceId],
+    [isCompactFormFactor, openInSidePane, workspaceKey],
   );
 
   const handleClientSlashCommand = useCallback(
@@ -1980,7 +1985,6 @@ function PaneAgentComposer(props: AgentComposerProps) {
         throw new Error("Agent not found");
       }
 
-      const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
       if (workspaceKey) {
         unpinWorkspaceAgent(workspaceKey, agentId);
         hideWorkspaceAgent(workspaceKey, agentId);
@@ -2007,7 +2011,7 @@ function PaneAgentComposer(props: AgentComposerProps) {
       serverId,
       tabId,
       unpinWorkspaceAgent,
-      workspaceId,
+      workspaceKey,
     ],
   );
 
