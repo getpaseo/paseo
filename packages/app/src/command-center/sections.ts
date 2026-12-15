@@ -80,7 +80,7 @@ export interface CommandCenterSectionsInput {
 
 function recentWorkspacesSection(input: CommandCenterSectionsInput): CommandCenterResultSection {
   const recent = input
-    .rankWorkspaces(input.workspaces, "", input.visitOrder)
+    .rankWorkspaces({ workspaces: input.workspaces, query: "", visitOrder: input.visitOrder })
     .filter((workspace) => workspace.id !== input.currentWorkspaceId && !workspace.background)
     .slice(0, RECENT_WORKSPACE_LIMIT);
   return {
@@ -103,7 +103,11 @@ function workspacesSection(input: CommandCenterSectionsInput): CommandCenterResu
     band: PINNED_SECTION_BAND,
     rank: 2,
     title: input.titles.workspaces,
-    results: input.rankWorkspaces(listed, input.query, input.visitOrder),
+    results: input.rankWorkspaces({
+      workspaces: listed,
+      query: input.query,
+      visitOrder: input.visitOrder,
+    }),
   };
 }
 

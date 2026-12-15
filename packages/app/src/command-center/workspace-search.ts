@@ -46,24 +46,21 @@ function visitKey(workspace: { serverId: string; workspaceId: string }): string 
   return `${workspace.serverId}:${workspace.workspaceId}`;
 }
 
-function compareByVisit(
-  visits: VisitRanks,
-  left: CommandCenterWorkspaceResult,
-  right: CommandCenterWorkspaceResult,
-): number {
-  const leftRank = visits.get(visitKey(left)) ?? Number.POSITIVE_INFINITY;
-  const rightRank = visits.get(visitKey(right)) ?? Number.POSITIVE_INFINITY;
-  // Infinity - Infinity is NaN; two unvisited workspaces tie.
-  return leftRank === rightRank ? 0 : leftRank - rightRank;
+/** Visited workspaces come first, most recently visited first; two unvisited workspaces tie. */
+function visitComparator(visits: VisitRanks) {
+  return (left: CommandCenterWorkspaceResult, right: CommandCenterWorkspaceResult): number => {
+    const leftRank = visits.get(visitKey(left)) ?? Number.POSITIVE_INFINITY;
+    const rightRank = visits.get(visitKey(right)) ?? Number.POSITIVE_INFINITY;
+    // Infinity - Infinity is NaN, so equal ranks are decided here.
+    return leftRank === rightRank ? 0 : leftRank - rightRank;
+  };
 }
 
 /** Visit order first, then status recency for workspaces the visit order does not separate. */
-function compareByVisitThenRecency(
-  visits: VisitRanks,
-  left: CommandCenterWorkspaceResult,
-  right: CommandCenterWorkspaceResult,
-): number {
-  return compareByVisit(visits, left, right) || compareByRecency(left, right);
+function visitThenRecencyComparator(visits: VisitRanks) {
+  const compareByVisit = visitComparator(visits);
+  return (left: CommandCenterWorkspaceResult, right: CommandCenterWorkspaceResult): number =>
+    compareByVisit(left, right) || compareByRecency(left, right);
 }
 
 /** How a row matched: its class decides first, its score within the class. */
@@ -112,7 +109,10 @@ function compareCandidates(left: Candidate, right: Candidate): number {
  * omitted so workspaces do not flip mid-word as a prefix finishes a word or title.
  */
 function compareScoredWorkspaces(
-  visits: VisitRanks,
+  compareByVisitThenRecency: (
+    left: CommandCenterWorkspaceResult,
+    right: CommandCenterWorkspaceResult,
+  ) => number,
   left: ScoredWorkspace,
   right: ScoredWorkspace,
 ): number {
@@ -124,7 +124,7 @@ function compareScoredWorkspaces(
     if (classDelta !== 0) return classDelta;
   }
   if (left.via !== right.via) return left.via - right.via;
-  return compareByVisitThenRecency(visits, left.workspace, right.workspace);
+  return compareByVisitThenRecency(left.workspace, right.workspace);
 }
 
 interface AgentMatch extends Candidate {
@@ -147,11 +147,11 @@ function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): Age
   return best;
 }
 
-export type WorkspaceRanker = (
-  workspaces: readonly CommandCenterWorkspaceResult[],
-  query: string,
-  visitOrder?: WorkspaceVisitOrder,
-) => readonly CommandCenterWorkspaceResult[];
+export type WorkspaceRanker = (input: {
+  workspaces: readonly CommandCenterWorkspaceResult[];
+  query: string;
+  visitOrder?: WorkspaceVisitOrder;
+}) => readonly CommandCenterWorkspaceResult[];
 
 /**
  * Rank workspaces for a query, best match first. A workspace matches on its own title, project,
@@ -202,7 +202,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     }
   >();
 
-  return (workspaces, query, visitOrder = NO_VISITS) => {
+  return ({ workspaces, query, visitOrder = NO_VISITS }) => {
     const last = rankings.get(workspaces);
     if (last?.query === query && last.visitOrder === visitOrder) return last.ranked;
     const ranked = rank(workspaces, query, visitOrder);
@@ -218,9 +218,8 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     const visits: VisitRanks = new Map(
       visitOrder.map((visit, position) => [visitKey(visit), position]),
     );
-    if (!query.trim()) {
-      return [...workspaces].sort((left, right) => compareByVisitThenRecency(visits, left, right));
-    }
+    const compareByVisitThenRecency = visitThenRecencyComparator(visits);
+    if (!query.trim()) return [...workspaces].sort(compareByVisitThenRecency);
 
     const changeRequestNumber = parseChangeRequestQuery(query);
     const matches: ScoredWorkspace[] = [];
@@ -246,7 +245,7 @@ export function createWorkspaceRanker(): WorkspaceRanker {
         matches.push({ workspace, via: OWN_MATCH, candidate: own, agent: null, changeRequestHit });
       }
     }
-    matches.sort((left, right) => compareScoredWorkspaces(visits, left, right));
+    matches.sort((left, right) => compareScoredWorkspaces(compareByVisitThenRecency, left, right));
     return matches.map((match) =>
       match.agent ? matchedThrough(match.workspace, match.agent) : match.workspace,
     );
