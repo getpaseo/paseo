@@ -1049,3 +1049,72 @@ describe("daemon tools config wire compatibility", () => {
     expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
   });
 });
+
+describe("provider snapshot extends wire compatibility", () => {
+  test("new apps read extends when sent and accept older daemons omitting extends", () => {
+    const legacyEntry = {
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    };
+    const newerEntry = {
+      ...legacyEntry,
+      extends: "claude",
+    };
+
+    const legacyParsed = SessionOutboundMessageSchema.parse({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-legacy",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [legacyEntry],
+      },
+    });
+    expect(legacyParsed.type).toBe("get_providers_snapshot_response");
+    if (legacyParsed.type === "get_providers_snapshot_response") {
+      expect(legacyParsed.payload.entries[0]).not.toHaveProperty("extends");
+    }
+
+    const newerParsed = SessionOutboundMessageSchema.parse({
+      type: "providers_snapshot_update",
+      payload: {
+        cwd: "/repo",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [newerEntry],
+      },
+    });
+    expect(newerParsed.type).toBe("providers_snapshot_update");
+    if (newerParsed.type === "providers_snapshot_update") {
+      expect(newerParsed.payload.entries[0]?.extends).toBe("claude");
+    }
+  });
+
+  test("older clients without extends ignore extends on incoming provider snapshots", () => {
+    const LegacyProviderSnapshotEntrySchema = z.object({
+      provider: z.string(),
+      status: z.enum(["ready", "loading", "unavailable", "error"]),
+      enabled: z.boolean().optional().default(true),
+      source: z.enum(["builtin", "custom"]).optional(),
+      label: z.string().optional(),
+      iconSvg: z.string().optional(),
+    });
+    const parsed = LegacyProviderSnapshotEntrySchema.parse({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      extends: "claude",
+      label: "Claude (Work)",
+    });
+
+    expect(parsed).toEqual({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    });
+  });
+});

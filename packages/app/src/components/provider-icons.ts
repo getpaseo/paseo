@@ -1,5 +1,5 @@
 import { useStore } from "zustand";
-import { providerSnapshotIcons } from "@/data/provider-icons";
+import { providerSnapshotIcons, type SnapshotProviderIcon } from "@/data/provider-icons";
 import Bot from "lucide-react-native/icons/bot";
 import { createElement, useCallback, type ComponentType } from "react";
 import { SvgXml } from "react-native-svg";
@@ -86,8 +86,11 @@ function getSnapshotProviderIcon(provider: string, svg: string): ProviderIconCom
   return component;
 }
 
-function resolveProviderIcon(provider: string, svg?: string): ProviderIconComponent {
-  const name = resolveProviderIconName(provider, svg);
+function resolveProviderIcon(provider: string, icon?: SnapshotProviderIcon): ProviderIconComponent {
+  const name =
+    typeof icon === "string"
+      ? resolveProviderIconName(provider, icon)
+      : resolveProviderIconName(icon?.extends ?? provider);
   if (name.kind === "builtin") {
     return BUILTIN_PROVIDER_ICONS[name.id];
   }
@@ -101,10 +104,10 @@ function resolveProviderIcon(provider: string, svg?: string): ProviderIconCompon
 }
 
 export function useProviderIcon(provider: string, serverId?: string | null): ProviderIconComponent {
-  const svg = useStore(providerSnapshotIcons, (state) =>
+  const icon = useStore(providerSnapshotIcons, (state) =>
     serverId ? state.get(serverId)?.get(provider) : undefined,
   );
-  return resolveProviderIcon(provider, svg);
+  return resolveProviderIcon(provider, icon);
 }
 
 /** Subscribe once for consumers that render a collection of providers. */

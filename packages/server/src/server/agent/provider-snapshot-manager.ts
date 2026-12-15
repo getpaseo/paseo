@@ -1302,6 +1302,9 @@ export class ProviderSnapshotManager {
             ? { error: definition.configurationError }
             : {}),
           source: custom ? "custom" : "builtin",
+          ...(definition.derivedFromProviderId
+            ? { extends: definition.derivedFromProviderId }
+            : {}),
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,

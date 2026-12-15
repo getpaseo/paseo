@@ -522,7 +522,65 @@ describe("ProviderSnapshotManager public surface", () => {
     try {
       expect(manager.hasProvider("claude")).toBe(true);
       expect(manager.hasProvider("zai-claude")).toBe(true);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      expect(entries).toContainEqual(
+        expect.objectContaining({ provider: "zai-claude", extends: "claude", source: "custom" }),
+      );
+      expect(entries.find((entry) => entry.provider === "claude")).not.toHaveProperty("extends");
       expect(manager.hasProvider("not-a-provider" as AgentProvider)).toBe(false);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("derived plugin providers emit extends and inherit base iconSvg while non-derived entries omit extends", () => {
+    const iconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    const registration: ProviderRegistration = {
+      id: "icon-provider",
+      label: "Icon Provider",
+      icon: iconSvg,
+      async connect() {
+        throw new Error("not opened by this test");
+      },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "icon-work": { extends: "icon-provider", label: "Icon Work", enabled: true },
+        "custom-acp": {
+          extends: "acp",
+          label: "Custom ACP",
+          command: ["custom-acp", "--acp"],
+          enabled: true,
+        },
+        "missing-base": {
+          extends: "missing-plugin",
+          label: "Missing Base",
+          enabled: true,
+        },
+      },
+    });
+
+    try {
+      manager.replacePluginProviders([registration]);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const byId = new Map(entries.map((entry) => [entry.provider, entry]));
+
+      expect(byId.get("icon-provider")).toMatchObject({
+        provider: "icon-provider",
+        iconSvg,
+      });
+      expect(byId.get("icon-provider")).not.toHaveProperty("extends");
+
+      expect(byId.get("icon-work")).toMatchObject({
+        provider: "icon-work",
+        extends: "icon-provider",
+        iconSvg,
+        source: "custom",
+      });
+
+      expect(byId.get("custom-acp")).not.toHaveProperty("extends");
+      expect(byId.get("missing-base")).not.toHaveProperty("extends");
     } finally {
       manager.destroy();
     }
