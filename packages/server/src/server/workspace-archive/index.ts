@@ -147,12 +147,10 @@ export function createWorkspaceArchive(
             error: `Workspace not found: ${workspaceId}`,
           };
         }
-        if (persisted?.archivedAt) {
-          return {
-            workspaceId,
-            warnings: [],
-            error: "Workspace is already archived",
-          };
+        if (persisted?.archivedAt && !activeRecord) {
+          // An Undo may have queued a restore behind this workspace's archive. The archive runs
+          // its checks after that restore, and reports `blocked` if anything would be lost.
+          return { workspaceId, warnings: [], error: null };
         }
         const record = activeRecord ?? persisted!;
         const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);

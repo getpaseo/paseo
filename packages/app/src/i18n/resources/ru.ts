@@ -1108,6 +1108,13 @@ export const ru: TranslationResources = {
             "Будет остановлен {{count}} работающий агент (отмена не возобновит остановленный ход)",
           runningAgents:
             "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
+          uncommittedFileDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          uncommittedFilesDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          folderItemsDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          checkFailed: "Не удалось проверить рабочее пространство: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1586,6 +1593,8 @@ export const ru: TranslationResources = {
         archivedCount: "Архивировано рабочих пространств: {{count}}",
         undoArchive: "Отменить",
         undoArchiveFailed: "Не удалось отменить архивацию",
+        archivedDirectoryLeftBehind:
+          "Рабочее пространство архивировано. Его папка осталась на диске: {{path}}",
       },
     },
   },

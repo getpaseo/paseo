@@ -1110,6 +1110,13 @@ export const ptBR: TranslationResources = {
             "{{count}} agente em execução será interrompido (Desfazer não retoma um turno interrompido)",
           runningAgents:
             "{{count}} agentes em execução serão interrompidos (Desfazer não retoma um turno interrompido)",
+          uncommittedFileDeleted: "{{count}} arquivo sem commit será excluído permanentemente",
+          uncommittedFilesDeleted: "{{count}} arquivos sem commit serão excluídos permanentemente",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "{{count}} item da pasta será excluído permanentemente",
+          folderItemsDeleted: "{{count}} itens da pasta serão excluídos permanentemente",
+          checkFailed: "Não foi possível verificar este workspace: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1583,6 +1590,8 @@ export const ptBR: TranslationResources = {
         archivedCount: "{{count}} workspaces arquivados",
         undoArchive: "Desfazer",
         undoArchiveFailed: "Não foi possível desfazer o arquivamento",
+        archivedDirectoryLeftBehind:
+          "Workspace arquivado. A pasta dele continua no disco: {{path}}",
       },
     },
   },

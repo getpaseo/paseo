@@ -1100,6 +1100,13 @@ export const ja: TranslationResources = {
             "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
           runningAgents:
             "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          uncommittedFileDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          uncommittedFilesDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          reasonWithDiffStat: "{{reason}}（{{diffStat}}）",
+          folderItemDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          folderItemsDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          checkFailed: "このワークスペースを確認できませんでした: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1570,6 +1577,8 @@ export const ja: TranslationResources = {
         archivedCount: "{{count}}件のワークスペースをアーカイブしました",
         undoArchive: "元に戻す",
         undoArchiveFailed: "アーカイブを元に戻せませんでした",
+        archivedDirectoryLeftBehind:
+          "ワークスペースをアーカイブしました。フォルダーはディスクに残っています: {{path}}",
       },
     },
   },

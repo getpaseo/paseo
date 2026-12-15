@@ -1,5 +1,5 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { ReactNode } from "react";
+import { isValidElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ToastApi, ToastShowOptions } from "@/components/toast-host";
 import { clearWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
@@ -12,6 +12,7 @@ import {
   undoLatestWorkspaceArchive,
   type UndoableWorkspaceArchiveClient,
 } from "@/workspace/archive-undo";
+import { WorkspaceArchiveBlockedError } from "@/workspace/workspace-archive";
 
 const SERVER_ID = "workspace-archive-undo-window";
 
@@ -85,6 +86,12 @@ function createToastHost() {
     },
     get shownVariant() {
       return shown?.options?.variant ?? null;
+    },
+    /** The text on the shown toast: a plain message, or the message the archived toast renders. */
+    get shownMessage() {
+      const content = shown?.content;
+      if (typeof content === "string") return content;
+      return isValidElement<{ message?: string }>(content) ? (content.props.message ?? null) : null;
     },
     timeOut: () => shown?.dismiss(),
   };
@@ -381,6 +388,61 @@ describe("archiveWorkspacesWithUndo", () => {
 
     toast.timeOut();
     expect(committed).toEqual(["a", "b"]);
+  });
+
+  it("notes on the Undo toast a directory the host archived but could not remove", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    host.finishArchive("a", {
+      directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY: resource busy" },
+    });
+    await archive;
+
+    expect({
+      toast: toast.shownTestID,
+      variant: toast.shownVariant,
+      message: toast.shownMessage,
+      undone: undoLatestWorkspaceArchive(),
+    }).toEqual({
+      toast: "workspace-archived-toast",
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+      undone: true,
+    });
+  });
+
+  it("shows the directory left behind on its own toast once Undo has closed", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    toast.timeOut();
+    host.finishArchive("a", {
+      directoryLeftBehind: { path: "/repo/project/a", reason: "EBUSY" },
+    });
+    await archive;
+
+    expect({ variant: toast.shownVariant, message: toast.shownMessage }).toEqual({
+      variant: "warning",
+      message: "Workspace archived. Its folder is still on disk: /repo/project/a",
+    });
+  });
+
+  it("hands a blocked archive back with the host's warnings and closes its toast", async () => {
+    const host = createClient();
+    const toast = createToastHost();
+    const warnings = [{ code: "agents.running", params: { count: 1 }, message: "1 agent." }];
+
+    const archive = startArchive({ host, toast, workspaceId: "a", committed: [] });
+    host.finishArchive("a", { error: "1 agent.", warnings });
+
+    await expect(archive).rejects.toBeInstanceOf(WorkspaceArchiveBlockedError);
+    expect({ toast: toast.shownTestID, row: storedWorkspace("a") }).toEqual({
+      toast: null,
+      row: workspace("a"),
+    });
   });
 
   it("restores only the failed workspace on partial failure and keeps undo open when surfacing the error", async () => {

@@ -1120,6 +1120,13 @@ export const es: TranslationResources = {
             "Se detendrá {{count}} agente en ejecución (Deshacer no puede reanudar un turno detenido)",
           runningAgents:
             "Se detendrán {{count}} agentes en ejecución (Deshacer no puede reanudar un turno detenido)",
+          uncommittedFileDeleted: "Se eliminará permanentemente {{count}} archivo sin confirmar",
+          uncommittedFilesDeleted: "Se eliminarán permanentemente {{count}} archivos sin confirmar",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Se eliminará permanentemente {{count}} elemento de la carpeta",
+          folderItemsDeleted: "Se eliminarán permanentemente {{count}} elementos de la carpeta",
+          checkFailed: "No se pudo comprobar este espacio de trabajo: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1593,6 +1600,8 @@ export const es: TranslationResources = {
         archivedCount: "{{count}} espacios de trabajo archivados",
         undoArchive: "Deshacer",
         undoArchiveFailed: "No se pudo deshacer el archivado",
+        archivedDirectoryLeftBehind:
+          "Espacio de trabajo archivado. Su carpeta sigue en el disco: {{path}}",
       },
     },
   },

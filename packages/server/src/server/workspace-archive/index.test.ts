@@ -201,6 +201,22 @@ describe("WorkspaceArchive safety engine", () => {
     expect(existsSync(worktree.worktreePath)).toBe(false);
   });
 
+  test("inspecting an archived workspace leaves the warnings to the archive", async () => {
+    // Undo queues a restore behind the archive's teardown, so the workspace is still archived when
+    // it is archived again. The archive checks the workspace once the restore has run.
+    const { paseoHome } = createGitRepo();
+    const { deps } = createDeps({ paseoHome, activeWorkspaces: [] });
+    deps.getWorkspace = async () =>
+      ({ workspaceId: "wks_restoring", archivedAt: "2026-12-15T00:00:00.000Z" }) as Awaited<
+        ReturnType<NonNullable<ArchiveDependencies["getWorkspace"]>>
+      >;
+    const archive = createWorkspaceArchive(deps);
+
+    expect(await archive.inspect(["wks_restoring"])).toEqual([
+      { workspaceId: "wks_restoring", warnings: [], error: null },
+    ]);
+  });
+
   test("evaluates willDispose against workspaces outside the inspected set for shared worktrees", async () => {
     const { repoDir, paseoHome } = createGitRepo();
     const worktree = await createWorktree({

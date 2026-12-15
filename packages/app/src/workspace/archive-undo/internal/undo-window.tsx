@@ -7,6 +7,8 @@ import {
   undoWorkspaceArchiveOptimistically,
   type WorkspaceArchiveTarget,
   type WorkspaceArchiveClient,
+  type WorkspaceArchiveOutcome,
+  type WorkspaceDirectoryLeftBehind,
 } from "@/workspace/workspace-archive";
 import { WorkspaceArchivedToast } from "./workspace-archived-toast";
 
@@ -32,6 +34,8 @@ interface UndoWindowEntry extends UndoableWorkspaceArchiveEntryInput {
   committed: boolean;
 }
 
+type ArchivedWorkspaceOutcome = Extract<WorkspaceArchiveOutcome, { status: "archived" }>;
+
 interface UndoWindowInput {
   entries: UndoWindowEntry[];
   toast: ToastApi;
@@ -56,7 +60,7 @@ class UndoWindow {
     this.showToast({ variant: "default" });
   }
 
-  private showToast(options: { message?: string; variant: "default" | "error" }): void {
+  private showToast(options: { message?: string; variant: "default" | "warning" | "error" }): void {
     const token = {};
     this.toastToken = token;
     const remainingCount = this.input.entries.filter((entry) => !entry.failed).length;
@@ -92,9 +96,27 @@ class UndoWindow {
   }
 
   /** The host finished archiving this entry. It commits now if undo is no longer offered. */
-  entryFinished(entry: UndoWindowEntry): void {
+  entryFinished(entry: UndoWindowEntry, outcome: ArchivedWorkspaceOutcome): void {
     entry.archived = true;
+    if (outcome.directoryLeftBehind) this.showDirectoryLeftBehind(outcome.directoryLeftBehind);
     if (this.phase === "closed") this.commitEntry(entry);
+  }
+
+  /**
+   * The workspace is archived but its directory is still on disk. Says so on the Undo toast while
+   * it is up, or on a toast of its own once it is gone.
+   */
+  private showDirectoryLeftBehind(directory: WorkspaceDirectoryLeftBehind): void {
+    if (this.phase === "undone") return;
+    // The host logs the reason. The toast names the folder, which is what you clean up.
+    const message = i18n.t("sidebar.workspace.toasts.archivedDirectoryLeftBehind", {
+      path: directory.path,
+    });
+    if (this.phase === "open" && latest === this) {
+      this.showToast({ message, variant: "warning" });
+      return;
+    }
+    this.input.toast.show(message, { variant: "warning" });
   }
 
   /** The archive failed on the host. Dismisses the toast once every entry has failed. */
@@ -209,7 +231,7 @@ export async function archiveWorkspacesWithUndo(input: {
         failures.push({ workspace: windowEntry.workspace, error });
         return;
       }
-      if (outcome === "archived") window.entryFinished(windowEntry);
+      if (outcome.status === "archived") window.entryFinished(windowEntry, outcome);
     }),
   );
 

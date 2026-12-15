@@ -1095,6 +1095,13 @@ export const ar: TranslationResources = {
             "سيتم إيقاف وكيل واحد قيد التشغيل ({{count}}) (لا يمكن للتراجع استئناف جولة متوقفة)",
           runningAgents:
             "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
+          uncommittedFileDeleted: "سيتم حذف {{count}} ملف غير مُودَع نهائيًا",
+          uncommittedFilesDeleted: "سيتم حذف {{count}} ملفات غير مُودَعة نهائيًا",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "سيتم حذف {{count}} عنصر في المجلد نهائيًا",
+          folderItemsDeleted: "سيتم حذف {{count}} عناصر في المجلد نهائيًا",
+          checkFailed: "تعذّر فحص مساحة العمل هذه: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1581,6 +1588,7 @@ export const ar: TranslationResources = {
         archivedCount: "تمت أرشفة {{count}} مساحات عمل",
         undoArchive: "تراجع",
         undoArchiveFailed: "تعذّر التراجع عن الأرشفة",
+        archivedDirectoryLeftBehind: "تمت أرشفة مساحة العمل. لا يزال مجلدها على القرص: {{path}}",
       },
     },
   },
