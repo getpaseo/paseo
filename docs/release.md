@@ -389,9 +389,11 @@ which build is newest, what to delete); the workflow only moves files.
     rejected/expired builds).
   - If a `0.999.0` build stays stuck in `WAITING_FOR_REVIEW`, run `nightly-ios.yml` manually with
     `replace_pending_review=true` to expire it before building a replacement.
-  - `ios_review.rb` filters `0.999.0` (`NIGHTLY_RESERVED_VERSION_PATTERN`) out of
-    `find_ios_builds`, `recent_ios_builds`, and `submit_review`, and `native-release-version.js`
-    reserves minor `999`, so an iOS Nightly binary can never be submitted to App Store review.
+  - `ios_review.rb` keeps `0.999.0` visible in `ios-review-status.yml` (`recent_ios_builds`
+    defaults `exclude_nightly: false`). At the same time, `find_ios_builds` filters out
+    `NIGHTLY_RESERVED_VERSION_PATTERN` (`*.999.*`), `wait_for_valid_build` and `submit_review`
+    refuse Nightly versions, and `native-release-version.js` reserves minor `999`, so no iOS
+    Nightly binary can ever be submitted to App Store review.
 - **Provenance.** The desktop and Android build runs attest their files, and npm attaches provenance
   to the packages. Both name the commit of the run that built them. Each build run fails when its
   commit is not the Nightly's commit. The run plans from `main`'s head, not the older commit a
@@ -410,6 +412,16 @@ which build is newest, what to delete); the workflow only moves files.
 - **Rotation.** The release keeps the files of the newest 7 Nightlies.
 - **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
   Automatic updates setting still decides whether it downloads and installs.
+
+### Morning Stable decision
+
+The morning Stable release pass weighs Nightly exposure and verification before proposing a release candidate:
+
+- **Evidence per change.** Read `nightly.json` on `0.0.0-nightly` to see when testers on each affected platform first received a user-facing change (`platforms.<platform>.availableAt`). Pair that timeline with significant follow-up changes since then, relevant user reports, QA, and dogfooding, and mark missing evidence `unknown`.
+- **Exposure window.** Treat roughly two to three days of Nightly exposure on affected platforms as useful evidence for a product change, and explain any reason to ship earlier or wait longer. Reassess a behavior whenever a significant follow-up change lands.
+- **Availability limits.** A pending TestFlight build (`pendingPlatforms.ios`) counts as zero iOS exposure, and build availability alone does not prove anyone used the change.
+- **Bug fixes.** Judge bug fixes by risk and test coverage. A fix can ship to Stable without waiting for a Nightly soak.
+- **Candidate and approval.** Choose the changes to ship first, then cut Stable from the right commit by cherry-picking or reverting as needed. Draft changelog notes strictly for the chosen Stable candidate. Existing Ship approval and the [Stable staged rollout](#staged-rollout-stable-channel) stay unchanged.
 
 ## Beta flow
 
