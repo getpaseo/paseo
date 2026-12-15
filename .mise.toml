@@ -1,10 +1,12 @@
 [vars]
 android_sdk_version = '{{ read_file(path=".tool-versions") | split(pat="android-sdk") | last | trim | split(pat="\n") | first | trim }}'
+# Windows has no HOME, and mise keeps its data under %LOCALAPPDATA% there.
+android_home = '{% if os() == "windows" %}{{ env.LOCALAPPDATA }}/mise{% else %}{{ env.HOME }}/.local/share/mise{% endif %}/installs/android-sdk/{{ vars.android_sdk_version }}'
 
 [env]
-ANDROID_HOME = "{{ env.HOME }}/.local/share/mise/installs/android-sdk/{{ vars.android_sdk_version }}"
+ANDROID_HOME = "{{ vars.android_home }}"
 _.path = [
-  "{{ env.HOME }}/.local/share/mise/installs/android-sdk/{{ vars.android_sdk_version }}/cmdline-tools/{{ vars.android_sdk_version }}/bin",
-  "{{ env.HOME }}/.local/share/mise/installs/android-sdk/{{ vars.android_sdk_version }}/platform-tools",
-  "{{ env.HOME }}/.local/share/mise/installs/android-sdk/{{ vars.android_sdk_version }}/emulator",
+  "{{ vars.android_home }}/cmdline-tools/{{ vars.android_sdk_version }}/bin",
+  "{{ vars.android_home }}/platform-tools",
+  "{{ vars.android_home }}/emulator",
 ]
