@@ -3150,23 +3150,42 @@ export async function getGitBlob({
   | { status: "missing" }
   | { status: "error"; error: string }
 > {
+  if (
+    ref.includes("\n") ||
+    ref.includes("\r") ||
+    filePath.includes("\n") ||
+    filePath.includes("\r")
+  ) {
+    return { status: "missing" };
+  }
   const spec = `${ref}:${filePath}`;
   try {
-    const sizeResult = await runGitCommand(["cat-file", "-s", spec], {
-      cwd,
-      acceptExitCodes: [0, 1, 128],
-    });
-    if (sizeResult.exitCode !== 0) {
+    // Resolve the moving ref+path once via --batch-check to an immutable blob OID and size
+    // so the size guard and byte read target the exact same object even if refs move.
+    const metaResult = await runGitCommand(
+      ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+      {
+        cwd,
+        input: `${spec}\n`,
+        acceptExitCodes: [0, 1, 128],
+      },
+    );
+    if (metaResult.exitCode !== 0) {
       return { status: "missing" };
     }
-    const size = parseInt(sizeResult.stdout.trim(), 10);
+    const metaMatch = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(metaResult.stdout.trim());
+    if (!metaMatch) {
+      return { status: "missing" };
+    }
+    const [, blobOid, sizeText] = metaMatch;
+    const size = parseInt(sizeText, 10);
     if (isNaN(size)) {
       return { status: "missing" };
     }
     if (size > maxBytes) {
       return { status: "too_large", size };
     }
-    const blobResult = await runGitCommandBytes(["cat-file", "-p", spec], {
+    const blobResult = await runGitCommandBytes(["cat-file", "-p", blobOid], {
       cwd,
       maxOutputBytes: maxBytes + 1024,
       acceptExitCodes: [0, 1, 128],

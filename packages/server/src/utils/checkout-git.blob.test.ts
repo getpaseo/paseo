@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, expect, test, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getGitBlob } from "./checkout-git.js";
@@ -24,12 +24,17 @@ describe("getGitBlob", () => {
     execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
 
-    // Create a dummy png file
+    // Create a dummy png file and a nested image inside a subdirectory
     writeFileSync(
       join(repoDir, "test.png"),
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     );
-    execFileSync("git", ["add", "test.png"], { cwd: repoDir });
+    mkdirSync(join(repoDir, "subdir"), { recursive: true });
+    writeFileSync(
+      join(repoDir, "subdir", "nested.png"),
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]),
+    );
+    execFileSync("git", ["add", "test.png", "subdir/nested.png"], { cwd: repoDir });
     execFileSync("git", ["commit", "-m", "add test image"], { cwd: repoDir });
   });
 
@@ -72,5 +77,26 @@ describe("getGitBlob", () => {
 
     assertBlobStatus(result, "too_large");
     expect(result.size).toBe(8);
+  });
+
+  test("resolves repo-relative paths from a subdirectory cwd and rejects trees", async () => {
+    const nested = await getGitBlob({
+      cwd: join(repoDir, "subdir"),
+      ref: "HEAD",
+      path: "subdir/nested.png",
+    });
+
+    assertBlobStatus(nested, "ok");
+    expect(nested.size).toBe(6);
+    expect(Buffer.from(nested.base64Data, "base64")).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02]),
+    );
+
+    const tree = await getGitBlob({
+      cwd: repoDir,
+      ref: "HEAD",
+      path: "subdir",
+    });
+    expect(tree.status).toBe("missing");
   });
 });
