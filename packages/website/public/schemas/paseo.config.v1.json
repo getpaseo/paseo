@@ -297,7 +297,7 @@
               "type": "boolean"
             },
             "tunnelProviderId": {
-              "description": "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens to stay true. null means none.",
+              "description": "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
               "anyOf": [
                 {
                   "type": "string",
@@ -325,11 +325,15 @@
               "type": "object",
               "properties": {
                 "bearerTokens": {
-                  "description": "Require a Bearer token created in Paseo. Defaults to true. When false, /mcp accepts requests without a token and grants them defaultPermissions.",
+                  "description": "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+                  "type": "boolean"
+                },
+                "oauth": {
+                  "description": "Let apps sign in over OAuth 2.1, approved by the owner from a connected device. Defaults to false.",
                   "type": "boolean"
                 },
                 "defaultPermissions": {
-                  "description": "Permissions granted to requests without a token while bearerTokens is false.",
+                  "description": "Permissions granted to every request while bearerTokens and oauth are both false.",
                   "type": "array",
                   "items": {
                     "type": "string",

@@ -14,9 +14,14 @@ export const McpServerTunnelStatusSchema = z.object({
 });
 
 export const McpServerAuthSettingsSchema = z.object({
-  /** When off, `/mcp` accepts requests without a token and grants them `defaultPermissions`. */
+  /** Static tokens the owner created in Paseo work. */
   bearerTokens: z.boolean(),
-  /** Permissions granted to unauthenticated requests while Bearer tokens are off. */
+  /**
+   * Apps can sign in over OAuth 2.1, approved by the owner from a connected device. Missing from
+   * daemons without `server_info.features.mcpServerOAuth`, where sign-in does not exist.
+   */
+  oauth: z.boolean().optional(),
+  /** Permissions granted to every request while both `bearerTokens` and `oauth` are off. */
   defaultPermissions: z.array(DaemonPermissionSchema),
 });
 
@@ -30,13 +35,32 @@ export const McpServerStatusSchema = z.object({
   auth: McpServerAuthSettingsSchema,
 });
 
+/** `token`: created by the owner in Paseo. `oauth`: issued to an app the owner approved. */
+export const McpServerAuthKindSchema = z.enum(["token", "oauth"]);
+
 export const McpServerCredentialSchema = z.object({
   id: z.string(),
   label: z.string(),
+  /** Missing from daemons without `server_info.features.mcpServerOAuth`, which only have tokens. */
+  authKind: McpServerAuthKindSchema.optional(),
+  /** Where a signed-in app's browser returned after approval. Null for tokens. */
+  redirectHost: z.string().nullable().optional(),
   permissions: z.array(DaemonPermissionSchema),
   createdAt: z.string(),
   lastUsedAt: z.string().nullable(),
   expiresAt: z.string().nullable(),
+});
+
+/** An app's sign-in waiting for the owner to approve or deny it. */
+export const McpServerApprovalSchema = z.object({
+  id: z.string(),
+  clientName: z.string(),
+  /** Where the app's browser returns once the owner decides. */
+  redirectHost: z.string(),
+  /** Shown on both the sign-in page and in Paseo, so the owner approves the right browser. */
+  verificationCode: z.string(),
+  createdAt: z.string(),
+  expiresAt: z.string(),
 });
 
 const McpServerPermissionsSchema = z.array(DaemonPermissionSchema).min(1).max(32);
@@ -64,6 +88,7 @@ export const McpServerStatusChangedSchema = z.object({
 
 export const McpServerConfigureAuthPatchSchema = z.object({
   bearerTokens: z.boolean().optional(),
+  oauth: z.boolean().optional(),
   defaultPermissions: McpServerDefaultPermissionsSchema.optional(),
 });
 
@@ -90,6 +115,8 @@ export const McpServerAccessListRequestSchema = z.object({
 
 const McpServerAccessSchema = z.object({
   credentials: z.array(McpServerCredentialSchema),
+  /** Sign-ins waiting for the owner. Missing from daemons without `mcpServerOAuth`. */
+  approvals: z.array(McpServerApprovalSchema).optional(),
 });
 
 export const McpServerAccessListResponseSchema = z.object({
@@ -134,12 +161,40 @@ export const McpServerCredentialsRevokeResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), credentialId: z.string(), revoked: z.boolean() }),
 });
 
+export const McpServerApprovalsDecideRequestSchema = z.object({
+  type: z.literal("mcp_server.approvals.decide.request"),
+  requestId: z.string(),
+  approvalId: z.string().min(1).max(256),
+  decision: z.enum(["approve", "deny"]),
+  /** Required to approve. */
+  permissions: McpServerPermissionsSchema.optional(),
+});
+
+export const McpServerApprovalsDecideResponseSchema = z.object({
+  type: z.literal("mcp_server.approvals.decide.response"),
+  payload: z.object({ requestId: z.string(), approvalId: z.string() }),
+});
+
+/** A one-time code the owner types into an app's sign-in page instead of approving in Paseo. */
+export const McpServerApprovalCodesCreateRequestSchema = z.object({
+  type: z.literal("mcp_server.approval_codes.create.request"),
+  requestId: z.string(),
+  permissions: McpServerPermissionsSchema,
+});
+
+export const McpServerApprovalCodesCreateResponseSchema = z.object({
+  type: z.literal("mcp_server.approval_codes.create.response"),
+  payload: z.object({ requestId: z.string(), code: z.string(), expiresAt: z.string() }),
+});
+
 export type McpServerTunnelStatus = z.infer<typeof McpServerTunnelStatusSchema>;
 export type McpServerAuthSettings = z.infer<typeof McpServerAuthSettingsSchema>;
 export type McpServerConfigureAuthPatch = z.infer<typeof McpServerConfigureAuthPatchSchema>;
 export type McpServerStatus = z.infer<typeof McpServerStatusSchema>;
 export type McpServerCredential = z.infer<typeof McpServerCredentialSchema>;
 export type McpServerAccess = z.infer<typeof McpServerAccessSchema>;
+export type McpServerAuthKind = z.infer<typeof McpServerAuthKindSchema>;
+export type McpServerApproval = z.infer<typeof McpServerApprovalSchema>;
 
 /**
  * Access presets the owner picks from. They expand into explicit permissions before they reach

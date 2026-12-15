@@ -733,7 +733,7 @@ describe("Command Center query tokenization", () => {
 
 describe("workspace ranking", () => {
   const rank = (rows: readonly CommandCenterWorkspaceResult[], query: string) =>
-    createWorkspaceRanker()(rows, query).map((row) => row.id);
+    createWorkspaceRanker()({ workspaces: rows, query }).map((row) => row.id);
 
   it("puts the best match first even when it sorts last alphabetically", () => {
     const rows = [

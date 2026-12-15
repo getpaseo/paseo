@@ -64,10 +64,13 @@ export function useCopy() {
 export function CopyBlock({
   label,
   value,
+  large = false,
   testID,
 }: {
   label: string;
   value: string;
+  /** For a short code the owner reads aloud or types on another device. */
+  large?: boolean;
   testID?: string;
 }) {
   const { t } = useTranslation();
@@ -84,7 +87,7 @@ export function CopyBlock({
   return (
     <Field label={label} trailing={copyButton}>
       <View style={styles.block}>
-        <Text selectable style={styles.mono} testID={testID}>
+        <Text selectable style={large ? styles.large : styles.mono} testID={testID}>
           {value}
         </Text>
       </View>
@@ -120,6 +123,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
+  },
+  large: {
+    color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.xl,
+    letterSpacing: 1,
+    textAlign: "center",
   },
   steps: { gap: theme.spacing[2] },
   step: { flexDirection: "row", gap: theme.spacing[2] },

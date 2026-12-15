@@ -7,6 +7,7 @@ export interface MobilePanelSelection {
   revision: number;
   /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
   immediate?: boolean;
+  closingWorkspaceSidebar?: boolean;
 }
 
 export interface DesktopSidebarState {
@@ -50,8 +51,17 @@ export function clampTreeRailWidth(width: number): number {
   return clampNumber(width, MIN_TREE_RAIL_WIDTH, MAX_TREE_RAIL_WIDTH);
 }
 
+// Keep the old pane inactive until the drawer reaches the center anchor. Reactivating
+// its header and composer during the slide can pause Fabric animation commits.
+export function selectPresentedMobilePanel(
+  state: Pick<PanelCoreState, "mobilePanel">,
+): MobilePanelView {
+  return state.mobilePanel.closingWorkspaceSidebar ? "agent-list" : state.mobilePanel.target;
+}
 export function selectIsAgentListOpen(state: PanelCoreState, input: PanelLayoutInput): boolean {
-  return input.isCompact ? state.mobilePanel.target === "agent-list" : state.desktop.agentListOpen;
+  return input.isCompact
+    ? selectPresentedMobilePanel(state) === "agent-list"
+    : state.desktop.agentListOpen;
 }
 
 /**

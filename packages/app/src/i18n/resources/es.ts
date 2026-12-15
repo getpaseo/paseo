@@ -233,6 +233,9 @@ export const es: TranslationResources = {
       removeBrowserElement: "Eliminar el archivo adjunto del elemento del navegador",
       openReview: "Abrir archivo adjunto de reseña",
       removeReview: "Eliminar archivo adjunto de reseña",
+      kindImage_one: "{{count}} imagen",
+      kindImage_other: "{{count}} imágenes",
+      untitledImage: "Imagen",
     },
     errors: {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
