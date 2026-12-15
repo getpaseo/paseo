@@ -934,6 +934,94 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
   }
 });
 
+it("reports the runtime unsafe to stop while a recurring schedule is pending", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt": {
+          const args = { CronExpression: "11 13 15 12 *", IsDaemon: true, MaxIterations: 1, Prompt: "ping" };
+          update({
+            sessionUpdate: "tool_call", toolCallId: "cron", name: "schedule",
+            args, status: "in_progress", kind: "other", title: "Run schedule", rawInput: args,
+          });
+          send({ id, result: { stopReason: "end_turn" } });
+          break;
+        }
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "session.can_stop_runtime"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    // Without this capability Paseo has no way to ask, so idle cleanup stops agy after an hour
+    // and its pending timers are lost.
+    expect(connection.capabilities).toContain("session.can_stop_runtime");
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "schedule-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Schedule a ping" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.turn",
+        sessionId: "test",
+        turnId: "acp:schedule-turn",
+        state: "completed",
+      });
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId: "probe",
+      sessionId: "test",
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.can_stop_runtime",
+        requestId: "probe",
+        sessionId: "test",
+        canStop: false,
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
 it("keeps a turn open for backgrounded run_command calls but not IsDaemon commands", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
