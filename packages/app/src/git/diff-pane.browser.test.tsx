@@ -305,6 +305,8 @@ function TouchReviewOverlayHarness({
   );
 }
 
+const TEST_WORKSPACE = workspaceRef("srv-1", "ws-1");
+
 describe("inactive DiffDocument unmounting", () => {
   it("unmounts DiffDocument when its RetainedPanel becomes inactive while preserving collapse and review draft state", async () => {
     const queryClient = seedWorkingDiffQueryClient();
@@ -335,8 +337,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient}>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               state={changesState}
@@ -490,8 +491,7 @@ describe("inactive DiffDocument unmounting", () => {
         <TestProviders queryClient={queryClient} withBottomClearance>
           <RetainedPanel active={active}>
             <ChangesSurface
-              serverId="srv-1"
-              workspaceId="ws-1"
+              workspace={TEST_WORKSPACE}
               cwd="/repo"
               presentation="diff"
               focusPath="src/second.ts"
@@ -725,8 +725,7 @@ describe("ChangesSurface worktree path translation", () => {
       root?.render(
         <TestProviders queryClient={input.queryClient}>
           <ChangesSurface
-            serverId="srv-1"
-            workspaceId="ws-1"
+            workspace={TEST_WORKSPACE}
             cwd={input.cwd}
             presentation="tree"
             onOpenFile={input.onOpenFile}

@@ -131,8 +131,7 @@ function ChangesPanel() {
     <View style={styles.container} testID={testID}>
       <RenderProfile id={profileId}>
         <ChangesSurface
-          serverId={serverId}
-          workspaceId={workspaceId}
+          workspace={workspace}
           cwd={cwd}
           enabled={isActive}
           presentation={presentation}

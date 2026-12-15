@@ -29,21 +29,18 @@ const feedbackScope = createReviewFeedbackScope();
 
 export function useReviewFeedback(input: {
   reviewDraftKey: string;
-  serverId: string;
-  workspace: WorkspaceRef | null;
+  workspace: WorkspaceRef;
   attachment: FeedbackAttachment | null;
 }) {
-  const { serverId, reviewDraftKey, workspace } = input;
+  const { reviewDraftKey, workspace } = input;
+  const { serverId, key: workspaceKey } = workspace;
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();
-  const workspaceKey = workspace?.key ?? null;
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const { settings } = useAppSettings();
   const comments = useReviewDraftComments(reviewDraftKey);
-  const layout = useWorkspaceLayoutStore((store) =>
-    workspaceKey ? store.layoutByWorkspace[workspaceKey] : undefined,
-  );
+  const layout = useWorkspaceLayoutStore((store) => store.layoutByWorkspace[workspaceKey]);
   // The adapter keeps live host and diff inputs available to commands without reconstructing the workflow.
   const live = useRef({
     client,
@@ -85,15 +82,13 @@ export function useReviewFeedback(input: {
               activeTurnBehavior,
             ),
           });
-          if (workspace) {
-            live.current.toast.show(
-              createElement(FeedbackSentMessage, {
-                recipient,
-                workspace,
-              }),
-              { variant: "success" },
-            );
-          }
+          live.current.toast.show(
+            createElement(FeedbackSentMessage, {
+              recipient,
+              workspace,
+            }),
+            { variant: "success" },
+          );
         },
         clearSent: (sentComments) =>
           clearSentReviewDraftComments({ key: reviewDraftKey, comments: sentComments }),
@@ -117,10 +112,8 @@ export function useReviewFeedback(input: {
   };
 }
 
-function readRecipients(workspaceKey: string | null): FeedbackRecipient[] {
-  const tabs = workspaceKey
-    ? useWorkspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)
-    : [];
+function readRecipients(workspaceKey: string): FeedbackRecipient[] {
+  const tabs = useWorkspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey);
   const descriptors = deriveWorkspaceTabModel({ tabs }).tabs;
   const recipients: FeedbackRecipient[] = [];
   for (const { descriptor } of descriptors) {

@@ -17,8 +17,7 @@ import { useWorkingDiffComparison } from "@/git/working-diff-comparison";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 interface UseWorkingDiffOptions {
-  serverId: string;
-  workspace: WorkspaceRef | null;
+  workspace: WorkspaceRef;
   cwd: string;
   ignoreWhitespace: boolean;
   enabled: boolean;
@@ -27,7 +26,6 @@ interface UseWorkingDiffOptions {
 }
 
 export function useWorkingDiff({
-  serverId,
   workspace,
   cwd,
   ignoreWhitespace,
@@ -35,7 +33,7 @@ export function useWorkingDiff({
   queryScope,
   presentation,
 }: UseWorkingDiffOptions) {
-  const workspaceId = workspace?.workspaceId;
+  const { serverId, workspaceId } = workspace;
   const {
     status,
     isLoading: isStatusLoading,
@@ -103,7 +101,6 @@ export function useWorkingDiff({
   });
 
   const reviewFeedback = useReviewFeedback({
-    serverId,
     workspace,
     reviewDraftKey,
     attachment: reviewAttachment,
