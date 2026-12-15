@@ -2161,6 +2161,89 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("clears a Codex thread without starting a model turn", async () => {
+    let count = 0;
+    const appServer = createFakeCodexAppServer({
+      "thread/start": () => ({ thread: { id: "thread-" + ++count } }),
+    });
+    const session = await createProviderWithFakeAppServer(appServer).createSession(createConfig());
+    try {
+      await session.getRuntimeInfo();
+      await session.startTurn("/clear");
+      expect(session.describePersistence()?.sessionId).toBe("thread-2");
+      expect(appServer.requests().some(({ method }) => method === "turn/start")).toBe(false);
+      await session.startTurn("/clear\nnext");
+      expect(session.describePersistence()?.sessionId).toBe("thread-3");
+      expect(appServer.requests().filter(({ method }) => method === "turn/start")).toMatchObject([
+        { params: { threadId: "thread-3", input: [{ text: "next" }] } },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a failed clear keeps the saved thread and never sends the follow-up", async () => {
+    let count = 0;
+    const appServer = createFakeCodexAppServer({
+      "thread/start": () => ({ thread: { id: "thread-" + ++count } }),
+      "thread/inject_items": () => {
+        if (count === 3) throw new Error("Cannot persist replacement thread");
+        return {};
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).createSession(createConfig());
+    try {
+      await session.startTurn("/clear");
+      const saved = session.describePersistence();
+      expect(saved?.sessionId).toBe("thread-2");
+      await expect(session.startTurn("/clear\nnext")).rejects.toThrow(
+        "Cannot persist replacement thread",
+      );
+      expect(session.describePersistence()).toEqual(saved);
+      expect(appServer.requests().some(({ method }) => method === "turn/start")).toBe(false);
+      await session.startTurn("continue");
+      expect(appServer.requests().find(({ method }) => method === "turn/start")).toMatchObject({
+        params: { threadId: "thread-2", input: [{ text: "continue" }] },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("resume replays the session boundaries and continues on the latest thread", async () => {
+    let count = 0;
+    const firstServer = createFakeCodexAppServer({
+      "thread/start": () => ({ thread: { id: "thread-" + ++count } }),
+    });
+    const first = await createProviderWithFakeAppServer(firstServer).createSession(createConfig());
+    await first.startTurn("/clear");
+    await first.startTurn("/clear");
+    const handle = first.describePersistence()!;
+    await first.close();
+    const server = createFakeCodexAppServer();
+    const resumed = await createProviderWithFakeAppServer(server).resumeSession(handle, {});
+    try {
+      expect(await Array.fromAsync(resumed.streamHistory())).toMatchObject([
+        {
+          type: "timeline",
+          item: { text: "Codex switched to a new session: thread-1 -> thread-2" },
+        },
+        {
+          type: "timeline",
+          item: { text: "Codex switched to a new session: thread-2 -> thread-3" },
+        },
+      ]);
+      await resumed.startTurn("after restart");
+      expect(server.requests().find(({ method }) => method === "turn/start")).toMatchObject({
+        params: { threadId: "thread-3", input: [{ text: "after restart" }] },
+      });
+      server.assertNoErrors();
+    } finally {
+      await resumed.close();
+    }
+  });
+
   test("reports a new thread only after Codex announces its first turn", async () => {
     const appServer = createFakeCodexAppServer();
     const session = await createProviderWithFakeAppServer(appServer).createSession(createConfig());

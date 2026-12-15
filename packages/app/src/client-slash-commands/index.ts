@@ -35,6 +35,17 @@ export const CLIENT_SLASH_COMMANDS: readonly ClientSlashCommand[] = [
   },
 ];
 
+// Codex owns /clear. Keep the existing draft action under its /new alias.
+const CODEX_CLIENT_COMMANDS = CLIENT_SLASH_COMMANDS.map((command) =>
+  command.name === "clear" ? { ...command, name: "new", aliases: [] } : command,
+);
+
+export function clientCommandsForProvider(
+  provider: string | undefined,
+): readonly ClientSlashCommand[] {
+  return provider === "codex" ? CODEX_CLIENT_COMMANDS : CLIENT_SLASH_COMMANDS;
+}
+
 const COMMAND_BY_NAME = new Map<string, ClientSlashCommand>();
 for (const command of CLIENT_SLASH_COMMANDS) {
   COMMAND_BY_NAME.set(command.name, command);

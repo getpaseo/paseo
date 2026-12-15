@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CLIENT_SLASH_COMMANDS,
+  clientCommandsForProvider,
   buildDraftAgentSetup,
   resolveClientSlashCommand,
 } from "@/client-slash-commands";
@@ -94,6 +95,24 @@ describe("resolveClientSlashCommand", () => {
     ).toBeNull();
     expect(resolveClientSlashCommand({ text: "hello /quit", hasAttachments: false })).toBeNull();
     expect(resolveClientSlashCommand({ text: "/quit", hasAttachments: true })).toBeNull();
+  });
+});
+
+describe("clientCommandsForProvider", () => {
+  it("leaves /clear to Codex and keeps /new as the immediate draft action", () => {
+    const commands = clientCommandsForProvider("codex");
+    expect(commands.flatMap((command) => [command.name, ...command.aliases])).not.toContain(
+      "clear",
+    );
+    expect(commands).toContainEqual(
+      expect.objectContaining({
+        name: "new",
+        execution: "immediate",
+        kind: "replace-agent-with-draft",
+      }),
+    );
+    expect(clientCommandsForProvider("claude")).toBe(CLIENT_SLASH_COMMANDS);
+    expect(clientCommandsForProvider(undefined)).toBe(CLIENT_SLASH_COMMANDS);
   });
 });
 

@@ -3862,6 +3862,30 @@ interface ConsumedRootCompaction {
   itemId?: string;
 }
 
+const PreviousThreadSchema = z.object({
+  id: z.string(),
+  saved: z.boolean(),
+  next: z.string(),
+  timestamp: z.string(),
+});
+
+function readPreviousThreads(
+  metadata: Record<string, unknown> | undefined,
+): z.infer<typeof PreviousThreadSchema>[] {
+  const value = metadata?.previousThreads;
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const parsed = PreviousThreadSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+const CLEAR_PREFIX = /^\/clear[ \t]*(?:\r?\n|$)/;
+
+function isClearPrompt(prompt: AgentPromptInput): prompt is `/clear${string}` {
+  return typeof prompt === "string" && CLEAR_PREFIX.test(prompt);
+}
+
 export class CodexAppServerAgentSession implements AgentSession {
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
@@ -3885,6 +3909,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // Codex writes a new thread's rollout at its first turn. Until then the thread exists only
   // in this app-server, so no other app-server can resume it and it is not reported.
   private savedThreadId: string | null = null;
+  private readonly previousThreads: z.infer<typeof PreviousThreadSchema>[] = [];
   private acceptedTurnId: string | null = null;
   private currentTurnId: string | null = null;
   private pendingForegroundTurnIdentification: {
@@ -4065,6 +4090,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.resumeHandle?.sessionId) {
       this.currentThreadId = this.resumeHandle.sessionId;
       this.savedThreadId = this.resumeHandle.sessionId;
+      this.previousThreads = readPreviousThreads(this.resumeHandle.metadata);
       this.historyIndexed = false;
       // Resuming can start a goal before the caller receives the session.
       if (this.initialResumePurpose === "interactive") this.startupEvents = [];
@@ -5067,6 +5093,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private async resolveTurnPrompt(prompt: AgentPromptInput): Promise<CodexPromptInput> {
+    const literal = this.pendingLiteralFollowUpPrompt;
+    this.pendingLiteralFollowUpPrompt = null;
+    if (typeof prompt === "string" && prompt === literal) return prompt;
+    const command = await this.resolveSlashCommandInvocation(prompt);
+    return command
+      ? this.buildCommandPromptInput(command.commandName, command.args)
+      : (await this.resolveMentionedSkills(prompt)).prompt;
+  }
+
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
@@ -5094,19 +5130,19 @@ export class CodexAppServerAgentSession implements AgentSession {
         throw new Error("Codex client not initialized");
       }
 
-      const isLiteralFollowUp =
-        typeof prompt === "string" &&
-        this.pendingLiteralFollowUpPrompt !== null &&
-        prompt === this.pendingLiteralFollowUpPrompt;
-      this.pendingLiteralFollowUpPrompt = null;
-
-      let effectivePrompt: CodexPromptInput = prompt;
-      if (!isLiteralFollowUp) {
-        const slashCommand = await this.resolveSlashCommandInvocation(prompt);
-        effectivePrompt = slashCommand
-          ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-          : (await this.resolveMentionedSkills(prompt)).prompt;
+      if (isClearPrompt(prompt)) {
+        await this.clearThread();
+        prompt = prompt.replace(CLEAR_PREFIX, "");
+        if (pendingStart.cancelRequested) throw new AgentTurnStartCanceledError();
+        if (!prompt.trim()) {
+          const turnId = this.createTurnId();
+          this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
+          this.emitEvent({ type: "turn_completed", provider: CODEX_PROVIDER });
+          return { turnId };
+        }
       }
+
+      const effectivePrompt = await this.resolveTurnPrompt(prompt);
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -5192,6 +5228,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       foregroundTurnId: string;
     },
   ): Promise<boolean> {
+    if (isClearPrompt(prompt)) return false;
     if (this.tryHandleOutOfBand(prompt)) {
       return false;
     }
@@ -5369,6 +5406,29 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    for (const { id, next, saved, timestamp } of this.previousThreads) {
+      if (saved && this.client) {
+        const { timeline } = await loadCodexThreadHistoryTimeline({
+          client: this.client,
+          threadId: id,
+          cwd: this.config.cwd ?? null,
+        });
+        for (const entry of timeline) {
+          yield {
+            type: "timeline",
+            provider: CODEX_PROVIDER,
+            item: entry.item,
+            timestamp: entry.timestamp,
+          };
+        }
+      }
+      yield {
+        type: "timeline",
+        provider: CODEX_PROVIDER,
+        item: this.switchMessage(id, next),
+        timestamp,
+      };
+    }
     const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
     this.stagedHistory = null;
     for (const event of history.providerSubagentEvents) {
@@ -5800,6 +5860,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
         asyncQuestions: this.asyncQuestions.serialize(),
+        ...(this.previousThreads.length ? { previousThreads: [...this.previousThreads] } : {}),
         ...(this.instructionSnapshot.describe(threadId)
           ? { paseoInstructionReceipt: this.instructionSnapshot.describe(threadId) }
           : {}),
@@ -6343,6 +6404,12 @@ export class CodexAppServerAgentSession implements AgentSession {
         : [];
     const builtin: AgentSlashCommand[] = [
       {
+        name: "clear",
+        description: "Start a fresh Codex thread in this chat and keep earlier messages visible",
+        argumentHint: "",
+        kind: "command",
+      },
+      {
         name: "compact",
         description: "Summarize conversation to prevent hitting the context limit",
         argumentHint: "",
@@ -6544,6 +6611,51 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.config.thinkingOptionId = thinkingOptionId;
     this.refreshResolvedCollaborationMode();
     return model;
+  }
+
+  private switchMessage(id: string, next: string): AgentTimelineItem {
+    return {
+      type: "assistant_message",
+      text: "Codex switched to a new session: " + id + " -> " + next,
+    };
+  }
+
+  private async clearThread(): Promise<void> {
+    if (!this.client) throw new Error("Codex client not initialized");
+    await this.ensureThread();
+    const id = this.currentThreadId;
+    if (!id) throw new Error("Missing current thread");
+    const { params } = this.buildThreadStartRequest(await this.applyDefaultModelAndThinking());
+    const response = toObjectRecord(await this.client.request("thread/start", params));
+    const next = nonEmptyString(toObjectRecord(response?.thread)?.id);
+    if (!next || next === id) throw new Error("Expected a new Codex thread");
+
+    // A thread without a rollout cannot be resumed after restart. No model turn is needed.
+    await this.client.request("thread/inject_items", {
+      threadId: next,
+      items: [{ type: "message", role: "developer", content: [{ type: "input_text", text: "" }] }],
+    });
+    const timestamp = new Date().toISOString();
+    this.previousThreads.push({ id, saved: this.savedThreadId === id, next, timestamp });
+    this.currentThreadId = next;
+    this.instructionSnapshot.recordNewThread(next);
+    this.stagedHistory = null;
+    this.historyIndexed = true;
+    this.resetCodexUserMessageTurns();
+    this.runningShellTurnIds.clear();
+    this.subAgentCallsByCallId.clear();
+    this.subAgentCallIdByChildThreadId.clear();
+    this.pendingSubAgentNotificationsByThreadId.clear();
+    this.latestUsage = undefined;
+    this.latestPlanResult = null;
+    this.pendingLiteralFollowUpPrompt = null;
+    this.markCurrentThreadSaved(next);
+    this.emitEvent({
+      type: "timeline",
+      provider: CODEX_PROVIDER,
+      item: this.switchMessage(id, next),
+      timestamp,
+    });
   }
 
   private async ensureThread(): Promise<void> {

@@ -17,7 +17,7 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
 import { resolveProviderLabel } from "@/utils/provider-definitions";
-import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
+import { clientCommandsForProvider, type ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
 import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
 import {
@@ -227,6 +227,7 @@ function mapCommandToOption(
 type AutocompleteMode = "command" | "file" | null;
 
 interface BuildAutocompleteOptionsInput {
+  provider: string | undefined;
   mode: AutocompleteMode;
   commands: AgentSlashCommand[];
   pluginCommands: readonly PluginClientSlashCommand[];
@@ -246,7 +247,7 @@ function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAu
       command,
     }));
     const rootCommands: AvailableCommand[] = mergeSlashCommandSources({
-      builtIn: CLIENT_SLASH_COMMANDS,
+      builtIn: clientCommandsForProvider(input.provider),
       plugins: input.pluginCommands,
       provider: input.commands,
       onPluginCollision(command, winner) {
@@ -444,7 +445,11 @@ function useCommandSourceNames(input: {
   isCommandMenuOpen: boolean;
   commandsState: CommandsState;
   pluginCommandCount: number;
-}): { providerLabel: string | null; pluginNames: ReadonlyMap<string, string> } {
+}): {
+  provider: string | undefined;
+  providerLabel: string | null;
+  pluginNames: ReadonlyMap<string, string>;
+} {
   const agentProvider = useSessionStore(
     (state) => state.sessions[input.serverId]?.agents?.get(input.agentId)?.provider,
   );
@@ -462,6 +467,7 @@ function useCommandSourceNames(input: {
     [pluginList.data],
   );
   return {
+    provider,
     providerLabel: provider ? resolveProviderLabel(provider, providerEntries) : null,
     pluginNames,
   };
@@ -578,7 +584,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const isVisible =
     canShowAutocomplete &&
     !(isCommandMenuOpen && commandsState === "loading" && !isLoadingRevealed);
-  const { providerLabel, pluginNames } = useCommandSourceNames({
+  const { provider, providerLabel, pluginNames } = useCommandSourceNames({
     serverId,
     agentId,
     draftConfig: queryDraftConfig,
@@ -635,6 +641,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     if (!isVisible) return { options: [], status: null };
     const buildOptions = () =>
       buildAutocompleteOptions({
+        provider,
         activeFileMention,
         commandFilterQuery,
         commands: commandsQuery.commands,
@@ -681,6 +688,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     mode,
     pluginClientSlashCommands,
     pluginNames,
+    provider,
     providerLabel,
     retryCommands,
     t,

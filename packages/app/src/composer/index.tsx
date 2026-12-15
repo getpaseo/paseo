@@ -1578,6 +1578,9 @@ function ComposerContentImpl({
   const runComposerClientCommand = useCallback(
     (text: string, hasAttachments: boolean): boolean => {
       const clientSlashCommand = resolveClientSlashCommand({ text, hasAttachments });
+      // Let Codex reset its thread inside this tab.
+      if (agentState.provider === "codex" && clientSlashCommand && text.trimEnd() === "/clear")
+        return false;
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) return true;
       const pluginSlashCommand = resolvePluginClientSlashCommand({
         text,
@@ -1587,7 +1590,12 @@ function ComposerContentImpl({
       runPluginClientSlashCommand(pluginSlashCommand, hasAttachments);
       return true;
     },
-    [pluginClientSlashCommands, runClientSlashCommand, runPluginClientSlashCommand],
+    [
+      agentState.provider,
+      pluginClientSlashCommands,
+      runClientSlashCommand,
+      runPluginClientSlashCommand,
+    ],
   );
 
   const { pickImages } = useImageAttachmentPicker();
