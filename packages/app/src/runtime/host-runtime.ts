@@ -23,6 +23,7 @@ import {
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
+  removeRoutedConnectionsFromProfiles,
   upsertHostConnectionInProfiles,
   registryHasConnection,
   relayConnectionFromOffer,
@@ -1939,6 +1940,8 @@ export class HostRuntimeController {
 }
 
 const REGISTRY_STORAGE_KEY = "@paseo:daemon-registry";
+/** Host metadata key (`paseo host add --metadata ephemeral=true`) that marks a sandbox-style host. */
+const HOST_EPHEMERAL_METADATA_KEY = "ephemeral";
 const LOCALHOST_FALLBACK_ENDPOINT = "localhost:6767";
 const DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS = 2500;
 const DEFAULT_PASSWORD_SUBMIT_TIMEOUT_MS = 10_000;
@@ -2622,7 +2625,11 @@ export class HostRuntimeStore {
   }
 
   async renameHost(serverId: string, label: string): Promise<void> {
-    await this.updateHost(serverId, (host) => ({ ...host, label }));
+    // A name the user typed belongs to them: the origin daemon's label stops replacing it.
+    await this.updateHost(serverId, ({ labelSource: _labelSource, ...host }) => ({
+      ...host,
+      label,
+    }));
   }
 
   async setHostPassword(serverId: string, password: string): Promise<void> {
@@ -2944,30 +2951,56 @@ export class HostRuntimeStore {
     )
       return;
     const observation = client.observeHosts();
+    // Every call carries a directory the connected origin published, so it is authoritative for
+    // which hosts that origin routes to. A disconnect or a missing snapshot never prunes.
     const apply = (directory: HostDirectory) => {
       if (this.hostObservations.get(serverId)?.client !== client) return;
+      const listedServerIds = new Set<string>();
+      let profiles = this.hosts;
       for (const target of directory.hosts) {
-        if (!target.serverId || target.serverId === serverId) continue;
-        const { profiles: next } = upsertHostConnectionInProfiles({
-          profiles: this.hosts,
-          serverId: target.serverId,
+        const targetServerId = target.serverId?.trim();
+        if (!targetServerId || targetServerId === serverId) continue;
+        listedServerIds.add(targetServerId);
+        profiles = upsertHostConnectionInProfiles({
+          profiles,
+          serverId: targetServerId,
           label: target.label ?? undefined,
+          ephemeral: target.metadata[HOST_EPHEMERAL_METADATA_KEY] === "true",
           connection: {
             id: `via:${serverId}`,
             type: "routed",
             originServerId: serverId,
           },
-        });
-        if (next !== this.hosts) {
-          this.setHostsAndSync(next);
-          void this.persistHosts();
+        }).profiles;
+      }
+      const pruned = removeRoutedConnectionsFromProfiles({
+        profiles,
+        originServerId: serverId,
+        listedServerIds,
+        // Connections this build can't read are the user's; they can't be shown, so keep the host.
+        retainServerIds: new Set(this.unreadableHosts.connectionsByServerId.keys()),
+      });
+      // One update and one write per directory, however many hosts it changes.
+      if (pruned.profiles !== this.hosts) {
+        // A host removed here is gone like `removeHost`, minus the push revocation: the daemon
+        // that held its registration no longer lists it.
+        for (const removedServerId of pruned.removedServerIds) {
+          this.onHostTrustReset(removedServerId);
+          this.unreadableHosts = forgetUnreadableHost(this.unreadableHosts, removedServerId);
         }
-        if (!this.fleetDirectoryDemand.has(target.serverId))
+        this.setHostsAndSync(pruned.profiles);
+        void this.persistHosts().catch((error) =>
+          console.error("[HostRuntime] Failed to persist host registry", error),
+        );
+      }
+      for (const targetServerId of listedServerIds) {
+        if (!this.fleetDirectoryDemand.has(targetServerId))
           this.fleetDirectoryDemand.set(
-            target.serverId,
-            this.acquireDirectoryDemand(target.serverId),
+            targetServerId,
+            this.acquireDirectoryDemand(targetServerId),
           );
       }
+      this.releaseFleetDemandWithoutRoute();
     };
     const unsubscribe = observation.subscribe({
       snapshot: apply,
@@ -2977,6 +3010,16 @@ export class HostRuntimeStore {
     });
     this.hostObservations.set(serverId, { client, observation, unsubscribe });
     void observation.ready.then(apply).catch(() => undefined);
+  }
+
+  /** Fleet demand follows routes: a host with no routed connection left stops being observed. */
+  private releaseFleetDemandWithoutRoute(): void {
+    for (const [demandServerId, release] of this.fleetDirectoryDemand) {
+      const host = this.hosts.find((candidate) => candidate.serverId === demandServerId);
+      if (host?.connections.some((connection) => connection.type === "routed")) continue;
+      release();
+      this.fleetDirectoryDemand.delete(demandServerId);
+    }
   }
 
   private syncSessionReplica(serverId: string, snapshot: HostRuntimeSnapshot): void {

@@ -44,6 +44,15 @@ connection candidates, including direct connections and routes discovered throug
 Adding a direct connection to a discovered host adds another candidate. If no candidate connects,
 the destination workspace keeps its existing disconnected or reconnecting behavior.
 
+The app keeps a discovered host in step with the directory its origin daemon publishes. While a host
+has only routed connections, it takes the daemon's label and follows its renames. Renaming it in the
+app or saving any other connection to it (direct, relay, SSH, or socket) ends that: the label is the user's from then on. Profiles
+saved before this behavior keep their label. A directory the connected origin publishes is
+authoritative: a host it no longer lists loses that origin's `via:` route, and the profile is removed
+when that was its last connection. A disconnect or a directory not yet received never removes
+anything. Host metadata `ephemeral=true` marks a sandbox-style host; the app stores it as optional
+`ephemeral` on the profile and shows no chrome for it.
+
 Finish notifications name the destination server and child agent. The caller's daemon owns durable
 subscription intent and restores observation through the same routed wait and permission observation
 used during ordinary operation. Restarting the caller's daemon does not imply that a remote child

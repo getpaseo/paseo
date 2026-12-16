@@ -9,6 +9,7 @@ import {
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
   relayConnectionFromOffer,
+  removeRoutedConnectionsFromProfiles,
   resolveActiveHostServerId,
   upsertHostConnectionInProfiles,
   writeHostRegistry,
@@ -837,5 +838,274 @@ describe("upsertHostConnectionInProfiles identity replacement", () => {
         connection: { id: "direct:127.0.0.1:6767", type: "directTcp", endpoint: "127.0.0.1:6767" },
       }).identityReplaced,
     ).toBe(false);
+  });
+});
+
+describe("routed host label and ephemeral discovery", () => {
+  const routeA: HostConnection = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+  const routeB: HostConnection = { id: "via:srv_b", type: "routed", originServerId: "srv_b" };
+  const directTcp: HostConnection = {
+    id: "direct:x:6767",
+    type: "directTcp",
+    endpoint: "x:6767",
+  };
+  const relay: HostConnection = {
+    id: "relay:relay.example.test:443",
+    type: "relay",
+    relayEndpoint: "relay.example.test:443",
+    daemonPublicKeyB64: "key",
+  };
+
+  function discover(
+    profiles: HostProfile[],
+    label: string | undefined,
+    options?: { route?: HostConnection; ephemeral?: boolean },
+  ): HostProfile[] {
+    return upsertHostConnectionInProfiles({
+      profiles,
+      serverId: "srv_x",
+      label,
+      connection: options?.route ?? routeA,
+      ...(options?.ephemeral === undefined ? {} : { ephemeral: options.ephemeral }),
+    }).profiles;
+  }
+
+  it("adopts the daemon label on first discovery and follows its renames", () => {
+    const first = discover([], "sandbox-1");
+    expect(first[0]).toMatchObject({ label: "sandbox-1", labelSource: "daemon" });
+
+    const renamed = discover(first, "sandbox-renamed");
+    expect(renamed[0]).toMatchObject({ label: "sandbox-renamed", labelSource: "daemon" });
+    expect(discover(renamed, "sandbox-renamed")).toBe(renamed);
+  });
+
+  it("keeps the last label when the daemon publishes none", () => {
+    const first = discover([], "sandbox-1");
+    expect(discover(first, undefined)).toBe(first);
+    expect(discover(first, "  ")).toBe(first);
+  });
+
+  it("does not claim a daemon label for a host discovered without one", () => {
+    const first = discover([], undefined);
+    expect(first[0]?.label).toBe("srv_x");
+    expect(first[0]?.labelSource).toBeUndefined();
+    expect(discover(first, "late-label")[0]).toMatchObject({
+      label: "late-label",
+      labelSource: "daemon",
+    });
+  });
+
+  it("keeps a label the user chose over later daemon labels", () => {
+    const first = discover([], "sandbox-1");
+    const { labelSource: _dropped, ...userRenamed } = { ...first[0], label: "My sandbox" };
+    const profiles = [userRenamed as HostProfile];
+    expect(discover(profiles, "sandbox-2")).toBe(profiles);
+  });
+
+  it("never overwrites a legacy profile whose label differs from its server id", () => {
+    const legacy: HostProfile = {
+      ...makeHost("srv_x"),
+      label: "Saved earlier",
+      connections: [routeA],
+      preferredConnectionId: routeA.id,
+    };
+    expect(discover([legacy], "Fleet X")).toEqual([legacy]);
+  });
+
+  it("does not clobber the label of a host with a saved direct or relay connection", () => {
+    for (const saved of [directTcp, relay]) {
+      const profile: HostProfile = {
+        ...makeHost("srv_x"),
+        label: "My X",
+        connections: [saved],
+        preferredConnectionId: saved.id,
+      };
+      const { profiles } = upsertHostConnectionInProfiles({
+        profiles: [profile],
+        serverId: "srv_x",
+        label: "Fleet X",
+        connection: routeA,
+      });
+      expect(profiles[0]?.label).toBe("My X");
+      expect(profiles[0]?.labelSource).toBeUndefined();
+    }
+  });
+
+  it("stops following the daemon once the user saves a direct connection", () => {
+    const first = discover([], "sandbox-1");
+    const withDirect = upsertHostConnectionInProfiles({
+      profiles: first,
+      serverId: "srv_x",
+      connection: directTcp,
+    }).profiles;
+    expect(withDirect[0]).toMatchObject({ label: "sandbox-1" });
+    expect(withDirect[0]?.labelSource).toBeUndefined();
+    expect(discover(withDirect, "sandbox-2")[0]?.label).toBe("sandbox-1");
+  });
+
+  it("follows any origin's label for a host that is only routed", () => {
+    const first = discover([], "sandbox-1");
+    const viaB = discover(first, "sandbox-2", { route: routeB });
+    expect(viaB[0]).toMatchObject({ label: "sandbox-2", labelSource: "daemon" });
+    expect(viaB[0]?.connections).toEqual([routeA, routeB]);
+  });
+
+  it("records and clears ephemeral metadata on routed-only hosts", () => {
+    const first = discover([], "sandbox-1", { ephemeral: true });
+    expect(first[0]?.ephemeral).toBe(true);
+    expect(discover(first, "sandbox-1", { ephemeral: true })).toBe(first);
+    expect(discover(first, "sandbox-1")).toBe(first);
+    const cleared = discover(first, "sandbox-1", { ephemeral: false });
+    expect(cleared[0] && "ephemeral" in cleared[0]).toBe(false);
+  });
+
+  it("clears the daemon label marker and ephemeral flag once the user saves any other connection", () => {
+    const first = discover([], "sandbox-1", { ephemeral: true });
+    expect(first[0]).toMatchObject({ labelSource: "daemon", ephemeral: true });
+    for (const saved of [directTcp, relay]) {
+      const { profiles } = upsertHostConnectionInProfiles({
+        profiles: first,
+        serverId: "srv_x",
+        connection: saved,
+      });
+      expect(profiles[0]).toMatchObject({ label: "sandbox-1" });
+      expect("labelSource" in (profiles[0] ?? {})).toBe(false);
+      expect("ephemeral" in (profiles[0] ?? {})).toBe(false);
+      const written = writeHostRegistry(profiles, { hosts: [], connectionsByServerId: new Map() });
+      const stored = JSON.parse(JSON.stringify(written)) as Array<Record<string, unknown>>;
+      expect(stored[0]).not.toHaveProperty("labelSource");
+      expect(stored[0]).not.toHaveProperty("ephemeral");
+      expect(readHostRegistry(stored).hosts[0]).toMatchObject({ label: "sandbox-1" });
+      // A later discovery cannot bring the flag back, and leaves the host as it is.
+      expect(discover(profiles, "sandbox-2", { ephemeral: true })[0]?.ephemeral).toBeUndefined();
+    }
+  });
+
+  it("leaves ephemeral alone on a host with a saved connection", () => {
+    const profile: HostProfile = {
+      ...makeHost("srv_x"),
+      connections: [directTcp],
+      preferredConnectionId: directTcp.id,
+    };
+    const profiles = discover([profile], "Fleet X", { ephemeral: true });
+    expect(profiles[0]?.ephemeral).toBeUndefined();
+  });
+
+  it("reads and writes profiles saved before labelSource and ephemeral existed", () => {
+    const stored = {
+      serverId: "srv_x",
+      label: "Old label",
+      connections: [routeA],
+      preferredConnectionId: routeA.id,
+    };
+    const profile = normalizeStoredHostProfile(stored);
+    expect(profile).toMatchObject({ serverId: "srv_x", label: "Old label" });
+    expect(profile && "labelSource" in profile).toBe(false);
+    expect(profile && "ephemeral" in profile).toBe(false);
+  });
+
+  it("round-trips labelSource and ephemeral through the stored registry", () => {
+    const first = discover([], "sandbox-1", { ephemeral: true });
+    const written = writeHostRegistry(first, { hosts: [], connectionsByServerId: new Map() });
+    const read = readHostRegistry(JSON.parse(JSON.stringify(written)));
+    expect(read.hosts[0]).toMatchObject({
+      label: "sandbox-1",
+      labelSource: "daemon",
+      ephemeral: true,
+    });
+  });
+});
+
+describe("removeRoutedConnectionsFromProfiles", () => {
+  const routeA: HostConnection = { id: "via:srv_a", type: "routed", originServerId: "srv_a" };
+  const routeB: HostConnection = { id: "via:srv_b", type: "routed", originServerId: "srv_b" };
+  const directTcp: HostConnection = {
+    id: "direct:x:6767",
+    type: "directTcp",
+    endpoint: "x:6767",
+  };
+  const profile = (
+    serverId: string,
+    connections: HostConnection[],
+    preferredConnectionId: string | null = connections[0]?.id ?? null,
+  ): HostProfile => ({ ...makeHost(serverId), connections, preferredConnectionId });
+  const remove = (
+    profiles: HostProfile[],
+    listed: string[] = [],
+    retain?: string[],
+  ): ReturnType<typeof removeRoutedConnectionsFromProfiles> =>
+    removeRoutedConnectionsFromProfiles({
+      profiles,
+      originServerId: "srv_a",
+      listedServerIds: new Set(listed),
+      ...(retain ? { retainServerIds: new Set(retain) } : {}),
+      now: "2026-02-02T00:00:00.000Z",
+    });
+
+  it("removes a host whose only connection was the stale route", () => {
+    const kept = profile("srv_keep", [directTcp]);
+    const result = remove([profile("srv_x", [routeA]), kept]);
+    expect(result.profiles).toEqual([kept]);
+    expect(result.removedServerIds).toEqual(["srv_x"]);
+  });
+
+  it("keeps a host the origin still lists", () => {
+    const profiles = [profile("srv_x", [routeA])];
+    const result = remove(profiles, ["srv_x"]);
+    expect(result.profiles).toBe(profiles);
+    expect(result.removedServerIds).toEqual([]);
+  });
+
+  it("removes only the origin's route and keeps saved connections", () => {
+    const result = remove([profile("srv_x", [routeA, directTcp, routeB], routeA.id)]);
+    expect(result.removedServerIds).toEqual([]);
+    expect(result.profiles[0]).toMatchObject({
+      connections: [directTcp, routeB],
+      preferredConnectionId: directTcp.id,
+      updatedAt: "2026-02-02T00:00:00.000Z",
+    });
+  });
+
+  it("falls back to another route when only routes remain", () => {
+    const result = remove([profile("srv_x", [routeA, routeB], routeA.id)]);
+    expect(result.profiles[0]).toMatchObject({
+      connections: [routeB],
+      preferredConnectionId: routeB.id,
+    });
+  });
+
+  it("keeps the preferred connection when it was not the removed route", () => {
+    const result = remove([profile("srv_x", [routeA, directTcp], directTcp.id)]);
+    expect(result.profiles[0]?.preferredConnectionId).toBe(directTcp.id);
+  });
+
+  it("ignores hosts routed only through other origins", () => {
+    const profiles = [profile("srv_x", [routeB]), profile("srv_y", [directTcp])];
+    expect(remove(profiles).profiles).toBe(profiles);
+  });
+
+  it("retains a host that has connections this build can't read", () => {
+    const profiles = [profile("srv_x", [routeA])];
+    const result = remove(profiles, [], ["srv_x"]);
+    expect(result.profiles).toBe(profiles);
+    expect(result.removedServerIds).toEqual([]);
+  });
+
+  it("lets a removed host come back through discovery", () => {
+    const removed = remove([profile("srv_x", [routeA])]).profiles;
+    expect(removed).toEqual([]);
+    const { profiles } = upsertHostConnectionInProfiles({
+      profiles: removed,
+      serverId: "srv_x",
+      label: "Fleet X",
+      connection: routeA,
+    });
+    expect(profiles[0]).toMatchObject({
+      serverId: "srv_x",
+      label: "Fleet X",
+      labelSource: "daemon",
+      connections: [routeA],
+      preferredConnectionId: routeA.id,
+    });
   });
 });

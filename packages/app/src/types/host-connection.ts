@@ -77,10 +77,21 @@ export type HostConnection =
 
 export type HostLifecycle = Record<string, never>;
 
+/**
+ * Where a saved label came from. Absent means the user (or a pairing offer) chose it and it is
+ * never overwritten. `"daemon"` marks a label adopted from the directory of the daemon that
+ * discovered the host: it follows that daemon's renames until the host gets a saved direct or
+ * relay connection or the user renames it in the app.
+ */
+export type HostLabelSource = "daemon";
+
 export interface HostProfile {
   serverId: string;
   password?: string;
   label: string;
+  labelSource?: HostLabelSource;
+  /** Set from daemon-published `ephemeral` host metadata, for hosts that come and go (sandboxes). */
+  ephemeral?: boolean;
   appearance: HostAppearance;
   lifecycle: HostLifecycle;
   connections: HostConnection[];
@@ -273,7 +284,7 @@ function hasProfileChanged(input: {
   serverId: string;
   password?: string;
   createdAt: string;
-  label: string;
+  discovery: HostDiscoveryFields;
   preferredConnectionId: string;
   lifecycle: HostLifecycle;
   connections: HostConnection[];
@@ -284,7 +295,9 @@ function hasProfileChanged(input: {
     previous.serverId !== input.serverId ||
     input.password !== previous.password ||
     input.createdAt !== previous.createdAt ||
-    input.label !== previous.label ||
+    input.discovery.label !== previous.label ||
+    input.discovery.labelSource !== previous.labelSource ||
+    input.discovery.ephemeral !== previous.ephemeral ||
     input.preferredConnectionId !== previous.preferredConnectionId ||
     !hostLifecycleEquals(previous.lifecycle, input.lifecycle) ||
     connections.length !== previous.connections.length ||
@@ -307,12 +320,62 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+type HostDiscoveryFields = Pick<HostProfile, "label" | "labelSource" | "ephemeral">;
+
+/**
+ * The label, label source, and ephemeral flag an upsert leaves on a profile; unset fields stay
+ * absent. A routed connection comes from discovery, so it may set the label and ephemeral flag
+ * while every connection is routed. Any other connection is the user's: it ends label following.
+ */
+function resolveDiscoveryFields(input: {
+  previous: HostProfile | null;
+  serverId: string;
+  incomingLabel: string;
+  incomingEphemeral: boolean | undefined;
+  connection: HostConnection;
+  connections: readonly HostConnection[];
+}): HostDiscoveryFields {
+  const { previous, serverId, incomingLabel, connection } = input;
+  const routed = connection.type === "routed";
+  const daemonOwned = routed && input.connections.every((entry) => entry.type === "routed");
+  const derivedLabel = incomingLabel || serverId;
+  let label = derivedLabel;
+  let labelSource: HostLabelSource | undefined =
+    daemonOwned && incomingLabel ? "daemon" : undefined;
+  if (previous) {
+    const placeholder = previous.label === previous.serverId;
+    if (!routed) {
+      label = placeholder ? derivedLabel : previous.label;
+    } else if (previous.labelSource === "daemon" && daemonOwned && incomingLabel) {
+      label = incomingLabel;
+    } else if (!placeholder) {
+      label = previous.label;
+      labelSource = previous.labelSource;
+    } else if (!labelSource) {
+      labelSource = previous.labelSource;
+    }
+  }
+  const savedEphemeral = previous?.ephemeral ?? false;
+  // Like the label marker, the flag belongs to the daemon only while every connection is routed.
+  const ephemeral = daemonOwned ? (input.incomingEphemeral ?? savedEphemeral) : false;
+  return {
+    label,
+    ...(labelSource ? { labelSource } : {}),
+    ...(ephemeral ? { ephemeral: true } : {}),
+  };
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
   label?: string;
   connection: HostConnection;
   password?: string;
+  /**
+   * Discovery only: `true`/`false` record or clear daemon-published ephemeral metadata on a host
+   * that has only routed connections. Omitted leaves the flag as saved.
+   */
+  ephemeral?: boolean;
   now?: string;
 }): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
@@ -324,7 +387,6 @@ export function upsertHostConnectionInProfiles(input: {
   const password = input.password;
   const normalizedConnection = input.connection;
   const labelTrimmed = input.label?.trim() ?? "";
-  const derivedLabel = labelTrimmed || serverId;
   const existing = input.profiles;
   const matchingIndexes = existing.reduce<number[]>((matches, daemon, index) => {
     if (
@@ -344,7 +406,14 @@ export function upsertHostConnectionInProfiles(input: {
     const profile: HostProfile = {
       serverId,
       ...(password ? { password } : {}),
-      label: derivedLabel,
+      ...resolveDiscoveryFields({
+        previous: null,
+        serverId,
+        incomingLabel: labelTrimmed,
+        incomingEphemeral: input.ephemeral,
+        connection: normalizedConnection,
+        connections: [normalizedConnection],
+      }),
       appearance: defaultHostAppearance(),
       lifecycle: defaultLifecycle(),
       connections: [normalizedConnection],
@@ -371,7 +440,14 @@ export function upsertHostConnectionInProfiles(input: {
   const { password: savedPassword, ...prevWithoutPassword } = prev;
   const nextPassword = password || (identityReplaced ? undefined : savedPassword);
   const nextLifecycle = prev.lifecycle;
-  const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
+  const discovery = resolveDiscoveryFields({
+    previous: prev,
+    serverId,
+    incomingLabel: labelTrimmed,
+    incomingEphemeral: input.ephemeral,
+    connection: normalizedConnection,
+    connections: nextConnections,
+  });
   const nextPreferredConnectionId =
     prev.preferredConnectionId &&
     nextConnections.some((connection) => connection.id === prev.preferredConnectionId)
@@ -387,7 +463,7 @@ export function upsertHostConnectionInProfiles(input: {
     serverId,
     password: nextPassword,
     createdAt: nextCreatedAt,
-    label: nextLabel,
+    discovery,
     preferredConnectionId: nextPreferredConnectionId,
     lifecycle: nextLifecycle,
     connections: nextConnections,
@@ -397,11 +473,16 @@ export function upsertHostConnectionInProfiles(input: {
     return { profiles: existing, identityReplaced };
   }
 
+  const {
+    labelSource: _previousLabelSource,
+    ephemeral: _previousEphemeral,
+    ...prevWithoutDiscoveryFields
+  } = prevWithoutPassword;
   const nextProfile: HostProfile = {
-    ...prevWithoutPassword,
+    ...prevWithoutDiscoveryFields,
     ...(nextPassword ? { password: nextPassword } : {}),
     serverId,
-    label: nextLabel,
+    ...discovery,
     lifecycle: nextLifecycle,
     connections: nextConnections,
     preferredConnectionId: nextPreferredConnectionId,
@@ -414,6 +495,68 @@ export function upsertHostConnectionInProfiles(input: {
   const next = existing.filter((_daemon, index) => !matchingIndexSet.has(index));
   next.splice(firstIndex, 0, nextProfile);
   return { profiles: next, identityReplaced };
+}
+
+export interface RemoveRoutedConnectionsResult {
+  profiles: HostProfile[];
+  /** Hosts whose last connection was the removed route, so the whole profile is gone. */
+  removedServerIds: string[];
+}
+
+/**
+ * Drops the `via:<originServerId>` route from every host the origin daemon no longer lists.
+ * `listedServerIds` must come from an authoritative directory the origin itself published.
+ * A host keeps its profile, with `preferredConnectionId` moved off the dropped route, while it
+ * has another connection (a saved one first); otherwise the profile goes, unless
+ * `retainServerIds` names it. Returns the same array when nothing changes.
+ */
+export function removeRoutedConnectionsFromProfiles(input: {
+  profiles: HostProfile[];
+  originServerId: string;
+  listedServerIds: ReadonlySet<string>;
+  retainServerIds?: ReadonlySet<string>;
+  now?: string;
+}): RemoveRoutedConnectionsResult {
+  const now = input.now ?? new Date().toISOString();
+  const removedServerIds: string[] = [];
+  let changed = false;
+  const profiles: HostProfile[] = [];
+  for (const host of input.profiles) {
+    const staleRoute =
+      !input.listedServerIds.has(host.serverId) &&
+      host.connections.some(
+        (connection) =>
+          connection.type === "routed" && connection.originServerId === input.originServerId,
+      );
+    if (!staleRoute) {
+      profiles.push(host);
+      continue;
+    }
+    const remaining = host.connections.filter(
+      (connection) =>
+        connection.type !== "routed" || connection.originServerId !== input.originServerId,
+    );
+    if (remaining.length === 0) {
+      if (input.retainServerIds?.has(host.serverId)) {
+        profiles.push(host);
+        continue;
+      }
+      changed = true;
+      removedServerIds.push(host.serverId);
+      continue;
+    }
+    changed = true;
+    const preferred = remaining.some((connection) => connection.id === host.preferredConnectionId)
+      ? host.preferredConnectionId
+      : (remaining.find((connection) => connection.type !== "routed") ?? remaining[0])?.id;
+    profiles.push({
+      ...host,
+      connections: remaining,
+      preferredConnectionId: preferred ?? null,
+      updatedAt: now,
+    });
+  }
+  return changed ? { profiles, removedServerIds } : { profiles: input.profiles, removedServerIds };
 }
 
 export function connectionFromListen(listen: string): HostConnection | null {
@@ -581,6 +724,8 @@ const StoredHostProfileSchema = z.strictObject({
   serverId: z.string().trim().min(1),
   password: z.string().optional(),
   label: z.string().optional(),
+  labelSource: z.literal("daemon").optional(),
+  ephemeral: z.boolean().optional(),
   appearance: HostAppearanceSchema.optional(),
   lifecycle: z.strictObject({}).optional(),
   // Read one by one, so a connection kind another build wrote skips only that connection.
@@ -702,6 +847,8 @@ function readStoredHost(entry: unknown): StoredHostRead | null {
       serverId,
       ...(password ? { password } : {}),
       label,
+      ...(record.labelSource ? { labelSource: record.labelSource } : {}),
+      ...(record.ephemeral ? { ephemeral: true } : {}),
       appearance: record.appearance ?? defaultHostAppearance(),
       lifecycle: defaultLifecycle(),
       connections,
