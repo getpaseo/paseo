@@ -115,6 +115,14 @@ beforeAll(() => {
     cwd: templateRepoDir,
     stdio: "pipe",
   });
+  execFileSync("git", ["config", "gc.auto", "0"], {
+    cwd: templateRepoDir,
+    stdio: "pipe",
+  });
+  execFileSync("git", ["config", "maintenance.auto", "false"], {
+    cwd: templateRepoDir,
+    stdio: "pipe",
+  });
   execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "initial"], {
     cwd: templateRepoDir,
     stdio: "pipe",
