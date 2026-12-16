@@ -18,8 +18,21 @@ const ThemedCheck = withUnistyles(Check, mutedIconColorMapping);
 const COPIED_RESET_MS = 1500;
 
 /** How far the copy glyph sits from the top and trailing edges of its block. */
-export function blockCopyGlyphInset(theme: Theme): number {
+export function blockCopyGlyphInset(theme: Pick<Theme, "spacing">): number {
   return theme.spacing[2] + theme.spacing[1];
+}
+
+/**
+ * Room a block reserves so the control never covers its text. Compact layouts always
+ * show the control, so it gets a band above the body and the text keeps the full width.
+ * Wide layouts usually reveal it on hover, where a band would leave an empty strip above
+ * every block, so the text wraps short of it instead.
+ */
+export function blockCopyRoom(compact: boolean, glyphInset: number) {
+  if (compact) {
+    return { paddingTop: glyphInset + paneContentToolbarIconSize(compact) + glyphInset };
+  }
+  return { paddingRight: smallIconButtonChromeFrameSize(compact) + glyphInset };
 }
 
 interface BlockCopyButtonProps {

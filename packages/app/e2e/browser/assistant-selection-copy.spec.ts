@@ -912,6 +912,76 @@ test("a quote's copy control copies only that quote's body", async ({ context, p
   }
 });
 
+const UNBROKEN_CODE = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(8);
+
+async function readCharactersUnderControl(code: Locator, control: Locator): Promise<string> {
+  const controlBox = await control.boundingBox();
+  if (!controlBox) throw new Error("The copy control has no box");
+  return code.evaluate((element, box) => {
+    const covered: string[] = [];
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const text = walker.currentNode.textContent ?? "";
+      for (let index = 0; index < text.length; index += 1) {
+        const range = document.createRange();
+        range.setStart(walker.currentNode, index);
+        range.setEnd(walker.currentNode, index + 1);
+        const character = range.getBoundingClientRect();
+        if (
+          character.left < box.x + box.width &&
+          character.right > box.x &&
+          character.top < box.y + box.height &&
+          character.bottom > box.y
+        ) {
+          covered.push(text[index]);
+        }
+      }
+    }
+    return covered.join("");
+  }, controlBox);
+}
+
+test("a code block's copy control never covers its code", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "assistant-code-copy-",
+    title: "Assistant code copy",
+    initialPrompt: "Render the code fixture.",
+    featureValues: { mockAssistantResponse: ["```", UNBROKEN_CODE, "```"].join("\n") },
+  });
+
+  try {
+    await agent.client.waitForAgentUpsert(
+      agent.agentId,
+      (snapshot) => snapshot.status === "idle",
+      30_000,
+    );
+    await openAgentRoute(page, agent);
+    const code = assistantMessageBlocks(page).getByText(UNBROKEN_CODE, { exact: true });
+    const control = assistantMessageBlocks(page).getByRole("button", { name: "Copy code" });
+    await expect(code).toBeVisible();
+
+    await test.step("hovering a wide layout reveals the control beside code that stays put", async () => {
+      await page.mouse.move(0, 0);
+      await code.scrollIntoViewIfNeeded();
+      await expect(control).toHaveCSS("opacity", "0");
+      const codeAtRest = await code.boundingBox();
+      await code.hover();
+      await expect(control).toHaveCSS("opacity", "1");
+      expect(await code.boundingBox()).toEqual(codeAtRest);
+      expect(await readCharactersUnderControl(code, control)).toBe("");
+    });
+
+    await test.step("a phone-sized layout keeps the code clear of the pinned control", async () => {
+      await page.mouse.move(0, 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(control).toHaveCSS("opacity", "1");
+      expect(await readCharactersUnderControl(code, control)).toBe("");
+    });
+  } finally {
+    await agent.cleanup();
+  }
+});
+
 test("copying a selection across an assistant image keeps its Markdown source and alt text", async ({
   context,
   page,
