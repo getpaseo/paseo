@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -54,6 +54,7 @@ export interface BotSidebarTreeProps {
   bots: readonly AgentProfile[];
   projects: readonly SidebarProjectEntry[];
   unownedWorkspaces: readonly SidebarWorkspacePlacement[];
+  leading?: ReactNode;
   onNewBotManual: () => void;
   onNewBotWithBuilder: () => void;
   onEditBot: (bot: AgentProfile) => void;
@@ -85,6 +86,7 @@ export function BotSidebarTree({
   bots,
   projects,
   unownedWorkspaces,
+  leading,
   onNewBotManual,
   onNewBotWithBuilder,
   onEditBot,
@@ -155,7 +157,7 @@ export function BotSidebarTree({
             onPress={onNewBotManual}
           />
           <IconAction
-            label={t("sidebar.bots.openBotBuilder", "Bot Builder")}
+            label={t("sidebar.bots.createWithBuilder", "Bot Builder")}
             icon={Sparkles}
             testID="sidebar-bot-builder"
             onPress={onNewBotWithBuilder}
@@ -163,6 +165,7 @@ export function BotSidebarTree({
         </View>
       </View>
       <ScrollView contentContainerStyle={styles.content}>
+        {leading}
         {model.bots.map((bot) => (
           <BotSection
             key={bot.id}
@@ -243,7 +246,7 @@ function BotSection({
           ))
         : null}
       {expanded && bot.projects.length === 0 ? (
-        <Text style={styles.emptyText}>{t("sidebar.bots.noSessions", "No agent sessions")}</Text>
+        <Text style={styles.emptyText}>{t("sidebar.bots.emptySessions", "No sessions yet")}</Text>
       ) : null}
     </View>
   );
@@ -315,7 +318,7 @@ function BotActions({
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
 }) {
   return (
-    <View style={!actionsVisible ? styles.hiddenActions : styles.visibleActions}>
+    <View style={[styles.actions, !actionsVisible ? styles.hiddenActions : styles.visibleActions]}>
       <BotStartAction
         botId={bot.id}
         projects={projects}
@@ -387,7 +390,7 @@ function BotStartAction({
       <DropdownMenuTrigger
         style={styles.iconButton}
         accessibilityRole="button"
-        accessibilityLabel={t("sidebar.bots.startSession", "Start new session")}
+        accessibilityLabel={t("sidebar.bots.newSession", "New session")}
         testID={`sidebar-bot-start-${botId}`}
       >
         <DensityIcon icon={Plus} size="xs" color="foregroundMuted" />
@@ -396,7 +399,7 @@ function BotStartAction({
         align="end"
         side="bottom"
         width={240}
-        sheetTitle={t("sidebar.bots.startSession", "Start new session")}
+        sheetTitle={t("sidebar.bots.newSession", "New session")}
       >
         <DropdownMenuItem leading={plusMenuItemIcon} onSelect={handleStartInBot}>
           {t("sidebar.bots.startInBot", "Start in this Bot")}
@@ -412,7 +415,7 @@ function BotStartAction({
           />
         ))}
         <DropdownMenuItem leading={folderMenuItemIcon} onSelect={handleNoProject}>
-          {t("sidebar.bots.noProject", "No project")}
+          {t("sidebar.bots.noProjectGroup", "No project")}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -453,7 +456,9 @@ function BotConfigAction({
   return (
     <IconAction
       label={
-        bot.locked ? t("sidebar.bots.inspect", "Inspect Bot") : t("sidebar.bots.edit", "Edit Bot")
+        bot.locked
+          ? t("sidebar.bots.viewSpec", "View spec")
+          : t("sidebar.bots.configureBot", "Configure Bot")
       }
       icon={bot.locked ? Eye : Settings2}
       testID={`sidebar-bot-config-${bot.id}`}
@@ -585,7 +590,9 @@ function ProjectRowToggle({ botId, project, expanded }: ProjectRowToggleProps) {
     >
       <ThemedFolder size={ICON_SIZE.sm} uniProps={mutedMapping} />
       <Text numberOfLines={1} style={styles.projectName}>
-        {project.kind === "no-project" ? t("sidebar.bots.noProject", "No project") : project.name}
+        {project.kind === "no-project"
+          ? t("sidebar.bots.noProjectGroup", "No project")
+          : project.name}
       </Text>
     </PressHighlight>
   );
@@ -610,7 +617,7 @@ function ProjectStartAction({
   }, [botId, onStartNewSession, project.kind, project.projectId]);
   return (
     <IconAction
-      label={t("sidebar.bots.startInProject", "Start session in project")}
+      label={t("sidebar.bots.newProjectSession", "New session in project")}
       icon={Plus}
       testID={`sidebar-bot-project-start-${botId}-${project.key}`}
       onPress={handlePress}

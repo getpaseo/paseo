@@ -1,6 +1,13 @@
 import { router, usePathname } from "expo-router";
 import { SidebarViewSlot } from "@/plugins/sidebar-view";
 import { useAddHost } from "@/hosts/add-host";
+import {
+  BotSpecReadOnlyModal,
+  useAgentProfileEditor,
+  useAgentProfiles,
+  type AgentProfile,
+} from "@/agent-profiles";
+import { BUILTIN_BOT_BUILDER_ID } from "@getpaseo/protocol/agent-profile";
 import type { LucideIcon } from "lucide-react-native";
 import Archive from "lucide-react-native/icons/archive";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
@@ -93,15 +100,17 @@ import {
   buildSchedulesRoute,
   buildSettingsHostSectionRoute,
   buildSettingsSectionRoute,
+  buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useHosts } from "@/runtime/host-runtime";
 import { useSettingsSidebarWorkspace } from "@/navigation/settings-presentation";
 import { openSettingsFromSidebar } from "@/navigation/settings-navigation";
 import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage";
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
-import { SidebarWorkspaceList } from "./sidebar-workspace-list";
+import { BotSidebarTree } from "./sidebar/bot-tree/bot-sidebar-tree";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
@@ -162,7 +171,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
 
   const openProjectPicker = useOpenAddProject();
-  const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
+  const { sheet: importSessionSheet } = useImportSession();
 
   // Workspace destinations close the overlay; Settings retains it for the return journey.
   const handleOpenProject = useCallback(() => {
@@ -248,9 +257,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     viewport.width - viewport.safeArea.left - viewport.safeArea.right,
   );
 
-  const { gesture: closeGesture, gestureRef: closeGestureRef } = useCloseAgentListGesture(
-    leading.placement === "overlay",
-  );
+  const { gesture: closeGesture } = useCloseAgentListGesture(leading.placement === "overlay");
 
   // Strict drag-only Reanimated state: idle width is owned synchronously by React (`leading.width`),
   // while `dragWidth` drives an ephemeral spacer strictly during an active resize gesture.
@@ -403,9 +410,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
               active={active}
               closeSidebar={closeSidebar}
               leading={listLeading}
-              onAddProject={handleOpenProject}
-              onImportSession={openImportSession}
-              parentGestureRef={closeGestureRef}
             />
           </SidebarListTopScrimProvider>
 
@@ -429,7 +433,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     },
     [
       active,
-      closeGestureRef,
       closeSidebar,
       desktopTopScrimHeight,
       handleAddHost,
@@ -442,7 +445,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       hasDesktopNavRows,
       isCompactLayout,
       labels,
-      openImportSession,
     ],
   );
 
@@ -496,8 +498,6 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   );
 });
 
-type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
-
 function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
   const hasNavRows = useVisibleSidebarNavItems().length > 0;
   if (!hasNavRows) return null;
@@ -523,86 +523,114 @@ function SidebarWorkspaceBody({
   active,
   closeSidebar,
   leading,
-  onAddProject,
-  onImportSession,
-  parentGestureRef,
-}: Pick<SidebarWorkspaceListProps, "onAddProject" | "onImportSession" | "parentGestureRef"> & {
+}: {
   active: boolean;
   closeSidebar: () => void;
   leading: ReactNode;
 }) {
+  const activeWorkspace = useActiveWorkspaceSelection();
+  const hosts = useHosts();
+  const botServerId = activeWorkspace?.serverId ?? hosts[0]?.serverId ?? null;
+  const { profiles } = useAgentProfiles(botServerId);
+  const profileEditor = useAgentProfileEditor(botServerId);
+  const [inspectedLockedBot, setInspectedLockedBot] = useState<AgentProfile | null>(null);
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-  const {
-    projects,
-    unownedWorkspaces,
-    hasProjectsBeforeFilter,
-    resolvedProjectFilters,
-    entriesStore,
-    workspaceEntriesByKey,
-    isInitialLoad,
-    isRevalidating,
-    refreshAll,
-    workspaceGroups,
-    projectIconTargets,
-    pinnedGroups,
-    collapsedProjectKeys,
-    toggleProjectCollapsed,
-    groupMode,
-    shortcutModel,
-  } = useSidebarListModel();
-  const [isManualRefresh, setIsManualRefresh] = useState(false);
-
-  const handleRefresh = useCallback(() => {
-    setIsManualRefresh(true);
-    refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
-    if (!isRevalidating && isManualRefresh) {
-      setIsManualRefresh(false);
-    }
-  }, [isRevalidating, isManualRefresh]);
+  const { projects, unownedWorkspaces, entriesStore, isInitialLoad } = useSidebarListModel();
 
   const showSkeleton = isInitialLoad && !hasActiveHostFilter;
+  const newWorkspaceServer = useMemo(
+    () => (botServerId ? { serverId: botServerId } : {}),
+    [botServerId],
+  );
+  const handleNewBotManual = useCallback(() => {
+    profileEditor.openCreateFromModel({ provider: "claude" });
+  }, [profileEditor]);
+  const handleEditBot = useCallback(
+    (bot: AgentProfile) => {
+      profileEditor.openEdit(bot.id);
+    },
+    [profileEditor],
+  );
+  const handleCloseInspectedBot = useCallback(() => setInspectedLockedBot(null), []);
+  const handleNewBotWithBuilder = useCallback(() => {
+    closeSidebar();
+    router.push(
+      buildNewWorkspaceRoute({
+        ...newWorkspaceServer,
+        botId: BUILTIN_BOT_BUILDER_ID,
+      }),
+    );
+  }, [closeSidebar, newWorkspaceServer]);
+  const handleStartNewSession = useCallback(
+    ({
+      botId,
+      projectId,
+      noProject,
+    }: {
+      botId: string;
+      projectId?: string;
+      noProject?: boolean;
+    }) => {
+      closeSidebar();
+      router.push(
+        buildNewWorkspaceRoute({
+          ...newWorkspaceServer,
+          ...(projectId ? { projectId } : {}),
+          ...(noProject ? { noProject: true } : {}),
+          botId,
+        }),
+      );
+    },
+    [closeSidebar, newWorkspaceServer],
+  );
+  const handleStartInspectedBotChat = useCallback(() => {
+    setInspectedLockedBot(null);
+    closeSidebar();
+    router.push(
+      buildNewWorkspaceRoute({
+        ...newWorkspaceServer,
+        botId: BUILTIN_BOT_BUILDER_ID,
+      }),
+    );
+  }, [closeSidebar, newWorkspaceServer]);
 
   return (
-    <SidebarViewSlot dismiss={closeSidebar} aboveReplacement={leading}>
-      <SidebarToastRegion active={active}>
-        {showSkeleton ? (
-          <>
-            {leading}
-            <SidebarToastStage>
-              <SidebarAgentListSkeleton />
-            </SidebarToastStage>
-          </>
-        ) : (
-          <SidebarWorkspaceList
-            leading={leading}
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            unownedWorkspaces={unownedWorkspaces}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={resolvedProjectFilters.length > 0}
-            entriesStore={entriesStore}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
-            onAddProject={onAddProject}
-            onImportSession={onImportSession}
-            parentGestureRef={parentGestureRef}
-            onWorkspacePress={closeSidebar}
-            dragGestureHostActive={active}
-          />
-        )}
-        <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
-      </SidebarToastRegion>
-    </SidebarViewSlot>
+    <>
+      <SidebarViewSlot dismiss={closeSidebar} aboveReplacement={leading}>
+        <SidebarToastRegion active={active}>
+          {showSkeleton ? (
+            <>
+              {leading}
+              <SidebarToastStage>
+                <SidebarAgentListSkeleton />
+              </SidebarToastStage>
+            </>
+          ) : (
+            <BotSidebarTree
+              serverId={botServerId}
+              bots={profiles ?? []}
+              projects={projects}
+              unownedWorkspaces={unownedWorkspaces}
+              leading={leading}
+              onNewBotManual={handleNewBotManual}
+              onNewBotWithBuilder={handleNewBotWithBuilder}
+              onEditBot={handleEditBot}
+              onInspectLockedBot={setInspectedLockedBot}
+              onStartNewSession={handleStartNewSession}
+              onBeforeNavigate={closeSidebar}
+            />
+          )}
+          <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
+        </SidebarToastRegion>
+      </SidebarViewSlot>
+      {profileEditor.element}
+      <BotSpecReadOnlyModal
+        visible={inspectedLockedBot !== null}
+        profile={inspectedLockedBot}
+        onClose={handleCloseInspectedBot}
+        onStartChat={handleStartInspectedBotChat}
+      />
+    </>
   );
 }
 
