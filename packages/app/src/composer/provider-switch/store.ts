@@ -1,4 +1,9 @@
 import { create } from "zustand";
+import {
+  openDraftOptions,
+  ownDraftOptions,
+  type DraftOptionsModel,
+} from "@/agent-controls/draft-options-model";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { AgentConfigApply, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 
@@ -52,15 +57,28 @@ export type SettleCommittedProviderSwitchResult =
   | { applied: true }
   | { applied: false; errorMessage: string };
 
+type SwitchSelection = Omit<StagedProviderSwitch, "providerOptions">;
+type SwitchInput = StagedProviderSwitch | (SwitchSelection & { remembered: ProviderOptions });
+
+export interface SwitchDraft extends SwitchSelection {
+  options: DraftOptionsModel;
+}
+
+interface CapturedSwitch {
+  snapshot: StagedProviderSwitch;
+  draft: SwitchDraft;
+  edits: ProviderOptions;
+}
+
 interface StagedProviderSwitchState {
-  stagedByKey: Map<string, StagedProviderSwitch>;
+  stagedByKey: Map<string, SwitchDraft>;
   inFlightByKey: Map<string, number>;
   failedStartupSettingsByKey: Map<string, FailedStartupSettings>;
-  stage: (serverId: string, agentId: string, draft: StagedProviderSwitch) => void;
+  stage: (serverId: string, agentId: string, draft: SwitchInput) => DraftOptionsModel;
   patch: (
     serverId: string,
     agentId: string,
-    updater: (current: StagedProviderSwitch) => StagedProviderSwitch,
+    changes: Partial<Pick<SwitchSelection, "model" | "modeId" | "thinkingOptionId">>,
   ) => void;
   beginSwitch: (serverId: string, agentId: string) => void;
   endSwitch: (serverId: string, agentId: string) => void;
@@ -69,7 +87,7 @@ interface StagedProviderSwitchState {
     agentId: string,
     failed: FailedStartupSettings | null,
   ) => void;
-  settle: (serverId: string, agentId: string, sentDraft: StagedProviderSwitch) => void;
+  settle: (serverId: string, agentId: string, sentDraft: CapturedSwitch) => void;
   clear: (serverId: string, agentId: string) => void;
   clearForServer: (serverId: string) => void;
 }
@@ -79,23 +97,25 @@ export const useStagedProviderSwitchStore = create<StagedProviderSwitchState>((s
   inFlightByKey: new Map(),
   failedStartupSettingsByKey: new Map(),
 
-  stage: (serverId, agentId, draft) =>
-    set((state) => {
-      const next = new Map(state.stagedByKey);
-      next.set(stagedKey(serverId, agentId), draft);
-      return { stagedByKey: next };
-    }),
+  stage: (serverId, agentId, draft) => {
+    const key = stagedKey(serverId, agentId);
+    const options = openDraftOptions({
+      provider: draft.provider,
+      seed: "providerOptions" in draft ? draft.providerOptions : undefined,
+    });
+    if ("remembered" in draft) options.setRemembered(draft.remembered);
+    const { provider, model, modeId, thinkingOptionId } = draft;
+    const selection = { provider, model, modeId, thinkingOptionId, options };
+    set((state) => ({ stagedByKey: new Map(state.stagedByKey).set(key, selection) }));
+    return options;
+  },
 
-  patch: (serverId, agentId, updater) =>
+  patch: (serverId, agentId, changes) =>
     set((state) => {
       const key = stagedKey(serverId, agentId);
       const current = state.stagedByKey.get(key);
       if (!current) return state;
-      const updated = updater(current);
-      if (updated === current) return state;
-      const next = new Map(state.stagedByKey);
-      next.set(key, updated);
-      return { stagedByKey: next };
+      return { stagedByKey: new Map(state.stagedByKey).set(key, { ...current, ...changes }) };
     }),
 
   beginSwitch: (serverId, agentId) =>
@@ -137,7 +157,9 @@ export const useStagedProviderSwitchStore = create<StagedProviderSwitchState>((s
     set((state) => {
       const key = stagedKey(serverId, agentId);
       const current = state.stagedByKey.get(key);
-      if (!current || current !== sentDraft) return state;
+      if (current !== sentDraft.draft || current.options.getState().edits !== sentDraft.edits) {
+        return state;
+      }
       const next = new Map(state.stagedByKey);
       next.delete(key);
       return { stagedByKey: next };
@@ -198,13 +220,23 @@ export function toStagedProviderSwitch(queued: QueuedProviderSwitch): StagedProv
   };
 }
 
-export function getStagedProviderSwitch(
+/** Freeze the options before attachment uploads. Only a new selection or edit can
+ * supersede this send. A controls reply arriving during the send cannot. */
+export function captureStagedProviderSwitch(
   serverId: string,
   agentId: string,
-): StagedProviderSwitch | null {
-  return (
-    useStagedProviderSwitchStore.getState().stagedByKey.get(stagedKey(serverId, agentId)) ?? null
-  );
+): CapturedSwitch | null {
+  const draft = useStagedProviderSwitchStore
+    .getState()
+    .stagedByKey.get(stagedKey(serverId, agentId));
+  if (!draft) return null;
+  const { options, ...selection } = draft;
+  const state = options.getState();
+  return {
+    snapshot: { ...selection, providerOptions: ownDraftOptions(state) ?? {} },
+    draft,
+    edits: state.edits,
+  };
 }
 
 export function beginStagedProviderSwitch(serverId: string, agentId: string): void {
@@ -249,7 +281,7 @@ export function discardFailedStartupSettings(serverId: string, agentId: string):
 export function settleStagedProviderSwitch(
   serverId: string,
   agentId: string,
-  sentDraft: StagedProviderSwitch,
+  sentDraft: CapturedSwitch,
 ): void {
   useStagedProviderSwitchStore.getState().settle(serverId, agentId, sentDraft);
 }
@@ -270,9 +302,11 @@ function diffProviderOptions(
 }
 
 function buildEditedSettingsBundle(
-  sentDraft: StagedProviderSwitch,
-  editedDraft: StagedProviderSwitch,
+  sent: CapturedSwitch,
+  edited: CapturedSwitch,
 ): AgentConfigApply | null {
+  const sentDraft = sent.snapshot;
+  const editedDraft = edited.snapshot;
   const config: AgentConfigApply = {};
   let hasChanges = false;
   if (editedDraft.model !== sentDraft.model) {
@@ -290,7 +324,12 @@ function buildEditedSettingsBundle(
     config.thinkingOptionId = editedDraft.thinkingOptionId;
     hasChanges = true;
   }
-  const optionsPatch = diffProviderOptions(sentDraft.providerOptions, editedDraft.providerOptions);
+  // For the same draft, forward only the user's edits, including null resets.
+  // A new selection (e.g. applying a profile) replaces the entire draft.
+  const optionsPatch =
+    sent.draft.options === edited.draft.options
+      ? diffProviderOptions(sent.edits, edited.edits)
+      : diffProviderOptions(sentDraft.providerOptions, editedDraft.providerOptions);
   if (optionsPatch) {
     config.options = optionsPatch;
     hasChanges = true;
@@ -340,16 +379,16 @@ async function applyEditedDraftSettingsToLiveAgent(
 export async function settleCommittedProviderSwitch(input: {
   serverId: string;
   agentId: string;
-  sentDraft: StagedProviderSwitch;
+  sentDraft: CapturedSwitch;
   committedProvider?: AgentProvider | null;
   client?: LiveAgentSettingsWriter | null;
 }): Promise<SettleCommittedProviderSwitchResult> {
   const { serverId, agentId, sentDraft, committedProvider, client } = input;
   const store = useStagedProviderSwitchStore.getState();
   store.settle(serverId, agentId, sentDraft);
-  const remaining = getStagedProviderSwitch(serverId, agentId);
-  const liveProvider = committedProvider ?? sentDraft.provider;
-  if (!remaining || remaining.provider !== liveProvider) {
+  const remaining = captureStagedProviderSwitch(serverId, agentId);
+  const liveProvider = committedProvider ?? sentDraft.snapshot.provider;
+  if (!remaining || remaining.snapshot.provider !== liveProvider) {
     return { applied: true };
   }
   const bundle = buildEditedSettingsBundle(sentDraft, remaining);
@@ -402,10 +441,7 @@ export function clearStagedProviderSwitch(serverId: string, agentId: string): vo
   useStagedProviderSwitchStore.getState().clear(serverId, agentId);
 }
 
-export function useStagedProviderSwitch(
-  serverId: string,
-  agentId: string,
-): StagedProviderSwitch | null {
+export function useStagedProviderSwitch(serverId: string, agentId: string): SwitchDraft | null {
   return useStagedProviderSwitchStore(
     (state) => state.stagedByKey.get(stagedKey(serverId, agentId)) ?? null,
   );

@@ -102,7 +102,10 @@ async function withSharedMarkdownFiles(page: Page, run: () => Promise<void>) {
     );
     await session.client.waitForFinish(session.agentId, 30_000);
     // A cold render must work even when a separate parser chunk cannot be fetched.
-    await page.route("**/wasm/md4c.bundle?**", (route) => route.abort("failed"));
+    await page.route(
+      /\/wasm\/md4c\.bundle\?|\/_expo\/static\/js\/web\/md4c-[a-f0-9]+\.js/,
+      (route) => route.abort("failed"),
+    );
     await openAgentRoute(page, session);
     await run();
   } finally {

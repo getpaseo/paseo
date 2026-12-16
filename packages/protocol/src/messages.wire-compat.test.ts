@@ -107,6 +107,38 @@ test("checkout status stays valid without pull and push remotes and retains them
   });
 });
 
+test("checkout status stays valid without worktreeRelativeCwd and retains string or null values", () => {
+  const olderDaemonPayload = {
+    cwd: "/symlink/repo",
+    requestId: "status",
+    error: null,
+    isGit: true,
+    isPaseoOwnedWorktree: false,
+    repoRoot: "/real/repo",
+    currentBranch: "main",
+    isDirty: false,
+    baseRef: "main",
+    aheadBehind: null,
+    aheadOfOrigin: 0,
+    behindOfOrigin: 0,
+    hasRemote: false,
+    remoteUrl: null,
+  };
+  const parse = (payload: Record<string, unknown>) =>
+    CheckoutStatusResponseSchema.parse({ type: "checkout_status_response", payload }).payload;
+
+  expect(parse(olderDaemonPayload).worktreeRelativeCwd).toBeUndefined();
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "" })).toMatchObject({
+    worktreeRelativeCwd: "",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: "packages/foo" })).toMatchObject({
+    worktreeRelativeCwd: "packages/foo",
+  });
+  expect(parse({ ...olderDaemonPayload, worktreeRelativeCwd: null })).toMatchObject({
+    worktreeRelativeCwd: null,
+  });
+});
+
 test("terminal listings accept older rows and retain new per-terminal directories", () => {
   const response = {
     type: "list_terminals_response",
@@ -435,6 +467,7 @@ describe("wire schema compatibility", () => {
         supportsRewindConversation: true,
         supportsRewindFiles: true,
         supportsRewindBoth: true,
+        supportsActiveTurnSteering: false,
       },
       currentModeId: null,
       availableModes: [],
@@ -485,6 +518,49 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindConversation).toBe(false);
     expect(parsed.capabilities.supportsRewindFiles).toBe(false);
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
+    expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
+  });
+
+  test("agent snapshots preserve explicit supportsActiveTurnSteering values", () => {
+    const base = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      thinkingOptionId: null,
+      effectiveThinkingOptionId: null,
+      createdAt: "2026-05-23T00:00:00.000Z",
+      updatedAt: "2026-05-23T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle" as const,
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    const baseCapabilities = {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    };
+
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: true },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(true);
+    expect(
+      AgentSnapshotPayloadSchema.parse({
+        ...base,
+        capabilities: { ...baseCapabilities, supportsActiveTurnSteering: false },
+      }).capabilities.supportsActiveTurnSteering,
+    ).toBe(false);
   });
 
   test("notification timeline items parse their level and message", () => {

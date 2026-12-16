@@ -67,7 +67,8 @@ export function useRecentProjectCombos(): readonly RecentProjectComboViewModel[]
   );
 
   const showHostBadges = useMemo(
-    () => rowItems.host && shouldShowSidebarHostLabels(projects),
+    // The pills offer projects only, so only the projects' hosts can tell two pills apart.
+    () => rowItems.host && shouldShowSidebarHostLabels({ projects, unownedWorkspaces: [] }),
     [projects, rowItems.host],
   );
   const hostBadgeByServerId = useHostBadges({ enabled: showHostBadges });

@@ -20,12 +20,12 @@ import PanelRight from "lucide-react-native/icons/panel-right";
 import Pencil from "lucide-react-native/icons/pencil";
 import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Rows2 from "lucide-react-native/icons/rows-2";
 import SquarePen from "lucide-react-native/icons/square-pen";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
 import X from "lucide-react-native/icons/x";
-import { buildArchivedAgentsContribution, useCanListArchivedAgents } from "@/archived-agents";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
@@ -72,6 +72,7 @@ const WORKSPACE_COMMAND_CENTER_ICONS = {
   previousTab: getCommandCenterIcon(ArrowLeft),
   nextTab: getCommandCenterIcon(ArrowRight),
   close: getCommandCenterIcon(X),
+  reopenClosedTab: getCommandCenterIcon(RotateCcw),
   rename: getCommandCenterIcon(Pencil),
   reload: getCommandCenterIcon(RotateCw),
   copy: getCommandCenterIcon(Copy),
@@ -179,26 +180,6 @@ function useWorkspaceFileSearchAction(
   });
 }
 
-function useArchivedAgentsAction(serverId: string | null, workspaceId: string | null) {
-  const { t } = useTranslation();
-  const supported = useCanListArchivedAgents(serverId);
-  const actions = useMemo(
-    () => [
-      buildArchivedAgentsContribution({
-        sectionTitle: t("workspace.header.actions.workspaceActions"),
-        title: t("archivedAgents.title"),
-        placeholder: t("archivedAgents.placeholder"),
-      }),
-    ],
-    [t],
-  );
-  useCommandCenterActions({
-    sourceId: "archived-agents",
-    enabled: Boolean(serverId && workspaceId && supported),
-    actions,
-  });
-}
-
 export function useWorkspaceCommandCenterActions(): void {
   const actionRegistry = useCommandCenterActionRunner();
   const bindings = useKeybindings();
@@ -274,7 +255,6 @@ export function useWorkspaceCommandCenterActions(): void {
   );
   const searchFilesKeys = useMemo(() => shortcutKeys("paseo/command-center.files"), [shortcutKeys]);
   useWorkspaceFileSearchAction(serverId, workspaceId, searchFilesKeys);
-  useArchivedAgentsAction(serverId, workspaceId);
 
   const actions = useMemo(
     () =>
@@ -294,6 +274,7 @@ export function useWorkspaceCommandCenterActions(): void {
           previousTab: t("settings.shortcuts.help.previousTab"),
           nextTab: t("settings.shortcuts.help.nextTab"),
           closeCurrentTab: t("settings.shortcuts.help.closeCurrentTab"),
+          reopenClosedTab: t("workspace.tabs.actions.reopenClosedTab"),
           renameAgent: t("workspace.tabs.menu.renameAgent"),
           renameTerminal: t("workspace.tabs.menu.renameTerminal"),
           reloadAgent: t("workspace.tabs.menu.reloadAgent"),

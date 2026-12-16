@@ -9,6 +9,7 @@ export function createNoGitWorkspaceRuntimeSnapshot(cwd: string): WorkspaceGitRu
       isGit: false,
       repoRoot: null,
       mainRepoRoot: null,
+      worktreeRelativeCwd: null,
       currentBranch: null,
       remoteUrl: null,
       isPaseoOwnedWorktree: false,
@@ -48,6 +49,10 @@ export function createNoopWorkspaceGitService(
       isPaseoOwnedWorktree: false,
       mainRepoRoot: null,
     }),
+    getGitSnapshot: async (cwd: string) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createNoGitWorkspaceRuntimeSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
+    },
     getSnapshot: async (cwd: string) => createNoGitWorkspaceRuntimeSnapshot(cwd),
     getCheckoutDiff: async (): Promise<CheckoutDiffResult> => ({ diff: "" }),
     validateBranchRef: async () => ({ kind: "not-found" }),

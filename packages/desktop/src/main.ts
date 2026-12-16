@@ -35,7 +35,7 @@ import {
 import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { createDesktopAttachmentManager } from "./features/attachments.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
-import { closeAllTransportSessions } from "./daemon/local-transport.js";
+import { closeAllTransportSessions, registerTransportWindow } from "./daemon/local-transport.js";
 import {
   applyDesktopWindowChromeMode,
   registerWindowManager,
@@ -112,7 +112,6 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
-  readDesktopManagedLocalCredential,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -123,7 +122,11 @@ import {
 import { runDesktopStartup } from "./desktop-startup.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
+import {
+  type AppReleaseChannel,
+  installAppUpdateOnQuit,
+  startAppUpdatePacing,
+} from "./features/auto-updater.js";
 import {
   buildInternalLinkRoute,
   parseInternalLink,
@@ -228,9 +231,7 @@ function readActiveBrowserInput(
 
 const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
-const browserProxy = createElectronBrowserProxyController({
-  readLocalCredential: readDesktopManagedLocalCredential,
-});
+const browserProxy = createElectronBrowserProxyController();
 
 function showBrowserWebviewContextMenu(
   win: BrowserWindow,
@@ -909,6 +910,7 @@ async function createWindow(
 
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
+  registerTransportWindow(mainWindow.webContents);
   options.onCreated?.(webContentsId);
   mainWindow.webContents.on("did-start-navigation", (_event, url, isSameDocument, isMainFrame) => {
     if (
@@ -1334,7 +1336,7 @@ const quitLifecycle = createQuitLifecycle({
       showShutdownFeedback: showDaemonShutdownDialog,
     }),
   installAppUpdateOnQuit: async (signal) => {
-    let releaseChannel: "stable" | "beta" = "stable";
+    let releaseChannel: AppReleaseChannel = "stable";
     try {
       releaseChannel = (await getDesktopSettingsStore().get()).releaseChannel;
     } catch (error) {

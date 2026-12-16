@@ -1,3 +1,4 @@
+import { readCodexModelPages } from "./codex-model-pages.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
@@ -81,6 +82,7 @@ import {
   normalizeCollabAgentChildStatus,
   splitCodexMcpToolResultImages,
 } from "./codex/tool-call-mapper.js";
+import { mapCodexSleepItem } from "./codex/sleep-item.js";
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
 import {
   buildProviderUsageLaunch,
@@ -97,7 +99,7 @@ import {
   findExecutable,
   probeExecutable,
 } from "../../../executable-resolution/executable-resolution.js";
-import { createPathEquivalenceMatcher } from "../../../utils/path.js";
+import { createPathEquivalenceMatcher, normalizePathForIdentity } from "../../../utils/path.js";
 import { spawnProcess, type SpawnProcessOptions } from "../../../utils/spawn.js";
 import { extractCodexTerminalSessionId, nonEmptyString } from "./tool-call-mapper-utils.js";
 import {
@@ -1185,6 +1187,19 @@ export function toAgentUsage(tokenUsage: unknown): AgentUsage | undefined {
   };
 }
 
+interface PendingSubmission {
+  clientMessageId: string;
+  /** Null matches any echo: the turn's first prompt is echoed in provider-expanded form. */
+  text: string | null;
+}
+
+function findPendingSubmissionIndexByText(entries: PendingSubmission[], text: string): number {
+  const exact = entries.findIndex((entry) => entry.text === null || entry.text === text);
+  if (exact >= 0) return exact;
+  const trimmed = text.trim();
+  return entries.findIndex((entry) => entry.text?.trim() === trimmed);
+}
+
 function extractUserText(content: unknown): string | null {
   if (!Array.isArray(content)) return null;
   const parts: string[] = [];
@@ -2183,13 +2198,20 @@ function readCodexSpawnedSubAgentThreadIds(item: unknown): string[] {
   );
 }
 
+function looksLikeRawBase64Image(value: string): boolean {
+  if (value.length <= 64) return false;
+  // Matching the entire payload with a quantified character class can overflow
+  // V8's regexp stack on multi-megabyte images when regexp optimization is off.
+  const end = value.search(/[^A-Za-z0-9+/]/);
+  if (end === -1) return true;
+  const padding = value.slice(end);
+  return padding === "=" || padding === "==";
+}
+
 function codexImageOutputFromResult(result: unknown): ProviderImageOutput | null {
   if (typeof result === "string") {
     const trimmed = result.trim();
-    if (
-      trimmed.toLowerCase().startsWith("data:image/") ||
-      (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length > 64)
-    ) {
+    if (/^data:image\//i.test(trimmed) || looksLikeRawBase64Image(trimmed)) {
       return { data: trimmed };
     }
     return { url: trimmed };
@@ -2255,7 +2277,12 @@ function mapCodexAgentMessage(item: Record<string, unknown>): AgentTimelineItem 
 
 export async function threadItemToTimeline(
   item: unknown,
-  options?: { includeUserMessage?: boolean; cwd?: string | null },
+  options?: {
+    includeUserMessage?: boolean;
+    cwd?: string | null;
+    /** Codex has not finished the item. Only items without their own status read it. */
+    inFlight?: boolean;
+  },
 ): Promise<AgentTimelineItem | null> {
   const itemRecord = toObjectRecord(item);
   if (!itemRecord) return null;
@@ -2274,6 +2301,9 @@ export async function threadItemToTimeline(
   }
   if (normalizedType && CODEX_TOOL_THREAD_ITEM_TYPES.has(normalizedType)) {
     return mapCodexToolCallFromThreadItem(normalizedItem, { cwd });
+  }
+  if (normalizedType === "sleep") {
+    return mapCodexSleepItem(normalizedItem, options);
   }
 
   switch (normalizedType) {
@@ -2323,7 +2353,7 @@ async function mcpToolResultImagesToTimeline(item: unknown): Promise<AgentTimeli
 
 async function threadItemToTimelineEntries(
   item: unknown,
-  options?: { includeUserMessage?: boolean; cwd?: string | null },
+  options?: Parameters<typeof threadItemToTimeline>[1],
 ): Promise<AgentTimelineItem[]> {
   const timelineItem = await threadItemToTimeline(item, options);
   if (!timelineItem) {
@@ -2435,7 +2465,10 @@ async function projectCodexThreadHistory(
         continue;
       }
     }
-    for (const timelineItem of await threadItemToTimelineEntries(item, { cwd: params.cwd })) {
+    for (const timelineItem of await threadItemToTimelineEntries(item, {
+      cwd: params.cwd,
+      inFlight: row.inFlight,
+    })) {
       const timestamp =
         readCodexHistoryTimestamp(item) ?? readCodexHistoryRowTimestamp(row, timelineItem);
       const settledTimelineItem =
@@ -3887,7 +3920,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 0;
   private activeForegroundTurnId: string | null = null;
-  private activeClientMessageId: string | null = null;
+  /** Client-tagged prompts of the active turn, in submission order, waiting for their provider echo. */
+  private pendingSubmissions: PendingSubmission[] = [];
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   /** The tier the options ask for; `serviceTier` is what the current model can honor. */
   private requestedServiceTier: string | null = null;
@@ -4154,7 +4188,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       this.speedModels =
-        CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
+        CodexModelListResponseSchema.parse(
+          await readCodexModelPages((params) => client.request("model/list", params)),
+        ).data ?? [];
       if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadResolvedConfig();
       await this.loadCollaborationModes();
@@ -4297,7 +4333,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       });
     }
     this.activeForegroundTurnId = null;
-    this.activeClientMessageId = null;
+    this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.currentTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5096,7 +5132,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const turnId = this.createTurnId();
       this.activeForegroundTurnId = turnId;
-      this.activeClientMessageId = options?.clientMessageId ?? null;
+      this.pendingSubmissions = options?.clientMessageId
+        ? [{ clientMessageId: options.clientMessageId, text: null }]
+        : [];
       this.acceptedTurnId = null;
       this.currentTurnId = null;
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5136,7 +5174,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.pendingForegroundTurnIdentification?.resolve(null);
       this.pendingForegroundTurnIdentification = null;
       this.activeForegroundTurnId = null;
-      this.activeClientMessageId = null;
+      this.pendingSubmissions = [];
       this.acceptedTurnId = null;
       if (pendingStart.cancelRequested && !(error instanceof AgentTurnStartCanceledError)) {
         throw new AgentTurnStartCanceledError();
@@ -5223,6 +5261,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.matchesSteerAdmission(admission)) {
       return { status: "unavailable" };
     }
+    const pendingSteer = options.clientMessageId
+      ? { clientMessageId: options.clientMessageId, text: extractUserText(input) }
+      : null;
+    if (pendingSteer) this.pendingSubmissions.push(pendingSteer);
     try {
       const response = await admission.client.request(
         "turn/steer",
@@ -5245,6 +5287,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       return { status: "accepted" };
     } catch (error) {
+      if (pendingSteer) {
+        this.pendingSubmissions = this.pendingSubmissions.filter((entry) => entry !== pendingSteer);
+      }
       if (isDefinitiveCodexSteerRejection(error)) return { status: "unavailable" };
       throw error;
     }
@@ -6266,7 +6311,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.subscribers.clear();
     this.startupEvents = null;
     this.activeForegroundTurnId = null;
-    this.activeClientMessageId = null;
+    this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
     this.pendingForegroundTurnIdentification = null;
@@ -6477,7 +6522,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     if (!model || !thinkingOptionId) {
-      const modelResponse = toObjectRecord(await this.client.request("model/list", {}));
+      const modelResponse = toObjectRecord(
+        await readCodexModelPages((params) => this.client!.request("model/list", params)),
+      );
       const modelData = Array.isArray(modelResponse?.data) ? modelResponse.data : [];
       const models = modelData
         .map((m) => {
@@ -7549,7 +7596,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private clearForegroundTurnFields(): void {
     this.activeForegroundTurnId = null;
-    this.activeClientMessageId = null;
+    this.pendingSubmissions = [];
     this.acceptedTurnId = null;
     this.currentTurnId = null;
     this.pendingForegroundTurnIdentification?.resolve(null);
@@ -8224,6 +8271,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const timelineItem = await threadItemToTimeline(parsed.item, {
       includeUserMessage: false,
       cwd: this.config.cwd ?? null,
+      inFlight: true,
     });
     if (!timelineItem || timelineItem.type !== "tool_call") {
       return;
@@ -8297,10 +8345,22 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.rememberCodexUserMessageTurn(timelineItem.messageId, parsed.turnId)) {
       return;
     }
-    const clientMessageId = timelineItem.clientMessageId ?? this.activeClientMessageId;
+    const clientMessageId = this.consumePendingSubmission(timelineItem);
     const item = clientMessageId ? { ...timelineItem, clientMessageId } : timelineItem;
-    this.activeClientMessageId = null;
     this.emitEvent({ type: "timeline", provider: CODEX_PROVIDER, item });
+  }
+
+  /** Returns the client message ID for a user echo and removes its pending entry. */
+  private consumePendingSubmission(
+    echo: Extract<AgentTimelineItem, { type: "user_message" }>,
+  ): string | null {
+    const echoedId = echo.clientMessageId;
+    const index = echoedId
+      ? this.pendingSubmissions.findIndex((entry) => entry.clientMessageId === echoedId)
+      : findPendingSubmissionIndexByText(this.pendingSubmissions, echo.text);
+    if (index < 0) return echoedId ?? null;
+    const [entry] = this.pendingSubmissions.splice(index, 1);
+    return echoedId ?? entry?.clientMessageId ?? null;
   }
 
   private logMcpStartupStatus(params: unknown): void {
@@ -9180,8 +9240,10 @@ export class CodexAppServerAgentClient implements AgentClient {
       });
       if (!client) throw new Error("Codex app-server did not start");
 
-      const rawResponse = await runProviderRefreshActivity(context, "model/list", () =>
-        client!.request("model/list", {}),
+      const rawResponse = await readCodexModelPages((params) =>
+        runProviderRefreshActivity(context, "model/list", () =>
+          client!.request("model/list", params),
+        ),
       );
       const parsedResponse = CodexModelListResponseSchema.safeParse(rawResponse);
       const models = parsedResponse.success ? (parsedResponse.data.data ?? []) : [];
@@ -9205,6 +9267,11 @@ export class CodexAppServerAgentClient implements AgentClient {
       context?.signal.removeEventListener("abort", handleAbort);
       await dispose();
     }
+  }
+
+  nativeSessionStoreKey(): string {
+    const home = codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+    return "codex:" + normalizePathForIdentity(home);
   }
 
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {

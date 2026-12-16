@@ -837,6 +837,36 @@ describe("ForgeService", () => {
     expect(computeGithubNextInterval(stableStatus, 4)).toBe(EXPECTED_GITHUB_ERROR_BACKOFF_CAP_MS);
   });
 
+  it("throws instead of classifying a pull request as same-repository when isCrossRepository is missing", async () => {
+    const withoutProvenance = JSON.parse(pullRequestCheckoutTargetJson());
+    delete withoutProvenance.data.repository.pullRequest.isCrossRepository;
+    const runner = createRunner([repoViewJson(), JSON.stringify(withoutProvenance)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when isCrossRepository is malformed on a pull request checkout target", async () => {
+    const malformed = JSON.parse(pullRequestCheckoutTargetJson());
+    malformed.data.repository.pullRequest.isCrossRepository = "yes";
+    const runner = createRunner([repoViewJson(), JSON.stringify(malformed)]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      now: () => 100,
+    });
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 526 }),
+    ).rejects.toThrow();
+  });
+
   it("loads pull request checkout target details through GraphQL", async () => {
     const runner = createRunner([repoViewJson(), pullRequestCheckoutTargetJson()]);
     const service = createGitHubService({
@@ -5296,6 +5326,7 @@ describe("exact GitHub pull request observations", () => {
       comments: empty,
       reviews: empty,
       reviewThreads: empty,
+      timelineItems: { nodes: [] },
     };
     const paged = {
       pullRequest: {
@@ -5356,6 +5387,141 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  async function observePullRequest(fields: Record<string, unknown>) {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const runner = createRunner([
+      JSON.stringify({
+        data: {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4900,
+            resetAt: new Date(Date.now() + 100_000).toISOString(),
+          },
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: null,
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+              timelineItems: { nodes: [] },
+              ...fields,
+            },
+          },
+        },
+      }),
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const snapshots: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          throw error;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      return snapshots;
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  }
+
+  function observeChecks(rollup: { state: string; contexts: unknown[] }) {
+    return observePullRequest({
+      statusCheckRollup: {
+        state: rollup.state,
+        contexts: {
+          nodes: rollup.contexts,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+  }
+
+  function checkRun(input: { id: string; name: string; conclusion: string; workflowRun: number }) {
+    return {
+      __typename: "CheckRun",
+      id: input.id,
+      name: input.name,
+      status: "COMPLETED",
+      conclusion: input.conclusion,
+      checkSuite: { workflowRun: { databaseId: input.workflowRun } },
+    };
+  }
+
+  it("counts only the latest run of each check, so a superseded cancelled run does not block passing", async () => {
+    const snapshots = await observeChecks({
+      // GitHub's rollup state still counts the superseded cancelled run.
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "plan-1", name: "plan", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "plan-2", name: "plan", conclusion: "SUCCESS", workflowRun: 2 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "plan-2", state: "passed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a cancelled run that no newer run replaced as failed", async () => {
+    const snapshots = await observeChecks({
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "lint", name: "lint", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "failed",
+        checks: [
+          expect.objectContaining({ id: "lint", state: "failed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
+    const snapshots = await observePullRequest({
+      timelineItems: {
+        nodes: [
+          { id: "RFMQE_1", reason: "failed_checks" },
+          { id: "RFMQE_2", reason: "merged" },
+        ],
+      },
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        activity: [
+          {
+            id: "RFMQE_1",
+            kind: "merge queue removal",
+            url: "https://github.com/acme/widgets/pull/41",
+            message: "Removed from the merge queue (failed_checks).",
+          },
+        ],
+      }),
+    ]);
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
@@ -5405,6 +5571,7 @@ it("batches co-due workspace discovery and exact PR reads with one check rollup"
           comments: { nodes: [], pageInfo },
           reviews: { nodes: [], pageInfo },
           reviewThreads: { nodes: [], pageInfo },
+          timelineItems: { nodes: [] },
         },
       },
     }),
@@ -5494,6 +5661,7 @@ it("skips pagination after the last exact observer releases its PR", async () =>
             comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
             reviews: empty,
             reviewThreads: empty,
+            timelineItems: { nodes: [] },
           },
         },
       }),

@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
@@ -9,7 +11,7 @@ import {
 } from "../support/helpers/new-workspace";
 import { getServerId } from "../support/helpers/server-id";
 import {
-  archiveWorkspaceFromSidebar,
+  clickArchiveWorkspaceMenuItem,
   expectWorkspaceAbsentFromSidebar,
 } from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
@@ -39,7 +41,9 @@ test.describe("Workspace archive with worktree backing", () => {
     await tempRepo?.cleanup().catch(() => undefined);
   });
 
-  test("a managed worktree remains until its last workspace is archived", async ({ page }) => {
+  test("a dirty managed worktree remains, with no warning, until its last workspace is archived", async ({
+    page,
+  }) => {
     const serverId = getServerId();
     await openProjectViaDaemon(client, tempRepo.path);
     const first = await createWorktreeViaDaemon(client, {
@@ -61,20 +65,32 @@ test.describe("Workspace archive with worktree backing", () => {
     const sibling = siblingPayload.workspace;
     expect(sibling.workspaceKind).toBe("worktree");
     expect(sibling.workspaceDirectory).toBe(first.workspaceDirectory);
+    const dirtyFile = path.join(first.workspaceDirectory, "DIRTY.md");
+    await writeFile(dirtyFile, "# dirty\n");
 
     await gotoAppShell(page);
     await waitForSidebarHydration(page);
     await waitForWorkspaceInSidebar(page, { serverId, workspaceId: first.workspaceId });
     await waitForWorkspaceInSidebar(page, { serverId, workspaceId: sibling.id });
 
-    await archiveWorkspaceFromSidebar(page, first.workspaceId);
+    // The sibling keeps the worktree, so archiving the first workspace deletes nothing.
+    const warnings: string[] = [];
+    page.on("dialog", (dialog) => {
+      warnings.push(dialog.message());
+      void dialog.accept();
+    });
+    await clickArchiveWorkspaceMenuItem(page, first.workspaceId);
 
     await expectWorkspaceAbsentFromSidebar(page, first.workspaceId);
-    expect(existsSync(first.workspaceDirectory)).toBe(true);
+    expect(warnings).toEqual([]);
+    expect(existsSync(dirtyFile)).toBe(true);
     await waitForWorkspaceInSidebar(page, { serverId, workspaceId: sibling.id });
 
-    await archiveWorkspaceFromSidebar(page, sibling.id);
+    await clickArchiveWorkspaceMenuItem(page, sibling.id);
 
+    await expect.poll(() => warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(`Archive "Second workspace"?`);
+    expect(warnings[0]).toContain("1 uncommitted file will be permanently deleted");
     await expectWorkspaceAbsentFromSidebar(page, sibling.id);
     await expect.poll(() => existsSync(first.workspaceDirectory), { timeout: 30_000 }).toBe(false);
   });

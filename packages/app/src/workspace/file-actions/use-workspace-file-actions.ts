@@ -3,11 +3,11 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { revealWorkspaceExplorerEntry } from "@/file-explorer/workspace-tree";
 import { useFileDownload } from "@/hooks/use-file-download";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   hasDesktopDefaultAppBridge,
   openDesktopTarget,
@@ -33,22 +33,29 @@ const COPIED_LABEL_KEYS = {
   relativePath: "workspace.fileActions.relativePathCopiedLabel",
 } as const;
 
+export type WorkspaceFileScope =
+  | {
+      workspace: WorkspaceRef;
+      workspaceRoot: string;
+    }
+  | {
+      workspace: null;
+      serverId: string;
+      workspaceRoot: string;
+    };
+
+export type WorkspaceFileActionsInput = WorkspaceFileScope & {
+  /** Runs before the Explorer opens, so a sheet covering it can close. */
+  onRevealInFiles?: () => void;
+};
+
 /**
  * What a user can do with a file or folder named by path: one workspace's paths, whether they come
  * from the Files tree, a diff, a tab, or a link in chat.
  */
-export function useWorkspaceFileActions({
-  serverId,
-  workspaceId,
-  workspaceRoot,
-  onRevealInFiles,
-}: {
-  serverId: string;
-  workspaceId?: string | null;
-  workspaceRoot: string;
-  /** Runs before the Explorer opens, so a sheet covering it can close. */
-  onRevealInFiles?: () => void;
-}): WorkspaceFileCommands {
+export function useWorkspaceFileActions(input: WorkspaceFileActionsInput): WorkspaceFileCommands {
+  const { workspace, workspaceRoot, onRevealInFiles } = input;
+  const serverId = input.workspace ? input.workspace.serverId : input.serverId;
   const { t } = useTranslation();
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();
@@ -57,8 +64,11 @@ export function useWorkspaceFileActions({
   const { targets } = useDesktopOpenTargets({ isLocalExecution: isLocalDaemon });
   const fileManager = targets.find((target) => target.kind === "file-manager");
   const canOpenInDefaultApp = isLocalDaemon && hasDesktopDefaultAppBridge();
-  const downloadFile = useFileDownload({ serverId, workspaceId, workspaceRoot: root });
-  const { revealEntry } = useFileExplorerActions({ serverId, workspaceId, workspaceRoot: root });
+  const downloadFile = useFileDownload({
+    serverId,
+    workspaceId: workspace?.workspaceId,
+    workspaceRoot: root,
+  });
 
   return useMemo(
     () =>
@@ -81,18 +91,17 @@ export function useWorkspaceFileActions({
             failure !== "copy" && cause instanceof Error ? cause.message : t(FAILURE_KEYS[failure]),
           ),
         download: ({ cwd, path, fileName }) => downloadFile({ cwd, path, fileName }),
-        revealInFiles: (relativePath) => {
-          onRevealInFiles?.();
-          openExplorerSidebarView({
-            isCompact,
-            workspaceKey: buildWorkspaceTabPersistenceKey({
-              serverId,
-              workspaceId: workspaceId ?? "",
-            }),
-            view: "files",
-          });
-          return revealEntry(relativePath);
-        },
+        revealInFiles: workspace
+          ? (relativePath) => {
+              onRevealInFiles?.();
+              openExplorerSidebarView({
+                isCompact,
+                workspaceKey: workspace.key,
+                view: "files",
+              });
+              return revealWorkspaceExplorerEntry({ workspace, workspaceRoot: root }, relativePath);
+            }
+          : null,
       }),
     [
       canOpenInDefaultApp,
@@ -100,12 +109,10 @@ export function useWorkspaceFileActions({
       fileManager,
       isCompact,
       onRevealInFiles,
-      revealEntry,
       root,
-      serverId,
       t,
       toast,
-      workspaceId,
+      workspace,
     ],
   );
 }

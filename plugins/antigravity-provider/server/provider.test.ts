@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAntigravityProvider } from "./provider.js";
+import { antigravityLoadReplayEndsAtResponse, createAntigravityProvider } from "./provider.js";
 
 const directories: string[] = [];
 
@@ -192,6 +192,35 @@ it("memoizes agy --version by binary stat across repeated status() checks", asyn
   });
   const afterModify = (await readFile(launch.env.CAPTURE, "utf8")).trim().split("\n");
   expect(afterModify).toHaveLength(2);
+});
+
+describe("agy --version that fails once", () => {
+  // The first probe misbehaves, later probes print a release. Same binary, so the stat key is stable.
+  const flakyVersionAgent = (firstProbe: string) => `
+    const { existsSync, writeFileSync } = require("node:fs");
+    if (process.argv.includes("--version")) {
+      const marker = process.env.CAPTURE + ".probed";
+      if (!existsSync(marker)) {
+        writeFileSync(marker, "");
+        ${firstProbe}
+      }
+      console.log("1.5.30");
+    }
+  `;
+
+  it("reads the version on the next check after a probe that exited 0 with no output", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(0);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
+
+  it("reads the version on the next check after a probe that exited non-zero", async () => {
+    const { launch } = await launchAgent(flakyVersionAgent("process.exit(1);"));
+    const provider = createAntigravityProvider();
+    expect(await provider.status!({ launch })).toMatchObject({ available: false });
+    expect(await provider.status!({ launch })).toMatchObject({ available: true });
+  });
 });
 
 const versionedCliAgent = `
@@ -1842,6 +1871,148 @@ it.each([
           detail: { type: "unknown", input: { message: "hello" } },
         },
       });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("matches the live Antigravity ACP Server agentInfo for >=1.5.15 and rejects older or other servers", () => {
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.30" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.15" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({
+      name: "Antigravity ACP Server",
+      version: "1.5.17-beta.1",
+    }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "2.0.0" }),
+  ).toBe(true);
+  expect(
+    antigravityLoadReplayEndsAtResponse({ name: "Antigravity ACP Server", version: "1.5.14" }),
+  ).toBe(false);
+  expect(antigravityLoadReplayEndsAtResponse({ name: "Other ACP Server", version: "1.5.30" })).toBe(
+    false,
+  );
+  expect(antigravityLoadReplayEndsAtResponse(undefined)).toBe(false);
+});
+
+it("delivers post-load updates as live rows when initialize reports Antigravity ACP Server 1.5.30", async () => {
+  const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        if (method === "initialize") {
+          send({
+            id,
+            result: {
+              protocolVersion: 1,
+              agentCapabilities: { loadSession: true },
+              agentInfo: { name: "Antigravity ACP Server", version: "1.5.30" },
+            },
+          });
+        } else if (method === "session/load") {
+          const configOptions = [
+            {
+              id: "mode",
+              name: "Mode",
+              category: "mode",
+              type: "select",
+              currentValue: "default",
+              options: [{ value: "default", name: "Default" }],
+            },
+          ];
+          const commands = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "available_commands_update",
+                availableCommands: [],
+              },
+            },
+          });
+          const replay = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "saved history" },
+              },
+            },
+          });
+          const loaded = JSON.stringify({ jsonrpc: "2.0", id, result: { configOptions } });
+          const live = JSON.stringify({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "native-restore",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "live after load" },
+              },
+            },
+          });
+          process.stdout.write(replay + "\\n" + commands + "\\n" + loaded + "\\n" + live + "\\n");
+        } else if (method === "session/set_config_option") {
+          send({ id, result: { configOptions: [] } });
+        } else if (method === "session/close") {
+          send({ id, result: {} });
+        }
+      });
+    `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["session.configure", "session.persistence"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "s-restore",
+      persistence: { version: 1, data: { conversationId: "native-restore" } },
+      history: "skip",
+      config: {
+        cwd: directory,
+        env: {},
+        mode: "default",
+        mcpServers: {},
+        settings: {},
+        persist: true,
+      },
+    });
+    const findSessionTerminal = () =>
+      events.find((event) => event.type === "session.ready" || event.type === "request.failed");
+    const findLiveReply = () =>
+      events.find(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text === "live after load",
+      );
+    await expect.poll(findSessionTerminal, { timeout: 3_000 }).toMatchObject({
+      type: "session.ready",
+    });
+    await expect.poll(findLiveReply, { timeout: 3_000 }).toBeDefined();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "assistant_message" &&
+          event.item.text.includes("saved history"),
+      ),
+    ).toBe(false);
   } finally {
     await connection.close();
   }

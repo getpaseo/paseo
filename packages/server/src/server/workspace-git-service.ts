@@ -57,6 +57,7 @@ import {
   runGitCommand,
   type RunGitCommand,
 } from "../utils/run-git-command.js";
+import { withManagedGitDiscoveryCeiling } from "../utils/managed-workspace.js";
 import type { GitProcessPriority } from "../utils/git-process-scheduler.js";
 import { GitObservationPaths } from "./git-observation-paths.js";
 import { branchNameFromRef } from "../utils/worktree-metadata.js";
@@ -197,6 +198,7 @@ export interface WorkspaceGitRuntimeSnapshot {
     isGit: boolean;
     repoRoot: string | null;
     mainRepoRoot: string | null;
+    worktreeRelativeCwd: string | null;
     currentBranch: string | null;
     headSha?: string;
     remoteUrl: string | null;
@@ -252,6 +254,11 @@ export interface WorkspaceGitRuntimeSnapshot {
   forgeWeb?: ForgeWeb;
 }
 
+export type WorkspaceGitLocalSnapshot = Pick<
+  WorkspaceGitRuntimeSnapshot,
+  "cwd" | "git" | "forgeWeb"
+>;
+
 export interface WorkspaceGitService {
   registerWorkspace(
     params: { cwd: string },
@@ -264,9 +271,15 @@ export interface WorkspaceGitService {
     cwd: string,
     options?: WorkspaceGitCheckoutReadOptions,
   ): Promise<ProjectCheckoutLitePayload>;
+  /** Local Git state (+ sync URL-derived forgeWeb). Never invokes forge CLIs. */
+  getGitSnapshot(
+    cwd: string,
+    options?: WorkspaceGitLocalSnapshotOptions,
+  ): Promise<WorkspaceGitLocalSnapshot>;
+  /** Full runtime snapshot; callers must declare `includeForge` explicitly (no default). */
   getSnapshot(
     cwd: string,
-    options?: WorkspaceGitSnapshotOptions,
+    options: WorkspaceGitSnapshotOptions,
   ): Promise<WorkspaceGitRuntimeSnapshot>;
   resolveForge(cwd: string): Promise<ForgeResolution | null>;
   getCheckoutDiff(
@@ -369,16 +382,27 @@ export type WorkspaceGitBranchValidationResult = BranchCheckoutResolution;
 export type WorkspaceGitBranchSuggestion = BranchSuggestion;
 export type WorkspaceGitWorktreeInfo = PaseoWorktreeInfo;
 
-export type WorkspaceGitSnapshotOptions =
+export type WorkspaceGitLocalSnapshotOptions =
   | {
       force?: false;
       refreshIfUnobserved?: boolean;
-      includeForge?: boolean;
       reason?: string;
     }
   | {
       force: true;
-      includeForge?: boolean;
+      afterInFlight?: boolean;
+      reason: string;
+    };
+
+export type WorkspaceGitSnapshotOptions =
+  | {
+      force?: false;
+      includeForge: boolean;
+      reason?: string;
+    }
+  | {
+      force: true;
+      includeForge: boolean;
       afterInFlight?: boolean;
       reason: string;
     };
@@ -1063,13 +1087,35 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  async getGitSnapshot(
+    cwd: string,
+    options?: WorkspaceGitLocalSnapshotOptions,
+  ): Promise<WorkspaceGitLocalSnapshot> {
+    const snapshot = await this.readSnapshot(
+      cwd,
+      this.normalizeRefreshRequest(
+        options ? { ...options, includeForge: false } : { includeForge: false },
+        "getGitSnapshot",
+      ),
+      options?.force !== true && options?.refreshIfUnobserved,
+    );
+    return toLocalWorkspaceGitSnapshot(snapshot);
+  }
+
   async getSnapshot(
     cwd: string,
-    options?: WorkspaceGitSnapshotOptions,
+    options: WorkspaceGitSnapshotOptions,
+  ): Promise<WorkspaceGitRuntimeSnapshot> {
+    return this.readSnapshot(cwd, this.normalizeRefreshRequest(options, "getSnapshot"));
+  }
+
+  private async readSnapshot(
+    cwd: string,
+    request: WorkspaceGitRefreshRequest,
+    refreshIfUnobserved = false,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
     this.assertNotDisposed();
     cwd = resolve(cwd);
-    const request = this.normalizeRefreshRequest(options, "getSnapshot");
     const target = this.ensureWorkspaceTarget(cwd);
     let scheduledBackgroundRevalidation = false;
     if (target.listeners.size === 0 && this.releaseGraceMs > 0) {
@@ -1085,7 +1131,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (request.force) {
         this.resumeRepoFetchIfPausedOrErrored(target);
       }
-      if (this.shouldRefreshUnobservedSnapshot(target, options)) {
+      if (this.shouldRefreshUnobservedSnapshot(target, refreshIfUnobserved)) {
         request.force = true;
       }
       if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
@@ -1113,11 +1159,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
   private shouldRefreshUnobservedSnapshot(
     target: WorkspaceGitTarget,
-    options: WorkspaceGitSnapshotOptions | undefined,
+    refreshIfUnobserved: boolean,
   ): boolean {
     return (
-      options?.force !== true &&
-      options?.refreshIfUnobserved === true &&
+      refreshIfUnobserved &&
       target.listeners.size === 0 &&
       (target.latestSnapshot !== null || this.retainedSnapshots.has(target.cwd))
     );
@@ -1170,16 +1215,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       logger: this.logger,
       readSession: options?.readSession,
       ...(options?.priority
-        ? { runGitCommand: createRunGitCommand("checkout-read", { priority: options.priority }) }
+        ? {
+            runGitCommand: withManagedGitDiscoveryCeiling(
+              createRunGitCommand("checkout-read", { priority: options.priority }),
+              this.paseoHome,
+            ),
+          }
         : {}),
     });
     const cached = this.getCachedSnapshot(normalizedCwd);
     if (cached && cached.git.isGit !== identity.isGit) {
       // A fresh checkout read discovered a repository transition. Keep the
       // shared snapshot current before exposing the new project capability.
-      await this.getSnapshot(normalizedCwd, {
+      await this.getGitSnapshot(normalizedCwd, {
         force: true,
-        includeForge: false,
         reason: "checkout-classification-changed",
       });
     }
@@ -1342,7 +1391,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getGitSnapshot(cwd, options);
     if (!snapshot.git.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
@@ -1360,7 +1409,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async getProjectSlug(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getGitSnapshot(cwd, options);
     return deriveProjectSlug(resolve(cwd), snapshot.git.isGit ? snapshot.git.remoteUrl : null);
   }
 
@@ -1368,7 +1417,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd: string,
     options?: WorkspaceGitReadOptions,
   ): Promise<string | null> {
-    const snapshot = await this.getSnapshot(cwd, options);
+    const snapshot = await this.getGitSnapshot(cwd, options);
     return snapshot.git.remoteUrl;
   }
 
@@ -3965,22 +4014,22 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private normalizeRefreshRequest(
-    options: WorkspaceGitSnapshotOptions | undefined,
+    options: WorkspaceGitSnapshotOptions,
     defaultReason: string,
   ): WorkspaceGitRefreshRequest {
-    if (options?.force && !options.reason) {
-      throw new Error("WorkspaceGitService.getSnapshot force refresh requires a reason");
+    if (options.force && !options.reason) {
+      throw new Error(`WorkspaceGitService.${defaultReason} force refresh requires a reason`);
     }
 
-    const force = options?.force === true;
+    const force = options.force === true;
     return {
       origin: "demand",
       force,
       refreshStructure: true,
       refreshWorktree: true,
-      includeForge: options?.includeForge ?? true,
-      reason: options?.reason ?? defaultReason,
-      queueIfBusy: force && options?.afterInFlight === true,
+      includeForge: options.includeForge,
+      reason: options.reason ?? defaultReason,
+      queueIfBusy: force && options.afterInFlight === true,
       movedRemoteRefs: new Set(),
     };
   }
@@ -4074,9 +4123,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       try {
         // Demand refreshes keep the caller's lane, so a user action running at
         // "high" is not demoted.
-        const runRefreshGitCommand = createRunGitCommand(`workspace-refresh:${request.reason}`, {
-          priority: request.origin === "observation" ? "background" : undefined,
-        });
+        const runRefreshGitCommand = withManagedGitDiscoveryCeiling(
+          createRunGitCommand(`workspace-refresh:${request.reason}`, {
+            priority: request.origin === "observation" ? "background" : undefined,
+          }),
+          this.paseoHome,
+        );
         const admittedSnapshot = await this.workspaceRefreshLimit.run(
           target.cwd,
           refreshOriginPriority(request.origin),
@@ -4103,7 +4155,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
         });
-        this.queueForgeWebReferenceLookupIfDue(target);
+        this.queueForgeWebReferenceLookupIfDue(target, { includeForge: request.includeForge });
         failure = null;
       } catch (error) {
         failure = { error };
@@ -4306,6 +4358,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       isGit: true,
       repoRoot: checkoutStatus.repoRoot,
       mainRepoRoot: checkoutStatus.mainRepoRoot,
+      worktreeRelativeCwd: checkoutStatus.worktreeRelativeCwd,
       currentBranch: checkoutStatus.currentBranch,
       headSha: facts.isGit ? facts.pullRequestLookupTarget?.headSha : undefined,
       remoteUrl: checkoutStatus.remoteUrl,
@@ -4379,15 +4432,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForge = buildForgeUnavailableSnapshot();
       target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = null;
-      if (target.listeners.size > 0) {
-        this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
-      }
+      this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
       return;
     }
     if (!hadPreviousGit) {
-      if (target.listeners.size > 0) {
-        this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
-      }
+      this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
       return;
     }
     if (hadPreviousGit && previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
@@ -4595,7 +4644,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.queueForgeWebReferenceLookup(target);
   }
 
-  private queueForgeWebReferenceLookupIfDue(target: WorkspaceGitTarget): void {
+  private queueForgeWebReferenceLookupIfDue(
+    target: WorkspaceGitTarget,
+    options?: { includeForge?: boolean },
+  ): void {
+    if (!options?.includeForge && target.listeners.size === 0) {
+      return;
+    }
     if (target.latestForgeWeb?.retryAtMs != null) {
       this.queueForgeWebReferenceLookup(target);
     }
@@ -5534,6 +5589,7 @@ function buildNotGitSnapshot(cwd: string): WorkspaceGitRuntimeSnapshot {
       isGit: false,
       repoRoot: null,
       mainRepoRoot: null,
+      worktreeRelativeCwd: null,
       currentBranch: null,
       remoteUrl: null,
       isPaseoOwnedWorktree: false,
@@ -5578,6 +5634,16 @@ function buildUnresolvedRemoteForgeSnapshot(
     return buildForgeUnavailableSnapshot();
   }
   return { ...buildForgeSnapshot("unauthenticated", null, null), forge: host };
+}
+
+function toLocalWorkspaceGitSnapshot(
+  snapshot: WorkspaceGitRuntimeSnapshot,
+): WorkspaceGitLocalSnapshot {
+  return {
+    cwd: snapshot.cwd,
+    git: snapshot.git,
+    ...(snapshot.forgeWeb ? { forgeWeb: snapshot.forgeWeb } : {}),
+  };
 }
 
 function buildForgeSnapshotFromStatus(

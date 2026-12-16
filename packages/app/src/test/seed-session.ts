@@ -6,7 +6,15 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 
-function projectFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor {
+function projectFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor | null {
+  if (
+    workspace.projectId === null ||
+    workspace.projectDisplayName === null ||
+    workspace.projectRootPath === null ||
+    workspace.projectKind === null
+  ) {
+    return null;
+  }
   return {
     projectId: workspace.projectId,
     // A daemon always derives a key for every project, so fixtures carry one too.
@@ -20,7 +28,7 @@ function projectFromWorkspace(workspace: WorkspaceDescriptor): ProjectDescriptor
 }
 
 /**
- * Seeds a session the way a daemon populates it: every workspace's project is
+ * Seeds a session the way a daemon populates it: every workspace's project, if it has one, is
  * published on the project channel, so the store never holds a workspace whose
  * project is unknown. Tests that seed workspaces alone model a state the daemon
  * cannot produce, and nothing renders.
@@ -33,9 +41,9 @@ export function seedSessionWorkspaces(
   const byProjectId = new Map<string, ProjectDescriptor>();
   for (const project of projects ?? []) byProjectId.set(project.projectId, project);
   for (const workspace of workspaces.values()) {
-    if (!byProjectId.has(workspace.projectId)) {
-      byProjectId.set(workspace.projectId, projectFromWorkspace(workspace));
-    }
+    if (workspace.projectId === null || byProjectId.has(workspace.projectId)) continue;
+    const project = projectFromWorkspace(workspace);
+    if (project) byProjectId.set(workspace.projectId, project);
   }
   const store = useSessionStore.getState();
   store.setProjects(serverId, byProjectId.values());
@@ -66,7 +74,8 @@ export function seedRuntimeWorkspaces(
     if (!workspaces.has(id)) runtime.removeWorkspaceSnapshot(serverId, id);
   }
   for (const workspace of workspaces.values()) {
-    runtime.acceptProjectSnapshot(serverId, projectFromWorkspace(workspace));
+    const project = projectFromWorkspace(workspace);
+    if (project) runtime.acceptProjectSnapshot(serverId, project);
   }
   runtime.acceptWorkspaceSnapshots(serverId, [...workspaces.values()]);
 }

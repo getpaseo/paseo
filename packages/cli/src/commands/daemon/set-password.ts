@@ -207,16 +207,13 @@ async function tryConnectLiveClient(
       target,
       instance,
       timeout: 2_000,
-      preferLocalCredential: true,
     });
-    const envPassword = process.env.PASEO_PASSWORD;
-    const fallbackPassword = envPassword && envPassword.length > 0 ? envPassword : undefined;
-    const connectedPassword = instance.listen
-      ? resolveDaemonPassword(instance.listen)
-      : fallbackPassword;
     return {
       client,
-      connectedPassword,
+      connectedPassword:
+        !instance.ownerEndpoint && instance.listen
+          ? resolveDaemonPassword(instance.listen)
+          : undefined,
     };
   }
   const client = await connectToDaemon({

@@ -302,6 +302,7 @@ test.describe("Projects settings", () => {
       await openProjectSettingsFromSidebar(page, projectViewKey);
 
       await expectProjectSettingsFormVisible(page);
+      const projectSettingsUrl = page.url();
       const details = page.getByTestId("project-details-section");
       await expect(details.getByText(repo.path, { exact: true })).toBeVisible();
       const repository = details.getByRole("link", { name: "Repository" });
@@ -320,6 +321,8 @@ test.describe("Projects settings", () => {
         },
       );
       await openProjectSettings(page, path.basename(repo.path));
+      await expect(page).toHaveURL(projectSettingsUrl);
+      await expect(details).toHaveCount(1);
       await expect(
         details.getByText("https://gitlab.com/acme/moved-project", { exact: true }),
       ).toBeVisible();
