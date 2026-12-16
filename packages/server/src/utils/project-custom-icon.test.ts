@@ -247,6 +247,51 @@ describe("ProjectIconStore and ProjectIconReader", () => {
     expect(scansA).toBe(2);
   });
 
+  it("shares an in-flight automatic scan even if it runs past the TTL, then applies TTL after completion", async () => {
+    let nowMs = 0;
+    let scans = 0;
+    const scanStarted = deferred<void>();
+    const releaseScan = deferred<void>();
+    const target = await createProjectFixture({
+      automaticIconTtlMs: 60_000,
+      now: () => nowMs,
+      loadAutomaticIcon: async (rootPath, options) => {
+        scans += 1;
+        if (scans === 1) {
+          scanStarted.resolve();
+          await releaseScan.promise;
+        }
+        return getProjectIcon(rootPath, options);
+      },
+    });
+    await mkdir(join(target.rootPath, "public"));
+    await writeFile(join(target.rootPath, "public", "favicon.png"), PNG_1X1);
+
+    const firstPromise = target.store.getSnapshot(target.record());
+    await scanStarted.promise;
+
+    // Advance past the TTL while the first scan is still pending: second caller must share it.
+    nowMs = 120_000;
+    const secondPromise = target.store.getSnapshot(target.record());
+    releaseScan.resolve();
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(scans).toBe(1);
+    expect(second).toBe(first);
+    expect(first.icon).toEqual(PNG_1X1_ICON);
+
+    // TTL now runs from completion (120_000): warm until 179_999, refreshes at 180_000.
+    await writeFile(join(target.rootPath, "public", "favicon.png"), PNG_1X1_ALT);
+    nowMs = 179_999;
+    await expect(target.store.getSnapshot(target.record())).resolves.toBe(first);
+    expect(scans).toBe(1);
+
+    nowMs = 180_000;
+    const refreshed = await target.store.getSnapshot(target.record());
+    expect(scans).toBe(2);
+    expect(refreshed.icon).toEqual(PNG_1X1_ALT_ICON);
+  });
+
   it("deduplicates concurrent cold getSnapshot calls for the same project into one scan", async () => {
     let scans = 0;
     const gate = deferred<void>();

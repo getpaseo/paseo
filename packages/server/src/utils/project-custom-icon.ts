@@ -49,7 +49,8 @@ interface CachedCustomEntry {
 
 interface CachedAutomaticEntry {
   rootPath: string;
-  loadedAtMs: number;
+  /** `null` while the scan is in flight; stamped when the scan finishes. */
+  loadedAtMs: number | null;
   promise: Promise<ProjectIconSnapshot>;
 }
 
@@ -158,8 +159,9 @@ export class ProjectIconStore {
         const uploadedIcon = validateIcon(bytes);
         await writeFileAtomic(cachePath(this.paseoHome, input.projectId), bytes);
         customIconRevision = randomUUID();
-        this.cache.set(input.projectId, {
-          custom: {
+        this.setCustomBucket({
+          projectId: input.projectId,
+          entry: {
             customIconRevision,
             promise: Promise.resolve({
               icon: uploadedIcon,
@@ -189,7 +191,7 @@ export class ProjectIconStore {
       }
 
       if (customIconRevision === null) {
-        this.clearCustomEntry(input.projectId);
+        this.clearBucketSlot({ projectId: input.projectId, slot: "custom" });
       }
 
       return updated;
@@ -223,7 +225,7 @@ export class ProjectIconStore {
       customIconRevision: input.customIconRevision,
       promise: Promise.resolve().then(() => this.loadCustomSnapshot({ ...input, entry })),
     };
-    this.cache.set(input.projectId, { custom: entry });
+    this.setCustomBucket({ projectId: input.projectId, entry });
     return entry.promise;
   }
 
@@ -239,14 +241,14 @@ export class ProjectIconStore {
     const existing = this.cache.get(input.projectId)?.[slot];
     if (
       existing &&
-      this.isFreshAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
+      this.isReusableAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
     ) {
       return existing.promise;
     }
 
     const entry: CachedAutomaticEntry = {
       rootPath: input.rootPath,
-      loadedAtMs: nowMs,
+      loadedAtMs: null,
       promise: Promise.resolve().then(() =>
         this.loadAutomaticSnapshot({
           projectId: input.projectId,
@@ -257,19 +259,26 @@ export class ProjectIconStore {
         }),
       ),
     };
-    this.storeAutomaticEntry({ projectId: input.projectId, slot, entry });
+    this.setAutomaticSlot({ projectId: input.projectId, slot, entry });
     return entry.promise;
   }
 
-  private isFreshAutomaticEntry(input: {
+  private isReusableAutomaticEntry(input: {
     entry: CachedAutomaticEntry;
     rootPath: string;
     nowMs: number;
   }): boolean {
     const matchesRootPath = input.entry.rootPath === input.rootPath;
-    const ageMs = input.nowMs - input.entry.loadedAtMs;
+    if (!matchesRootPath) {
+      return false;
+    }
+    const { loadedAtMs } = input.entry;
+    if (loadedAtMs === null) {
+      return true;
+    }
+    const ageMs = input.nowMs - loadedAtMs;
     const isWithinTtl = ageMs >= 0 && ageMs < this.automaticIconTtlMs;
-    return matchesRootPath && isWithinTtl;
+    return isWithinTtl;
   }
 
   private async loadCustomSnapshot(input: {
@@ -286,7 +295,11 @@ export class ProjectIconStore {
       if (!isPermanentFailure) {
         // Evict transient I/O errors (e.g. EMFILE, EIO, EACCES) so the next read recovers,
         // while degrading this call to no-icon rather than failing the whole project.list.
-        this.evictEntry({ projectId: input.projectId, slot: "custom", entry: input.entry });
+        this.clearBucketSlot({
+          projectId: input.projectId,
+          slot: "custom",
+          expectedEntry: input.entry,
+        });
       }
       return { icon: null, revision: `custom:none:${input.customIconRevision}` };
     }
@@ -304,11 +317,12 @@ export class ProjectIconStore {
         ? this.ownerDaemonState
         : this.restrictedDaemonState;
       const icon = await this.loadAutomaticIcon(input.rootPath, { daemonState });
+      input.entry.loadedAtMs = this.now();
       if (this.automaticIconTtlMs <= 0) {
-        this.evictEntry({
+        this.clearBucketSlot({
           projectId: input.projectId,
           slot: input.slot,
-          entry: input.entry,
+          expectedEntry: input.entry,
         });
       }
       if (!icon) {
@@ -316,16 +330,21 @@ export class ProjectIconStore {
       }
       return { icon, revision: iconRevision("automatic", icon) };
     } catch (error) {
-      this.evictEntry({
+      this.clearBucketSlot({
         projectId: input.projectId,
         slot: input.slot,
-        entry: input.entry,
+        expectedEntry: input.entry,
       });
       throw error;
     }
   }
 
-  private storeAutomaticEntry(input: {
+  // Custom and automatic modes are mutually exclusive per project, so entering one drops the other.
+  private setCustomBucket(input: { projectId: string; entry: CachedCustomEntry }): void {
+    this.cache.set(input.projectId, { custom: input.entry });
+  }
+
+  private setAutomaticSlot(input: {
     projectId: string;
     slot: AutomaticIconCacheSlot;
     entry: CachedAutomaticEntry;
@@ -343,24 +362,16 @@ export class ProjectIconStore {
     this.cache.set(input.projectId, next);
   }
 
-  private clearCustomEntry(projectId: string): void {
-    const bucket = this.cache.get(projectId);
-    if (!bucket?.custom) {
-      return;
-    }
-    delete bucket.custom;
-    if (!bucket.automaticScoped && !bucket.automaticOwner) {
-      this.cache.delete(projectId);
-    }
-  }
-
-  private evictEntry(input: {
+  private clearBucketSlot(input: {
     projectId: string;
     slot: keyof ProjectIconCacheBucket;
-    entry: CachedCustomEntry | CachedAutomaticEntry;
+    expectedEntry?: CachedCustomEntry | CachedAutomaticEntry;
   }): void {
     const bucket = this.cache.get(input.projectId);
-    if (bucket?.[input.slot] !== input.entry) {
+    if (!bucket?.[input.slot]) {
+      return;
+    }
+    if (input.expectedEntry && bucket[input.slot] !== input.expectedEntry) {
       return;
     }
     delete bucket[input.slot];
