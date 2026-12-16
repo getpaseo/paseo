@@ -296,7 +296,7 @@ describe("mobile panel ownership", () => {
     }).state;
 
     expect(isMobilePanelGestureCurrent(active, 7)).toBe(true);
-    expect(canBeginMobilePanelGesture(active, "agent", 0)).toBe(false);
+    expect(canBeginMobilePanelGesture(active, "agent", 0, "agent-list")).toBe(false);
   });
 
   it("derives both transforms and both backdrops from one normalized position", () => {
@@ -332,7 +332,7 @@ describe("mobile panel ownership", () => {
     }).state;
 
     // Drawer is halfway open (-0.55) and has not settled yet.
-    expect(canBeginMobilePanelGesture(opening, "agent-list", -0.55)).toBe(true);
+    expect(canBeginMobilePanelGesture(opening, "agent-list", -0.55, "agent")).toBe(true);
 
     const reversing = transitionMobilePanel(opening, {
       type: "gesture.begin",
@@ -376,7 +376,7 @@ describe("mobile panel ownership", () => {
     }).state;
 
     // Immediately reverse before revision 1 echoes from JS.
-    expect(canBeginMobilePanelGesture(releasedOpen, "agent-list", -0.45)).toBe(true);
+    expect(canBeginMobilePanelGesture(releasedOpen, "agent-list", -0.45, "agent")).toBe(true);
     const reversing = transitionMobilePanel(releasedOpen, {
       type: "gesture.begin",
       origin: "agent-list",
@@ -433,7 +433,7 @@ describe("mobile panel ownership", () => {
     expect(closeFinish.commit).toMatchObject({ startedRevision: 1, target: "agent" });
 
     // Immediate reopen before revision 1 or 2 echoes back.
-    expect(canBeginMobilePanelGesture(closeFinish.state, "agent", -0.35)).toBe(true);
+    expect(canBeginMobilePanelGesture(closeFinish.state, "agent", -0.35, "agent-list")).toBe(true);
     const reopenDrag = transitionMobilePanel(closeFinish.state, {
       type: "gesture.begin",
       origin: "agent",
@@ -484,7 +484,7 @@ describe("mobile panel ownership", () => {
       selection: { target: "agent", revision: 2 },
     }).state;
 
-    expect(canBeginMobilePanelGesture(closing, "agent", -0.4)).toBe(true);
+    expect(canBeginMobilePanelGesture(closing, "agent", -0.4, "agent-list")).toBe(true);
     const dragging = transitionMobilePanel(closing, {
       type: "gesture.begin",
       origin: "agent",
@@ -722,7 +722,7 @@ it("snaps an immediate command to settled state without animating and allows sub
     settledRevision: 2,
     pendingCommits: [],
   });
-  expect(canBeginMobilePanelGesture(snapped.state, "agent-list", -1)).toBe(true);
+  expect(canBeginMobilePanelGesture(snapped.state, "agent-list", -1, "agent")).toBe(true);
 });
 
 it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewport change", () => {

@@ -56,19 +56,23 @@ function getEffectiveTarget(state: MobilePanelMotionState): MobilePanelView {
   return lastPending ? lastPending.target : state.target;
 }
 
+function getMobilePanelSide(
+  origin: MobilePanelView,
+  destination: MobilePanelView,
+): "left" | "right" {
+  "worklet";
+  return origin === "agent-list" || destination === "agent-list" ? "left" : "right";
+}
+
 function isPositionOnPanelSide(
   origin: MobilePanelView,
-  destination: MobilePanelView | undefined,
+  destination: MobilePanelView,
   position: number,
 ): boolean {
   "worklet";
-  if (origin === "agent-list" || destination === "agent-list") {
-    return position <= ANCHOR_EPSILON;
-  }
-  if (origin === "file-explorer" || destination === "file-explorer") {
-    return position >= -ANCHOR_EPSILON;
-  }
-  return position >= -1 && position <= 1;
+  return getMobilePanelSide(origin, destination) === "left"
+    ? position <= ANCHOR_EPSILON
+    : position >= -ANCHOR_EPSILON;
 }
 
 function settleMobilePanelAtPosition(
@@ -268,7 +272,7 @@ export function canBeginMobilePanelGesture(
   state: MobilePanelMotionState,
   origin: MobilePanelView,
   position: number,
-  destination?: MobilePanelView,
+  destination: MobilePanelView,
 ): boolean {
   "worklet";
   return (
@@ -316,8 +320,7 @@ export function getMobilePanelGesturePosition(input: {
   "worklet";
   const delta = input.width > 0 ? input.translationX / input.width : 0;
   const rawPosition = input.startPosition - delta;
-  const isLeftSide = input.origin === "agent-list" || input.destination === "agent-list";
-  if (isLeftSide) {
+  if (getMobilePanelSide(input.origin, input.destination) === "left") {
     return Math.max(-1, Math.min(0, rawPosition));
   }
   return Math.max(0, Math.min(1, rawPosition));
@@ -333,8 +336,7 @@ export function resolveMobilePanelGestureTarget(input: {
 }): MobilePanelView {
   "worklet";
   const threshold = input.width / 3;
-  const isLeftSide = input.origin === "agent-list" || input.destination === "agent-list";
-  if (isLeftSide) {
+  if (getMobilePanelSide(input.origin, input.destination) === "left") {
     if (input.velocityX > FLING_VELOCITY_THRESHOLD) return "agent-list";
     if (input.velocityX < -FLING_VELOCITY_THRESHOLD) return "agent";
     if (input.destination === "agent-list") {

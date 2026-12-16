@@ -100,6 +100,9 @@ export function useOpenAgentListGesture(enabled: boolean) {
         .enabled(hasTouchScreen)
         .manualActivation(true)
         .onTouchesDown((event, stateManager) => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            return;
+          }
           startedRevision.value = -1;
           if (!gate.value || event.pointerType !== PointerType.TOUCH) {
             stateManager.fail();
@@ -176,6 +179,9 @@ export function useOpenAgentListGesture(enabled: boolean) {
           if (result) {
             scheduleOnRN(commit, result);
           }
+        })
+        .onFinalize(() => {
+          startedRevision.value = -1;
         }),
     [
       commit,
@@ -217,6 +223,9 @@ export function useCloseAgentListGesture(enabled = true) {
         .enabled(hasTouchScreen)
         .manualActivation(true)
         .onTouchesDown((event, stateManager) => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            return;
+          }
           startedRevision.value = -1;
           if (!gate.value || event.pointerType !== PointerType.TOUCH) {
             stateManager.fail();
@@ -295,6 +304,9 @@ export function useCloseAgentListGesture(enabled = true) {
           if (result) {
             scheduleOnRN(commit, result);
           }
+        })
+        .onFinalize(() => {
+          startedRevision.value = -1;
         }),
     [
       beginGesture,
@@ -345,6 +357,9 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
         .enabled(enabled)
         .manualActivation(true)
         .onTouchesDown((event) => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            return;
+          }
           startedRevision.value = -1;
           const touch = event.changedTouches[0];
           if (touch) {
@@ -424,6 +439,9 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
           if (result) {
             scheduleOnRN(commit, result);
           }
+        })
+        .onFinalize(() => {
+          startedRevision.value = -1;
         }),
     [
       beginGesture,
@@ -466,6 +484,9 @@ export function useCloseFileExplorerGesture(enabled = true) {
         .enabled(enabled)
         .manualActivation(true)
         .onTouchesDown((event) => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            return;
+          }
           startedRevision.value = -1;
           const touch = event.changedTouches[0];
           if (touch) {
@@ -546,6 +567,9 @@ export function useCloseFileExplorerGesture(enabled = true) {
           if (result) {
             scheduleOnRN(commit, result);
           }
+        })
+        .onFinalize(() => {
+          startedRevision.value = -1;
         }),
     [
       enabled,

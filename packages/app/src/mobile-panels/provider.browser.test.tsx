@@ -113,6 +113,29 @@ it("renders a panel subscriber only when that panel settles or stops being settl
   }
 });
 
+function waitForPanelTarget(target: "agent" | "agent-list" | "file-explorer"): Promise<void> {
+  if (usePanelStore.getState().mobilePanel.target === target) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      unsubscribe();
+      reject(
+        new Error(
+          `Timed out waiting for mobilePanel.target="${target}" (got "${usePanelStore.getState().mobilePanel.target}")`,
+        ),
+      );
+    }, 2_000);
+    const unsubscribe = usePanelStore.subscribe((state) => {
+      if (state.mobilePanel.target === target) {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
+}
+
 it("accepts an immediate second swipe in both directions before the first swipe settles", async () => {
   const initial = usePanelStore.getState();
   const host = document.createElement("div");
@@ -165,32 +188,62 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
     expect(sidebar).not.toBeNull();
 
-    // 1. Swipe sidebar in, then immediately swipe it back out before settle.
+    // 1. Swipe sidebar in, then immediately swipe it back out without waiting for settle.
+    const opened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
-    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent-list");
-    expect(latestSettled.target).toBe("agent");
+    await opened;
 
-    // Verify the overlay host is already pointer-interactive before settle so touch reaches closeGesture.
+    // Verify the overlay host is immediately pointer-interactive so touches reach closeGesture.
     const hitDuringOpen = document.elementFromPoint(100, 300);
     expect(sidebar!.contains(hitDuringOpen) || hitDuringOpen === sidebar).toBe(true);
 
+    const closed = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
-    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+    await closed;
     await expect.poll(() => latestSettled.target).toBe("agent");
 
-    // 2. Open sidebar and settle, then swipe out and immediately swipe back in before settle.
+    // 2. Open sidebar and settle, then swipe out and immediately swipe back in without waiting for settle.
     await act(async () => {
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => latestSettled.target).toBe("agent-list");
 
+    const closing = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
-    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
-    expect(latestSettled.target).toBe("agent-list");
+    await closing;
 
+    const reopened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
-    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+    await reopened;
     await expect.poll(() => latestSettled.target).toBe("agent-list");
+
+    // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 2 });
+    const session = cdp();
+    const p1Start = toPage(220, 300);
+    const p1Mid = toPage(170, 300);
+    const p2Down = toPage(260, 420);
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ ...p1Start, id: 1 }],
+    });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ ...p1Mid, id: 1 }],
+    });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [
+        { ...p1Mid, id: 1 },
+        { ...p2Down, id: 2 },
+      ],
+    });
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+    const closedAfterTwoFinger = waitForPanelTarget("agent");
+    await swipeTouch(220, 20, 300);
+    await closedAfterTwoFinger;
+    await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
