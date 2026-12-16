@@ -835,6 +835,8 @@ interface ManagedAgentBase {
   /** Provider-owned session metrics, replaced whole on every provider update. */
   sessionMetrics?: AgentMetric[];
   lastError?: string;
+  /** The provider's `turn_failed.code` for the failure in `lastError`, when it reported one. */
+  lastErrorCode?: string;
   lastSettledTurnId?: string | null;
   /**
    * Set when a timeline write the run did not wait for failed, so the history is missing items.
@@ -5564,6 +5566,7 @@ export class AgentManager {
 
     const agent = existingAgent;
     agent.lastError = undefined;
+    agent.lastErrorCode = undefined;
     agent.historySaveError = undefined;
 
     const notificationSources = getNotificationOnlySourceAgentIds(prompt);
@@ -8420,6 +8423,7 @@ export class AgentManager {
     // data accumulated during streaming isn't lost when the provider omits
     // it from the completion event.
     agent.lastError = agent.historySaveError;
+    agent.lastErrorCode = undefined;
     void this.refreshRuntimeInfo(agent);
   }
 
@@ -8452,6 +8456,7 @@ export class AgentManager {
       agent.lifecycle = "error";
     }
     agent.lastError = event.error;
+    agent.lastErrorCode = event.code;
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
     await this.appendSystemErrorTimelineMessage(
       agent,
@@ -8531,6 +8536,7 @@ export class AgentManager {
       this.openActiveTurn(agent, eventTurnId, new Date());
     }
     agent.lastError = undefined;
+    agent.lastErrorCode = undefined;
     // Nobody read the agent, so an unread finish stays unread. Clearing it would make every
     // turn the agent starts on its own, such as a reaction to background output, notify again.
     if (agent.attention.requiresAttention && agent.attention.attentionReason === "error") {

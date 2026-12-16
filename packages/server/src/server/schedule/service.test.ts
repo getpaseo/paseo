@@ -3749,6 +3749,64 @@ describe("ScheduleService", () => {
     expect(inspected.runs[0]?.error).toContain("unavailable provider");
   });
 
+  describe("heartbeats into an agent stopped by a usage limit", () => {
+    async function heartbeat(prompt: string) {
+      const manager = new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      });
+      const agent = await manager.createAgent({ provider: "claude", cwd: tempDir }, undefined, {
+        workspaceId: undefined,
+      });
+      const service = createScheduleService({
+        paseoHome: tempDir,
+        logger: createTestLogger(),
+        agentManager: manager,
+        agentStorage,
+        providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+        now: () => now,
+      });
+      onTestFinished(() => service.stop());
+      const schedule = await service.create({
+        prompt,
+        cadence: { type: "every", everyMs: 15 * 60_000 },
+        target: { type: "agent", agentId: agent.id },
+      });
+      const tickAt = async (iso: string) => {
+        now = new Date(iso);
+        await service.tick();
+      };
+      const statuses = async () =>
+        (await service.inspect(schedule.id)).runs.map((run) => run.status);
+      return { service, schedule, tickAt, statuses };
+    }
+
+    test("skips runs for an hour after the failure, then resumes", async () => {
+      const { service, schedule, tickAt, statuses } = await heartbeat("emit a usage limit failure");
+
+      await tickAt("2026-01-01T00:00:00.000Z");
+      await tickAt("2026-01-01T00:15:00.000Z");
+      await tickAt("2026-01-01T00:30:00.000Z");
+      await tickAt("2026-01-01T00:45:00.000Z");
+      expect(await statuses()).toEqual(["failed"]);
+      expect((await service.inspect(schedule.id)).nextRunAt).toBe("2026-01-01T01:00:00.000Z");
+
+      await service.update({ id: schedule.id, prompt: "Check scheduled work" });
+      await tickAt("2026-01-01T01:00:00.000Z");
+      await tickAt("2026-01-01T01:15:00.000Z");
+      expect(await statuses()).toEqual(["failed", "succeeded", "succeeded"]);
+    });
+
+    test("keeps the cadence after a failure without a usage limit", async () => {
+      const { tickAt, statuses } = await heartbeat("emit a turn failure");
+
+      await tickAt("2026-01-01T00:00:00.000Z");
+      await tickAt("2026-01-01T00:15:00.000Z");
+      expect(await statuses()).toEqual(["failed", "failed"]);
+    });
+  });
+
   test("runOnce completes the schedule when the target is gone", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,
