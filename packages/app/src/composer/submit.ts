@@ -38,6 +38,8 @@ function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] 
 }
 
 export interface AgentInputSubmitActionInput<TAttachment> {
+  /** The draft this submission empties, and refills if it fails. */
+  draftKey?: string;
   message: string;
   attachments: TAttachment[];
   hasExternalContent?: boolean;
@@ -69,7 +71,37 @@ export function retainComposerAttachments(attachments: readonly unknown[]): () =
   };
 }
 
-export async function submitAgentInput<TAttachment>(
+const submissionsByDraftKey = new Map<string, Set<Promise<unknown>>>();
+
+/**
+ * Resolves once no submission can still refill this draft. A failed submission leaves a draft that
+ * changed meanwhile alone, so writing to the draft earlier would lose the failed message.
+ */
+export async function whenDraftSubmissionsSettle(draftKey: string): Promise<void> {
+  for (;;) {
+    const pending = submissionsByDraftKey.get(draftKey);
+    if (!pending) return;
+    await Promise.allSettled(pending);
+  }
+}
+
+export function submitAgentInput<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+): Promise<AgentInputSubmitResult> {
+  const { draftKey } = input;
+  const submission = runAgentInputSubmission(input);
+  if (!draftKey) return submission;
+  const pending = submissionsByDraftKey.get(draftKey) ?? new Set();
+  submissionsByDraftKey.set(draftKey, pending);
+  const tracked = submission.finally(() => {
+    pending.delete(tracked);
+    if (pending.size === 0) submissionsByDraftKey.delete(draftKey);
+  });
+  pending.add(tracked);
+  return tracked;
+}
+
+async function runAgentInputSubmission<TAttachment>(
   input: AgentInputSubmitActionInput<TAttachment>,
 ): Promise<AgentInputSubmitResult> {
   const trimmedMessage = input.message.trim();

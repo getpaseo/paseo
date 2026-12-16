@@ -241,7 +241,8 @@ export const ja: TranslationResources = {
       removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",
       failedToSend: "メッセージの送信に失敗しました",
       failedToCreateAgent: "エージェントの作成に失敗しました",
-      firstMessageNotSent: "最初のメッセージは送信されませんでした。入力欄に戻しました。",
+      firstMessageUnconfirmed:
+        "最初のメッセージが送信されたか確認できませんでした。入力欄に戻しました。",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",
       alreadyLoading: "すでに読み込み中です",

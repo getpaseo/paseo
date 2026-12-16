@@ -507,13 +507,14 @@ export function WorkspaceDraftComposer({
             creation,
             serverId,
             agentId: agent.id,
+            workspaceAttachmentScopeKey,
             prompt: {
               clientMessageId: attempt.clientMessageId,
               text: attempt.text,
               attachments: submittedAttachmentsRef.current,
             },
           }).then((restored) => {
-            if (restored) toast.error(t("composer.errors.firstMessageNotSent"));
+            if (restored) toast.error(t("composer.errors.firstMessageUnconfirmed"));
             return restored;
           });
         }

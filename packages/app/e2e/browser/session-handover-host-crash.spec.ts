@@ -105,7 +105,7 @@ test("a first prompt the host loses in a crash goes back to the new session's co
       });
 
       await test.step("the prompt and its image are back in the composer, and the app says so", async () => {
-        await expect(page.getByText("Your first message was not sent.")).toBeVisible({
+        await expect(page.getByText("It is back in the composer.")).toBeVisible({
           timeout: 75_000,
         });
         await expectComposerDraft(page, PROMPT);

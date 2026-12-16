@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { ComposerAttachment } from "@/attachments/types";
+import {
+  resetWorkspaceAttachmentsStore,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
+import { submitAgentInput } from "@/composer/submit";
 import { handoffCreatedAgentMessageSubmission } from "@/composer/submission/writer";
+import { getReviewDraftComments, resetReviewDraftStore } from "@/review/store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -21,6 +27,37 @@ const image: ComposerAttachment = {
     storageType: "web-indexeddb",
     storageKey: "image-key",
     createdAt: 123,
+  },
+};
+
+const workspaceAttachmentScopeKey = "workspace-scope";
+const chatHistory: ComposerAttachment = {
+  kind: "chat_history",
+  id: "history-1",
+  attachment: { type: "text", mimeType: "text/plain", title: "Earlier chat", text: "context" },
+  source: { serverId, agentId: "agent-0" },
+};
+const reviewComment = { filePath: "src/a.ts", side: "new", lineNumber: 3, body: "rename" } as const;
+const review: ComposerAttachment = {
+  kind: "review",
+  reviewDraftKey: "review-1",
+  commentCount: 1,
+  attachment: {
+    type: "review",
+    mimeType: "application/paseo-review",
+    cwd: "/repo",
+    mode: "uncommitted",
+    baseRef: null,
+    comments: [
+      {
+        ...reviewComment,
+        context: {
+          hunkHeader: "@@ -1 +1 @@",
+          targetLine: { oldLineNumber: null, newLineNumber: 3, type: "add", content: "a" },
+          lines: [],
+        },
+      },
+    ],
   },
 };
 
@@ -47,13 +84,18 @@ function recover(
   result: Promise<AgentSnapshotPayload> = Promise.reject(
     new Error("agent_request_outcome_unknown"),
   ),
+  prompt: { text: string; attachments: ComposerAttachment[] } = {
+    text: "build this",
+    attachments: [image],
+  },
 ) {
   return recoverInitialPrompt({
     client,
     creation: { result },
     serverId,
     agentId,
-    prompt: { clientMessageId, text: "build this", attachments: [image] },
+    workspaceAttachmentScopeKey,
+    prompt: { clientMessageId, ...prompt },
   });
 }
 
@@ -69,6 +111,8 @@ function promptsInChat(): string[] {
 describe("recoverInitialPrompt", () => {
   beforeEach(() => {
     useDraftStore.setState({ drafts: {}, textReplacementRequestByDraftKey: {} });
+    resetWorkspaceAttachmentsStore();
+    resetReviewDraftStore();
     useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
     handoffCreatedAgentMessageSubmission(
       serverId,
@@ -101,6 +145,56 @@ describe("recoverInitialPrompt", () => {
     expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe(
       "build this\n\nand test it",
     );
+  });
+
+  it("puts back the context a prompt without text was made of", async () => {
+    await recover(hostWithPrompts([]), undefined, { text: "", attachments: [chatHistory, review] });
+
+    expect(
+      useWorkspaceAttachmentsStore.getState().attachmentsByScope[workspaceAttachmentScopeKey],
+    ).toEqual([chatHistory]);
+    expect(getReviewDraftComments("review-1")).toEqual([expect.objectContaining(reviewComment)]);
+  });
+
+  it("keeps a follow-up whose send fails while the prompt is being recovered", async () => {
+    const drafts = useDraftStore.getState();
+    let failSend = (_error: Error): void => undefined;
+    const followUp = submitAgentInput<ComposerAttachment>({
+      draftKey,
+      message: "and test it",
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      queueMessage: async () => undefined,
+      submitMessage: () =>
+        new Promise((_resolve, reject) => {
+          failSend = reject;
+        }),
+      clearDraft: (lifecycle) => drafts.clearDraftInput({ draftKey, lifecycle }),
+      setUserInput: (text) => drafts.replaceDraftText({ draftKey, text }),
+      setAttachments: () => undefined,
+      getDraftRevision: () => drafts.getDraftRevision(draftKey),
+      setSendError: () => undefined,
+      setIsProcessing: () => undefined,
+    });
+    let timelineRead = (): void => undefined;
+    const read = new Promise<void>((resolve) => {
+      timelineRead = resolve;
+    });
+    const host = hostWithPrompts([]);
+    const recovery = recover({
+      fetchAgentTimeline: async (...args) => {
+        const timeline = await host.fetchAgentTimeline(...args);
+        setTimeout(timelineRead, 0);
+        return timeline;
+      },
+    });
+    await read;
+    failSend(new Error("offline"));
+
+    await expect(followUp).resolves.toBe("failed");
+    await expect(recovery).resolves.toBe(true);
+    expect(drafts.getDraftInput(draftKey)?.text).toBe("build this\n\nand test it");
   });
 
   it("leaves a prompt the host recorded alone, so it is not sent twice", async () => {

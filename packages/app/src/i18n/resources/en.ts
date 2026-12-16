@@ -238,7 +238,8 @@ export const en = {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
       failedToCreateAgent: "Failed to create agent",
-      firstMessageNotSent: "Your first message was not sent. It is back in the composer.",
+      firstMessageUnconfirmed:
+        "Couldn't confirm that your first message was sent. It is back in the composer.",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
       alreadyLoading: "Already loading",
