@@ -60,6 +60,11 @@ const POINTER_HEADER_CONTROL_HEIGHT = 26;
 const SEGMENTED_INSET = 2;
 const CONTROL_FOCUS_RING_WIDTH = 2;
 const CONTROL_FOCUS_RING_OFFSET = 1;
+/**
+ * How far the focus ring draws outside a control. A scroll view clips it on Android, so a
+ * full-width control inside one needs this much padding around it.
+ */
+export const CONTROL_FOCUS_RING_EXTENT = CONTROL_FOCUS_RING_OFFSET + CONTROL_FOCUS_RING_WIDTH;
 const FIELD_TEXT_LINE_HEIGHT_RATIO = 1.4;
 
 /**
