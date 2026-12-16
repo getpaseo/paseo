@@ -1,0 +1,15 @@
+packages:
+  - plugins
+  - packages/expo-two-way-audio
+  - packages/react-native-enriched-markdown
+  - packages/highlight
+  - packages/plugin
+  - packages/protocol
+  - packages/workflows
+  - packages/client
+  - packages/server
+  - packages/app
+  - packages/relay
+  - packages/website
+  - packages/desktop
+  - packages/cli
