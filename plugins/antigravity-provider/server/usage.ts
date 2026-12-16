@@ -40,6 +40,15 @@ const response = z.object({
     .optional(),
 });
 
+const USAGE_FETCH_FAILED_MESSAGE =
+  "Antigravity usage command failed or timed out. Check that agy is signed in.";
+
+function readErrorStdout(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const stdout = (error as { stdout?: unknown }).stdout;
+  return typeof stdout === "string" ? stdout : undefined;
+}
+
 function accountKey(env: ProviderLaunch["env"]): string {
   return hashAccountKey(
     path.resolve(
@@ -124,9 +133,9 @@ export class Usage {
         if (!launch) throw new Error("Antigravity launch no longer exists");
         const acpIndex = launch.args.indexOf("acp");
         if (acpIndex < 0) throw new Error("Antigravity launch does not contain the acp subcommand");
-        let result;
+        let stdout: string;
         try {
-          result = await execCommand(
+          ({ stdout } = await execCommand(
             launch.command,
             [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
             {
@@ -134,13 +143,19 @@ export class Usage {
               timeout: 18_000,
               maxBuffer: 1024 * 1024,
             },
-          );
-        } catch {
-          throw new Error(
-            "Antigravity usage command failed or timed out. Check that agy is signed in.",
-          );
+          ));
+        } catch (error) {
+          // agy reports some failures as a JSON error on stdout while exiting non-zero.
+          const output = readErrorStdout(error);
+          if (output === undefined) throw new Error(USAGE_FETCH_FAILED_MESSAGE, { cause: error });
+          stdout = output;
         }
-        const data = response.parse(JSON.parse(result.stdout));
+        let data: z.infer<typeof response>;
+        try {
+          data = response.parse(JSON.parse(stdout));
+        } catch (error) {
+          throw new Error(USAGE_FETCH_FAILED_MESSAGE, { cause: error });
+        }
         if (data.status !== "SUCCESS") {
           const message = data.error || data.response || `agy usage returned ${data.status}`;
           if (isApiKeySignIn(message)) {
