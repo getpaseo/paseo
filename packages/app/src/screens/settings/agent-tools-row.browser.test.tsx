@@ -75,7 +75,7 @@ function expandButton(): HTMLElement {
 }
 
 describe("AgentToolsRow collapsible behavior", () => {
-  it("starts collapsed, expands to show all five groups, and preserves selections when toggled off and on", () => {
+  it("starts collapsed, expands to orchestration and video, and preserves selections when toggled off and on", () => {
     mount({
       initialEnabled: true,
       initialGroups: {
@@ -97,20 +97,18 @@ describe("AgentToolsRow collapsible behavior", () => {
     });
 
     expect(byTestId("host-page-tool-group-orchestration")).not.toBeNull();
-    expect(byTestId("host-page-tool-group-schedules")).not.toBeNull();
-    expect(byTestId("host-page-tool-group-changeRequests")).not.toBeNull();
-    expect(byTestId("host-page-browser-tools-card")).not.toBeNull();
     expect(byTestId("host-page-tool-group-video")).not.toBeNull();
+    expect(byTestId("host-page-tool-group-schedules")).toBeNull();
+    expect(byTestId("host-page-tool-group-changeRequests")).toBeNull();
+    expect(byTestId("host-page-browser-tools-card")).toBeNull();
     expect(document.body.textContent).toContain("Tools added by plugins also follow Enable tools");
     expect(document.body.textContent).not.toContain("MCP");
 
-    const browserSwitch = byTestId("host-page-browser-tools-switch")!;
-    const schedulesSwitch = byTestId("host-page-tool-group-schedules-switch")!;
+    const orchestrationSwitch = byTestId("host-page-tool-group-orchestration-switch")!;
     const videoSwitch = byTestId("host-page-tool-group-video-switch")!;
-    expect(browserSwitch.getAttribute("aria-checked")).toBe("true");
-    expect(schedulesSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(orchestrationSwitch.getAttribute("aria-checked")).toBe("true");
     expect(videoSwitch.getAttribute("aria-checked")).toBe("false");
-    expect(browserSwitch.getAttribute("aria-disabled")).not.toBe("true");
+    expect(orchestrationSwitch.getAttribute("aria-disabled")).not.toBe("true");
 
     // Turn master switch off: stays expanded, disables group switches, preserves selections
     act(() => {
@@ -118,10 +116,10 @@ describe("AgentToolsRow collapsible behavior", () => {
     });
 
     expect(masterSwitch?.getAttribute("aria-checked")).toBe("false");
-    expect(browserSwitch.getAttribute("aria-disabled")).toBe("true");
-    expect(browserSwitch.getAttribute("aria-checked")).toBe("true");
-    expect(schedulesSwitch.getAttribute("aria-disabled")).toBe("true");
-    expect(schedulesSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(orchestrationSwitch.getAttribute("aria-disabled")).toBe("true");
+    expect(orchestrationSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(videoSwitch.getAttribute("aria-disabled")).toBe("true");
+    expect(videoSwitch.getAttribute("aria-checked")).toBe("false");
 
     // Turn master switch back on: group switches become interactive again with saved state
     act(() => {
@@ -129,18 +127,18 @@ describe("AgentToolsRow collapsible behavior", () => {
     });
 
     expect(masterSwitch?.getAttribute("aria-checked")).toBe("true");
-    expect(browserSwitch.getAttribute("aria-disabled")).not.toBe("true");
-    expect(browserSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(orchestrationSwitch.getAttribute("aria-disabled")).not.toBe("true");
+    expect(orchestrationSwitch.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("shows only Browser and an update hint on older daemons without daemonToolsConfig", () => {
+  it("shows no group controls and an update hint on older daemons without daemonToolsConfig", () => {
     mount({ supportsGroupControls: false });
 
     act(() => {
       expandButton().click();
     });
 
-    expect(byTestId("host-page-browser-tools-card")).not.toBeNull();
+    expect(byTestId("host-page-browser-tools-card")).toBeNull();
     expect(byTestId("host-page-tool-group-orchestration")).toBeNull();
     expect(byTestId("host-page-tool-group-schedules")).toBeNull();
     expect(byTestId("host-page-tool-group-changeRequests")).toBeNull();

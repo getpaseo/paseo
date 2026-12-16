@@ -89,9 +89,9 @@ export function filterAndRankCommandAutocompleteEntries<TEntry extends CommandAu
 }
 
 export function filterInlineSkillCommandEntries<TEntry extends CommandAutocompleteEntry>(
-  entries: readonly TEntry[],
+  _entries: readonly TEntry[],
 ): TEntry[] {
-  return entries.filter((entry) => entry.source === "provider" && entry.command.kind === "skill");
+  return [];
 }
 
 const INVALID_SLASH_COMMAND_QUERY_CHARS = /[/\s\n\r\t"']/;

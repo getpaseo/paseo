@@ -111,7 +111,7 @@ export function BreezeblueTtsCard({ serverId }: { serverId: string }) {
   return (
     <SettingsCard testID="breezeblue-tts-card">
       <SettingsRow
-        label={t("settings.host.tools.breezeblueTts.apiKey.label")}
+        label={t("settings.host.tools.breezeblueTts.status.label")}
         hint={t("settings.host.tools.breezeblueTts.apiKey.hint")}
         testID="breezeblue-tts-status"
       >

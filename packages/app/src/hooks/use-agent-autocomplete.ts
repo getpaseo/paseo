@@ -241,14 +241,15 @@ interface BuildAutocompleteOptionsInput {
 
 function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAutocompleteOption[] {
   if (input.mode === "command") {
-    const providerCommands = input.commands.map((command) => ({
+    const commands = input.commands.filter((command) => command.kind !== "skill");
+    const providerCommands = commands.map((command) => ({
       source: "provider" as const,
       command,
     }));
     const rootCommands: AvailableCommand[] = mergeSlashCommandSources({
       builtIn: CLIENT_SLASH_COMMANDS,
       plugins: input.pluginCommands,
-      provider: input.commands,
+      provider: commands,
       onPluginCollision(command, winner) {
         console.warn(
           `[Plugins] Client slash command /${command.name} from ${command.pluginId} ignored; ${winner} command wins`,

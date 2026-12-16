@@ -1,6 +1,7 @@
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_TOOL_GROUP_ORDER,
   createAgentToolGroupPatch,
   createAgentToolsMasterPatch,
   createOnboardingAgentToolsPatch,
@@ -24,6 +25,10 @@ function makeConfig(overrides: Partial<MutableDaemonConfig> = {}): MutableDaemon
 }
 
 describe("agent tools UI state and legacy daemon compatibility", () => {
+  it("shows only orchestration and video in Host Tools", () => {
+    expect(AGENT_TOOL_GROUP_ORDER).toEqual(["orchestration", "video"]);
+  });
+
   it("reads unified daemon.tools state from a modern daemon", () => {
     const state = resolveAgentToolsState({
       config: makeConfig({

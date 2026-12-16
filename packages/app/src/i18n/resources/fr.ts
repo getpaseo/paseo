@@ -3536,41 +3536,42 @@ export const fr: TranslationResources = {
             title: "Vidéo",
             hint: "Générer et modifier des vidéos",
           },
-          breezeblueTts: {
-            title: "Voix Breezeblue",
-            status: {
-              configured: "Configuré",
-              notConfigured: "Non configuré",
-            },
-            apiKey: {
-              label: "Clé API",
-              placeholder: "Collez votre clé API Breezeblue",
-              savedPlaceholder: "Clé API enregistrée",
-              hint: "Utilisée par video_tts_breezeblue et l'agent de synthèse vocale Breezeblue de Studio.",
-              clear: "Effacer la clé",
-              clearConfirmTitle: "Effacer la clé API Breezeblue ?",
-              clearConfirmMessage:
-                "La synthèse vocale s'arrête jusqu'à ce que vous enregistriez une nouvelle clé.",
-            },
-            defaultVoiceId: {
-              label: "ID de voix par défaut",
-              placeholder: "p. ex. un voice_id renvoyé par video_tts_list_voices",
-              hint: "Utilisé quand une requête ne précise pas de voix.",
-            },
-            defaultModelId: {
-              label: "ID de modèle par défaut",
-              placeholder: "breeze-tts-2-multilingual",
-              hint: "Laissez vide pour utiliser breeze-tts-2-multilingual.",
-            },
-            baseUrl: {
-              label: "URL de base",
-              placeholder: "https://api.breeze.blue",
-              hint: "À modifier uniquement pour un proxy ou une passerelle auto-hébergée.",
-            },
-            save: "Enregistrer",
-            saving: "Enregistrement...",
-            saveFailed: "Impossible d'enregistrer les réglages Breezeblue.",
+        },
+        breezeblueTts: {
+          title: "Voix Breezeblue",
+          status: {
+            label: "État",
+            configured: "Configuré",
+            notConfigured: "Non configuré",
           },
+          apiKey: {
+            label: "Clé API",
+            placeholder: "brz_...",
+            savedPlaceholder: "Clé API enregistrée",
+            hint: "Utilisée par video_tts_breezeblue et l'agent de synthèse vocale Breezeblue de Studio.",
+            clear: "Effacer la clé",
+            clearConfirmTitle: "Effacer la clé API Breezeblue ?",
+            clearConfirmMessage:
+              "La synthèse vocale s'arrête jusqu'à ce que vous enregistriez une nouvelle clé.",
+          },
+          defaultVoiceId: {
+            label: "ID de voix par défaut",
+            placeholder: "voc_...",
+            hint: "Utilisé quand une requête ne précise pas de voix.",
+          },
+          defaultModelId: {
+            label: "ID de modèle par défaut",
+            placeholder: "breeze-tts-2-multilingual",
+            hint: "Laissez vide pour utiliser breeze-tts-2-multilingual.",
+          },
+          baseUrl: {
+            label: "URL de base",
+            placeholder: "https://api.breeze.blue",
+            hint: "À modifier uniquement pour un proxy ou une passerelle auto-hébergée.",
+          },
+          save: "Enregistrer",
+          saving: "Enregistrement...",
+          saveFailed: "Impossible d'enregistrer les réglages Breezeblue.",
         },
       },
       orchestration: {

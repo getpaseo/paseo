@@ -31,17 +31,12 @@ import Plus from "lucide-react-native/icons/plus";
 import FolderOpen from "lucide-react-native/icons/folder-open";
 import FolderGit2 from "lucide-react-native/icons/folder-git-2";
 import SquareTerminal from "lucide-react-native/icons/square-terminal";
-import Smartphone from "lucide-react-native/icons/smartphone";
 import Sparkles from "lucide-react-native/icons/sparkles";
-import Mic from "lucide-react-native/icons/mic";
-import Blocks from "lucide-react-native/icons/blocks";
 import PanelLeft from "lucide-react-native/icons/panel-left";
 import MessageSquare from "lucide-react-native/icons/message-square";
 import Layers from "lucide-react-native/icons/layers";
 import Laptop from "lucide-react-native/icons/laptop";
-import Cable from "lucide-react-native/icons/cable";
 import { McpServerSettings } from "@/mcp-server";
-import { useHostFeature } from "@/runtime/host-features";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
@@ -238,11 +233,7 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "tools", labelKey: "settings.hostSections.tools", icon: Sparkles },
   { id: "projects", labelKey: "settings.projects", icon: FolderOpen },
   { id: "workspaces", labelKey: "settings.hostSections.workspaces", icon: FolderGit2 },
-  { id: "voice", labelKey: "settings.hostSections.voice", icon: Mic },
   { id: "terminals", labelKey: "settings.hostSections.terminals", icon: SquareTerminal },
-  { id: "plugins", labelKey: "settings.hostSections.plugins", icon: Blocks },
-  { id: "devices", labelKey: "devices.title", icon: Smartphone },
-  { id: "mcp-server", labelKey: "mcpServer.title", icon: Cable },
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
 
@@ -1205,10 +1196,7 @@ function SettingsSidebar({
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const isDesktopApp = isElectronRuntime();
   const hardwareKeyboardPresent = useHardwareKeyboardPresent();
-  const supportsMcpServer = useHostFeature(activeHostServerId, "mcpServer");
-  const hostItems = HOST_SECTION_ITEMS.filter(
-    (item) => item.id !== "mcp-server" || supportsMcpServer,
-  );
+  const hostItems = HOST_SECTION_ITEMS;
   const items = SIDEBAR_SECTION_ITEMS.filter((item) =>
     isSectionAvailable(item, isDesktopApp, hardwareKeyboardPresent),
   );

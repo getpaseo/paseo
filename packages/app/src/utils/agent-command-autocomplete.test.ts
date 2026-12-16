@@ -173,15 +173,13 @@ describe("applySlashCommandReplacement", () => {
 });
 
 describe("filterInlineSkillCommandEntries", () => {
-  it("keeps provider skills and drops executable commands", () => {
+  it("never exposes provider skills or executable commands inline", () => {
     const entries = [
       { source: "client" as const, command: { name: "clear", kind: "command" } },
       { source: "provider" as const, command: { name: "compact", kind: "command" } },
       { source: "provider" as const, command: { name: "taste", kind: "skill" } },
     ];
 
-    expect(filterInlineSkillCommandEntries(entries).map((entry) => entry.command.name)).toEqual([
-      "taste",
-    ]);
+    expect(filterInlineSkillCommandEntries(entries)).toEqual([]);
   });
 });

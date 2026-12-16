@@ -1,5 +1,4 @@
 import {
-  BUILTIN_TOOL_GROUPS,
   DEFAULT_DAEMON_TOOL_GROUPS,
   type BuiltInToolGroup,
   type MutableDaemonConfig,
@@ -9,7 +8,7 @@ import {
 export type AgentToolGroupId = BuiltInToolGroup;
 export type AgentToolGroupsState = Record<AgentToolGroupId, boolean>;
 
-export const AGENT_TOOL_GROUP_ORDER: readonly AgentToolGroupId[] = BUILTIN_TOOL_GROUPS;
+export const AGENT_TOOL_GROUP_ORDER: readonly AgentToolGroupId[] = ["orchestration", "video"];
 export const DEFAULT_AGENT_TOOL_GROUPS: AgentToolGroupsState = { ...DEFAULT_DAEMON_TOOL_GROUPS };
 
 export interface ResolvedAgentToolsState {

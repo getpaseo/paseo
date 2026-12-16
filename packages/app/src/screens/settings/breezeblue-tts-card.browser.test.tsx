@@ -109,6 +109,7 @@ describe("BreezeblueTtsCard", () => {
   it("shows Not configured without a key and saves everything typed into the form", async () => {
     mount(createConfig({ breezeblue: { hasApiKey: false } }));
 
+    expect(byTestId("breezeblue-tts-status")?.textContent).toContain("Status");
     expect(byTestId("breezeblue-tts-status-badge")?.textContent).toContain("Not configured");
     expect(byTestId("breezeblue-tts-clear-key")).toBeNull();
     const apiKeyInput = byTestId("breezeblue-tts-api-key")?.querySelector("input");
