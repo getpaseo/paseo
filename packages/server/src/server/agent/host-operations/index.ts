@@ -42,7 +42,10 @@ import {
   type PaseoToolResult,
 } from "../tools/types.js";
 import type { AgentCallerPolicy } from "../agent-caller-policy.js";
-import { TOP_LEVEL_QUEUED_PROMPT_GUIDANCE } from "../agent-messages/guidance.js";
+import {
+  describeSubscribedUpdates,
+  TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
+} from "../agent-messages/guidance.js";
 
 export class HostOperationRejectedError extends Error {
   readonly code: unknown;
@@ -58,6 +61,8 @@ function isAmbiguousPromptFailure(error: unknown): boolean {
 }
 export interface HostOperationContext extends PaseoToolExecutionContext {
   isSubscribedToRemoteAgent?: (resolvedAgentId: string) => boolean;
+  /** Whether the calling agent's provider can steer; the remote host cannot see the caller. */
+  callerCanSteer?: boolean;
 }
 export type HostOperation = (
   input: Record<string, unknown>,
@@ -485,7 +490,7 @@ export function createHostResolver(input: {
               ? (context.isSubscribedToRemoteAgent?.(agentId) ?? false)
               : false;
             const subscriptionGuidance = subscribed
-              ? "You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. Do not poll for status."
+              ? `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(context.callerCanSteer ?? true)}`
               : "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
             // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after
             // 2027-05-22 once connected-host floor >= v0.17.2. Older hosts return no guidance.

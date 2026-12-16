@@ -976,6 +976,7 @@ function createToolCatalog(
           name === "send_agent_prompt" && destination !== options.serverId && callerAgentId
             ? {
                 ...context,
+                callerCanSteer: agentManager.canSteer(callerAgentId),
                 isSubscribedToRemoteAgent: (resolvedAgentId: string) =>
                   options.agentSubscriptions?.().isSubscribed({
                     subscriberAgentId: callerAgentId,
@@ -2449,6 +2450,10 @@ function createToolCatalog(
 
   const subscribedPromptGuidance = (callerCanSteer: boolean) =>
     `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)}`;
+  const promptSubscriptionGuidance = (subscribed: boolean, subscriberAgentId: string) =>
+    subscribed
+      ? subscribedPromptGuidance(agentManager.canSteer(subscriberAgentId))
+      : UNSUBSCRIBED_PROMPT_GUIDANCE;
   const UNSUBSCRIBED_PROMPT_GUIDANCE =
     "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
 
@@ -2495,7 +2500,7 @@ function createToolCatalog(
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
         const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
-          ? `${baseGuidance} ${subscribed && callerAgentId ? subscribedPromptGuidance(agentManager.canSteer(callerAgentId)) : UNSUBSCRIBED_PROMPT_GUIDANCE}`
+          ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : baseGuidance;
         return {
           content: [],
@@ -2562,7 +2567,7 @@ function createToolCatalog(
         status: currentSnapshot?.lifecycle ?? "idle",
         subscribed,
         guidance: callerAgentId
-          ? `Dispatch acknowledged. ${subscribed && callerAgentId ? subscribedPromptGuidance(agentManager.canSteer(callerAgentId)) : UNSUBSCRIBED_PROMPT_GUIDANCE}`
+          ? `Dispatch acknowledged. ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
       };
       const validJson = ensureValidJson(responseData);
