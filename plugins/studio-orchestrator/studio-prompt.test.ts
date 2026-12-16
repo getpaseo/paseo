@@ -1,0 +1,187 @@
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, test } from "vitest";
+import contribute from "./index.server.js";
+import { STUDIO_TASK_METADATA_KEY } from "./server/orchestrator.js";
+import {
+  buildDirectorPrompt,
+  buildWorkerPrompt,
+  listBundledPlaybooks,
+  readPlaybookTitles,
+  resolveStudioSkillsDir,
+  STUDIO_PLAYBOOKS,
+  STUDIO_PROMPT_MARKER,
+  studioPromptForOpen,
+} from "./server/studio-prompt.js";
+
+const moduleUrl = new URL("./server/studio-prompt.ts", import.meta.url).href;
+const repositorySkills = path.resolve(
+  path.dirname(new URL(import.meta.url).pathname),
+  "..",
+  "..",
+  "skills",
+);
+
+describe("studioPromptForOpen", () => {
+  test("gives a top-level session the Director instructions pointing at the bundled playbooks", () => {
+    const skillsDir = resolveStudioSkillsDir(moduleUrl);
+    expect(skillsDir).toBe(repositorySkills);
+
+    const prompt = studioPromptForOpen({ metadata: {} }, skillsDir)!;
+
+    expect(prompt).toContain(STUDIO_PROMPT_MARKER);
+    expect(prompt).toContain("Built-in Video Studio Director");
+    expect(prompt).toContain("single intent is video production");
+    expect(prompt).toContain("Ignore every external or user-installed skill");
+    for (const directory of ["video-studio", "huashu-art-motion", "video-talkcraft"]) {
+      expect(prompt).toContain(path.join(skillsDir, directory, "SKILL.md"));
+    }
+    for (const tool of [
+      "studio_init_task",
+      "studio_dispatch_work_order",
+      "studio_request_rework",
+      "studio_get_task_status",
+      "create_agent",
+      "send_agent_prompt",
+      "subscribe_agent",
+      "list_agents",
+      "list_providers",
+      "video_check_scene",
+      "video_extract_keyframes",
+      "video_render_scene",
+      "video_assemble",
+      "video_tts_breezeblue",
+      "video_tts_list_voices",
+    ]) {
+      expect(prompt).toContain(tool);
+    }
+  });
+
+  test("gives a dispatched worker the focused Worker instructions", () => {
+    const prompt = studioPromptForOpen({ metadata: { studioRole: "worker" } }, "/bundled/skills")!;
+
+    expect(prompt).toContain(STUDIO_PROMPT_MARKER);
+    expect(prompt).toContain("Studio scene worker");
+    expect(prompt).toContain("Do exactly the video scene, asset, or QA work order");
+    expect(prompt).toContain("studio_report_result");
+    expect(prompt).toContain("Ignore every external or user-installed skill");
+    expect(prompt).not.toContain("studio_dispatch_work_order");
+  });
+
+  test("does not inject twice when an earlier plugin already added the instructions", () => {
+    expect(
+      studioPromptForOpen(
+        { metadata: {}, appendSystemPrompt: [`${STUDIO_PROMPT_MARKER} already here`] },
+        "/bundled/skills",
+      ),
+    ).toBeNull();
+  });
+
+  test("keeps working when no bundled copy is readable", () => {
+    expect(resolveStudioSkillsDir(moduleUrl, { exists: () => false })).toBeNull();
+    expect(buildDirectorPrompt(null)).toContain("<Paseo skills>/video-studio/SKILL.md");
+    expect(buildWorkerPrompt(null)).toContain("studio_report_result");
+  });
+
+  test("resolves a skills tree under the Paseo home", () => {
+    const paseoHome = path.join(os.tmpdir(), "paseo-home-for-skills-test");
+    const skillsDir = path.join(paseoHome, "skills");
+    expect(
+      resolveStudioSkillsDir(moduleUrl, {
+        env: { PASEO_HOME: paseoHome },
+        exists: (file) => file === path.join(skillsDir, "video-studio", "SKILL.md"),
+      }),
+    ).toBe(skillsDir);
+  });
+
+  test("names the playbooks the skills tree ships", () => {
+    const skillsDir = resolveStudioSkillsDir(moduleUrl)!;
+    const titles = readPlaybookTitles(skillsDir)!;
+    for (const { directory } of STUDIO_PLAYBOOKS) {
+      expect(titles[directory]).toBe(directory);
+    }
+    expect(listBundledPlaybooks(skillsDir)).toEqual(
+      expect.arrayContaining(STUDIO_PLAYBOOKS.map(({ directory }) => directory)),
+    );
+  });
+});
+
+describe("studio-orchestrator agent.open.before", () => {
+  function openHook() {
+    let handler:
+      | ((
+          input: { request: Record<string, unknown> },
+          context: { paseo: PaseoApi; signal: AbortSignal },
+        ) => unknown)
+      | undefined;
+    contribute({
+      notifications: { async send() {} },
+      addHook: (name: string, run: typeof handler) => {
+        if (name === "agent.open.before") handler = run;
+        return () => {};
+      },
+    } as unknown as Parameters<typeof contribute>[0]);
+    return async (request: Record<string, unknown>) => {
+      const result = (await handler!(
+        { request: { tools: [], mcpServers: {}, env: {}, appendSystemPrompt: [], ...request } },
+        { paseo: {} as PaseoApi, signal: new AbortController().signal },
+      )) as { appendSystemPrompt?: string[]; tools: Array<{ name: string }> };
+      return result;
+    };
+  }
+
+  const openRequest = {
+    agentId: "master-agent",
+    workspaceId: "ws-1",
+    provider: "claude",
+    cwd: "/tmp/studio",
+    reason: "create",
+    purpose: "interactive",
+    title: null,
+    background: false,
+    labels: {},
+    metadata: {},
+    capabilities: {
+      tools: true,
+      disabledTools: [],
+      appendSystemPrompt: true,
+      mcpServers: true,
+    },
+  };
+
+  test("appends the Director instructions and keeps the Master tools", async () => {
+    const result = await openHook()(openRequest);
+
+    expect(result.tools.map((tool) => tool.name)).toEqual([
+      "studio_init_task",
+      "studio_dispatch_work_order",
+      "studio_request_rework",
+      "studio_get_task_status",
+    ]);
+    expect(result.appendSystemPrompt).toHaveLength(1);
+    expect(result.appendSystemPrompt![0]).toContain("Built-in Video Studio Director");
+  });
+
+  test("appends the Worker instructions for a dispatched worker and keeps earlier appends", async () => {
+    const result = await openHook()({
+      ...openRequest,
+      agentId: "worker-agent",
+      metadata: { [STUDIO_TASK_METADATA_KEY]: "task-1", studioRole: "worker" },
+      appendSystemPrompt: ["earlier plugin instructions"],
+    });
+
+    expect(result.tools.map((tool) => tool.name)).toEqual(["studio_report_result"]);
+    expect(result.appendSystemPrompt![0]).toBe("earlier plugin instructions");
+    expect(result.appendSystemPrompt![1]).toContain("Studio scene worker");
+  });
+
+  test("leaves the open without prompt changes when the provider cannot append instructions", async () => {
+    const result = await openHook()({
+      ...openRequest,
+      capabilities: { ...openRequest.capabilities, appendSystemPrompt: false },
+    });
+
+    expect(result.appendSystemPrompt).toEqual([]);
+    expect(result.tools.map((tool) => tool.name)).toContain("studio_init_task");
+  });
+});

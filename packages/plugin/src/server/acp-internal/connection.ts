@@ -2050,17 +2050,21 @@ class AcpRuntime {
     }
     if (update.sessionUpdate === "available_commands_update") {
       const context = { sessionId: this.options.boundarySessionId };
-      const commands = update.availableCommands.map((command) => {
-        let entry: ProviderCommand = {
+      const commands = update.availableCommands.flatMap((command) => {
+        let entry: ProviderCommand | null = {
           name: command.name,
           description: command.description,
           argumentHint: command.input?.hint,
         };
         for (const transformer of this.transformers) {
-          entry = transformer.command?.(entry, context) ?? entry;
+          if (!entry || !transformer.command) continue;
+          const transformed = transformer.command(entry, context);
+          // `??`, not `||`: a transformer that returns nothing keeps the command as it is.
+          entry = transformed ?? entry;
         }
-        return entry;
+        return entry ? [entry] : [];
       });
+      // A transformer that drops every command still answers the initial wait, with an empty list.
       this.emit({ type: "session.commands", sessionId: this.options.boundarySessionId, commands });
       this.receivedInitialCommands = true;
       this.commandWaiter?.();

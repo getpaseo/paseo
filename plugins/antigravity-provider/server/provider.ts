@@ -84,7 +84,10 @@ const antigravity: AcpTransformer = {
     return { ...state, modes: decorateModes(state.modes) };
   },
   command(command) {
-    return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
+    // Skills resolve against the host's ~/.gemini/config/skills and the workspace. Paseo Video runs
+    // on its own Studio playbooks, so keep the built-in commands and drop every skill.
+    if (!builtInCommands.has(command.name)) return null;
+    return { ...command, kind: "command" };
   },
   toolCall: mapToolCall,
   turnEnd({ stopReason, lastAssistantMessage }) {
@@ -251,7 +254,8 @@ export function createAntigravityProvider(): ProviderRegistration {
     label: "Antigravity",
     description: "Antigravity CLI on your host",
     icon: "icon.svg",
-    command: ["agy", "acp"],
+    // Skills leave the model's context when this launch turns off slash-command and skill expansion.
+    command: ["agy", "acp", "--disable-slash-commands"],
     acpOptions: {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,

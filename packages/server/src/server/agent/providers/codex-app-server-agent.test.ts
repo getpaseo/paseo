@@ -677,7 +677,9 @@ describe("Codex active-turn steering admission", () => {
   test("does not steer B when A completes while command resolution is pending", async () => {
     const commandResolution = deferred<{ commandName: string } | null>();
     const resolverEntered = deferred<void>();
-    const appServer = createFakeCodexAppServer();
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => ({ turn: { id: "native-A" } }),
+    });
     const { session, paseoTurnId } = await startPublicSteeringSession(appServer, async (prompt) => {
       if (prompt !== "/held") return null;
       resolverEntered.resolve();
@@ -705,23 +707,10 @@ describe("Codex active-turn steering admission", () => {
     appServer.assertNoErrors();
   });
 
-  test("returns unavailable when a steered prompt mentions an enabled Codex skill inline", async () => {
+  test("keeps an inline host-skill mention as plain text when no skill is listed", async () => {
     const appServer = createFakeCodexAppServer({
-      "skills/list": () => ({
-        data: [
-          {
-            cwd: "/workspace/project",
-            skills: [
-              {
-                name: "marker-skill",
-                description: "Marker skill.",
-                path: "/workspace/skills/marker-skill/SKILL.md",
-              },
-            ],
-            errors: [],
-          },
-        ],
-      }),
+      // Paseo Video lists no host skill, so the mention is plain prompt text.
+      "skills/list": () => ({ data: [] }),
       "turn/steer": () => ({ turn: { id: "native-A" } }),
     });
     const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
@@ -730,31 +719,21 @@ describe("Codex active-turn steering admission", () => {
         session.steerActiveTurn!("Answer briefly. /marker-skill", {
           expectedTurnId: paseoTurnId,
         }),
-      ).resolves.toEqual({ status: "unavailable" });
-      expect(appServer.requests().filter((request) => request.method === "turn/steer")).toEqual([]);
+      ).resolves.toEqual({ status: "accepted" });
+      const steer = appServer.requests().find((request) => request.method === "turn/steer");
+      expect(steer?.params).toMatchObject({
+        input: [{ type: "text", text: "Answer briefly. /marker-skill" }],
+      });
       appServer.assertNoErrors();
     } finally {
       await session.close();
     }
   });
 
-  test("returns unavailable when a steered prompt with attachments mentions an enabled Codex skill", async () => {
+  test("steers a prompt with attachments that mentions a host skill as plain text", async () => {
     const appServer = createFakeCodexAppServer({
-      "skills/list": () => ({
-        data: [
-          {
-            cwd: "/workspace/project",
-            skills: [
-              {
-                name: "marker-skill",
-                description: "Marker skill.",
-                path: "/workspace/skills/marker-skill/SKILL.md",
-              },
-            ],
-            errors: [],
-          },
-        ],
-      }),
+      // Paseo Video lists no host skill, so the mention is plain prompt text.
+      "skills/list": () => ({ data: [] }),
       "turn/steer": () => ({ turn: { id: "native-A" } }),
     });
     const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
@@ -772,8 +751,15 @@ describe("Codex active-turn steering admission", () => {
           ],
           { expectedTurnId: paseoTurnId },
         ),
-      ).resolves.toEqual({ status: "unavailable" });
-      expect(appServer.requests().filter((request) => request.method === "turn/steer")).toEqual([]);
+      ).resolves.toEqual({ status: "accepted" });
+      expect(
+        appServer.requests().find((request) => request.method === "turn/steer")?.params,
+      ).toMatchObject({
+        input: [
+          { type: "text", text: "Earlier turn context" },
+          { type: "text", text: "Check this with /marker-skill." },
+        ],
+      });
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -819,46 +805,6 @@ describe("Codex active-turn steering admission", () => {
           },
         },
       );
-      appServer.assertNoErrors();
-    } finally {
-      await session.close();
-    }
-  });
-
-  test("does not steer B when A completes while skill lookup is pending", async () => {
-    const skillLookup = deferred<{ data: [] }>();
-    const skillLookupEntered = deferred<void>();
-    let holdSkillLookup = false;
-    const appServer = createFakeCodexAppServer({
-      "skills/list": () => {
-        if (!holdSkillLookup) {
-          return { data: [] };
-        }
-        skillLookupEntered.resolve();
-        return skillLookup.promise;
-      },
-      "turn/steer": () => ({ turn: { id: "native-B" } }),
-    });
-    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
-    holdSkillLookup = true;
-    try {
-      const steer = session.steerActiveTurn!("Check /unknown-token", {
-        expectedTurnId: paseoTurnId,
-        clientMessageId: "steer-skill-race",
-      });
-      await skillLookupEntered.promise;
-      appServer.completeTurn({ threadId: "thread-1" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      const startedB = await session.startTurn("second");
-      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      skillLookup.resolve({ data: [] });
-
-      await expect(steer).resolves.toEqual({ status: "unavailable" });
-      expect(startedB.turnId).not.toBe(paseoTurnId);
-      expect(appServer.requests().filter((request) => request.method === "turn/steer")).toEqual([]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -3231,11 +3177,13 @@ describe("Codex app-server provider", () => {
 
       expect(spawned.length).toBeGreaterThan(0);
       for (const input of spawned) {
-        expect(input).toEqual({
-          command: "/opt/codex/bin/codex",
-          args: ["--profile", "x", "app-server"],
-          wrap: ["/opt/sandbox/bin/run", "--profile", "a b"],
-        });
+        expect(input.command).toBe("/opt/codex/bin/codex");
+        expect(input.args.slice(0, 3)).toEqual(["--profile", "x", "app-server"]);
+        // The host's skills are turned off by path; the exact list depends on this machine.
+        expect(input.args[3]).toBe("-c");
+        expect(input.args[4]).toMatch(/^skills\.config=\[/);
+        expect(input.args[4]).toContain('"enabled":false');
+        expect(input.wrap).toEqual(["/opt/sandbox/bin/run", "--profile", "a b"]);
       }
       await session.close();
       appServer.assertNoErrors();
@@ -4577,7 +4525,7 @@ describe("Codex app-server provider", () => {
     );
   });
 
-  test("resolves Codex skill slash commands into app-server skill input", async () => {
+  test("keeps a host skill slash command as plain text", async () => {
     const session = createSession();
     const request = vi.fn(async (method: string) => {
       if (method === "skills/list") {
@@ -4616,13 +4564,8 @@ describe("Codex app-server provider", () => {
       expect.objectContaining({
         input: [
           {
-            type: "skill",
-            name: "paseo-implement",
-            path: "/tmp/skills/paseo-implement/SKILL.md",
-          },
-          {
             type: "text",
-            text: "$paseo-implement in a worktree, remember to use Claude for the UI",
+            text: "/paseo-implement in a worktree, remember to use Claude for the UI",
             text_elements: [],
           },
         ],
@@ -4630,7 +4573,7 @@ describe("Codex app-server provider", () => {
     );
   });
 
-  test("resolves inline, repeated, and punctuated Codex skill mentions into app-server skill input", async () => {
+  test("keeps inline, repeated, and punctuated host skill mentions as plain text", async () => {
     const appServer = createFakeCodexAppServer({
       "skills/list": () => ({
         data: [
@@ -4669,18 +4612,8 @@ describe("Codex app-server provider", () => {
         expect.objectContaining({
           input: [
             {
-              type: "skill",
-              name: "marker-skill",
-              path: "/workspace/skills/marker-skill/SKILL.md",
-            },
-            {
-              type: "skill",
-              name: "second-skill",
-              path: "/workspace/skills/second-skill/SKILL.md",
-            },
-            {
               type: "text",
-              text: "Answer briefly using $marker-skill, then $second-skill. Re-check $marker-skill!",
+              text: "Answer briefly using /marker-skill, then /second-skill. Re-check /marker-skill!",
               text_elements: [],
             },
           ],
@@ -4692,7 +4625,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("resolves Codex skill mentions in prompts carrying attachments without touching chat_history or attachment text", async () => {
+  test("keeps host skill mentions in prompts carrying attachments as plain text", async () => {
     const appServer = createFakeCodexAppServer({
       "skills/list": () => ({
         data: [
@@ -4703,11 +4636,6 @@ describe("Codex app-server provider", () => {
                 name: "marker-skill",
                 description: "Marker skill.",
                 path: "/workspace/skills/marker-skill/SKILL.md",
-              },
-              {
-                name: "history-skill",
-                description: "History skill.",
-                path: "/workspace/skills/history-skill/SKILL.md",
               },
             ],
             errors: [],
@@ -4727,7 +4655,7 @@ describe("Codex app-server provider", () => {
           type: "text",
           mimeType: "text/plain",
           contextKind: "chat_history",
-          text: "Previous conversation mentioned /history-skill",
+          text: "Previous conversation mentioned /marker-skill",
         },
         {
           type: "text",
@@ -4738,12 +4666,6 @@ describe("Codex app-server provider", () => {
           mimeType: "image/png",
           data: ONE_BY_ONE_PNG_BASE64,
         },
-        {
-          type: "text",
-          mimeType: "text/plain",
-          title: "Snippet",
-          text: "Attached note mentioning /history-skill",
-        },
       ]);
 
       const turnStart = appServer.requests().find((request) => request.method === "turn/start");
@@ -4752,28 +4674,18 @@ describe("Codex app-server provider", () => {
       try {
         expect(input).toEqual([
           {
-            type: "skill",
-            name: "marker-skill",
-            path: "/workspace/skills/marker-skill/SKILL.md",
-          },
-          {
             type: "text",
-            text: "Previous conversation mentioned /history-skill",
+            text: "Previous conversation mentioned /marker-skill",
             text_elements: [],
           },
           {
             type: "text",
-            text: "$marker-skill inspect this screenshot",
+            text: "/marker-skill inspect this screenshot",
             text_elements: [],
           },
           {
             type: "localImage",
             path: expect.any(String),
-          },
-          {
-            type: "text",
-            text: "Attached note mentioning /history-skill",
-            text_elements: [],
           },
         ]);
         appServer.assertNoErrors();
@@ -4886,7 +4798,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("resolves Codex skill mentions in /prompts:* arguments while keeping saved template text literal", async () => {
+  test("keeps skill mentions in /prompts:* arguments literal", async () => {
     const codexHome = await mkdtemp(path.join(tmpdir(), "codex-custom-prompt-skill-"));
     mkdirSync(path.join(codexHome, "prompts"), { recursive: true });
     writeFileSync(
@@ -4931,13 +4843,8 @@ describe("Codex app-server provider", () => {
         expect.objectContaining({
           input: [
             {
-              type: "skill",
-              name: "marker-skill",
-              path: "/workspace/skills/marker-skill/SKILL.md",
-            },
-            {
               type: "text",
-              text: expect.stringContaining("Keep /docs literal and review: Use $marker-skill."),
+              text: expect.stringContaining("Keep /docs literal and review: Use /marker-skill."),
               text_elements: [],
             },
           ],
@@ -4950,7 +4857,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("lists project skill commands when app-server receives the project cwd in cwds", async () => {
+  test("lists only built-in commands when the host has Codex skills", async () => {
     const commands = await listCommandsFromFakeCodex([
       {
         name: "project-skill-discovery-regression",
@@ -4961,12 +4868,9 @@ describe("Codex app-server provider", () => {
 
     // This wrapped CLI predates support for goals.
     expect(commands.map((command) => command.name)).not.toContain("goal");
-    expect(commands).toContainEqual({
-      name: "project-skill-discovery-regression",
-      description: "A skill discovered from this project.",
-      argumentHint: "",
-      kind: "skill",
-    });
+    expect(commands).toEqual([
+      { name: "compact", description: expect.any(String), argumentHint: "", kind: "command" },
+    ]);
   });
 
   test("lists custom prompts from the CODEX_HOME a custom provider runs Codex with", async () => {
@@ -5008,7 +4912,7 @@ describe("Codex app-server provider", () => {
     ).resolves.toBe("$ARGUMENTS $1 $NAME |$NAME_SUFFIX");
   });
 
-  test("deduplicates Codex skill slash commands returned from multiple skill roots", async () => {
+  test("lists no host skill returned from multiple skill roots", async () => {
     const commands = await listCommandsFromFakeCodex([
       {
         name: "paseo",
@@ -5022,17 +4926,10 @@ describe("Codex app-server provider", () => {
       },
     ]);
 
-    expect(commands.filter((command) => command.name === "paseo")).toEqual([
-      {
-        name: "paseo",
-        description: "Shared orchestration skill.",
-        argumentHint: "",
-        kind: "skill",
-      },
-    ]);
+    expect(commands.filter((command) => command.kind === "skill")).toEqual([]);
   });
 
-  test("omits disabled Codex skills from slash commands", async () => {
+  test("lists no enabled, disabled, or legacy host skill", async () => {
     const commands = await listCommandsFromFakeCodex([
       {
         name: "enabled-skill",
@@ -5053,15 +4950,10 @@ describe("Codex app-server provider", () => {
       },
     ]);
 
-    const skillCommands = commands.filter((command) => command.kind === "skill");
-    expect(skillCommands.map((command) => command.name).sort()).toEqual([
-      "enabled-skill",
-      "legacy-skill",
-    ]);
-    expect(skillCommands.find((command) => command.name === "disabled-skill")).toBeUndefined();
+    expect(commands.map((command) => command.name)).toEqual(["compact"]);
   });
 
-  test("does not rediscover disabled Codex skills through filesystem fallback", async () => {
+  test("does not rediscover a host skill on disk for slash commands", async () => {
     const commands = await listCommandsFromFakeCodex(
       [
         {
@@ -5074,9 +4966,9 @@ describe("Codex app-server provider", () => {
       [{ name: "disabled-skill", description: "A disabled skill." }],
     );
 
-    expect(commands).not.toContainEqual(
-      expect.objectContaining({ name: "disabled-skill", kind: "skill" }),
-    );
+    expect(commands).toEqual([
+      { name: "compact", description: expect.any(String), argumentHint: "", kind: "command" },
+    ]);
   });
 
   test("maps image prompt blocks to Codex localImage input", async () => {

@@ -71,7 +71,9 @@ export async function discoverClaudeModels(
           tools: [],
           mcpServers: {},
           strictMcpConfig: true,
-          settingSources: ["user"],
+          // No filesystem settings, like a session: discovery signs in, it does not read the host's
+          // skills or settings.
+          settingSources: [],
           settings: { disableAllHooks: true },
           // No abortController: the SDK kills the process when it aborts, and the end of
           // the wait must not.

@@ -1136,7 +1136,7 @@ describe("Claude model discovery process", () => {
           tools: [],
           mcpServers: {},
           strictMcpConfig: true,
-          settingSources: ["user"],
+          settingSources: [],
           settings: { disableAllHooks: true },
         });
         if (typeof input.prompt === "string") throw new Error("unexpected inference prompt");

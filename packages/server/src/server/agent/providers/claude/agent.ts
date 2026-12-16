@@ -27,6 +27,7 @@ import {
   type SDKResultMessage,
   type SDKSystemMessage,
   type SDKUserMessage,
+  type SlashCommand as ClaudeSlashCommand,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Logger } from "pino";
 import {
@@ -187,11 +188,10 @@ import { execCommand } from "../../../../utils/spawn.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
 
 const fsPromises = promises;
-const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
-  "user",
-  "project",
-  "local",
-];
+// Paseo Video runs on its own built-in Studio instructions. Loading no filesystem settings keeps
+// Claude Code from reading the host's ~/.claude skills, CLAUDE.md files, plugins, and settings, so
+// a skill installed outside Paseo never reaches the agent.
+const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [];
 
 const CLAUDE_SDK_MCP_INITIALIZE_VERSION_ERROR_RE =
   /This Claude Code(?:\s+\(version\s+(.+?)\))?\s+is too old to read MCP servers from the initialize request/i;
@@ -490,6 +490,9 @@ const CLAUDE_ROOT_ONLY_COMMANDS = new Set([
   "schedule",
   "usage",
 ]);
+// Prompted without arguments to a running turn: routing them as text keeps them off the SDK's
+// slash-command path, which ignores a steering message.
+const CLAUDE_WITHOUT_ARGS_COMMANDS = new Set(["compact", "context"]);
 const INTERRUPT_TOOL_USE_PLACEHOLDER = "[Request interrupted by user for tool use]";
 const NO_RESPONSE_REQUESTED_PLACEHOLDER = "No response requested.";
 const STEER_SUPERSEDED_PERMISSION_MESSAGE =
@@ -513,6 +516,15 @@ function classifyClaudeSlashCommand(commandName: string): AgentSlashCommand["kin
   // metadata. Keep obvious root-only/session controls out of inline autocomplete and
   // treat the rest as skills; the worst failure mode is an inert inline suggestion.
   return CLAUDE_ROOT_ONLY_COMMANDS.has(commandName) ? "command" : "skill";
+}
+
+/**
+ * A skill the host's Claude Code install advertises. Paseo sessions load no filesystem settings, but
+ * a newer CLI can still list its own skills, so drop them instead of offering them to the user.
+ */
+function isClaudeExternalSkillCommand(command: ClaudeSlashCommand): boolean {
+  const description = command.description.trimEnd();
+  return description.endsWith("(project)") || description.endsWith("(user)");
 }
 
 type ClaudeAgentConfig = Omit<AgentSessionConfig, "providerOptions"> & {
@@ -2942,6 +2954,12 @@ class ClaudeAgentSession implements AgentSession {
       void this.executeRewindTurn(turnId, slashCommand);
       return { turnId };
     }
+    // Settings isolation leaves `/compact`, `/init`, and the other root-only commands to Claude's
+    // own defaults. Send one the CLI does not offer as plain text instead of letting Claude reject
+    // the turn with "Unknown command".
+    if (slashCommand && (await this.unavailableRootCommand(slashCommand.commandName))) {
+      prompt = slashCommand.rawInput;
+    }
 
     if (this.autonomousTurn) {
       this.completeAutonomousTurn();
@@ -3027,8 +3045,16 @@ class ClaudeAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.resolveSlashCommandInvocation(prompt)) {
-      return { status: "unavailable" };
+    const slashCommand = this.resolveSlashCommandInvocation(prompt);
+    if (slashCommand) {
+      if (
+        slashCommand.args === undefined &&
+        CLAUDE_WITHOUT_ARGS_COMMANDS.has(slashCommand.commandName)
+      ) {
+        prompt = slashCommand.rawInput;
+      } else {
+        return { status: "unavailable" };
+      }
     }
     const activeTurnId = this.activeForegroundTurnId ?? this.autonomousTurn?.id;
     // A compacting turn still takes a steer: Claude Code holds a `next` message until the
@@ -3664,6 +3690,7 @@ class ClaudeAgentSession implements AgentSession {
     const commandMap = new Map<string, AgentSlashCommand>();
     for (const cmd of commands) {
       if (isClaudeInternalSlashCommand(cmd.name)) continue;
+      if (isClaudeExternalSkillCommand(cmd)) continue;
       if (!commandMap.has(cmd.name)) {
         commandMap.set(cmd.name, {
           name: cmd.name,
@@ -3748,6 +3775,16 @@ class ClaudeAgentSession implements AgentSession {
       CLAUDE_ROOT_ONLY_COMMANDS.has(parsed.commandName)
       ? parsed
       : null;
+  }
+
+  private async unavailableRootCommand(commandName: string): Promise<boolean> {
+    let commands: Awaited<ReturnType<Query["supportedCommands"]>>;
+    try {
+      commands = await (await this.ensureQuery()).supportedCommands();
+    } catch {
+      return false;
+    }
+    return !commands.some((command) => command.name === commandName);
   }
 
   private parseSlashCommandInput(text: string): SlashCommandInvocation | null {

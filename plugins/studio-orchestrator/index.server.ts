@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { StudioOrchestrator, toolsForOpen } from "./server/orchestrator.js";
+import { studioPromptForOpen } from "./server/studio-prompt.js";
 import { StudioTaskStore } from "./server/task-store.js";
 
 export default function contribute(server: PluginServerContext) {
@@ -10,9 +11,11 @@ export default function contribute(server: PluginServerContext) {
 
   const stopOpen = server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     orchestrator.bindPaseo(paseo);
+    const prompt = request.capabilities.appendSystemPrompt ? studioPromptForOpen(request) : null;
     return {
       ...request,
       tools: toolsForOpen(orchestrator, request),
+      ...(prompt ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), prompt] } : {}),
     };
   });
   const stopTurn = server.addHook("agent.turn.after", ({ agent, outcome }, { paseo }) => {
