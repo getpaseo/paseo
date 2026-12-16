@@ -269,6 +269,7 @@ import {
 } from "./tunnels/index.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { ManagedPluginSources } from "./plugins/managed-source.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 const MCP_DEBUG_SECRET = "[redacted]";
@@ -1053,6 +1054,10 @@ async function assemblePaseoDaemon({
     path.join(config.paseoHome, "projects", "projects.json"),
     logger,
   );
+  const projectIconStore = new ProjectIconStore({
+    paseoHome: config.paseoHome,
+    worktreesRoot: config.worktreesRoot,
+  });
   const workspaceRegistryFile = workspaceRegistryFiles(config.paseoHome);
   workspaceRegistry = new FileBackedWorkspaceRegistry(workspaceRegistryFile.filePath, logger, {
     legacyFilePath: workspaceRegistryFile.legacyFilePath,
@@ -2288,6 +2293,7 @@ async function assemblePaseoDaemon({
               agentMessageQueueStore,
               mcpServer,
               workspaceArchiveFactory,
+              projectIconStore,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();

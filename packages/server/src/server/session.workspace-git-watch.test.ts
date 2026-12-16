@@ -10,6 +10,7 @@ import path from "node:path";
 import type pino from "pino";
 import { buildServiceTunnelExposureId } from "./tunnels/index.js";
 import { Session, type SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { TunnelManager } from "./tunnels/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
@@ -203,6 +204,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
     pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
     paseoHome: "/tmp/paseo-test",
+    projectIconStore: new ProjectIconStore({ paseoHome: "/tmp/paseo-test" }),
     agentManager: createStub<SessionOptions["agentManager"]>({
       subscribe: () => () => {},
       listAgents: () => [],
