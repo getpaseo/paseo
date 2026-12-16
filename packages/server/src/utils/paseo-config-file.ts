@@ -26,7 +26,7 @@ export const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 
 export type ReadPaseoConfigForEditResult =
   | { ok: true; config: PaseoConfigRaw | null; revision: PaseoConfigRevision | null }
-  | { ok: false; error: ProjectConfigRpcError };
+  | { ok: false; error: ProjectConfigRpcError | { code: "project_config_read_timeout" } };
 export type ReadPaseoConfigResult =
   | { ok: true; config: PaseoConfig | null }
   | { ok: false; configPath: string; error: unknown };
@@ -120,6 +120,8 @@ const READ_BUDGET_MS = 5_000;
 const MAX_SNAPSHOTS = 1_024;
 const UNAVAILABLE = Symbol("project config unavailable");
 
+class ProjectConfigReadTimeoutError extends Error {}
+
 /** Owns config admission, snapshots and daemon read/modify/write ordering for every consumer. */
 class ProjectConfigOwner {
   // A stalled mount retains its slot until the OS returns; never consume the whole fs pool.
@@ -179,7 +181,9 @@ class ProjectConfigOwner {
 
   async read(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check(resolve(repoRoot));
-    if (checked === UNAVAILABLE) throw new Error("Project config unavailable");
+    if (checked === UNAVAILABLE) {
+      throw new ProjectConfigReadTimeoutError("Project config unavailable");
+    }
     return checked;
   }
 
@@ -341,7 +345,10 @@ export async function readPaseoConfigForEdit(
 ): Promise<ReadPaseoConfigForEditResult> {
   try {
     return (await projectConfig.read(repoRoot)).edit;
-  } catch {
+  } catch (error) {
+    if (error instanceof ProjectConfigReadTimeoutError) {
+      return { ok: false, error: { code: "project_config_read_timeout" } };
+    }
     return { ok: false, error: { code: "invalid_project_config" } };
   }
 }
