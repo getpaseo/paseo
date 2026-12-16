@@ -2132,6 +2132,21 @@ async function inspectCheckoutContext(
   };
 }
 
+/**
+ * A linked worktree keeps its Git directory under `<common>/worktrees/<name>`, so its Git
+ * directory differs from the common directory. A main checkout uses the common directory as
+ * its Git directory, including one created with `--separate-git-dir`.
+ */
+function isLinkedWorktreeCheckout(
+  inspected: Pick<CheckoutInspectionContext, "absoluteGitDir" | "gitCommonDir">,
+): boolean {
+  return (
+    inspected.absoluteGitDir !== null &&
+    inspected.gitCommonDir !== null &&
+    !areEquivalentPaths(inspected.absoluteGitDir, inspected.gitCommonDir)
+  );
+}
+
 function buildPullRequestLookupTargetFromBranchConfig(
   input: PullRequestLookupTargetBranchConfig,
 ): PullRequestStatusLookupTarget {
@@ -2369,11 +2384,9 @@ async function collectCheckoutSnapshotFacts(
     { storedBaseRef, currentBranch: inspected.currentBranch },
     getRunGitCommand(context),
   );
-  const mainRepoRoot = await getMainRepoRootFromCommonDir(
-    cwd,
-    inspected.gitCommonDir,
-    context,
-  ).catch(() => null);
+  const mainRepoRoot = isLinkedWorktreeCheckout(inspected)
+    ? await getMainRepoRootFromCommonDir(cwd, inspected.gitCommonDir, context).catch(() => null)
+    : inspected.worktreeRoot;
   const comparisonBaseRef = resolvedBaseRef
     ? await resolveBestComparisonBaseRef(
         cwd,
@@ -2632,7 +2645,7 @@ export async function getCheckoutIdentity(
   cwd: string,
   context?: CheckoutContext,
 ): Promise<CheckoutIdentity> {
-  const inspected = await inspectCheckoutContext(cwd, context, { includeAbsoluteGitDir: false });
+  const inspected = await inspectCheckoutContext(cwd, context, { includeAbsoluteGitDir: true });
   if (!inspected) {
     return { isGit: false };
   }
@@ -2649,7 +2662,10 @@ export async function getCheckoutIdentity(
       storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
       (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
     );
-  const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
+  const isLinkedCheckout =
+    isLinkedWorktreeCheckout(inspected) &&
+    mainRepoRoot !== null &&
+    !areEquivalentPaths(mainRepoRoot, worktreeRoot);
   let reportedMainRepoRoot: string | null = null;
   if (isPaseoOwnedWorktree) {
     reportedMainRepoRoot = mainRepoRoot ?? worktreeRoot;

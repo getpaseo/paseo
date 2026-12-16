@@ -10,6 +10,7 @@ import {
   resolveWorktreeRelativeCwd,
 } from "./checkout-git.js";
 import { CheckoutReadSession } from "./checkout-read-session.js";
+import { deriveWorkspaceKind } from "../server/workspace-registry-model.js";
 import { writePaseoWorktreeMetadata } from "./worktree-metadata.js";
 import { createWorktree } from "./worktree.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
@@ -79,6 +80,45 @@ describe("getCheckoutIdentity", () => {
       mainRepoRoot,
     });
     expect(await getCheckoutIdentity(plainDir, { paseoHome })).toEqual({ isGit: false });
+  });
+
+  it("treats a main checkout with a separate Git directory as the main checkout", async () => {
+    const separateRepo = join(tempDir, "separate-repo");
+    const separateGitDir = join(tempDir, "separate-git-dir");
+    mkdirSync(separateRepo);
+    git(separateRepo, "init", "-b", "main", "--separate-git-dir", separateGitDir);
+    git(separateRepo, "config", "user.email", "test@test.com");
+    git(separateRepo, "config", "user.name", "Test");
+    writeFileSync(join(separateRepo, "tracked.txt"), "tracked\n");
+    git(separateRepo, "add", ".");
+    git(separateRepo, "commit", "-m", "initial");
+
+    const identity = await getCheckoutIdentity(separateRepo, { paseoHome });
+    expect(identity).toEqual({
+      isGit: true,
+      repoRoot: await realpath(separateRepo),
+      mainRepoRoot: null,
+      currentBranch: "main",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+    });
+    if (!identity.isGit) {
+      throw new Error("Expected separateRepo to be detected as a git checkout");
+    }
+    expect(
+      deriveWorkspaceKind({
+        cwd: separateRepo,
+        ...identity,
+        worktreeRoot: identity.repoRoot,
+      }),
+    ).toBe("local_checkout");
+    expect(await getCheckoutStatus(separateRepo, { paseoHome })).toMatchObject({
+      isGit: true,
+      repoRoot: await realpath(separateRepo),
+      mainRepoRoot: null,
+      currentBranch: "main",
+      isPaseoOwnedWorktree: false,
+    });
   });
 
   it("reads Git worktree registration once for all marked worktrees in a batch", async () => {
