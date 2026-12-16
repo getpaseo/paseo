@@ -2670,6 +2670,10 @@ export class OmpAgentSession implements AgentSession {
   }
 }
 
+function isRemovedRecordedModelError(error: unknown): boolean {
+  return error instanceof Error && /Could not restore model \S+/.test(error.message);
+}
+
 export class OmpAgentClient implements AgentClient {
   readonly provider: AgentProvider = OMP_PROVIDER;
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
@@ -2849,7 +2853,7 @@ export class OmpAgentClient implements AgentClient {
       launchContext,
       launchMode,
     });
-    const runtimeSession = await this.startResumeRuntime(resumeConfig, startInput);
+    const runtimeSession = await this.startResumeRuntime({ resumeConfig, startInput });
     let hostTools: OmpHostToolRouter | undefined;
     try {
       hostTools = await this.configureNativePaseoTools(
@@ -2891,19 +2895,21 @@ export class OmpAgentClient implements AgentClient {
   // OMP resumes a session on the model it recorded. When that model is gone, a headless
   // OMP exits at startup instead of falling back, so retry on a model that exists: the
   // one requested for the resume, or else OMP's default.
-  private async startResumeRuntime(
-    resumeConfig: OmpResumeConfig,
-    startInput: OmpStartSessionInput,
-  ): Promise<OmpRuntimeSession> {
+  private async startResumeRuntime(input: {
+    resumeConfig: OmpResumeConfig;
+    startInput: OmpStartSessionInput;
+  }): Promise<OmpRuntimeSession> {
+    const { resumeConfig, startInput } = input;
     const runtime = this.resolveRuntime(resumeConfig.config.providerOptions);
     try {
       return await runtime.startSession(startInput);
     } catch (error) {
-      const fallbackModel = await this.findResumeFallbackModel(
+      if (!isRemovedRecordedModelError(error)) throw error;
+      const fallbackModel = await this.findResumeFallbackModel({
         runtime,
         startInput,
-        resumeConfig.model,
-      );
+        requestedModel: resumeConfig.model,
+      });
       if (!fallbackModel) throw error;
       this.logger.warn(
         { requestedModel: resumeConfig.model, fallbackModel },
@@ -2913,11 +2919,12 @@ export class OmpAgentClient implements AgentClient {
     }
   }
 
-  private async findResumeFallbackModel(
-    runtime: OmpRuntime,
-    startInput: OmpStartSessionInput,
-    requestedModel: string | undefined,
-  ): Promise<string | null> {
+  private async findResumeFallbackModel(input: {
+    runtime: OmpRuntime;
+    startInput: OmpStartSessionInput;
+    requestedModel: string | undefined;
+  }): Promise<string | null> {
+    const { runtime, startInput, requestedModel } = input;
     let probe: OmpRuntimeSession | undefined;
     try {
       probe = await runtime.startSession({

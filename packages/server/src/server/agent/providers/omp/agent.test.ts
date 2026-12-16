@@ -288,6 +288,22 @@ test("OMP resume reports the original error when no replacement model can be fou
   ).rejects.toThrow("Could not restore model 9router/deepseek-v4-flash");
 });
 
+test("OMP resume rethrows a start failure that is not a removed recorded model", async () => {
+  const runtime = new FakeOmp();
+  runtime.failNextStart(new Error("OMP RPC process exited with code 1: session file unreadable"));
+  const client = new OmpAgentClient({ logger: createTestLogger(), runtime });
+
+  await expect(
+    client.resumeSession({
+      provider: "omp",
+      sessionId: "omp-session-1",
+      nativeHandle: "/tmp/omp-session.jsonl",
+      metadata: { cwd: "/workspace/project", model: "openrouter/requested" },
+    }),
+  ).rejects.toThrow("session file unreadable");
+  expect(runtime.recordedLaunches).toHaveLength(0);
+});
+
 test("OMP resumes a session on the requested model when it differs from the session's", async () => {
   const runtime = new FakeOmp();
   const requestedModel = { provider: "openrouter", id: "requested" };
