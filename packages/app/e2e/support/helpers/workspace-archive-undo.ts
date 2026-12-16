@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import type { Dialog, Page } from "@playwright/test";
 import { expect } from "../fixtures";
 import type { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { daemonWsRoutePattern } from "./daemon-port";
@@ -219,4 +219,40 @@ export function recordLastRowDuringToastExpiry(page: Page): Promise<number[]> {
       }),
     SIDEBAR_ROWS,
   );
+}
+
+/**
+ * Answers the archive confirmation. It is a synchronous web `window.confirm()` that opens once the
+ * host has listed what archiving would lose, and the click that opens it does not resolve until it
+ * is answered, so answer it from the dialog event.
+ */
+export async function answerArchiveWarning(
+  page: Page,
+  answer: "accept" | "dismiss",
+  openArchive: () => Promise<void>,
+): Promise<Dialog> {
+  const warning = page.waitForEvent("dialog", { timeout: 10_000 }).then(async (dialog) => {
+    await (answer === "accept" ? dialog.accept() : dialog.dismiss());
+    return dialog;
+  });
+  await openArchive();
+  return await warning;
+}
+
+/** Archives the open workspace with its shortcut and answers the confirmation it raises. */
+export function pressArchiveShortcutAnswering(
+  page: Page,
+  answer: "accept" | "dismiss",
+): Promise<Dialog> {
+  return answerArchiveWarning(page, answer, () => pressArchiveShortcut(page));
+}
+
+/** Dismisses every dialog from now on and keeps what each said, so a test can assert none opened. */
+export function recordDialogs(page: Page): string[] {
+  const messages: string[] = [];
+  page.on("dialog", (dialog) => {
+    messages.push(dialog.message());
+    void dialog.dismiss();
+  });
+  return messages;
 }

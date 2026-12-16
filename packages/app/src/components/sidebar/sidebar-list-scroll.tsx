@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   type ComponentProps,
@@ -85,15 +86,25 @@ export function SidebarListScroll({
   leading,
   children,
   testID,
+  scrollResetKey,
 }: {
   /** Scrolls ahead of the rows, edge to edge: it keeps its own horizontal inset. */
   leading?: ReactNode;
   children: ReactNode;
   testID: string;
+  /** Incrementing this resets scroll to top without remounting the persistent native scroll host. */
+  scrollResetKey?: number;
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
+  const prevScrollResetKeyRef = useRef(scrollResetKey);
+  useEffect(() => {
+    if (scrollResetKey !== undefined && prevScrollResetKeyRef.current !== scrollResetKey) {
+      prevScrollResetKeyRef.current = scrollResetKey;
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [scrollResetKey]);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);

@@ -228,7 +228,16 @@ function sniffMimeType(buffer: Buffer): string | null {
  * larger sizes. Native <Image> can't decode ICO but decodes PNG fine, so when a
  * PNG frame exists, serve the largest one as image/png instead of the container.
  */
-export function extractIcoPngFrame(buffer: Buffer): Buffer | null {
+export function unwrapIcoPngFrame(
+  buffer: Buffer,
+  mimeType: string,
+): { buffer: Buffer; mimeType: string } {
+  if (mimeType !== "image/x-icon") return { buffer, mimeType };
+  const pngFrame = extractIcoPngFrame(buffer);
+  return pngFrame ? { buffer: pngFrame, mimeType: "image/png" } : { buffer, mimeType };
+}
+
+function extractIcoPngFrame(buffer: Buffer): Buffer | null {
   if (buffer.length < 6 || buffer.readUInt16LE(0) !== 0 || buffer.readUInt16LE(2) !== 1) {
     return null;
   }
@@ -590,15 +599,10 @@ export async function getProjectIcon(
     }
 
     const fileBuffer = await readFile(iconPath);
-    let mimeType = sniffMimeType(fileBuffer) ?? getMimeType(iconPath);
-    let buffer: Buffer = fileBuffer;
-    if (mimeType === "image/x-icon") {
-      const pngFrame = extractIcoPngFrame(fileBuffer);
-      if (pngFrame) {
-        buffer = pngFrame;
-        mimeType = "image/png";
-      }
-    }
+    const { buffer, mimeType } = unwrapIcoPngFrame(
+      fileBuffer,
+      sniffMimeType(fileBuffer) ?? getMimeType(iconPath),
+    );
 
     // Only return square images
     if (!isSquareImage(buffer, mimeType)) {

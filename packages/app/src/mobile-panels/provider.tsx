@@ -57,6 +57,7 @@ const ANIMATION_DURATION = 220;
 const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
 
 interface MobilePanelsRuntime {
+  abortPendingCommit: (expectedRevision: number) => void;
   beginGesture: (input: BeginGestureInput) => number;
   finishGesture: (input: FinishGestureInput) => MobilePanelCommit | null;
   leftCloseGestureRef: RefObject<GestureType | undefined>;
@@ -71,6 +72,7 @@ interface MobilePanelsRuntime {
 
 interface BeginGestureInput {
   origin: MobilePanelView;
+  destination: MobilePanelView;
 }
 
 interface FinishGestureInput {
@@ -230,11 +232,35 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     });
   }, [applySelection, publishActivePanel]);
 
-  const beginGesture = useCallback(
-    ({ origin }: BeginGestureInput): number => {
+  const abortPendingCommit = useCallback(
+    (expectedRevision: number) => {
       "worklet";
       const currentState = motionState.value;
-      if (!canBeginMobilePanelGesture(currentState, origin, position.value)) {
+      const transition = transitionMobilePanel(currentState, {
+        type: "commit.aborted",
+        expectedRevision,
+      });
+      if (transition.state === currentState) {
+        return;
+      }
+      motionState.value = transition.state;
+      animateTransition(transition);
+    },
+    [animateTransition, motionState],
+  );
+
+  const beginGesture = useCallback(
+    ({ origin, destination }: BeginGestureInput): number => {
+      "worklet";
+      const currentState = motionState.value;
+      if (
+        !canBeginMobilePanelGesture({
+          state: currentState,
+          origin,
+          destination,
+          position: position.value,
+        })
+      ) {
         return -1;
       }
       const transition = transitionMobilePanel(currentState, {
@@ -282,6 +308,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<MobilePanelsRuntime>(
     () => ({
+      abortPendingCommit,
       beginGesture,
       finishGesture,
       leftCloseGestureRef,
@@ -294,6 +321,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       setOpenGestureBlocked,
     }),
     [
+      abortPendingCommit,
       beginGesture,
       finishGesture,
       motionState,

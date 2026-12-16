@@ -14,10 +14,10 @@ import { diffEntryHeaders } from "./diff-snapshot";
 import { useCheckoutDiffQuery } from "@/git/use-diff-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useWorkingDiffComparison } from "@/git/working-diff-comparison";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 interface UseWorkingDiffOptions {
-  serverId: string;
-  workspaceId?: string;
+  workspace: WorkspaceRef;
   cwd: string;
   ignoreWhitespace: boolean;
   enabled: boolean;
@@ -26,14 +26,14 @@ interface UseWorkingDiffOptions {
 }
 
 export function useWorkingDiff({
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   ignoreWhitespace,
   enabled,
   queryScope,
   presentation,
 }: UseWorkingDiffOptions) {
+  const { serverId, workspaceId } = workspace;
   const {
     status,
     isLoading: isStatusLoading,
@@ -101,8 +101,7 @@ export function useWorkingDiff({
   });
 
   const reviewFeedback = useReviewFeedback({
-    serverId,
-    workspaceId,
+    workspace,
     reviewDraftKey,
     attachment: reviewAttachment,
   });

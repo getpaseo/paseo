@@ -603,6 +603,7 @@ interface AgentManagerRescueTimeouts {
 }
 
 interface ProviderEnabledFlag {
+  nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
   enabled: boolean;
   derivedFromProviderId?: string | null;
 }
@@ -1544,16 +1545,19 @@ export class AgentManager {
 
     this.clients.clear();
     this.sessionStoreProviders.clear();
-    const stores = new Map<string, AgentProvider[]>();
     for (const [provider, client] of Object.entries(input.clients)) {
-      if (client) {
-        this.clients.set(provider, client);
-        const key = client.nativeSessionStoreKey?.();
-        if (!key) continue;
-        const group = stores.get(key) ?? [];
-        group.push(provider);
-        stores.set(key, group);
-      }
+      if (client) this.clients.set(provider, client);
+    }
+    // Disabling a profile removes its client, but its unarchived agents still own threads.
+    const stores = new Map<string, AgentProvider[]>();
+    for (const provider of this.getConfiguredProviderIds()) {
+      const key =
+        this.clients.get(provider)?.nativeSessionStoreKey?.() ??
+        this.providerDefinitions.get(provider)?.nativeSessionStoreKey?.();
+      if (!key) continue;
+      const group = stores.get(key) ?? [];
+      group.push(provider);
+      stores.set(key, group);
     }
     for (const group of stores.values()) {
       // The first id represents this store for import filtering and serialization.
@@ -4131,7 +4135,7 @@ export class AgentManager {
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
-    await this.syncNativeArchiveState(stored.provider, stored.persistence, "archive");
+    await this.syncNativeArchiveState(stored, "archive");
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
@@ -4885,7 +4889,7 @@ export class AgentManager {
       updatedAt: archivedAt,
     });
 
-    await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    await this.syncNativeArchiveState(record, "archive");
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
@@ -4932,7 +4936,7 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
+      await this.syncNativeArchiveState(record, "restore");
 
       nextRecord = {
         ...record,
@@ -8288,6 +8292,7 @@ export class AgentManager {
         return undefined;
       case "model_changed":
         agent.runtimeInfo = event.runtimeInfo;
+        agent.config.model = event.runtimeInfo.model ?? agent.config.model;
         if (!agent.persistence && event.runtimeInfo.sessionId) {
           agent.persistence = normalizePersistenceForConfig(
             { provider: agent.provider, sessionId: event.runtimeInfo.sessionId },
@@ -9650,7 +9655,27 @@ export class AgentManager {
     return client;
   }
 
+  /** Archives or restores every native session the chat used, including those from before provider switches. */
   private async syncNativeArchiveState(
+    record: Pick<StoredAgentRecord, "provider" | "persistence" | "previousSessions">,
+    state: "archive" | "restore",
+  ): Promise<void> {
+    await this.syncNativeSessionArchiveState(record.provider, record.persistence, state);
+    for (const previous of record.previousSessions ?? []) {
+      // The current session decides whether the chat restores. An old session whose
+      // native files are gone must not keep the whole chat archived.
+      try {
+        await this.syncNativeSessionArchiveState(previous.provider, previous, state);
+      } catch (error) {
+        this.logger.warn(
+          { error, provider: previous.provider, sessionId: previous.sessionId },
+          `Failed to ${state} previous native session (best-effort)`,
+        );
+      }
+    }
+  }
+
+  private async syncNativeSessionArchiveState(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     state: "archive" | "restore",
