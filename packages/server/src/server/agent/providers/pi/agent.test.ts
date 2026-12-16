@@ -193,7 +193,7 @@ async function runPaseoExtensionBeforeAgentStart(
   extensionPath: string,
   systemPrompt: string,
 ): Promise<{ forcedSystemPrompt: string | undefined; sections: Record<string, string> }> {
-  const listeners = await loadPaseoExtensionListeners(extensionPath);
+  const { listeners } = await loadPaseoExtensionListeners(extensionPath);
   const sections: Record<string, string> = { cwd: "<cwd>\n/workspace\n</cwd>" };
   const result = await listeners.get("before_agent_start")?.({
     systemPrompt,
