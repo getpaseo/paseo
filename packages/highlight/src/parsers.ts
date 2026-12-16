@@ -1,5 +1,11 @@
-import { defineLanguageFacet, Language, StreamLanguage } from "@codemirror/language";
-import type { StreamParser } from "@codemirror/language";
+import {
+  defineLanguageFacet,
+  Language,
+  languageDataProp,
+  StreamLanguage,
+  sublanguageProp,
+} from "@codemirror/language";
+import type { StreamParser, Sublanguage } from "@codemirror/language";
 import { dart, kotlin, scala } from "@codemirror/legacy-modes/mode/clike";
 import { cmake } from "@codemirror/legacy-modes/mode/cmake";
 import { diff } from "@codemirror/legacy-modes/mode/diff";
@@ -26,12 +32,14 @@ import { parser as htmlParser } from "@lezer/html";
 import { parser as javaParser } from "@lezer/java";
 import { parser as pythonParser } from "@lezer/python";
 import { parser as markdownParser } from "@lezer/markdown";
+import type { MarkdownParser } from "@lezer/markdown";
 import { parser as phpParser } from "@lezer/php";
 import { parser as rustParser } from "@lezer/rust";
 import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
-import type { Parser } from "@lezer/common";
+import type { Parser, SyntaxNode } from "@lezer/common";
+import type { LRParser } from "@lezer/lr";
 import { csharpLanguage } from "./csharp/language.js";
 import { astroParser } from "./astro/parser.js";
 import { vueParser } from "./vue/parser.js";
@@ -49,34 +57,87 @@ import { createLanguageRegistry, once } from "./language-registry.js";
  */
 type LazyLanguage = () => Language;
 
-function lezer(parser: () => Parser): LazyLanguage {
+type LanguageData = Parameters<typeof defineLanguageFacet>[0];
+
+function lezer(
+  parser: () => LRParser | MarkdownParser,
+  languageData: LanguageData = {},
+  sublanguages: Sublanguage[] = [],
+): LazyLanguage {
+  return once(() => {
+    const data = defineLanguageFacet(languageData);
+    return new Language(
+      data,
+      parser().configure({
+        props: [
+          languageDataProp.add((node) => (node.isTop ? data : undefined)),
+          sublanguageProp.add((node) =>
+            node.isTop && sublanguages.length ? sublanguages : undefined,
+          ),
+        ],
+      }),
+    );
+  });
+}
+
+function plain(parser: () => Parser): LazyLanguage {
   return once(() => new Language(defineLanguageFacet(), parser()));
+}
+
+const cStyleComments = { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } };
+const hashComments = { commentTokens: { line: "#" } };
+const cssComments = { commentTokens: { block: { open: "/*", close: "*/" } } };
+const markupComments = { commentTokens: { block: { open: "<!--", close: "-->" } } };
+const jsxChildComments = { commentTokens: { block: { open: "{/*", close: "*/}" } } };
+
+// JSX children are text, so a `//` there renders on the page instead of commenting the line out.
+// Attribute lines of a multi-line tag are not children and keep `//`.
+const jsxComments: Sublanguage = {
+  test: isJsxChild,
+  facet: defineLanguageFacet(jsxChildComments),
+};
+
+// A line starts on a child as text, as the `{` of an escape, or as the `<` of a nested element.
+function isJsxChild(node: SyntaxNode): boolean {
+  return childAt(node)?.parent?.name === "JSXElement";
+}
+
+function childAt(node: SyntaxNode): SyntaxNode | null {
+  if (node.name === "JSXText") return node;
+  if (node.name === "{") return node.parent;
+  if (node.name === "JSXStartTag") return node.parent?.parent ?? null;
+  return null;
 }
 
 function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
   return once(() => StreamLanguage.define(mode()));
 }
 
-const javascript = lezer(() => jsParser);
-const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }));
-const typescript = lezer(() => jsParser.configure({ dialect: "ts" }));
-const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }));
-const cpp = lezer(() => cppParser);
+const javascript = lezer(() => jsParser, cStyleComments);
+const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }), cStyleComments, [jsxComments]);
+const typescript = lezer(() => jsParser.configure({ dialect: "ts" }), cStyleComments);
+const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }), cStyleComments, [jsxComments]);
+const cpp = lezer(() => cppParser, cStyleComments);
 const json = lezer(() => jsonParser);
-const css = lezer(() => cssParser);
-const html = lezer(() => htmlParser);
-const svelte = lezer(() => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }));
-const astro = lezer(() => astroParser);
-const vue = lezer(() => vueParser);
-const xml = lezer(() => xmlParser);
-const java = lezer(() => javaParser);
-const python = lezer(() => pythonParser);
-const go = lezer(() => goParser);
-const php = lezer(() => phpParser);
-const yaml = lezer(() => yamlParser);
-const rust = lezer(() => rustParser);
-const elixir = lezer(() => elixirParser);
-const markdown = lezer(() => markdownParser);
+const css = lezer(() => cssParser, cssComments);
+const scss = lezer(() => cssParser, cStyleComments);
+const html = lezer(() => htmlParser, markupComments);
+const svelte = lezer(
+  () => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }),
+  markupComments,
+);
+const astro = plain(() => astroParser);
+const vue = plain(() => vueParser);
+const xml = lezer(() => xmlParser, markupComments);
+const java = lezer(() => javaParser, cStyleComments);
+const python = lezer(() => pythonParser, hashComments);
+const go = lezer(() => goParser, cStyleComments);
+const php = lezer(() => phpParser, cStyleComments);
+const yaml = lezer(() => yamlParser, hashComments);
+const rust = lezer(() => rustParser, cStyleComments);
+const elixir = lezer(() => elixirParser, hashComments);
+const markdown = lezer(() => markdownParser, markupComments);
+const mdx = lezer(() => markdownParser, jsxChildComments);
 const csharp = once(() => csharpLanguage);
 const nix = once(() => nixLanguage);
 const hcl = once(() => hclLanguage);
@@ -132,7 +193,7 @@ const byExtension: Record<string, LazyLanguage> = {
   json: json,
   // CSS
   css: css,
-  scss: css,
+  scss: scss,
   // HTML
   html: html,
   htm: html,
@@ -228,7 +289,7 @@ const byExtension: Record<string, LazyLanguage> = {
   exs: elixir,
   // Markdown
   md: markdown,
-  mdx: markdown,
+  mdx: mdx,
 };
 
 const registry = createLanguageRegistry({
