@@ -3150,35 +3150,38 @@ export async function getGitBlob({
   | { status: "missing" }
   | { status: "error"; error: string }
 > {
-  if (
-    ref.includes("\n") ||
-    ref.includes("\r") ||
-    filePath.includes("\n") ||
-    filePath.includes("\r")
-  ) {
-    return { status: "missing" };
-  }
   const spec = `${ref}:${filePath}`;
   try {
-    // Resolve the moving ref+path once via --batch-check to an immutable blob OID and size
-    // so the size guard and byte read target the exact same object even if refs move.
-    const metaResult = await runGitCommand(
-      ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+    // Resolve the literal <ref>:<path> via argv so filenames with newlines/CR are preserved,
+    // then inspect type and size on that immutable object OID before reading its bytes.
+    const oidResult = await runGitCommand(
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", spec],
       {
         cwd,
-        input: `${spec}\n`,
+        acceptExitCodes: [0, 1, 128],
+      },
+    );
+    const oidMatch = /^([0-9a-f]{40,64})$/.exec(oidResult.stdout.trim());
+    if (oidResult.exitCode !== 0 || !oidMatch) {
+      return { status: "missing" };
+    }
+    const blobOid = oidMatch[1];
+    const metaResult = await runGitCommand(
+      ["cat-file", "--batch-check=%(objecttype) %(objectsize)"],
+      {
+        cwd,
+        input: `${blobOid}\n`,
         acceptExitCodes: [0, 1, 128],
       },
     );
     if (metaResult.exitCode !== 0) {
       return { status: "missing" };
     }
-    const metaMatch = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(metaResult.stdout.trim());
+    const metaMatch = /^blob (\d+)$/.exec(metaResult.stdout.trim());
     if (!metaMatch) {
       return { status: "missing" };
     }
-    const [, blobOid, sizeText] = metaMatch;
-    const size = parseInt(sizeText, 10);
+    const size = parseInt(metaMatch[1], 10);
     if (isNaN(size)) {
       return { status: "missing" };
     }

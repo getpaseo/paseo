@@ -167,6 +167,7 @@ interface UseImageDiffQueryOptions {
   client: ImageDiffClient | null;
   serverId: string;
   cwd: string;
+  fileRoot?: string;
   baseRef: string;
   targetRef: string | undefined;
   refreshKey: string | number | undefined;
@@ -180,6 +181,7 @@ export function useImageDiffQuery({
   client,
   serverId,
   cwd,
+  fileRoot,
   baseRef,
   targetRef,
   refreshKey,
@@ -188,6 +190,7 @@ export function useImageDiffQuery({
   isNew,
   isDeleted,
 }: UseImageDiffQueryOptions) {
+  const readRoot = fileRoot ?? cwd;
   return useFetchQuery<ImageDiffData>({
     queryKey: gitImageDiffQueryKey(
       serverId,
@@ -199,12 +202,13 @@ export function useImageDiffQuery({
       oldPath || path,
       isNew,
       isDeleted,
+      readRoot,
     ),
     queryFn: async () => {
       if (!client) throw new Error("Daemon client unavailable");
       return fetchImageDiffData({
         client,
-        cwd,
+        cwd: readRoot,
         baseRef,
         targetRef,
         path,
@@ -213,7 +217,7 @@ export function useImageDiffQuery({
         isDeleted,
       });
     },
-    enabled: Boolean(client) && Boolean(cwd),
+    enabled: Boolean(client) && Boolean(cwd) && Boolean(readRoot),
     // Keep partial or total read failures retryable on the next mount so a
     // transient timeout on one side does not freeze "Unavailable" in cache.
     immutableWhen: (data) => isImageDiffImmutable(data, { isNew, isDeleted }),

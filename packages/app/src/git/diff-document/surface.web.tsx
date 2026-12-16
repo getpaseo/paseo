@@ -1026,6 +1026,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
                     file={file.file}
                     serverId={modeServerId}
                     cwd={props.mode.cwd ?? ""}
+                    fileRoot={props.mode.kind === "working" ? props.mode.fileRoot : undefined}
                     baseRef={props.mode.baseRef ?? "HEAD"}
                     targetRef={props.mode.targetRef}
                     refreshKey={

@@ -99,4 +99,27 @@ describe("getGitBlob", () => {
     });
     expect(tree.status).toBe("missing");
   });
+
+  test("preserves literal filenames containing newlines or carriage returns", async () => {
+    const nlName = "line\nbreak.png";
+    const crName = "carriage\rreturn.png";
+    writeFileSync(join(repoDir, nlName), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a]));
+    writeFileSync(join(repoDir, crName), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d]));
+    execFileSync("git", ["add", nlName, crName], { cwd: repoDir });
+    execFileSync("git", ["commit", "-m", "add control-char image filenames"], { cwd: repoDir });
+
+    const nlResult = await getGitBlob({ cwd: repoDir, ref: "HEAD", path: nlName });
+    assertBlobStatus(nlResult, "ok");
+    expect(nlResult.size).toBe(5);
+    expect(Buffer.from(nlResult.base64Data, "base64")).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a]),
+    );
+
+    const crResult = await getGitBlob({ cwd: repoDir, ref: "HEAD", path: crName });
+    assertBlobStatus(crResult, "ok");
+    expect(crResult.size).toBe(5);
+    expect(Buffer.from(crResult.base64Data, "base64")).toEqual(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d]),
+    );
+  });
 });

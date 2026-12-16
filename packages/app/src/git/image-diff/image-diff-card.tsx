@@ -17,6 +17,7 @@ export interface ImageDiffCardProps {
   file: ParsedDiffFile;
   serverId?: string;
   cwd: string;
+  fileRoot?: string;
   baseRef?: string;
   targetRef?: string;
   refreshKey?: string | number;
@@ -121,6 +122,7 @@ export function ImageDiffCard({
   file,
   serverId,
   cwd,
+  fileRoot,
   baseRef = "HEAD",
   targetRef,
   refreshKey,
@@ -140,6 +142,7 @@ export function ImageDiffCard({
     client,
     serverId: serverId ?? "",
     cwd,
+    fileRoot,
     baseRef,
     targetRef,
     refreshKey,

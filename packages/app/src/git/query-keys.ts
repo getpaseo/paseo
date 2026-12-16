@@ -70,11 +70,12 @@ export function gitImageDiffQueryKey(
   oldPath: string,
   isNew: boolean,
   isDeleted: boolean,
+  fileRoot?: string,
 ) {
   return [
     "gitImageDiff",
     serverId,
-    cwd,
+    canonicalCheckoutCwd(cwd),
     baseRef,
     targetRef ?? "",
     refreshKey ?? "",
@@ -82,6 +83,7 @@ export function gitImageDiffQueryKey(
     oldPath,
     isNew === true,
     isDeleted === true,
+    fileRoot === undefined ? "" : canonicalCheckoutCwd(fileRoot),
   ] as const;
 }
 

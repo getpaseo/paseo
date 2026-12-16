@@ -1659,7 +1659,8 @@ function useChangesWorkingMode({
   return useMemo(
     () => ({
       kind: "working" as const,
-      cwd: worktreeScope.fileRoot,
+      cwd,
+      fileRoot: worktreeScope.fileRoot,
       baseRef: imageBaseRef,
       targetRef: imageTargetRef,
       diffRefreshKey,
@@ -1682,6 +1683,7 @@ function useChangesWorkingMode({
       onRevert: onRevertPath,
     }),
     [
+      cwd,
       worktreeScope.fileRoot,
       imageBaseRef,
       imageTargetRef,

@@ -554,6 +554,7 @@ function NativeFileBody({
           file={file.file}
           serverId={modeServerId}
           cwd={mode.cwd ?? ""}
+          fileRoot={mode.kind === "working" ? mode.fileRoot : undefined}
           baseRef={mode.baseRef ?? "HEAD"}
           targetRef={mode.targetRef}
           refreshKey={mode.kind === "working" ? mode.diffRefreshKey : undefined}

@@ -30,6 +30,7 @@ export interface WorkingDiffWorkspaceFileDragScope {
 
 export interface WorkingDiffMode {
   cwd?: string;
+  fileRoot?: string;
   baseRef?: string;
   targetRef?: string;
   diffRefreshKey?: string | number;

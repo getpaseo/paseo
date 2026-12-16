@@ -18,6 +18,7 @@ import {
   checkoutCommitsQueryKey,
   checkoutDiffQueryKey,
   checkoutStatusQueryKey,
+  invalidateCheckoutGitQueriesForClient,
 } from "@/git/query-keys";
 import {
   resetWorkingDiffComparisons,
@@ -923,6 +924,13 @@ describe("ChangesSurface worktree path translation", () => {
       undefined,
       expect.any(Number),
     );
+
+    await act(async () => {
+      await invalidateCheckoutGitQueriesForClient(queryClient, { serverId: "srv-1", cwd });
+    });
+
+    await expect.poll(() => readGitBlob.mock.calls.length).toBe(2);
+    await expect.poll(() => readFile.mock.calls.length).toBe(2);
     controller.updateSnapshot({ client: null, connectionStatus: "offline" });
   });
 });
