@@ -190,3 +190,58 @@ describe("DraggableListHandle on web", () => {
     expect(handle.getAttribute("aria-roledescription")).toBeNull();
   });
 });
+
+const LONG_LIST: Item[] = Array.from({ length: 200 }, (_, index) => ({ id: `item-${index}` }));
+
+const ROW_STYLE = { height: 40 };
+const OUTER_SCROLL_STYLE = { height: 400, overflowY: "auto" as const };
+
+function renderRow(info: DraggableRenderItemInfo<Item>) {
+  return (
+    <div style={ROW_STYLE} data-testid="row-body">
+      {info.item.id}
+    </div>
+  );
+}
+
+function renderedRows(): number {
+  return container?.querySelectorAll('[data-testid="row-body"]').length ?? 0;
+}
+
+async function waitFor(check: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 50 && !check(); attempt++) {
+    await act(() => wait(20));
+  }
+}
+
+describe("DraggableList on web with many rows", () => {
+  it("draws the rows near the visible area, and the rest as the list scrolls to them", async () => {
+    act(() => {
+      root?.render(
+        <div data-testid="outer-scroll" style={OUTER_SCROLL_STYLE}>
+          <DraggableList
+            data={LONG_LIST}
+            keyExtractor={keyExtractor}
+            renderItem={renderRow}
+            onDragEnd={noop}
+            scrollEnabled={false}
+            useDragHandle
+          />
+        </div>,
+      );
+    });
+    await act(() => wait(50));
+    expect(renderedRows()).toBeGreaterThanOrEqual(10);
+    expect(renderedRows()).toBeLessThan(60);
+
+    const scroller = byTestId("outer-scroll");
+    // The rows not drawn yet still hold their place, so the list keeps its full height.
+    expect(scroller.scrollHeight).toBeGreaterThan(LONG_LIST.length * 30);
+
+    act(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+    });
+    await waitFor(() => (container?.textContent ?? "").includes("item-199"));
+    expect(container?.textContent).toContain("item-199");
+  });
+});

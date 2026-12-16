@@ -3,8 +3,10 @@ import {
   memo,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type Ref,
 } from "react";
@@ -71,6 +73,98 @@ export function DraggableListHandle({
       {children}
     </View>
   );
+}
+
+/**
+ * How many rows each list draws in its first render. Later rows hold their place with an
+ * estimated height and are drawn once they come within a screen of the visible area, so opening
+ * a long list (the sidebar at hundreds of workspaces) costs about a screenful of rows. Every row
+ * stays a dnd-kit sortable, so dragging and keyboard reordering see the whole list.
+ */
+const FIRST_RENDER_ROWS = 24;
+const DEFAULT_ROW_HEIGHT = 40;
+
+interface RowWindow {
+  /** Calls `onNear` once `node` is within a screen of its scroll container's visible area. */
+  watch: (node: HTMLElement, onNear: () => void) => () => void;
+  reportHeight: (id: string, height: number) => void;
+}
+
+const RowWindowContext = createContext<RowWindow | null>(null);
+/** Height for a row not drawn yet: the average of the list's rows drawn so far. */
+const RowEstimateContext = createContext(DEFAULT_ROW_HEIGHT);
+
+function RowPlaceholder() {
+  const height = useContext(RowEstimateContext);
+  const style = useMemo(() => ({ height }), [height]);
+  return <div aria-hidden style={style} />;
+}
+
+function scrollContainerOf(node: HTMLElement): HTMLElement | null {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const { overflowY } = getComputedStyle(parent);
+    if (overflowY === "auto" || overflowY === "scroll") return parent;
+  }
+  return null;
+}
+
+/** One IntersectionObserver per scroll container, shared by every list inside it. */
+const observersByRoot = new Map<
+  HTMLElement | null,
+  { observer: IntersectionObserver; callbacks: Map<Element, () => void> }
+>();
+
+function watchNearViewport(node: HTMLElement, onNear: () => void): () => void {
+  if (typeof IntersectionObserver === "undefined") {
+    onNear();
+    return () => {};
+  }
+  const root = scrollContainerOf(node);
+  let entry = observersByRoot.get(root);
+  if (!entry) {
+    const callbacks = new Map<Element, () => void>();
+    const observer = new IntersectionObserver(
+      (records) => {
+        for (const record of records) {
+          if (!record.isIntersecting) continue;
+          const callback = callbacks.get(record.target);
+          callbacks.delete(record.target);
+          observer.unobserve(record.target);
+          callback?.();
+        }
+      },
+      { root, rootMargin: "100% 0px" },
+    );
+    entry = { observer, callbacks };
+    observersByRoot.set(root, entry);
+  }
+  const { observer, callbacks } = entry;
+  callbacks.set(node, onNear);
+  observer.observe(node);
+  return () => {
+    if (!callbacks.delete(node)) return;
+    observer.unobserve(node);
+    if (callbacks.size === 0) {
+      observer.disconnect();
+      observersByRoot.delete(root);
+    }
+  };
+}
+
+function useRowWindow(): { rowWindow: RowWindow; estimate: number } {
+  const heightsRef = useRef(new Map<string, number>());
+  const [estimate, setEstimate] = useState(DEFAULT_ROW_HEIGHT);
+  const reportHeight = useCallback((id: string, height: number) => {
+    const heights = heightsRef.current;
+    if (height <= 0 || heights.get(id) === height) return;
+    heights.set(id, height);
+    let total = 0;
+    for (const value of heights.values()) total += value;
+    const average = Math.round(total / heights.size);
+    setEstimate((current) => (Math.abs(current - average) >= 1 ? average : current));
+  }, []);
+  const rowWindow = useMemo(() => ({ watch: watchNearViewport, reportHeight }), [reportHeight]);
+  return { rowWindow, estimate };
 }
 
 const restrictToVerticalAxis: Modifier = ({ transform }) => ({
@@ -167,6 +261,28 @@ function SortableItemInner<T>({
     isDragging,
   } = useSortable({ id });
 
+  const rowWindow = useContext(RowWindowContext);
+  const [drawn, setDrawn] = useState(index < FIRST_RENDER_ROWS || rowWindow === null);
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      nodeRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
+  const watch = rowWindow?.watch;
+  const reportHeight = rowWindow?.reportHeight;
+  useLayoutEffect(() => {
+    const node = nodeRef.current;
+    if (!node) return;
+    if (drawn) {
+      reportHeight?.(id, node.offsetHeight);
+      return;
+    }
+    return watch?.(node, () => setDrawn(true));
+  }, [drawn, id, reportHeight, watch]);
+
   const dragRef = useRef<(() => void) | null>(null);
 
   const drag = useCallback(() => {
@@ -223,14 +339,18 @@ function SortableItemInner<T>({
   };
 
   const wrapperProps = useDragHandle
-    ? { ref: setNodeRef }
-    : { ref: setNodeRef, ...attributes, ...listeners };
+    ? { ref: setRowRef }
+    : { ref: setRowRef, ...attributes, ...listeners };
 
   return (
     <div {...wrapperProps} style={style}>
-      <RowHandleContext.Provider value={dragHandleProps}>
-        {renderItem(info)}
-      </RowHandleContext.Provider>
+      {drawn || isDragging ? (
+        <RowHandleContext.Provider value={dragHandleProps}>
+          {renderItem(info)}
+        </RowHandleContext.Provider>
+      ) : (
+        <RowPlaceholder />
+      )}
     </div>
   );
 }
@@ -277,6 +397,8 @@ export function DraggableList<T>({
     }),
   );
 
+  const { rowWindow, estimate } = useRowWindow();
+
   const ids = useMemo(
     () => items.map((item, index) => keyExtractor(item, index)),
     [items, keyExtractor],
@@ -310,20 +432,24 @@ export function DraggableList<T>({
             onDragEnd={handlers.onDragEnd}
           >
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-              {items.map((item, index) => {
-                const id = keyExtractor(item, index);
-                return (
-                  <SortableItem
-                    key={id}
-                    id={id}
-                    item={item}
-                    index={index}
-                    renderItem={renderItem}
-                    activeId={activeId}
-                    useDragHandle={useDragHandle}
-                  />
-                );
-              })}
+              <RowWindowContext.Provider value={rowWindow}>
+                <RowEstimateContext.Provider value={estimate}>
+                  {items.map((item, index) => {
+                    const id = keyExtractor(item, index);
+                    return (
+                      <SortableItem
+                        key={id}
+                        id={id}
+                        item={item}
+                        index={index}
+                        renderItem={renderItem}
+                        activeId={activeId}
+                        useDragHandle={useDragHandle}
+                      />
+                    );
+                  })}
+                </RowEstimateContext.Provider>
+              </RowWindowContext.Provider>
             </SortableContext>
           </DndContext>
           {ListFooterComponent}
@@ -341,20 +467,24 @@ export function DraggableList<T>({
             onDragEnd={handlers.onDragEnd}
           >
             <SortableContext items={ids} strategy={verticalListSortingStrategy}>
-              {items.map((item, index) => {
-                const id = keyExtractor(item, index);
-                return (
-                  <SortableItem
-                    key={id}
-                    id={id}
-                    item={item}
-                    index={index}
-                    renderItem={renderItem}
-                    activeId={activeId}
-                    useDragHandle={useDragHandle}
-                  />
-                );
-              })}
+              <RowWindowContext.Provider value={rowWindow}>
+                <RowEstimateContext.Provider value={estimate}>
+                  {items.map((item, index) => {
+                    const id = keyExtractor(item, index);
+                    return (
+                      <SortableItem
+                        key={id}
+                        id={id}
+                        item={item}
+                        index={index}
+                        renderItem={renderItem}
+                        activeId={activeId}
+                        useDragHandle={useDragHandle}
+                      />
+                    );
+                  })}
+                </RowEstimateContext.Provider>
+              </RowWindowContext.Provider>
             </SortableContext>
           </DndContext>
           {ListFooterComponent}
