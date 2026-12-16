@@ -559,10 +559,18 @@ async function sessionRoutes(
   lookup: ClaudeCredentialLookup,
 ): Promise<UsageInput[]> {
   if (scope.provider === "claude") {
-    if (shouldSuppressLocalClaudeAuth(scope.env, scope.launch)) return [];
-    return [await claudeRoute(lookup)];
+    const claudeEnv = scope.launch ? { ...scope.env, ...scope.launch.env } : scope.env;
+    if (shouldSuppressLocalClaudeAuth(claudeEnv, scope.launch)) return [];
+    const claudeLookup = scope.launch
+      ? {
+          ...lookup,
+          env: claudeEnv,
+          home: claudeEnv.HOME || claudeEnv.USERPROFILE || lookup.home,
+        }
+      : lookup;
+    return [await claudeRoute(claudeLookup)];
   }
-  if (!scope.model?.startsWith("anthropic/")) return [];
+  if (scope.model && !scope.model.startsWith("anthropic/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
   return [];
 }

@@ -284,7 +284,6 @@ export class PluginRegistry {
         timelineTransformers: [],
         timelineRenderers: [],
         notificationOpenHandlers: [],
-        changesMenuItems: [],
       };
       const unsubscribeTranslations = installation.i18n.subscribe(() => this.publish());
       installation.lifetime.signal.addEventListener("abort", unsubscribeTranslations, {
@@ -389,11 +388,11 @@ export function useInstalledPlugin(serverId: string, pluginId: string): Installe
   );
 }
 
-export function usePluginCatalogStatus(serverId: string): PluginCatalogStatus {
+export function usePluginCatalogStatus(serverId: string | null | undefined): PluginCatalogStatus {
   return useSyncExternalStore(
     pluginRegistry.subscribe,
-    () => pluginRegistry.getCatalogStatus(serverId),
-    () => pluginRegistry.getCatalogStatus(serverId),
+    () => (serverId ? pluginRegistry.getCatalogStatus(serverId) : "loading"),
+    () => (serverId ? pluginRegistry.getCatalogStatus(serverId) : "loading"),
   );
 }
 

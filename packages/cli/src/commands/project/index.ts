@@ -34,7 +34,8 @@ export function createProjectCommand(): Command {
     project
       .command("delete")
       .description("Delete a project and its workspaces")
-      .argument("<project-id>", "Project id"),
+      .argument("<project-id>", "Project id")
+      .option("--force", "Remove the project even if workspaces have warnings"),
   ).action(withOutput(runDeleteCommand));
 
   return project;

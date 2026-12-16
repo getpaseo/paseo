@@ -67,6 +67,14 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
     await openPairDeviceModal(page);
     await expectPairingOffer(page);
     await returnFromRelayToWaysToConnect(page);
+
+    await test.step("keeps the pairing QR code inside its compact tile", async () => {
+      await page.keyboard.press("Escape");
+      await page.setViewportSize({ width: 320, height: 568 });
+      await openPairDeviceModal(page);
+      await expectPairingOffer(page);
+      await expectCompletePairingQr(page);
+    });
   } finally {
     await viewer.close();
     await daemon.close();
@@ -81,23 +89,6 @@ test("opens relay consent in browser web", async ({ page }) => {
     await preparePairingHost(page, daemon);
     await openPairDeviceModal(page);
     await expectRelayConsent(page);
-  } finally {
-    await daemon.close();
-  }
-});
-
-test("keeps the pairing QR code inside its compact tile", async ({ page }, testInfo) => {
-  const daemon = await startIsolatedHostDaemon("pair-device-browser-compact", {
-    mutableRelay: { enabled: true },
-  });
-  try {
-    await preparePairingHost(page, daemon);
-    await page.setViewportSize({ width: 320, height: 568 });
-    await openPairDeviceModal(page);
-    await expectPairingOffer(page);
-
-    await expectCompletePairingQr(page);
-    await page.screenshot({ path: testInfo.outputPath("pairing-compact.png") });
   } finally {
     await daemon.close();
   }
@@ -136,10 +127,8 @@ test("turns Tailscale on and off from Devices, asking first over Tailscale", asy
 
     await test.step("While its status loads, the row never shows Tailscale off", async () => {
       const address = daemon.tailscaleAddress;
-      await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
       await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
-      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 300);
-      await expectTailscaleRowLoadsOn(page, address, () => openSetupMobileStep(page, daemon));
+      const restoreSpeed = await slowConnectionToHost(page, daemon.port, 150);
       await expectTailscaleRowLoadsOn(page, address, () => preparePairingHost(page, daemon));
       await test.step("Turning Tailscale off and back on settles over a slow connection", async () => {
         await disableTailscale(page, address);

@@ -226,7 +226,7 @@ export function sidebarSectionHeight(
 export const SIDEBAR_CONTENT_END_INSET = 12;
 
 /** Trailing glyphs centre this far in from the content's end: a row kebab's place. */
-const TRAILING_GLYPH_INSET = 2;
+export const TRAILING_GLYPH_INSET = 2;
 
 /**
  * The right margin that centres a trailing control of this box size on the sidebar's glyph rail,
@@ -240,25 +240,18 @@ export function trailingRailMargin(boxSize: SizingValue): LayoutValue {
   });
 }
 
-/**
- * A trailing control's box beside a fold chevron, such as a project header's kebab, and the space
- * between the two. Their sum with half the chevron's box puts that control's column one slot in
- * from the glyph rail.
- */
-export const SIDEBAR_TRAILING_CONTROL_BOXES = { touch: 32, pointer: 24 } satisfies SizingValue;
+/** Space between adjacent trailing controls on a pointer project header (`+` and chevron). */
 export const SIDEBAR_TRAILING_CONTROL_GAP = 2;
 
 /**
- * A section header's action, such as the Workspaces display menu, with a glyph box of `boxSize`.
- * Touch-sized the header's chevron takes the glyph rail (see `SidebarSectionHeader`), so the action
- * sits in a trailing control's box beside it, on a project header kebab's column. Pointer-sized it
- * ends the bar, on the rail.
+ * A section header's action, such as the Workspaces display menu, centred on the trailing glyph rail.
  */
-export function sectionActionSlot(boxSize: number) {
+export function sectionActionSlot(boxSize: SizingValue | number) {
+  const boxes = typeof boxSize === "number" ? { touch: boxSize, pointer: boxSize } : boxSize;
   return {
-    width: bySizing({ touch: SIDEBAR_TRAILING_CONTROL_BOXES.touch, pointer: boxSize }),
+    width: bySizing(boxes),
     alignItems: "center",
-    marginRight: bySizing({ touch: 0, pointer: TRAILING_GLYPH_INSET - boxSize / 2 }),
+    marginRight: trailingRailMargin(boxes),
   } as const;
 }
 

@@ -881,13 +881,39 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
       ),
     ).toEqual([expect.objectContaining({ key: "default-acct" })]);
 
-    // Session scope suppresses local disk fallback for Codex login env overrides and wrappers.
+    // Session scope suppresses local disk fallback for Codex login env overrides and wrappers,
+    // including when overrides arrive via scope.launch.env while scope.env is sanitized.
     for (const override of [
       { env: { CODEX_API_KEY: "sk-codex-key" } },
       { env: { CODEX_ACCESS_TOKEN: "at-codex-token" } },
       { env: { OPENAI_BASE_URL: "https://proxy.example.test/v1" } },
       {
         env: { OPENAI_BASE_URL: "https://proxy.example.test/v1", OPENAI_API_KEY: "sk-openai-key" },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: { HOME: home, CODEX_HOME: customDir, CODEX_API_KEY: "sk-codex-key" },
+        },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: { HOME: home, CODEX_HOME: customDir, CODEX_ACCESS_TOKEN: "at-codex-token" },
+        },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: {
+            HOME: home,
+            CODEX_HOME: customDir,
+            OPENAI_BASE_URL: "https://proxy.example.test/v1",
+          },
+        },
       },
       {
         launch: {
@@ -998,6 +1024,37 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
       ).toEqual([]);
       expect(await discover({ kind: "global", launch }, lookup)).toEqual([]);
     }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("configured pi session scopes without a selected model discover tilde PI_CODING_AGENT_DIR accounts", async () => {
+  const home = await mkdtemp(join(tmpdir(), "usage-codex-pi-tilde-"));
+  try {
+    await mkdir(join(home, "pi-work"), { recursive: true });
+    await writeFile(
+      join(home, "pi-work", "auth.json"),
+      JSON.stringify({
+        "openai-codex": { type: "oauth", access: "pi-codex-token", accountId: "pi-codex-acct" },
+      }),
+    );
+    const lookup = { home: "/unused-default-home", env: {}, platform: "linux" as const };
+    const env = { HOME: home, PI_CODING_AGENT_DIR: "~/pi-work" };
+
+    expect(await discover({ kind: "session", provider: "pi", env }, lookup)).toEqual([
+      expect.objectContaining({
+        key: "pi-codex-acct",
+        provider: "pi",
+        input: { route: { store: "pi", path: join(home, "pi-work", "auth.json") } },
+      }),
+    ]);
+    expect(
+      await discover(
+        { kind: "session", provider: "pi", model: "anthropic/claude-opus-4-6", env },
+        lookup,
+      ),
+    ).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

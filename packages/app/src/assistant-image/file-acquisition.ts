@@ -1,7 +1,15 @@
-import type { FileReadResult } from "@getpaseo/client/internal/daemon-client";
+import type {
+  ConditionalFileReadResult,
+  FileReadResult,
+} from "@getpaseo/client/internal/daemon-client";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
-import type { AttachmentMetadata } from "@/attachments/types";
+import { findExistingAttachment } from "@/attachments/service";
+import type { AttachmentMetadata, FindAttachmentInput } from "@/attachments/types";
 import { getFileNameFromPath } from "@/attachments/utils";
+import {
+  defaultWorkspaceFileCache,
+  type WorkspaceFileCache,
+} from "@/attachments/workspace-file-cache";
 import type { AssistantImageSourceResolution } from "@/utils/assistant-image-source";
 import {
   createAssistantImageFileAcquisitionKey,
@@ -11,7 +19,12 @@ import {
 import { computeSampledByteFingerprint, parseRasterImageDimensions } from "./raster-dimensions";
 
 export interface AssistantImageFileAcquisitionPort {
-  readFile(cwd: string, path: string): Promise<FileReadResult>;
+  readFileConditional(
+    cwd: string,
+    path: string,
+    options?: { ifRevision?: string },
+  ): Promise<ConditionalFileReadResult>;
+  findAttachment?(input: FindAttachmentInput): Promise<AttachmentMetadata | null>;
   persist(input: {
     id: string;
     bytes: Uint8Array;
@@ -29,6 +42,7 @@ export interface LocatedAssistantImage {
 export interface AssistantImageAcquisition {
   key: string;
   locate: () => Promise<LocatedAssistantImage>;
+  seedSnapshot?: (result: LocatedAssistantImage, itemTimestampMs: number) => void;
 }
 
 export interface WorkspaceImageReadCoordinator {
@@ -38,6 +52,11 @@ export interface WorkspaceImageReadCoordinator {
     itemTimestampMs?: number;
     run: () => Promise<LocatedAssistantImage>;
   }): Promise<LocatedAssistantImage>;
+  seedSnapshot(input: {
+    readKey: string;
+    result: LocatedAssistantImage;
+    itemTimestampMs: number;
+  }): void;
   clear(): void;
 }
 
@@ -45,6 +64,8 @@ interface CachedHostFileSnapshot {
   result: LocatedAssistantImage;
   /** Daemon-clock timestamp of the newest completed item that observed this snapshot. */
   newestItemTimestampMs: number;
+  /** Monotonic coordinator read sequence that produced `result`; prevents late completions from restoring older bytes. */
+  readSequence: number;
   release: () => void;
 }
 
@@ -79,6 +100,7 @@ export function createWorkspaceImageReadCoordinator(options?: {
   snapshotCapacity?: number;
   yieldTurn?: () => Promise<void>;
   retainAttachment?: (attachmentId: string) => () => void;
+  onClear?: () => void;
 }): WorkspaceImageReadCoordinator {
   const maxConcurrent = Math.max(
     1,
@@ -95,13 +117,20 @@ export function createWorkspaceImageReadCoordinator(options?: {
   const inFlight = new Map<string, InFlightHostFileRead>();
   const snapshots = new Map<string, CachedHostFileSnapshot>();
   const hostQueues = new Map<string, HostQueueState>();
+  const readSequenceByResult = new WeakMap<LocatedAssistantImage, number>();
+  let nextReadSequence = 0;
 
   function touchSnapshot(key: string, entry: CachedHostFileSnapshot) {
     snapshots.delete(key);
     snapshots.set(key, entry);
   }
 
-  function setSnapshot(key: string, result: LocatedAssistantImage, newestItemTimestampMs: number) {
+  function setSnapshot(
+    key: string,
+    result: LocatedAssistantImage,
+    newestItemTimestampMs: number,
+    readSequence: number,
+  ) {
     const previous = snapshots.get(key);
     // Retain before releasing previous so replacing with the same attachment id never drops to 0.
     const release = retainAttachment(result.attachment.id);
@@ -109,7 +138,7 @@ export function createWorkspaceImageReadCoordinator(options?: {
       snapshots.delete(key);
       previous.release();
     }
-    snapshots.set(key, { result, newestItemTimestampMs, release });
+    snapshots.set(key, { result, newestItemTimestampMs, readSequence, release });
     while (snapshots.size > snapshotCapacity) {
       const oldest = snapshots.entries().next().value;
       if (!oldest) break;
@@ -177,18 +206,23 @@ export function createWorkspaceImageReadCoordinator(options?: {
 
       if (normalizedTimestamp !== undefined) {
         const cached = snapshots.get(readKey);
-        if (cached && normalizedTimestamp < cached.newestItemTimestampMs) {
+        if (cached && normalizedTimestamp <= cached.newestItemTimestampMs) {
           touchSnapshot(readKey, cached);
           return Promise.resolve(cached.result);
         }
       }
 
+      const readSequence = ++nextReadSequence;
       const promise = runWithHostConcurrency(hostKey, async () => {
         const result = await run();
+        readSequenceByResult.set(result, readSequence);
         if (normalizedTimestamp !== undefined) {
           const prev = snapshots.get(readKey);
-          if (!prev || normalizedTimestamp >= prev.newestItemTimestampMs) {
-            setSnapshot(readKey, result, normalizedTimestamp);
+          if (
+            !prev ||
+            (normalizedTimestamp >= prev.newestItemTimestampMs && readSequence >= prev.readSequence)
+          ) {
+            setSnapshot(readKey, result, normalizedTimestamp, readSequence);
           }
         }
         return result;
@@ -201,6 +235,19 @@ export function createWorkspaceImageReadCoordinator(options?: {
       inFlight.set(readKey, { promise, itemTimestampMs: normalizedTimestamp });
       return promise;
     },
+    seedSnapshot({ readKey, result, itemTimestampMs }) {
+      if (typeof itemTimestampMs !== "number" || !Number.isFinite(itemTimestampMs)) {
+        return;
+      }
+      const readSequence = readSequenceByResult.get(result) ?? 0;
+      const prev = snapshots.get(readKey);
+      if (
+        !prev ||
+        (itemTimestampMs >= prev.newestItemTimestampMs && readSequence >= prev.readSequence)
+      ) {
+        setSnapshot(readKey, result, itemTimestampMs, readSequence);
+      }
+    },
     clear() {
       inFlight.clear();
       for (const entry of snapshots.values()) {
@@ -208,11 +255,116 @@ export function createWorkspaceImageReadCoordinator(options?: {
       }
       snapshots.clear();
       hostQueues.clear();
+      options?.onClear?.();
     },
   };
 }
 
-export const defaultWorkspaceImageReadCoordinator = createWorkspaceImageReadCoordinator();
+export const defaultWorkspaceImageReadCoordinator = createWorkspaceImageReadCoordinator({
+  onClear: () => defaultWorkspaceFileCache.clear(),
+});
+
+async function readAssistantImageFile(input: {
+  port: AssistantImageFileAcquisitionPort;
+  hostKey: string;
+  cwd: string;
+  path: string;
+  unavailableMessage: string;
+  fileCache: WorkspaceFileCache;
+}): Promise<LocatedAssistantImage> {
+  const { port, hostKey, cwd, path, unavailableMessage, fileCache } = input;
+  const target = { serverId: hostKey, cwd, path };
+  const findAttachment = port.findAttachment ?? findExistingAttachment;
+
+  let cached = await fileCache.get(target);
+  let verifiedAttachment: AttachmentMetadata | null = null;
+  if (cached) {
+    const found = await findAttachment({
+      id: cached.attachment.id,
+      mimeType: cached.attachment.mimeType,
+      fileName: cached.attachment.fileName,
+      storageKey: cached.attachment.storageKey,
+    });
+    const localValid =
+      found !== null &&
+      (cached.size <= 0 || found.byteSize == null || found.byteSize === cached.size);
+    if (localValid) {
+      verifiedAttachment = found;
+    } else {
+      await fileCache.delete(target);
+      cached = null;
+    }
+  }
+
+  let file: FileReadResult;
+  const conditional = await port.readFileConditional(
+    cwd,
+    path,
+    cached && verifiedAttachment ? { ifRevision: cached.revision } : undefined,
+  );
+  if (conditional.status === "not_modified") {
+    const stillExists =
+      verifiedAttachment &&
+      (await findAttachment({
+        id: verifiedAttachment.id,
+        mimeType: verifiedAttachment.mimeType,
+        fileName: verifiedAttachment.fileName,
+        storageKey: verifiedAttachment.storageKey,
+      }));
+    if (stillExists && cached) {
+      return {
+        attachment: stillExists,
+        preDecoded: cached.width !== undefined && cached.height !== undefined,
+      };
+    }
+    await fileCache.delete(target);
+    const fullConditional = await port.readFileConditional(cwd, path);
+    if (fullConditional.status !== "modified") {
+      throw new Error(unavailableMessage);
+    }
+    const { status: _status, ...modifiedFile } = fullConditional;
+    file = modifiedFile;
+  } else {
+    const { status: _status, ...modifiedFile } = conditional;
+    file = modifiedFile;
+  }
+
+  if (file.kind !== "image") {
+    throw new Error(unavailableMessage);
+  }
+
+  const dimensions = parseRasterImageDimensions(file.bytes);
+  const resolvedPath = file.path || path;
+  const attachment = await port.persist({
+    id: createAssistantImageFilePreviewAttachmentId({
+      serverId: hostKey === "unknown-server" ? undefined : hostKey,
+      mimeType: file.mime,
+      path: resolvedPath,
+      size: file.size,
+      modifiedAt: file.modifiedAt,
+      revision: file.revision,
+      byteFingerprint: computeSampledByteFingerprint(file.bytes),
+      contentLength: file.bytes.byteLength,
+    }),
+    bytes: file.bytes,
+    mimeType: file.mime,
+    fileName: getFileNameFromPath(resolvedPath),
+  });
+
+  if (file.revision) {
+    await fileCache.set({
+      ...target,
+      revision: file.revision,
+      attachment,
+      size: file.size,
+      mimeType: file.mime,
+      modifiedAt: file.modifiedAt,
+      ...(dimensions ? { width: dimensions.width, height: dimensions.height } : {}),
+    });
+  }
+
+  return { attachment, preDecoded: dimensions !== null };
+}
 
 export function createAssistantImageFileAcquisition(input: {
   port: AssistantImageFileAcquisitionPort | null;
@@ -222,12 +374,14 @@ export function createAssistantImageFileAcquisition(input: {
   itemTimestampMs?: number;
   unavailableMessage: string;
   coordinator?: WorkspaceImageReadCoordinator;
+  fileCache?: WorkspaceFileCache;
 }): AssistantImageAcquisition | null {
   if (input.resolution?.kind !== "file_rpc") {
     return null;
   }
   const { port, resolution } = input;
   const coordinator = input.coordinator ?? defaultWorkspaceImageReadCoordinator;
+  const fileCache = input.fileCache ?? defaultWorkspaceFileCache;
   const hostKey = input.serverId ?? "unknown-server";
   const readKey = createAssistantImageFileReadKey({
     serverId: input.serverId,
@@ -250,30 +404,19 @@ export function createAssistantImageFileAcquisition(input: {
         hostKey,
         readKey,
         itemTimestampMs: input.itemTimestampMs,
-        run: async () => {
-          const file = await port.readFile(resolution.cwd, resolution.path);
-          if (file.kind !== "image") {
-            throw new Error(input.unavailableMessage);
-          }
-          const preDecoded = parseRasterImageDimensions(file.bytes) !== null;
-          const attachment = await port.persist({
-            id: createAssistantImageFilePreviewAttachmentId({
-              serverId: input.serverId,
-              mimeType: file.mime,
-              path: file.path || resolution.path,
-              size: file.size,
-              modifiedAt: file.modifiedAt,
-              revision: file.revision,
-              byteFingerprint: computeSampledByteFingerprint(file.bytes),
-              contentLength: file.bytes.byteLength,
-            }),
-            bytes: file.bytes,
-            mimeType: file.mime,
-            fileName: getFileNameFromPath(file.path || resolution.path),
-          });
-          return { attachment, preDecoded };
-        },
+        run: async () =>
+          await readAssistantImageFile({
+            port,
+            hostKey,
+            cwd: resolution.cwd,
+            path: resolution.path,
+            unavailableMessage: input.unavailableMessage,
+            fileCache,
+          }),
       });
+    },
+    seedSnapshot: (result, itemTimestampMs) => {
+      coordinator.seedSnapshot({ readKey, result, itemTimestampMs });
     },
   };
 }

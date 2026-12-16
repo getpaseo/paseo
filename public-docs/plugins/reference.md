@@ -20,7 +20,7 @@ Local plugins are directory sources installed into one Paseo daemon. A plugin ca
 - [file panels](#file-panels) for viewing or editing matching files;
 - global, workspace, and agent actions in the Command Center, with [keyboard shortcuts](#actions);
 - slash commands, [controls](#composer-items), pills, and searchable external resources in the message composer;
-- [buttons](#header-buttons) in the workspace header, [menu items](#changes-menu-items) in the Changes pane, and [fields](#new-workspace-items) on the New workspace screen;
+- [buttons](#header-buttons) in the workspace header and [fields](#new-workspace-items) on the New workspace screen;
 - [settings screens](#settings-screens) and light and dark themes in Settings → Appearance;
 - transformed and daemon-pushed agent timeline rows, and [chat footer items](#chat-footer-items) at the bottom of scrolling chats;
 - [notifications](#notifications) delivered to desktop, web, and mobile clients with custom tap routing;
@@ -240,7 +240,7 @@ client.addScreen({
 });
 ```
 
-`PluginText` is `string | PluginMessage`. Message references work in screen titles (including title functions), settings and sidebar titles, workspace and file panel titles, Command Center titles, slash-command descriptions and argument hints, button titles and labels, nested menu titles, Changes menu item titles, attachment-source titles/picker titles/search placeholders, and theme names. Existing literal strings remain valid. Keep IDs, slash-command names, icons, URLs, and command search keywords stable.
+`PluginText` is `string | PluginMessage`. Message references work in screen titles (including title functions), settings and sidebar titles, workspace and file panel titles, Command Center titles, slash-command descriptions and argument hints, button titles and labels, nested menu titles, attachment-source titles/picker titles/search placeholders, and theme names. Existing literal strings remain valid. Keep IDs, slash-command names, icons, URLs, and command search keywords stable.
 
 Descriptor types keep their existing string defaults. When explicitly annotating translated descriptors, use the text parameter, for example `PluginScreenContribution<PluginText>`. Inline registrations infer this automatically.
 
@@ -649,6 +649,7 @@ interface UsageSourceRegistration {
   icon?: string;
   provider?: string;
   providers?: readonly string[];
+  locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
@@ -684,13 +685,13 @@ The host's Usage list also runs session discovery once for each enabled provider
 config-directory or credential-store locator env var, so a custom provider's login appears before any
 of its agents run. The daemon dispatches that scope **only** to usage sources whose declared
 `providers` list explicitly includes that provider's base ID (or its own ID when it extends none),
-with no `model` and with `env` filtered to this explicit allowlist of non-secret locator variables:
-`HOME`, `USERPROFILE`, `USER`, `APPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`,
-`CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`,
-`OPENCODE_DB`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `PI_PROFILE`, `OMP_PROFILE`,
-`KIMI_CODE_HOME`, and `AGENT_CLI_CREDENTIAL_STORE`. Auth tokens, API keys, and arbitrary env entries
-are stripped. The daemon sets the `harness` of each login found this way to the provider's label, so
-a failed login names its provider. A login that global discovery found first keeps its `harness`.
+with no `model` and with `env` filtered to the standard OS/XDG locator variables (`HOME`,
+`USERPROFILE`, `USER`, `APPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`) plus
+any source-declared `locatorEnvKeys`. Undeclared provider env entries (such as auth tokens, API keys,
+and arbitrary config vars) are stripped by default; only the source declaring `provider` (within the owning plugin or built-in plugins) also receives
+the provider's resolved `launch` (command, args, and full resolved env). The daemon sets the `harness` of each login found this way to the
+provider's label, so a failed login names its provider. A login that global discovery found first
+keeps its `harness`.
 
 Inputs name credential stores; never put credentials in inputs or reports. Paseo validates each
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
@@ -1236,7 +1237,7 @@ export default function contribute(client: PluginClientContext) {
 
 | Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | Typed `PluginTheme` color tokens for the active Paseo theme.                                                                                                                                                                                                                                                                      |
+| `theme`      | Typed `PluginTheme` color and font-size tokens for the active Paseo theme.                                                                                                                                                                                                                                                        |
 | `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
 | `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
 | `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
@@ -1837,6 +1838,19 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
+`ProjectIcon` renders a project's configured icon or its deterministic lettered placeholder. Import it alongside `ProviderIcon` from `@getpaseo/plugin/client/ui`.
+
+```tsx
+<ProjectIcon project={project} size={18} />
+```
+
+| Prop          | Type         | Required | Behavior                                                                        |
+| ------------- | ------------ | -------- | ------------------------------------------------------------------------------- |
+| `project`     | `ProjectRef` | Yes      | Target project reference (`hostId` and `id`, resolved from Paseo's host store). |
+| `size`        | `number`     | No       | Icon width and height in px. Defaults to 16.                                    |
+| `displayName` | `string`     | No       | Fallback name for the lettered placeholder. Defaults to the host project name.  |
+| `testID`      | `string`     | No       | Optional test identifier forwarded to the icon container.                       |
+
 ## Chat footer items {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.
@@ -2028,7 +2042,7 @@ limit rather than truncating it. Daemons that support this operation advertise
 
 Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
-Recreate styles when `theme` or `layout.compact` changes.
+Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
 
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
@@ -2043,6 +2057,15 @@ Recreate styles when `theme` or `layout.compact` changes.
 | `theme.colors.statusSuccess`    | Success feedback           | Success messages and indicators     |
 | `theme.colors.statusWarning`    | Warning feedback           | Warning messages and indicators     |
 | `theme.colors.statusDanger`     | Failure copy               | Error messages and destructive text |
+| `theme.fontSize?.sm`            | Small labels               | Captions and compact metadata       |
+| `theme.fontSize?.base`          | Body text                  | Default labels, rows, and buttons   |
+| `theme.fontSize?.lg`            | Subheadings                | Section headers                     |
+| `theme.fontSize?.xl`            | Screen titles              | Panel and screen headings           |
+| `theme.fontSize?.["2xl"]`       | Display headings           | Large section titles                |
+| `theme.fontSize?.["3xl"]`       | Prominent headings         | Oversized titles                    |
+| `theme.fontSize?.["4xl"]`       | Hero numbers               | Large KPI or hero headings          |
+| `theme.fontSize?.content`       | Reading text               | Scales with Content size setting    |
+| `theme.fontSize?.code`          | Monospace blocks           | Scales with Code size setting       |
 | `layout.compact`                | Padding and stacking       | `true` on mobile and narrow windows |
 | `layout.platform`               | Platform-specific behavior | `ios`, `android`, or `web`          |
 
@@ -2115,9 +2138,7 @@ plugin's other contributions fail to load with it, so raise `requirements.paseo`
 `appearance` is `"light"` or `"dark"`. Paseo uses it to select the matching surface, status,
 diff, syntax, terminal, and shadow derivation.
 
-Only one contributed theme is active at a time. Selecting one persists the choice; if the plugin is
-later disabled or removed, Paseo falls back to the default theme rather than leaving the app
-unpainted.
+Only one contributed theme is active at a time. Selecting one persists the choice and its palette, so the app opens in that theme before the plugin has loaded and keeps it while the host reconnects. If the plugin is later disabled or removed, Paseo falls back to the default theme once that host has loaded its plugins without it, rather than leaving the app unpainted.
 
 Themes need a host that supports them. A client released before `addTheme` cannot evaluate that client entry and reports
 `client.addTheme is not a function`. Update the client.
@@ -2395,11 +2416,11 @@ Workspace snapshot fields:
 | Field                | Type                                                                           |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `id`                 | `string`                                                                       |
-| `projectId`          | `string`                                                                       |
-| `projectDisplayName` | `string`                                                                       |
-| `projectRootPath`    | `string`                                                                       |
+| `projectId`          | `string \| null`                                                               |
+| `projectDisplayName` | `string \| null`                                                               |
+| `projectRootPath`    | `string \| null`                                                               |
 | `directory`          | `string`                                                                       |
-| `projectKind`        | `"git" \| "non_git" \| "directory"`                                            |
+| `projectKind`        | `"git" \| "non_git" \| "directory" \| null`                                    |
 | `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`                  |
 | `name`               | `string`                                                                       |
 | `title`              | `string \| null`                                                               |
@@ -2409,6 +2430,8 @@ Workspace snapshot fields:
 | `diffStat`           | `{ additions: number; deletions: number } \| null`                             |
 | `parentWorkspace`    | `WorkspaceRef \| null`                                                         |
 | `metadata`           | `Readonly<Record<string, JsonValue>>`                                          |
+
+A workspace can belong to no project. Its `project` ref and `project*` fields are then `null`.
 
 Agent snapshot fields:
 
@@ -3168,38 +3191,6 @@ Paseo moves excess contributions into a shared overflow menu. On phones and narr
 header has no room for plugin buttons, so each one is a row of the workspace menu (`···`), with its
 icon and title; its menus and popovers open as pages of that sheet. Placement and overflow are host
 decisions.
-
-## Changes menu items {#changes-menu-items}
-
-`client.addChangesMenuItem({ id, title, icon?, when?, onPress })` appends an action behind a
-separator in the Changes pane options menu for workspaces on this plugin's host (`serverId`), and
-returns a cleanup function.
-
-```ts
-const stop = client.addChangesMenuItem({
-  id: "open-diff-review",
-  title: "Open diff review",
-  icon: "GitCompare",
-  when: ({ comparison }) => comparison.head.kind === "worktree",
-  onPress({ workspaceId, cwd, comparison }) {
-    void [workspaceId, cwd, comparison.mode];
-  },
-});
-```
-
-| Field     | Required | Behavior                                                                                                                |
-| --------- | -------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `id`      | Yes      | Unique kebab-case item ID within this plugin.                                                                           |
-| `title`   | Yes      | Menu item label (`string` or `PluginMessage`).                                                                          |
-| `icon`    | No       | Serializable icon (`PluginSerializableIcon`: Lucide icon name or `{ svg }`).                                            |
-| `when`    | No       | Predicate receiving `PluginChangesMenuContext`; returning `false` hides the item. Throwing hides the item safely.       |
-| `onPress` | Yes      | Sync or async handler receiving `PluginChangesMenuContext`. Errors are isolated and reported without breaking the menu. |
-
-`PluginChangesMenuContext` is read-only and carries:
-
-- `workspaceId`: active workspace ID.
-- `cwd`: workspace checkout path.
-- `comparison`: `{ mode, base, head, mergeBase }` matching the active comparison (`mode` is `"all"`, `"uncommitted"`, or `"base"`; `base` is `{ kind: "rev", rev } | { kind: "empty" }`; `head` is `{ kind: "rev", rev } | { kind: "worktree" }`; `mergeBase` is `boolean`). When `base` or `all` mode has no comparison base available, plugin items are omitted rather than receiving an empty-tree base; `{ kind: "empty" }` is reserved for empty-tree comparisons.
 
 ## Composer items
 

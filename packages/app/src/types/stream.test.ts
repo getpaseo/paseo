@@ -2479,6 +2479,57 @@ describe("notification timeline items", () => {
     ]);
   });
 
+  it("keeps one live assistant row when a notification lands between chunks", () => {
+    let state: StreamItem[] = [];
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "First", messageId: "m1" },
+      },
+      new Date(1),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        item: { type: "notification", level: "info", message: "Working" },
+      },
+      new Date(2),
+      { source: "live" },
+    );
+    state = reduceStreamUpdate(
+      state,
+      {
+        type: "timeline",
+        provider: "pi",
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: " second", messageId: "m1" },
+      },
+      new Date(3),
+      { source: "live" },
+    );
+
+    expect(
+      state.map((item) => {
+        if (item.kind === "assistant_message") {
+          return { kind: item.kind, text: item.text, messageId: item.messageId };
+        }
+        if (item.kind === "notification") {
+          return { kind: item.kind, message: item.message };
+        }
+        return { kind: item.kind };
+      }),
+    ).toEqual([
+      { kind: "assistant_message", text: "First second", messageId: "m1" },
+      { kind: "notification", message: "Working" },
+    ]);
+  });
+
   it("keeps repeated notifications with the same text in the same millisecond", () => {
     const timestamp = new Date("2026-07-26T10:00:00.000Z");
     const state = hydrateStreamState(
@@ -2630,4 +2681,70 @@ it("keeps a tool call's MCP identity across its updates", () => {
   );
 
   expect(completed).toMatchObject([{ payload: { data: { status: "completed", mcp } } }]);
+});
+
+it("keeps deterministic item.id for tool-result image assistant_messages across live head and canonical hydration", () => {
+  const ts = new Date(20_000);
+  const textBeforeEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-before",
+      text: "Here is the screenshot:",
+    },
+  };
+  const imgEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "tool-image:call-42:0",
+      text: "\n\n![Tool image](shots/tool-output.png)\n\n",
+    },
+  };
+  const textAfterEvent = {
+    type: "timeline" as const,
+    provider: "claude" as const,
+    item: {
+      type: "assistant_message" as const,
+      messageId: "msg-after",
+      text: "Above is the captured view.",
+    },
+  };
+
+  let live = applyStreamEvent({
+    tail: [],
+    head: [],
+    event: textBeforeEvent,
+    timestamp: new Date(19_000),
+  });
+  live = applyStreamEvent({ ...live, event: imgEvent, timestamp: ts });
+  live = applyStreamEvent({ ...live, event: textAfterEvent, timestamp: new Date(21_000) });
+
+  const canonicalEvents = [
+    ...Array.from({ length: 5 }, (_, index) => ({
+      event: {
+        type: "timeline" as const,
+        provider: "claude" as const,
+        item: { type: "user_message" as const, text: `prompt ${index}`, messageId: `u-${index}` },
+      },
+      timestamp: new Date(10_000 + index * 100),
+    })),
+    { event: textBeforeEvent, timestamp: new Date(19_000) },
+    { event: imgEvent, timestamp: ts },
+    { event: textAfterEvent, timestamp: new Date(21_000) },
+  ];
+  const canonical = hydrateStreamState(canonicalEvents, { source: "canonical" });
+
+  expect([...live.tail, ...live.head].map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
+  expect(canonical.slice(5).map((item) => item.id)).toEqual([
+    "msg-before",
+    "tool-image:call-42:0",
+    "msg-after",
+  ]);
 });

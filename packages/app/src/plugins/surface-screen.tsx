@@ -7,6 +7,7 @@ import { useCallback, useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
 import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { CompactHeader } from "@/components/headers/compact-header";
@@ -110,6 +111,7 @@ const ThemedPluginHeaderIcon = withUnistyles(PluginHeaderIcon);
 function SurfaceRenderer({
   Surface,
   plugin,
+  surfaceKey,
   layout,
   host,
   params,
@@ -119,6 +121,7 @@ function SurfaceRenderer({
   focused: boolean;
   Surface: ComponentType<PluginScreenProps>;
   plugin: NonNullable<ReturnType<typeof useInstalledPlugin>>;
+  surfaceKey: string;
   layout: PluginScreenProps["layout"];
   host: PluginScreenProps["host"];
   params: PluginScreenParams;
@@ -126,18 +129,27 @@ function SurfaceRenderer({
 }) {
   const navigation = usePluginHostNavigation(host.id);
   const openScreen = usePluginOpenScreen(plugin);
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-surface:${host.id}:${plugin.id}:${surfaceKey}`,
+      ephemeral: true,
+    }),
+    [host.id, plugin.id, surfaceKey],
+  );
   return (
     <PluginInstallationProvider plugin={plugin}>
-      <PluginSurfaceScope active={focused}>
-        <Surface
-          theme={theme}
-          host={host}
-          layout={layout}
-          navigation={navigation}
-          params={params}
-          openScreen={openScreen}
-        />
-      </PluginSurfaceScope>
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <PluginSurfaceScope active={focused}>
+          <Surface
+            theme={theme}
+            host={host}
+            layout={layout}
+            navigation={navigation}
+            params={params}
+            openScreen={openScreen}
+          />
+        </PluginSurfaceScope>
+      </MarkdownOccurrenceContext.Provider>
     </PluginInstallationProvider>
   );
 }
@@ -301,6 +313,7 @@ export function PluginSurfaceScreenView({
             <ThemedSurfaceRenderer
               Surface={surface.Component}
               plugin={plugin}
+              surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
               host={host}
               layout={layout}
               params={params}

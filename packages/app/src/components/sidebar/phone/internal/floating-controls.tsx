@@ -52,11 +52,14 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
   more,
   actions,
   bottomSafeArea,
+  scrimOverhang,
 }: {
   /** The More sheet's place. */
   more: SidebarPlace<PluginSidebarNavItem>;
   actions: PhoneMoreActions;
   bottomSafeArea: number;
+  /** How far the bottom scrim overhangs above the controls; defaults to `FloatingBar`'s overhang. */
+  scrimOverhang?: number;
 }) {
   const { t } = useTranslation();
   const openNewWorkspace = useOpenNewWorkspace(actions.closeSidebar);
@@ -70,7 +73,9 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
       <FloatingBar
         bottomInset={bottomSafeArea}
         contentHeight={FLOATING_CONTROL_SIZE}
+        scrimOverhang={scrimOverhang}
         backdrop="surfaceSidebar"
+        testID="sidebar-floating-bar"
       >
         <FloatingBarRow>
           <Animated.View style={peerDimStyle}>
@@ -107,7 +112,17 @@ export const PhoneFloatingControls = memo(function PhoneFloatingControls({
         </FloatingBarRow>
       </FloatingBar>
     ),
-    [actions, bottomSafeArea, capsuleButtonStyle, capsuleHitSlop, glyphSize, more, openSearch, t],
+    [
+      actions,
+      bottomSafeArea,
+      capsuleButtonStyle,
+      capsuleHitSlop,
+      glyphSize,
+      more,
+      openSearch,
+      scrimOverhang,
+      t,
+    ],
   );
 
   return (

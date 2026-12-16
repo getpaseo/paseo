@@ -2,15 +2,14 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   type ComponentProps,
-  type MutableRefObject,
   type ReactNode,
 } from "react";
 import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
-import type { GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
@@ -87,18 +86,25 @@ export function SidebarListScroll({
   leading,
   children,
   testID,
-  parentGestureRef,
+  scrollResetKey,
 }: {
   /** Scrolls ahead of the rows, edge to edge: it keeps its own horizontal inset. */
   leading?: ReactNode;
   children: ReactNode;
   testID: string;
-  /** The pan that closes the sidebar. */
-  parentGestureRef?: MutableRefObject<GestureType | undefined>;
+  /** Incrementing this resets scroll to top without remounting the persistent native scroll host. */
+  scrollResetKey?: number;
 }) {
   const viewportRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
+  const prevScrollResetKeyRef = useRef(scrollResetKey);
+  useEffect(() => {
+    if (scrollResetKey !== undefined && prevScrollResetKeyRef.current !== scrollResetKey) {
+      prevScrollResetKeyRef.current = scrollResetKey;
+      scrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }, [scrollResetKey]);
   const bottomInsets = useSidebarListBottomInsets();
   const topScrimHeight = useContext(TopScrimHeightContext);
   const endClearanceStyle = useMemo(() => ({ height: bottomInsets.list }), [bottomInsets.list]);
@@ -137,10 +143,8 @@ export function SidebarListScroll({
     <View ref={viewportRef} style={styles.viewport} collapsable={false}>
       {isNative ? (
         <NestableScrollContainer
-          // NestableScrollContainer forwards props to an RNGH FlatList. Keep vertical scroll and
-          // the close pan simultaneous: vertical intent scrolls immediately, clear horizontal
-          // intent can still activate close from inside the list.
-          {...({ simultaneousHandlers: parentGestureRef } as object)}
+          // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
+          // first cancels the other so slow vertical drift during a close drag never scrolls the list.
           {...NATIVE_FILL_PROPS}
           // The container hands out the host scroll view, typed as gesture-handler's.
           ref={scrollRef as unknown as ComponentProps<typeof NestableScrollContainer>["ref"]}
