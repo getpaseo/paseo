@@ -113,6 +113,81 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).browserToolsEnabled).toBe(true);
   });
 
+  test("seeds the Video Studio Bot when no agent profiles were saved", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-builtin-bot-"));
+    roots.push(paseoHome);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { browserTools: { enabled: true } } }),
+    );
+
+    expect(loadConfig(paseoHome, { env: {} }).agentProfiles).toEqual([
+      {
+        id: "video-studio",
+        name: "Video Studio",
+        icon: "sparkles",
+        provider: "claude",
+        isBuiltin: true,
+        skills: ["video-studio", "huashu-art-motion", "video-talkcraft"],
+        toolGroups: ["video", "orchestration"],
+        notes:
+          "Built-in multi-agent video production director (Video Studio, Huashu Art Motion, Video Talkcraft).",
+      },
+    ]);
+  });
+
+  test("seeds the Video Studio Bot on Claude Code, or on Codex when Claude is disabled", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-builtin-provider-"));
+    roots.push(paseoHome);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, agents: { providers: { claude: { enabled: false } } } }),
+    );
+
+    expect(
+      loadConfig(paseoHome, { env: {} }).agentProfiles?.map((profile) => profile.provider),
+    ).toEqual(["codex"]);
+  });
+
+  test("keeps saved agent profiles and marks the Video Bot built in", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-saved-bots-"));
+    roots.push(paseoHome);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: {
+          agentProfiles: [
+            { id: "video-studio", name: "Video Studio", icon: "sparkles", provider: "codex" },
+            { id: "my-bot", name: "Docs", icon: "book", provider: "claude" },
+          ],
+        },
+      }),
+    );
+
+    const profiles = loadConfig(paseoHome, { env: {} }).agentProfiles!;
+    expect(profiles.map((profile) => profile.id)).toEqual(["video-studio", "my-bot"]);
+    expect(profiles[0]).toMatchObject({ provider: "codex", isBuiltin: true });
+    expect(profiles[1]).not.toHaveProperty("isBuiltin");
+    expect(profiles[1]).not.toHaveProperty("skills");
+  });
+
+  test("keeps an empty saved list and honours the built-in Bots opt-out", async () => {
+    const emptyHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-no-bots-"));
+    roots.push(emptyHome);
+    await writeFile(
+      path.join(emptyHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { agentProfiles: [] } }),
+    );
+    expect(loadConfig(emptyHome, { env: {} }).agentProfiles).toEqual([]);
+
+    const offHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-bots-off-"));
+    roots.push(offHome);
+    expect(loadConfig(offHome, { env: { PASEO_BUILTIN_BOTS: "off" } }).agentProfiles).toBe(
+      undefined,
+    );
+  });
+
   test("records mutable and startup launch overrides by persisted leaf", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-overrides-"));
     roots.push(paseoHome);

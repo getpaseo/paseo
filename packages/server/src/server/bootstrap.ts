@@ -1141,6 +1141,7 @@ async function assemblePaseoDaemon({
     },
     logger,
   });
+  agentManager.setAgentProfilesResolver(() => daemonConfigStore.get().agentProfiles);
   const syncPluginProviders = () => {
     agentManager.updateProviderRegistry(
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),

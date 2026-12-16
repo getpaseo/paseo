@@ -35,6 +35,7 @@ import {
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
@@ -160,6 +161,13 @@ import {
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled, mergePaseoToolPolicies } from "./paseo-tool-policy.js";
+import {
+  appendBotSkillsPrompt,
+  applyBotToolGroupsPolicy,
+  buildBotSkillsPrompt,
+  resolveSessionBotProfile,
+  withBotSkills,
+} from "./bot-runtime.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -393,6 +401,8 @@ interface NormalizeConfigOptions {
   env?: Record<string, string>;
   /** Defaults to interactive. A history load reads persisted state and runs nothing. */
   purpose?: AgentResumePurpose;
+  /** The Bot the session was created from, which scopes its tools and skills. */
+  botProfile?: AgentProfile | null;
 }
 
 interface TimeoutOptions {
@@ -1436,6 +1446,8 @@ export class AgentManager {
     provider: AgentProvider,
   ) => ProviderPaseoToolsPolicy | undefined;
   private appendSystemPrompt: string;
+  /** The daemon's saved Bots; a session's `agentProfileId` metadata picks one. */
+  private agentProfilesResolver: () => readonly AgentProfile[] | undefined = () => undefined;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
   private onAgentRemoved?: AgentRemovedCallback;
@@ -1489,6 +1501,11 @@ export class AgentManager {
       providerDefinitions: options.providerDefinitions ?? {},
       clients: options.clients ?? {},
     });
+  }
+
+  /** Replaces the Bot lookup, which daemon config reads live so a reload reaches the next launch. */
+  setAgentProfilesResolver(loadProfiles: () => readonly AgentProfile[] | undefined): void {
+    this.agentProfilesResolver = loadProfiles;
   }
 
   private configurePaseoTools(options: AgentManagerOptions): void {
@@ -2571,7 +2588,7 @@ export class AgentManager {
       const request = await this.pluginLifecycle.before("agent.create.before", {
         config: sent,
         env: options.env,
-        metadata: options.metadata ?? {},
+        metadata: withBotSkills(options.metadata ?? {}, this.resolveBotProfile(options.metadata)),
         workspaceId: options.workspaceId ?? null,
       });
       // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. A plugin written
@@ -2592,7 +2609,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
       resolvedAgentId,
-      { env: options?.env },
+      { env: options?.env, botProfile: this.resolveBotProfile(options.metadata) },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -9325,6 +9342,13 @@ export class AgentManager {
     return convertLegacyClaudeUltracode(config, this.adapterOf(config.provider));
   }
 
+  /** The Bot a session's metadata names, resolved against the daemon's current profiles. */
+  private resolveBotProfile(
+    metadata: Readonly<Record<string, unknown>> | undefined,
+  ): AgentProfile | null {
+    return resolveSessionBotProfile({ metadata, profiles: this.agentProfilesResolver() });
+  }
+
   private async prepareSessionConfig(
     config: AgentSessionConfig,
     agentId: string,
@@ -9336,12 +9360,15 @@ export class AgentManager {
       resolveDefaultModel: options.resolveDefaultModel,
     });
     const voiceActive = this.hasActiveVoiceTools(agentId);
-    const paseoToolPolicy = this.paseoToolsEnabled
-      ? mergePaseoToolPolicies(
-          this.resolvePaseoToolPolicy(storedConfig.provider),
-          storedConfig.paseoTools,
-        )
-      : { enabled: false };
+    const paseoToolPolicy = applyBotToolGroupsPolicy({
+      basePolicy: this.paseoToolsEnabled
+        ? mergePaseoToolPolicies(
+            this.resolvePaseoToolPolicy(storedConfig.provider),
+            storedConfig.paseoTools,
+          )
+        : { enabled: false },
+      profile: options.botProfile,
+    });
     const generalEnabled = this.isGeneralPaseoToolsEnabled(paseoToolPolicy);
     const shouldInjectMcp =
       Boolean(this.mcpBaseUrl) &&
@@ -9357,6 +9384,26 @@ export class AgentManager {
       }),
     );
     return { storedConfig, launchConfig, paseoToolPolicy };
+  }
+
+  /**
+   * Adds the Bot's own skills after what plugins appended. A plugin prompt that already names a
+   * playbook stays the only one that does, and a session re-opened with the Bot prompt keeps it.
+   */
+  private appendBotSkillsPrompt(
+    pluginPrompts: readonly string[] | undefined,
+    botProfile: AgentProfile | null,
+  ): string[] | undefined {
+    return appendBotSkillsPrompt(
+      pluginPrompts,
+      buildBotSkillsPrompt({
+        profile: botProfile,
+        skillsDir: null,
+        // The Video Studio plugin names its own playbooks; this prompt lists only the rest.
+        includeStudioSkill: false,
+        appendSystemPrompt: pluginPrompts,
+      }),
+    );
   }
 
   private isGeneralPaseoToolsEnabled(
@@ -9437,6 +9484,8 @@ export class AgentManager {
     let mcpServerOwners: Record<string, string> | undefined;
     let wrap: AgentLaunchContext["wrap"];
     const purpose = opening?.purpose ?? "interactive";
+    const botMetadata = opening?.metadata;
+    const botProfile = this.resolveBotProfile(botMetadata);
     const effectiveOptions = this.launchOptionsFor({
       client,
       own: opening?.providerOptions,
@@ -9460,7 +9509,10 @@ export class AgentManager {
         env: { ...env },
         title: opening?.title ?? null,
         background: opening?.background === true,
-        ...agentEntityData(opening),
+        ...agentEntityData({
+          labels: opening?.labels,
+          metadata: withBotSkills(botMetadata ?? {}, botProfile),
+        }),
         capabilities: toolSupport.capabilities,
         tools: [],
         mcpServers: {},
@@ -9469,7 +9521,7 @@ export class AgentManager {
       env = transformed.env;
       wrap = transformed.wrap;
       if (toolSupport.isInteractive) {
-        appendSystemPrompt = transformed.appendSystemPrompt;
+        appendSystemPrompt = this.appendBotSkillsPrompt(transformed.appendSystemPrompt, botProfile);
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;
       }

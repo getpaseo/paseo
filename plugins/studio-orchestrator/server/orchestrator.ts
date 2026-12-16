@@ -26,6 +26,7 @@ import {
   type WorkOrder,
 } from "../shared/work-order.js";
 import { formatReworkPrompt, formatWorkOrderPrompt, sceneTemplate } from "./work-order-prompt.js";
+import { isStudioSession, isStudioWorker } from "./studio-prompt.js";
 import {
   assertOrderOutputInsideScenes,
   fileSizeOf,
@@ -95,18 +96,21 @@ export interface StudioOrchestratorOptions {
 export const STUDIO_TASK_METADATA_KEY = "studio-orchestrator/taskId";
 
 /**
- * The tools one session opens with. A worker gets `studio_report_result`; every other agent gets
- * the Master tools. The metadata check covers a worker's first open, which runs before its task
- * record exists.
+ * The tools one session opens with. A worker gets `studio_report_result`; a Video Director
+ * session gets the Master tools; any other session keeps the tools it came with. The metadata
+ * check covers a worker's first open, which runs before its task record exists.
  */
 export function toolsForOpen(
   orchestrator: StudioOrchestrator,
-  request: { agentId: string; metadata: Readonly<Record<string, unknown>> },
+  request: {
+    agentId: string;
+    metadata: Readonly<Record<string, unknown>>;
+    tools?: AgentToolDefinition[];
+  },
 ): AgentToolDefinition[] {
-  const isWorker =
-    orchestrator.isWorkerAgent(request.agentId) ||
-    typeof request.metadata[STUDIO_TASK_METADATA_KEY] === "string";
-  return isWorker ? orchestrator.workerTools() : [...orchestrator.tools];
+  const isWorker = orchestrator.isWorkerAgent(request.agentId) || isStudioWorker(request.metadata);
+  if (isWorker) return orchestrator.workerTools();
+  return isStudioSession(request.metadata) ? [...orchestrator.tools] : [...(request.tools ?? [])];
 }
 
 export class StudioOrchestrator {
