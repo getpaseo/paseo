@@ -69,16 +69,27 @@ export async function resolveForgeWebReference(input: {
     const referenceRepository = lookup
       ? await lookup.call(input.resolution.service, { cwd: input.cwd })
       : null;
-    // Scheme fails soft on its own: keep the reference repository either way.
-    const scheme = schemeLookup
-      ? await schemeLookup.call(input.resolution.service, { cwd: input.cwd }).catch(() => null)
-      : null;
+    // A failed scheme lookup must not settle the entry: keep the reference
+    // repository it arrived with and retry the scheme after the delay.
+    let scheme: "http" | "https" | null = null;
+    let schemeFailed = false;
+    if (schemeLookup) {
+      try {
+        scheme = await schemeLookup.call(input.resolution.service, { cwd: input.cwd });
+      } catch {
+        schemeFailed = true;
+      }
+    }
     const forgeWeb: ForgeWeb = {
       host,
       ...(referenceRepository ? { referenceRepository } : {}),
       ...(scheme ? { scheme } : {}),
     };
-    return { ...input.entry, forgeWeb, retryAtMs: null };
+    return {
+      ...input.entry,
+      forgeWeb,
+      retryAtMs: schemeFailed ? input.nowMs + REFERENCE_REPOSITORY_RETRY_MS : null,
+    };
   } catch {
     return {
       ...input.entry,
