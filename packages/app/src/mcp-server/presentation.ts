@@ -39,13 +39,9 @@ export function mcpUrlKind(status: McpServerStatus, url: string): McpUrlKind {
   return "network";
 }
 
-function mcpUrlOfKind(status: McpServerStatus, kind: McpUrlKind): string | null {
-  return status.mcpUrls.find((url) => mcpUrlKind(status, url) === kind) ?? null;
-}
-
 /** The MCP URL behind the owner's custom URL, listed while the server is on. */
 export function customMcpUrl(status: McpServerStatus): string | null {
-  return mcpUrlOfKind(status, "public");
+  return status.mcpUrls.find((url) => mcpUrlKind(status, url) === "public") ?? null;
 }
 
 /** The addresses on this host's own networks: the local URL and any LAN URLs. */
@@ -64,7 +60,7 @@ export function isAuthenticated(status: McpServerStatus): boolean {
 /**
  * What the tunnel row shows. A saved tunnel is either waiting for the server, on its way up,
  * reachable, or failed. It never reads as stopped while the server is on: the server reopens a
- * tunnel the host closed, so a closed tunnel on a running server is still connecting.
+ * tunnel the host closed, so a closed tunnel without an error is still connecting.
  */
 export type TunnelView =
   | { kind: "none"; requiresAuth: boolean }
@@ -82,10 +78,13 @@ export function tunnelView(status: McpServerStatus): TunnelView {
   if (!status.enabled) {
     return { kind: "waiting", providerId };
   }
-  if (tunnel.state === "error") {
+  // COMPAT(closedTunnelError): hosts before v0.21.6 end a dropped tunnel as "closed" with its
+  // error, remove after 2027-06-16.
+  if (tunnel.state === "error" || (tunnel.state === "closed" && tunnel.error)) {
     return { kind: "failed", providerId, error: tunnel.error ?? tunnel.detail };
   }
-  const url = mcpUrlOfKind(status, "tunnel");
+  // Matched by origin, since the tunnel URL can also be the owner's custom URL.
+  const url = status.mcpUrls.find((candidate) => matchesOrigin(candidate, tunnel.url)) ?? null;
   if (tunnel.state === "ready" && url) {
     return { kind: "ready", providerId, url, ephemeral: tunnel.stability === "ephemeral" };
   }

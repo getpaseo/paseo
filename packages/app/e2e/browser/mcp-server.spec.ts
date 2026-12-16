@@ -327,15 +327,17 @@ test.describe("MCP Server settings", () => {
           await stopTunnel(page);
         });
 
-        await test.step("a tunnel that fails to open shows the provider's error", async () => {
+        await test.step("a tunnel that fails to open shows its error and retries", async () => {
           await chooseTunnel(page, BROKEN_TUNNEL_LABEL);
           await expect(tunnelRow).toContainText("Could not open the tunnel");
           await expect(page.getByTestId("mcp-server-tunnel-error")).toHaveText(BROKEN_TUNNEL_ERROR);
           await expect(tunnelRow).not.toContainText("Stopped");
           await captureMcpScreenshot(page, `${layout.name}-mcp-tunnel-error`, tunnelRow);
 
+          await tunnels.repairBrokenTunnel();
           await tunnelRow.getByRole("button", { name: "Retry", exact: true }).click();
-          await expect(page.getByTestId("mcp-server-tunnel-error")).toHaveText(BROKEN_TUNNEL_ERROR);
+          await expect(tunnelRow).toContainText(`${FAKE_TUNNEL_ORIGIN}/mcp`);
+          await expect(page.getByTestId("mcp-server-tunnel-error")).toHaveCount(0);
           await stopTunnel(page);
         });
       } finally {

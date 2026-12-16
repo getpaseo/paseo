@@ -233,6 +233,8 @@ export const BROKEN_TUNNEL_ERROR = "e2e-tunnel exited before it was ready";
 export interface FakeTunnels {
   /** Lets the slow tunnel report its URL. Until then it stays connecting. */
   releaseSlowTunnel(): Promise<void>;
+  /** Lets the broken tunnel open on its next attempt. Until then it fails. */
+  repairBrokenTunnel(): Promise<void>;
   cleanup(): Promise<void>;
 }
 
@@ -241,12 +243,13 @@ export interface FakeTunnels {
  * real tunnel listener and sign-in addresses:
  * - `E2E Tunnel` reports a fixed HTTPS URL at once.
  * - `E2E Slow Tunnel` reports the same URL once the test releases it.
- * - `E2E Broken Tunnel` fails to open.
+ * - `E2E Broken Tunnel` fails to open until the test repairs it, then reports the same URL.
  * - `E2E Missing Tunnel` cannot run on this host.
  */
 export async function installFakeTunnel(): Promise<FakeTunnels> {
   const directory = await mkdtemp(path.join(tmpdir(), "mcp-server-tunnel-"));
   const gate = path.join(directory, "release-slow-tunnel");
+  const repair = path.join(directory, "repair-broken-tunnel");
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previous = await client.getDaemonConfig();
   const cleanup = async () => {
@@ -311,8 +314,12 @@ export default function contribute(server) {
       id: "mcp-e2e-broken-tunnel",
       label: ${JSON.stringify(BROKEN_TUNNEL_LABEL)},
       status: available,
-      async open() {
-        throw new Error(${JSON.stringify(BROKEN_TUNNEL_ERROR)});
+      async open(_target, { report, signal }) {
+        if (!existsSync(${JSON.stringify(repair)})) {
+          throw new Error(${JSON.stringify(BROKEN_TUNNEL_ERROR)});
+        }
+        report({ type: "ready", url: URL, stability: "ephemeral" });
+        await holdUntilClosed(report, signal);
       },
     }),
     server.registerTunnelProvider({
@@ -337,7 +344,11 @@ export default function contribute(server) {
     );
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installPluginSource({ source: directory });
-    return { releaseSlowTunnel: () => writeFile(gate, ""), cleanup };
+    return {
+      releaseSlowTunnel: () => writeFile(gate, ""),
+      repairBrokenTunnel: () => writeFile(repair, ""),
+      cleanup,
+    };
   } catch (error) {
     await cleanup();
     throw error;

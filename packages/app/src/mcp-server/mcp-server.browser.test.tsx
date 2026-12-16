@@ -565,6 +565,34 @@ describe("server settings", () => {
     );
     await press("mcp-server-tunnel-retry");
     expect(calls).toEqual([{ configure: { tunnelProviderId: "cloudflared" } }]);
+
+    // Older hosts end a dropped tunnel as closed, with the provider's error.
+    mount(
+      <UrlsSection
+        serverId="srv-1"
+        model={model}
+        status={tunnelStatus({ state: "closed", error: "cloudflared exited" })}
+      />,
+    );
+    expect(tunnelRowText()).toContain("Could not open the tunnel");
+    expect(byTestId("mcp-server-tunnel-error").textContent).toBe("cloudflared exited");
+  });
+
+  it("shows a ready tunnel whose URL is also the custom URL", () => {
+    const { model } = recordingModel();
+    const shared = "https://mcp.example.com";
+    mount(
+      <UrlsSection
+        serverId="srv-1"
+        model={model}
+        status={tunnelStatus(
+          { state: "ready", url: shared, stability: "stable" },
+          { publicUrl: shared, mcpUrls: [`${shared}/mcp`, "http://127.0.0.1:6767/mcp"] },
+        )}
+      />,
+    );
+    expect(tunnelRowText()).toContain(`${shared}/mcp`);
+    expect(byTestId("mcp-server-tunnel-copy").textContent).toBe("Copy");
   });
 
   it("stops a tunnel from its menu", async () => {

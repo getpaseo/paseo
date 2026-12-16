@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import Plug from "lucide-react-native/icons/plug";
-import { StyleSheet } from "react-native-unistyles";
+import { withUnistyles } from "react-native-unistyles";
 import { ACP_PROVIDER_ICON_SVGS } from "@/assets/acp-provider-icons";
 import { ClaudeIcon } from "@/components/icons/claude-icon";
 import { CodexIcon } from "@/components/icons/codex-icon";
@@ -8,6 +8,7 @@ import { HermesIcon } from "@/components/icons/hermes-icon";
 import { OpenClawIcon } from "@/components/icons/openclaw-icon";
 import { PokeIcon } from "@/components/icons/poke-icon";
 import { SvgIcon } from "@/components/provider-icons";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
 import { ICON_SIZE, ICON_STROKE_WIDTH } from "@/styles/theme";
 import type { ConnectAppId } from "./connect-apps";
 
@@ -42,12 +43,15 @@ const GLYPHS = {
   other: OtherGlyph,
 } satisfies Record<ConnectAppId, (props: GlyphProps) => ReactElement>;
 
-/** The client's logo, for the leading slot of its row and its guide's header. */
-export function ConnectAppIcon({ id, size = ICON_SIZE.md }: { id: ConnectAppId; size?: number }) {
+function AppGlyph({ id, size, color }: GlyphProps & { id: ConnectAppId }) {
   const Glyph = GLYPHS[id];
-  return <Glyph size={size} color={styles.glyph.color} />;
+  return <Glyph size={size} color={color} />;
 }
 
-const styles = StyleSheet.create((theme) => ({
-  glyph: { color: theme.colors.foreground },
-}));
+// Repaints on theme switches without a React render.
+const ThemedAppGlyph = withUnistyles(AppGlyph);
+
+/** The client's logo, for the leading slot of its row and its guide's header. */
+export function ConnectAppIcon({ id, size = ICON_SIZE.md }: { id: ConnectAppId; size?: number }) {
+  return <ThemedAppGlyph id={id} size={size} uniProps={foregroundIconColorMapping} />;
+}
