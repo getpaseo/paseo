@@ -10,7 +10,7 @@ import {
   type AssistantFileLinkResolverProviderProps,
   type InlinePathTarget,
 } from "@/assistant-file-links";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { useWindowLayout, resolveWorkspaceActionPlacement } from "@/window-layout";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
@@ -2071,8 +2071,7 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   );
 
   const fileActions = useWorkspaceFileActions({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     workspaceRoot: workspaceDirectory ?? "",
   });
 
@@ -3488,23 +3487,19 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
     explorerControls.dockAction,
   ]);
 
-  const { revealDirectory } = useFileExplorerActions({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    workspaceRoot: workspaceDirectory,
-  });
   const openMarkdownFile = useStableEvent((location: WorkspaceFileLocation) => {
     handleOpenPreferredAssistantFile({ location, parentTabId: activeTabId });
   });
+  const openMarkdownOutsideDirectory = useOpenOutsideWorkspaceFolder(normalizedServerId);
   const openMarkdownDirectory = useStableEvent((directoryPath: string) => {
-    void revealDirectory(directoryPath);
-    openExplorerSidebarView({
+    openWorkspaceExplorerDirectory({
+      workspace,
+      workspaceRoot: workspaceDirectory,
+      directoryPath,
       isCompact: isMobile,
-      workspaceKey,
-      view: "files",
+      onOutsideDirectory: openMarkdownOutsideDirectory,
     });
   });
-  const openMarkdownOutsideDirectory = useOpenOutsideWorkspaceFolder(normalizedServerId);
   const markdownPathOpener = useMemo(
     () =>
       createInlinePathOpener({
@@ -3597,10 +3592,10 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
       onLayout={handleWorkspaceLayout}
     >
       <WorkspaceMarkdownLinks
-        workspace={workspaceDescriptor}
+        workspaceDescriptor={workspaceDescriptor}
         client={client}
         serverId={normalizedServerId}
-        workspaceId={normalizedWorkspaceId}
+        workspace={workspace}
         workspaceRoot={workspaceDirectory ?? undefined}
         onOpenWorkspaceFile={openMarkdownPath}
         onOpenBrowserUrl={handleOpenUrlInBrowserTab}
@@ -3662,16 +3657,18 @@ function PostUnarchiveOverlayShell({
 
 /** File links and forge references for every Markdown surface in the workspace. */
 function WorkspaceMarkdownLinks({
-  workspace,
+  workspaceDescriptor,
   children,
   ...fileLinks
-}: AssistantFileLinkResolverProviderProps & { workspace: WorkspaceDescriptor | null | undefined }) {
+}: AssistantFileLinkResolverProviderProps & {
+  workspaceDescriptor: WorkspaceDescriptor | null | undefined;
+}) {
   return (
     <AssistantFileLinkResolverProvider {...fileLinks}>
       <ForgeShorthandProvider
-        forge={workspace?.forge}
-        remoteUrl={workspace?.gitRuntime?.remoteUrl}
-        forgeWeb={workspace?.forgeWeb}
+        forge={workspaceDescriptor?.forge}
+        remoteUrl={workspaceDescriptor?.gitRuntime?.remoteUrl}
+        forgeWeb={workspaceDescriptor?.forgeWeb}
       >
         {children}
       </ForgeShorthandProvider>

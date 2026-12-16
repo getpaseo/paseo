@@ -4,10 +4,7 @@ import type {
   PluginTabLocation,
   PluginTabPlacement,
 } from "@getpaseo/plugin/client";
-import {
-  revealWorkspaceExplorerEntry,
-  buildWorkspaceExplorerStateKey,
-} from "@/file-explorer/workspace-tree";
+import { revealWorkspaceExplorerEntry } from "@/file-explorer/workspace-tree";
 import { getPanelManifest, panelResourceKey } from "@/panels/panel-manifest";
 import {
   collectAllPanes,
@@ -276,11 +273,6 @@ function locateTab(workspace: Workspace, tabId: string): PluginTabLocation {
 }
 
 function revealFile(workspace: Workspace, path: string): void {
-  const stateKey = buildWorkspaceExplorerStateKey({ workspaceId: workspace.workspaceId });
-  if (!stateKey) return;
   // The tree shows its own listing errors.
-  void revealWorkspaceExplorerEntry(
-    { serverId: workspace.serverId, stateKey, workspaceRoot: workspace.directory },
-    path,
-  );
+  void revealWorkspaceExplorerEntry({ workspace, workspaceRoot: workspace.directory }, path);
 }
