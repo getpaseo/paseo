@@ -2989,4 +2989,55 @@ it("live canonical user_message ack keeps prompt in place past late same-turn ou
     "remote-a1",
     "client-local",
   ]);
+
+  // Two unacknowledged optimistic follow-ups in flight: acking the first must not swap their order.
+  const optimisticUser3: StreamItem = {
+    kind: "user_message",
+    id: "client-u3",
+    clientMessageId: "client-u3",
+    text: "Second follow up",
+    timestamp: new Date("2025-01-01T15:00:02.500Z"),
+  };
+  const twoPendingAfterTurn = applyStreamEvent({
+    tail: [user1, a1, optimisticUser2, optimisticUser3],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+    source: "live",
+  });
+  expect(twoPendingAfterTurn.tail.map((item) => item.id)).toEqual([
+    "u1",
+    "a1",
+    "client-u2",
+    "client-u3",
+  ]);
+
+  const twoPendingFromEmpty = applyStreamEvent({
+    tail: [optimisticUser2, optimisticUser3],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+    source: "live",
+  });
+  expect(twoPendingFromEmpty.tail.map((item) => item.id)).toEqual(["client-u2", "client-u3"]);
 });

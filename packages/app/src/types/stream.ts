@@ -476,12 +476,17 @@ export function upsertUserMessageAcrossStream(
   };
 }
 
+function isCanonicalRow(item: StreamItem): boolean {
+  return item.kind !== "user_message" || !isUnreconciledLocalUserMessage(item);
+}
+
 function isOvertakenByLaterCanonicalWork(items: readonly StreamItem[], index: number): boolean {
   if (index >= items.length - 1) return false;
   const previous = index > 0 ? items[index - 1] : undefined;
-  if (!previous) return true;
   for (let i = index + 1; i < items.length; i += 1) {
     const after = items[i];
+    if (!isCanonicalRow(after)) continue;
+    if (!previous) return true;
     if (after.kind === "user_message") return true;
     if (previous.turnId && after.turnId && after.turnId !== previous.turnId) return true;
   }
