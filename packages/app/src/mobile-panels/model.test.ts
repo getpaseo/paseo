@@ -296,7 +296,14 @@ describe("mobile panel ownership", () => {
     }).state;
 
     expect(isMobilePanelGestureCurrent(active, 7)).toBe(true);
-    expect(canBeginMobilePanelGesture(active, "agent", 0, "agent-list")).toBe(false);
+    expect(
+      canBeginMobilePanelGesture({
+        state: active,
+        origin: "agent",
+        destination: "agent-list",
+        position: 0,
+      }),
+    ).toBe(false);
   });
 
   it("derives both transforms and both backdrops from one normalized position", () => {
@@ -332,7 +339,14 @@ describe("mobile panel ownership", () => {
     }).state;
 
     // Drawer is halfway open (-0.55) and has not settled yet.
-    expect(canBeginMobilePanelGesture(opening, "agent-list", -0.55, "agent")).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: opening,
+        origin: "agent-list",
+        destination: "agent",
+        position: -0.55,
+      }),
+    ).toBe(true);
 
     const reversing = transitionMobilePanel(opening, {
       type: "gesture.begin",
@@ -376,7 +390,14 @@ describe("mobile panel ownership", () => {
     }).state;
 
     // Immediately reverse before revision 1 echoes from JS.
-    expect(canBeginMobilePanelGesture(releasedOpen, "agent-list", -0.45, "agent")).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: releasedOpen,
+        origin: "agent-list",
+        destination: "agent",
+        position: -0.45,
+      }),
+    ).toBe(true);
     const reversing = transitionMobilePanel(releasedOpen, {
       type: "gesture.begin",
       origin: "agent-list",
@@ -433,7 +454,14 @@ describe("mobile panel ownership", () => {
     expect(closeFinish.commit).toMatchObject({ startedRevision: 1, target: "agent" });
 
     // Immediate reopen before revision 1 or 2 echoes back.
-    expect(canBeginMobilePanelGesture(closeFinish.state, "agent", -0.35, "agent-list")).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closeFinish.state,
+        origin: "agent",
+        destination: "agent-list",
+        position: -0.35,
+      }),
+    ).toBe(true);
     const reopenDrag = transitionMobilePanel(closeFinish.state, {
       type: "gesture.begin",
       origin: "agent",
@@ -484,7 +512,14 @@ describe("mobile panel ownership", () => {
       selection: { target: "agent", revision: 2 },
     }).state;
 
-    expect(canBeginMobilePanelGesture(closing, "agent", -0.4, "agent-list")).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closing,
+        origin: "agent",
+        destination: "agent-list",
+        position: -0.4,
+      }),
+    ).toBe(true);
     const dragging = transitionMobilePanel(closing, {
       type: "gesture.begin",
       origin: "agent",
@@ -505,7 +540,14 @@ describe("mobile panel ownership", () => {
       target: "agent",
     }).state;
 
-    expect(canBeginMobilePanelGesture(bouncingBack, "agent", -0.15, "agent-list")).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: bouncingBack,
+        origin: "agent",
+        destination: "agent-list",
+        position: -0.15,
+      }),
+    ).toBe(true);
   });
 
   it("blocks opening the opposite drawer while the other drawer is still closing", () => {
@@ -514,16 +556,44 @@ describe("mobile panel ownership", () => {
       type: "command",
       selection: { target: "agent", revision: 2 },
     }).state;
-    expect(canBeginMobilePanelGesture(closingLeft, "agent", -0.4, "agent-list")).toBe(true);
-    expect(canBeginMobilePanelGesture(closingLeft, "agent", -0.4, "file-explorer")).toBe(false);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closingLeft,
+        origin: "agent",
+        destination: "agent-list",
+        position: -0.4,
+      }),
+    ).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closingLeft,
+        origin: "agent",
+        destination: "file-explorer",
+        position: -0.4,
+      }),
+    ).toBe(false);
 
     const openRight = createMobilePanelMotionState({ target: "file-explorer", revision: 3 });
     const closingRight = transitionMobilePanel(openRight, {
       type: "command",
       selection: { target: "agent", revision: 4 },
     }).state;
-    expect(canBeginMobilePanelGesture(closingRight, "agent", 0.4, "file-explorer")).toBe(true);
-    expect(canBeginMobilePanelGesture(closingRight, "agent", 0.4, "agent-list")).toBe(false);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closingRight,
+        origin: "agent",
+        destination: "file-explorer",
+        position: 0.4,
+      }),
+    ).toBe(true);
+    expect(
+      canBeginMobilePanelGesture({
+        state: closingRight,
+        origin: "agent",
+        destination: "agent-list",
+        position: 0.4,
+      }),
+    ).toBe(false);
   });
 
   it("lets an external command interrupt a mid-slide reverse drag and clear pending commits", () => {
@@ -722,7 +792,14 @@ it("snaps an immediate command to settled state without animating and allows sub
     settledRevision: 2,
     pendingCommits: [],
   });
-  expect(canBeginMobilePanelGesture(snapped.state, "agent-list", -1, "agent")).toBe(true);
+  expect(
+    canBeginMobilePanelGesture({
+      state: snapped.state,
+      origin: "agent-list",
+      destination: "agent",
+      position: -1,
+    }),
+  ).toBe(true);
 });
 
 it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewport change", () => {

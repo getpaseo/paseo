@@ -253,7 +253,14 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     ({ origin, destination }: BeginGestureInput): number => {
       "worklet";
       const currentState = motionState.value;
-      if (!canBeginMobilePanelGesture(currentState, origin, position.value, destination)) {
+      if (
+        !canBeginMobilePanelGesture({
+          state: currentState,
+          origin,
+          destination,
+          position: position.value,
+        })
+      ) {
         return -1;
       }
       const transition = transitionMobilePanel(currentState, {

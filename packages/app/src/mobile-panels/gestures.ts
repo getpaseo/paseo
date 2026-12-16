@@ -135,7 +135,12 @@ export function useOpenAgentListGesture(enabled: boolean) {
             openEdge: openFromEdgeOnly ? { startX: touchStartX.value, windowWidth } : null,
           });
           if (
-            !canBeginMobilePanelGesture(motionState.value, "agent", position.value, "agent-list") ||
+            !canBeginMobilePanelGesture({
+              state: motionState.value,
+              origin: "agent",
+              destination: "agent-list",
+              position: position.value,
+            }) ||
             horizontalScroll?.isAnyScrolledRight.value ||
             panIntent === "fail"
           ) {
@@ -258,7 +263,12 @@ export function useCloseAgentListGesture(enabled = true) {
             openEdge: null,
           });
           if (
-            !canBeginMobilePanelGesture(motionState.value, "agent-list", position.value, "agent") ||
+            !canBeginMobilePanelGesture({
+              state: motionState.value,
+              origin: "agent-list",
+              destination: "agent",
+              position: position.value,
+            }) ||
             panIntent === "fail"
           ) {
             stateManager.fail();
@@ -388,12 +398,12 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
             openEdge: isWeb ? { startX: touchStartX.value, windowWidth } : null,
           });
           if (
-            !canBeginMobilePanelGesture(
-              motionState.value,
-              "agent",
-              position.value,
-              "file-explorer",
-            ) ||
+            !canBeginMobilePanelGesture({
+              state: motionState.value,
+              origin: "agent",
+              destination: "file-explorer",
+              position: position.value,
+            }) ||
             panIntent === "fail"
           ) {
             stateManager.fail();
@@ -515,12 +525,12 @@ export function useCloseFileExplorerGesture(enabled = true) {
             openEdge: null,
           });
           if (
-            !canBeginMobilePanelGesture(
-              motionState.value,
-              "file-explorer",
-              position.value,
-              "agent",
-            ) ||
+            !canBeginMobilePanelGesture({
+              state: motionState.value,
+              origin: "file-explorer",
+              destination: "agent",
+              position: position.value,
+            }) ||
             horizontalScroll?.activeGestureStartedScrolled.value ||
             panIntent === "fail"
           ) {

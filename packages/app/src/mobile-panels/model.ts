@@ -268,17 +268,17 @@ export function transitionMobilePanel(
   return settleMobilePanelAtPosition(state, event.position);
 }
 
-export function canBeginMobilePanelGesture(
-  state: MobilePanelMotionState,
-  origin: MobilePanelView,
-  position: number,
-  destination: MobilePanelView,
-): boolean {
+export function canBeginMobilePanelGesture(input: {
+  state: MobilePanelMotionState;
+  origin: MobilePanelView;
+  destination: MobilePanelView;
+  position: number;
+}): boolean {
   "worklet";
   return (
-    !state.gesture &&
-    state.motionTarget === origin &&
-    isPositionOnPanelSide(origin, destination, position)
+    !input.state.gesture &&
+    input.state.motionTarget === input.origin &&
+    isPositionOnPanelSide(input.origin, input.destination, input.position)
   );
 }
 
