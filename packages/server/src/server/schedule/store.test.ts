@@ -99,6 +99,57 @@ describe("ScheduleStore", () => {
     ]);
   });
 
+  test("skips and logs a schedule file whose filename does not match its id", async () => {
+    const created = await store.create({
+      name: "Canonical",
+      prompt: "Run canonical",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      status: "active",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      nextRunAt: "2026-01-01T00:01:00.000Z",
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: null,
+      runs: [],
+    });
+    const renamedPath = join(tempDir, "renamed-copy.json");
+    await writeFile(
+      renamedPath,
+      JSON.stringify({
+        ...created,
+        id: "abc12345",
+        name: "Renamed",
+      }),
+    );
+
+    const logLines: Array<{ msg: string; filePath?: string; scheduleId?: string }> = [];
+    const logger = pino(
+      { level: "error" },
+      new Writable({
+        write(chunk, _encoding, callback) {
+          logLines.push(JSON.parse(chunk.toString("utf8")));
+          callback();
+        },
+      }),
+    );
+    const reloaded = new ScheduleStore(tempDir, logger);
+
+    expect(await reloaded.list()).toEqual([created]);
+    expect(await reloaded.get("abc12345")).toBeNull();
+    expect(
+      logLines.map(({ msg, filePath, scheduleId }) => ({ msg, filePath, scheduleId })),
+    ).toEqual([
+      {
+        msg: "Skipping schedule file whose name does not match its id",
+        filePath: renamedPath,
+        scheduleId: "abc12345",
+      },
+    ]);
+  });
+
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "fails initial load when a schedule file cannot be read and retries once readable",
     async () => {

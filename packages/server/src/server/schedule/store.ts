@@ -200,7 +200,9 @@ export class ScheduleStore {
         .map(async (entry) => {
           const filePath = join(this.dir, entry.name);
           const content = await readScheduleFile(filePath);
-          return content === null ? null : { filePath, parsed: parseStoredSchedule(content) };
+          return content === null
+            ? null
+            : { fileName: entry.name, filePath, parsed: parseStoredSchedule(content) };
         }),
     );
 
@@ -209,14 +211,26 @@ export class ScheduleStore {
       if (!file) {
         continue;
       }
-      if (file.parsed.success) {
-        schedules.set(file.parsed.data.id, file.parsed.data);
+      if (!file.parsed.success) {
+        this.logger.error(
+          { err: file.parsed.error, filePath: file.filePath },
+          "Skipping invalid schedule file",
+        );
         continue;
       }
-      this.logger.error(
-        { err: file.parsed.error, filePath: file.filePath },
-        "Skipping invalid schedule file",
-      );
+      const expectedFileName = `${file.parsed.data.id}.json`;
+      if (file.fileName !== expectedFileName) {
+        this.logger.error(
+          {
+            filePath: file.filePath,
+            scheduleId: file.parsed.data.id,
+            expectedFileName,
+          },
+          "Skipping schedule file whose name does not match its id",
+        );
+        continue;
+      }
+      schedules.set(file.parsed.data.id, file.parsed.data);
     }
 
     this.schedules.clear();
