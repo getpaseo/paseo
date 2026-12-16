@@ -61,8 +61,6 @@ export interface WorkspaceBacking {
   readonly ownedByPaseo: boolean;
   /** What dispose would destroy right now. Empty means safe. Side-effect free. */
   inspectDisposal(options: { signal: AbortSignal }): Promise<WorkspaceArchiveWarning[]>;
-  /** Runs after workspace records are archived, before disposal preparation. */
-  onRecordsArchived(options: { requestId: string }): Promise<void>;
   /**
    * Prepares the backing for disposal (for example checkout teardown commands and ownership/trust
    * checks). Runs after records are archived and before deciding whether the backing is unreferenced.
@@ -103,27 +101,6 @@ export interface ResolvedWorkspaceBacking {
 const UNPROVEN_OWNERSHIP_REASON =
   "no ownership proof (not under the Paseo worktrees root, no paseo/worktree.json marker, no registry record)";
 
-async function refreshMainRepoSnapshot(
-  mainRepoRoot: string | null,
-  dependencies: Pick<ArchiveDependencies, "workspaceGitService" | "sessionLogger">,
-  requestId: string,
-): Promise<void> {
-  if (!mainRepoRoot) {
-    return;
-  }
-  try {
-    await dependencies.workspaceGitService.getSnapshot(mainRepoRoot, {
-      force: true,
-      reason: "archive-worktree",
-    });
-  } catch (error) {
-    dependencies.sessionLogger?.warn(
-      { err: error, cwd: mainRepoRoot, requestId },
-      "Failed to force-refresh workspace git snapshot after archiving",
-    );
-  }
-}
-
 class ExternalDirectoryBacking implements WorkspaceBacking {
   readonly key: string;
   readonly path: string;
@@ -131,10 +108,7 @@ class ExternalDirectoryBacking implements WorkspaceBacking {
 
   constructor(
     private readonly descriptor: BackingDescriptor,
-    private readonly dependencies: Pick<
-      ArchiveDependencies,
-      "workspaceGitService" | "sessionLogger"
-    >,
+    private readonly dependencies: Pick<ArchiveDependencies, "sessionLogger">,
   ) {
     this.path = resolve(descriptor.path);
     this.key = normalizePathForIdentity(this.path);
@@ -142,14 +116,6 @@ class ExternalDirectoryBacking implements WorkspaceBacking {
 
   async inspectDisposal(): Promise<WorkspaceArchiveWarning[]> {
     return [];
-  }
-
-  async onRecordsArchived(options: { requestId: string }): Promise<void> {
-    await refreshMainRepoSnapshot(
-      this.descriptor.mainRepoRoot,
-      this.dependencies,
-      options.requestId,
-    );
   }
 
   async prepareDisposal(
@@ -211,8 +177,6 @@ class ManagedDirectoryBacking implements WorkspaceBacking {
     ];
   }
 
-  async onRecordsArchived(): Promise<void> {}
-
   async prepareDisposal(): Promise<WorkspaceBackingPrepareDisposalResult> {
     // Teardown commands and the untrusted marker belong to checkouts. A managed directory runs
     // nothing and gets no marker file, so an empty one stays empty and rmdir can remove it.
@@ -273,6 +237,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       | "paseoWorktreesBaseRoot"
       | "worktreeManagers"
       | "workspaceGitService"
+      | "projectConfigStore"
       | "github"
       | "sessionLogger"
       | "assertWorkspaceAutomationAllowed"
@@ -286,14 +251,6 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
 
   async inspectDisposal(options: { signal: AbortSignal }): Promise<WorkspaceArchiveWarning[]> {
     return inspectWorktreeUncommittedChanges(this.path, { signal: options.signal });
-  }
-
-  async onRecordsArchived(options: { requestId: string }): Promise<void> {
-    await refreshMainRepoSnapshot(
-      this.descriptor.mainRepoRoot,
-      this.dependencies,
-      options.requestId,
-    );
   }
 
   async prepareDisposal(
@@ -315,6 +272,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         await runWorktreeTeardownCommands({
           worktreePath: this.path,
           teardownCwd: teardownTarget.cwd,
+          projectConfigStore: this.dependencies.projectConfigStore,
           repoRootPath: this.descriptor.mainRepoRoot ?? undefined,
           prepareCommand: commandRunHook(this.dependencies.lifecycle, {
             workspaceId: teardownTarget.workspaceId,
@@ -357,8 +315,12 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
         removeReason: "archive",
         force: options.force,
         untrusted: this.untrustedBacking,
+        projectConfigStore: this.dependencies.projectConfigStore,
       });
       this.dependencies.workspaceGitService.invalidateWorktrees();
+      if (this.descriptor.mainRepoRoot) {
+        this.dependencies.workspaceGitService.scheduleRefreshForCwd(this.descriptor.mainRepoRoot);
+      }
       this.dependencies.github.invalidate({ cwd: this.path });
       return { status: "disposed" };
     } catch (error) {
@@ -386,6 +348,7 @@ export function createBackingFromDescriptor(
     | "paseoWorktreesBaseRoot"
     | "worktreeManagers"
     | "workspaceGitService"
+    | "projectConfigStore"
     | "github"
     | "sessionLogger"
     | "assertWorkspaceAutomationAllowed"

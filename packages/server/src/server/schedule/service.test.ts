@@ -33,6 +33,7 @@ import {
   FileBackedWorkspaceRegistry,
 } from "../workspace-registry.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   ScheduleService,
   ScheduleTargetGoneError,
@@ -102,6 +103,19 @@ const NO_UNATTENDED_SCHEDULE_POLICY: Pick<ProviderSnapshotManager, "resolveCreat
 const TEST_CLAUDE_PROVIDER_DEFINITION = {
   enabled: true,
 };
+
+function mockCanonicalRuntimeModel(client: AgentClient, isResolved: () => boolean) {
+  const createSession = client.createSession.bind(client);
+  vi.spyOn(client, "createSession").mockImplementation(async (...args) => {
+    const session = await createSession(...args);
+    const getRuntimeInfo = session.getRuntimeInfo.bind(session);
+    vi.spyOn(session, "getRuntimeInfo").mockImplementation(async () => {
+      const info = await getRuntimeInfo();
+      return isResolved() ? { ...info, model: "canonical-model" } : info;
+    });
+    return session;
+  });
+}
 
 let workspaceArchiveInProgress = false;
 
@@ -177,6 +191,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
           killTerminalsForWorkspace: async () => {},
           assertWorkspaceAutomationAllowed: async () => {},
           isCheckoutUntrusted: async () => false,
+          projectConfigStore: createTestProjectConfigStore(),
           sessionLogger: options.logger,
         },
         {
@@ -617,15 +632,24 @@ describe("ScheduleService", () => {
       ],
     }));
     now = new Date("2026-01-05T06:01:00.000Z");
-    await service.start();
+    const restartedService = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "done" }),
+    });
+    await restartedService.start();
     try {
-      const result = await service.inspect(created.id);
+      const result = await restartedService.inspect(created.id);
       expect(result.status).toBe("completed");
       expect(result.nextRunAt).toBeNull();
       expect(result.runs).toHaveLength(1);
       expect(result.runs[0].status).toBe("failed");
     } finally {
-      await service.stop();
+      await restartedService.stop();
     }
   });
 
@@ -1289,6 +1313,78 @@ describe("ScheduleService", () => {
       expect(reenabled.workspaceId).not.toBe(fresh.workspaceId);
     },
   );
+
+  test.each([
+    { provider: "claude", model: "opus" },
+    { provider: "claude", model: undefined },
+    { provider: "codex/gpt-5.5", model: undefined },
+  ])("reuses an agent after provider model resolution ($provider, $model)", async (config) => {
+    const { workspaceRegistry, createDirectoryWorkspace } =
+      await createRegistryBackedScheduleWorkspaceDeps(tempDir);
+    let resolved = false;
+    const clients = createTestAgentClients({
+      beforeTurnComplete: async () => {
+        resolved = true;
+      },
+    });
+    const client = config.provider === "claude" ? clients.claude! : clients.codex!;
+    mockCanonicalRuntimeModel(client, () => resolved);
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients,
+      registry: agentStorage,
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      createDirectoryWorkspace,
+      getWorkspace: (id) => workspaceRegistry.get(id),
+      now: () => now,
+    });
+    await service.start();
+    onTestFinished(() => service.stop());
+    const { id } = await service.create({
+      prompt: "Review synthetic project status",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { ...config, cwd: tempDir, modeId: "default", sessionPolicy: "shared-agent" },
+      },
+      runOnCreate: false,
+    });
+    const first = (await service.runOnce(id)).runs.at(-1)!;
+    expect(first.status, first.error ?? "").toBe("succeeded");
+    const agentId = first.agentId!;
+    await vi.waitFor(() =>
+      expect(manager.getAgent(agentId)?.runtimeInfo?.model).toBe("canonical-model"),
+    );
+    const second = (await service.runOnce(id)).runs.at(-1)!;
+    expect(second.status, second.error ?? "").toBe("succeeded");
+    expect(second.agentId).toBe(agentId);
+
+    // Change approval mode while the next turn is awaiting preparation.
+    const preparation = manager as unknown as {
+      maybeAttachEmptySegmentHandoff(
+        agent: unknown,
+        prompt: AgentPromptInput,
+      ): Promise<AgentPromptInput>;
+    };
+    const prepare = preparation.maybeAttachEmptySegmentHandoff.bind(manager);
+    vi.spyOn(preparation, "maybeAttachEmptySegmentHandoff").mockImplementationOnce(
+      async (agent, prompt) => {
+        const prepared = await prepare(agent, prompt);
+        await manager.setAgentMode(agentId, "bypassPermissions");
+        return prepared;
+      },
+    );
+    const startTurn = vi.spyOn(manager.getAgent(agentId)!.session!, "startTurn");
+    const blocked = (await service.runOnce(id)).runs.at(-1)!;
+    expect(blocked.error).toMatch(/settings changed/);
+    expect(startTurn).not.toHaveBeenCalled();
+  });
 
   test("an uncertain provisioning failure requires an explicit reset", async () => {
     const provision = vi.fn(async () => {
@@ -2669,21 +2765,32 @@ describe("ScheduleService", () => {
     }));
 
     now = new Date("2026-01-01T03:10:00.000Z");
+    const restartedService = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
     try {
-      await service.start();
-      await service.stop();
-      expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T04:00:00.000Z");
+      await restartedService.start();
+      await restartedService.stop();
+      expect((await restartedService.inspect(created.id)).nextRunAt).toBe(
+        "2026-01-01T04:00:00.000Z",
+      );
 
       now = new Date("2026-01-01T04:00:00.000Z");
-      await service.tick();
-      const inspected = await service.inspect(created.id);
+      await restartedService.tick();
+      const inspected = await restartedService.inspect(created.id);
       expect(inspected.cadence).toEqual({ type: "cron", expression: "0/15 * * * *" });
       expect(inspected.status).toBe("active");
       expect(inspected.nextRunAt).toBe("2026-01-01T05:00:00.000Z");
       expect(inspected.runs).toHaveLength(1);
       expect(inspected.runs[0]).toMatchObject({ status: "succeeded", output: "ok" });
     } finally {
-      await service.stop();
+      await restartedService.stop();
     }
   });
 

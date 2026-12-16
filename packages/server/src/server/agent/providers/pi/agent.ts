@@ -314,7 +314,7 @@ interface PiMcpServerConfig {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
-  toolExposure?: Record<string, "direct">;
+  exposure?: "direct";
 }
 
 interface PiStartedMcpSession {
@@ -579,7 +579,7 @@ function toPiBuiltinMcpServers(
     }
     piServers[name] =
       name === PASEO_MCP_SERVER_NAME
-        ? { ...toPiMcpConfig(config), toolExposure: { speak: "direct" } }
+        ? { ...toPiMcpConfig(config), exposure: "direct" }
         : toPiMcpConfig(config);
   }
   return piServers;
@@ -810,9 +810,18 @@ function createPiPaseoExtensionFile({
 
 	  ${
       systemPrompt
-        ? `pi.on("before_agent_start", async (event) => ({
-	    systemPrompt: event.systemPrompt + "\\n\\n" + ${JSON.stringify(systemPrompt)},
-	  }));`
+        ? `// Returning \`systemPrompt\` makes Pi replace the whole prompt for the run and drop the
+	  // sections that extensions after this one write, such as Pi's own mcp_servers section.
+	  // Pi releases without \`systemPromptOptions\` only accept the whole prompt back.
+	  pi.on("before_agent_start", async (event) => {
+	    const append = ${JSON.stringify(systemPrompt)};
+	    const sections = event.systemPromptOptions?.sections;
+	    if (sections) {
+	      sections.paseo_system_prompt = append;
+	      return undefined;
+	    }
+	    return { systemPrompt: event.systemPrompt + "\\n\\n" + append };
+	  });`
         : ""
     }
 

@@ -11,7 +11,11 @@ import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "../agent/agent-l
 import { ForegroundPromptStart } from "../agent/agent-run-state.js";
 import { startAgentRun, type AgentRunController } from "../agent/agent-prompt.js";
 import { resolveCreateAgentTitles } from "../agent/create-agent-title.js";
-import { type BoundCreateAgentCommand, formatProviderModel } from "../agent/create-agent/create.js";
+import {
+  type BoundCreateAgentCommand,
+  formatProviderModel,
+  resolveProviderModel,
+} from "../agent/create-agent/create.js";
 import type { PersistedWorkspaceRecord } from "../workspace-registry.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../worktree-session.js";
 import { canonicalize, InvalidScheduleIdError, ScheduleStore } from "./store.js";
@@ -49,7 +53,8 @@ function effectiveAgentSettingsKey(agent: ManagedAgent): string {
     provider: agent.provider,
     cwd: agent.cwd,
     mode: agent.currentModeId ?? agent.runtimeInfo?.modeId ?? agent.config.modeId ?? null,
-    model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+    // Provider discovery can update runtimeInfo.model during a turn without changing the selection.
+    model: agent.config.model ?? null,
     thinking: agent.runtimeInfo?.thinkingOptionId ?? agent.config.thinkingOptionId ?? null,
     options: agent.effectiveOptions ?? agent.config.providerOptions ?? {},
     toolPolicy: agent.config.toolPolicy ?? null,
@@ -733,7 +738,7 @@ export class ScheduleService {
 
   async tick(): Promise<void> {
     const now = this.now();
-    const schedules = await this.store.list();
+    const schedules = await this.store.listActive();
     for (const schedule of schedules) {
       if (schedule.status !== "active" || !schedule.nextRunAt) {
         continue;
@@ -1400,7 +1405,10 @@ export class ScheduleService {
     ) {
       return { workspace, agentId: null };
     }
-    if (record.provider !== config.provider || record.cwd !== workspace.cwd) {
+    if (
+      record.provider !== resolveProviderModel(formatScheduleProviderModel(config)).provider ||
+      record.cwd !== workspace.cwd
+    ) {
       throw new Error("Schedule-owned agent configuration changed outside the schedule");
     }
     if (!record.persistence && !this.agentManager.getAgent(record.id)) {

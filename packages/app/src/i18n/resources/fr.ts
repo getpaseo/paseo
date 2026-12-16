@@ -936,14 +936,10 @@ export const fr: TranslationResources = {
         openUrl: "Ouvrir l’URL du tunnel",
         copyUrl: "Copier l’URL du tunnel",
         stop: "Arrêter le tunnel",
-        loadingProviders: "Vérification des fournisseurs de tunnel...",
-        noProviders: "Aucun fournisseur de tunnel disponible.",
         providersLoadFailed: "Impossible de charger les fournisseurs de tunnel.",
-        retry: "Réessayer",
         openFailed: "Impossible d’ouvrir le tunnel pour {{scriptName}}",
         stopFailed: "Impossible d’arrêter le tunnel pour {{scriptName}}",
         errorFallback: "Échec du tunnel.",
-        unavailable: "Indisponible",
       },
       states: {
         exitCode: "sortie {{code}}",
@@ -3989,6 +3985,12 @@ export const fr: TranslationResources = {
       switch: "ouvrir",
       cancel: "annuler",
     },
+  },
+  tunnels: {
+    unavailable: "Indisponible",
+    loadingProviders: "Vérification des fournisseurs de tunnel...",
+    noProviders: "Aucun fournisseur de tunnel disponible.",
+    retry: "Réessayer",
   },
   mcpServer: mcpServer.fr,
 };

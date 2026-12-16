@@ -149,7 +149,7 @@ export function formatProviderModel(provider: string, model: string | null | und
   return `${provider}/${model}`;
 }
 
-function resolveProviderModel(providerValue: string): ResolvedProviderModel {
+export function resolveProviderModel(providerValue: string): ResolvedProviderModel {
   const providerInput = providerValue.trim();
   if (providerInput.includes("/")) {
     return resolveRequiredProviderModel(providerInput);
