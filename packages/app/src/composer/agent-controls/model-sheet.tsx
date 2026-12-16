@@ -43,6 +43,7 @@ interface CompactModelSheetProps {
   isLoading: boolean;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
+  onClearProfile?: () => void;
   onEditProfiles?: () => void;
   onCreateProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditProfile?: (profileId: string) => void;
@@ -110,6 +111,7 @@ export function CompactModelSheet({
   isLoading,
   profiles = null,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
   onCreateProfile,
   onEditProfile,
@@ -197,6 +199,7 @@ export function CompactModelSheet({
         profiles={profiles}
         onSelect={onSelect}
         onApplyProfile={onApplyProfile}
+        onClearProfile={onClearProfile}
         onEditProfiles={onEditProfiles}
         onCreateProfile={onCreateProfile}
         onEditProfile={onEditProfile}

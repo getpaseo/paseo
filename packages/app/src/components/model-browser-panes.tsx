@@ -97,6 +97,7 @@ type KeyboardHandler = (event: KeyboardInputEvent) => boolean;
 export interface ModelPickerActions {
   onSelect: (provider: string, modelId: string) => void;
   onApplyProfile?: (profileId: string) => void;
+  onClearProfile?: () => void;
   onEditProfiles?: () => void;
   onCreateProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditProfile?: (profileId: string) => void;
@@ -199,12 +200,20 @@ function ModelPickerBody({
   keyboardHandlerRef: RefObject<KeyboardHandler | null>;
 }) {
   const { t } = useTranslation();
-  const { onSelect, onApplyProfile, onEditProfiles, onCreateProfile, onEditProfile } = actions;
+  const {
+    onSelect,
+    onApplyProfile,
+    onClearProfile,
+    onEditProfiles,
+    onCreateProfile,
+    onEditProfile,
+  } = actions;
   const { onRetryProvider, isRetryingProvider } = actions;
   const stableActions = useMemo<ModelPickerActions>(
     () => ({
       onSelect,
       onApplyProfile,
+      onClearProfile,
       onEditProfiles,
       onCreateProfile,
       onEditProfile,
@@ -214,6 +223,7 @@ function ModelPickerBody({
     [
       isRetryingProvider,
       onApplyProfile,
+      onClearProfile,
       onCreateProfile,
       onEditProfile,
       onEditProfiles,
@@ -683,7 +693,12 @@ function ListPane({
 
   return (
     <View style={styles.listPane} testID="model-picker-list">
-      <ListPaneHeader pane={pane} serverId={serverId} onEditProfiles={actions.onEditProfiles} />
+      <ListPaneHeader
+        pane={pane}
+        serverId={serverId}
+        onEditProfiles={actions.onEditProfiles}
+        onClearProfile={actions.onClearProfile}
+      />
       {entries.length > 0 ? (
         <PaneFlatList
           key={paneListKey}
@@ -776,10 +791,12 @@ function ListPaneHeader({
   pane,
   serverId,
   onEditProfiles,
+  onClearProfile,
 }: {
   pane: ModelPickerPane<AgentProfilePickerRow>;
   serverId: string | null;
   onEditProfiles?: () => void;
+  onClearProfile?: () => void;
 }) {
   const { t } = useTranslation();
   if (!paneShowsHeader(pane)) return null;
@@ -789,7 +806,14 @@ function ListPaneHeader({
         <Text style={styles.paneTitle} numberOfLines={1}>
           {t("modelSelector.profiles")}
         </Text>
-        {onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null}
+        <View style={styles.paneHeaderActions}>
+          {onClearProfile ? (
+            <Button variant="ghost" size="sm" onPress={onClearProfile} testID="model-profile-clear">
+              {t("settings.host.agentProfiles.clearBot")}
+            </Button>
+          ) : null}
+          {onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null}
+        </View>
       </View>
     );
   }
@@ -1061,5 +1085,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
+  },
+  paneHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
   },
 }));

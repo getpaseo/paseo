@@ -6,7 +6,7 @@ import type {
   AgentSelectOption,
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
-import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { AgentProfile, BuiltInToolGroup } from "@getpaseo/protocol/messages";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
@@ -96,9 +96,15 @@ export interface AgentProfileFormDisclosure {
 export interface AgentProfileFormState {
   mode: "create" | "edit";
   name: string;
+  isBuiltin: boolean;
   icon: string;
   color: string;
   systemPrompt: string;
+  skills: string[];
+  skillInstructions: string;
+  toolGroups: BuiltInToolGroup[];
+  hasToolGroupRestriction: boolean;
+  placeholder: string;
   notes: string;
   provider: string;
   modelId: string;
@@ -157,6 +163,10 @@ export interface AgentProfileFormModel {
   /** Resolve a request that produced no usable features (provider error). */
   applyControlsUnavailable: (requestKey: string) => void;
   setName: (value: string) => void;
+  toggleSkill: (skill: string) => void;
+  setSkillInstructions: (value: string) => void;
+  toggleToolGroup: (group: BuiltInToolGroup) => void;
+  setPlaceholder: (value: string) => void;
   setAppearance: (value: { icon: string; color: string }) => void;
   setSystemPrompt: (value: string) => void;
   setNotes: (value: string) => void;
@@ -467,6 +477,7 @@ function stableOptionsKey(record: ProviderOptions): string {
 function formDraftFingerprint(state: AgentProfileFormState): string {
   return JSON.stringify([
     state.name.trim(),
+    state.isBuiltin,
     state.icon,
     state.color,
     state.provider,
@@ -474,6 +485,11 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
     state.modeId,
     state.thinkingOptionId,
     state.systemPrompt.trim(),
+    [...state.skills].sort(),
+    state.skillInstructions.trim(),
+    state.hasToolGroupRestriction,
+    [...state.toolGroups].sort(),
+    state.placeholder.trim(),
     state.notes.trim(),
     stableOptionsKey(ownOptionsOf(state)),
   ]);
@@ -482,12 +498,15 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
 function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | null {
   const name = state.name.trim();
   const systemPrompt = state.systemPrompt.trim();
+  const skillInstructions = state.skillInstructions.trim();
+  const placeholder = state.placeholder.trim();
   const notes = state.notes.trim();
   if (!name || !state.provider) {
     return null;
   }
   return {
     name,
+    ...(state.isBuiltin ? { isBuiltin: true } : {}),
     ...(state.icon ? { icon: state.icon } : {}),
     ...(state.color ? { color: state.color } : {}),
     provider: state.provider,
@@ -501,6 +520,10 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     // Always sent, empty included: the daemon treats an omitted `systemPrompt` as a write from
     // an older app and preserves the stored prompt; `""` explicitly clears it.
     systemPrompt,
+    skills: [...state.skills],
+    ...(skillInstructions ? { skillInstructions } : {}),
+    ...(state.hasToolGroupRestriction ? { toolGroups: [...state.toolGroups] } : {}),
+    ...(placeholder ? { placeholder } : {}),
     ...(notes ? { notes } : {}),
   };
 }
@@ -535,9 +558,15 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
   return {
     mode: snapshot.mode,
     name,
+    isBuiltin: profile.isBuiltin === true,
     icon: profile.icon ?? "",
     color: profile.color ?? "",
     systemPrompt: profile.systemPrompt ?? "",
+    skills: [...(profile.skills ?? [])],
+    skillInstructions: profile.skillInstructions ?? "",
+    toolGroups: [...(profile.toolGroups ?? [])],
+    hasToolGroupRestriction: profile.toolGroups !== undefined,
+    placeholder: profile.placeholder ?? "",
     notes: profile.notes ?? "",
     provider,
     modelId,
@@ -859,6 +888,43 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         },
         { userEdit: true },
       ),
+    toggleSkill: (skill) =>
+      publish(
+        (current) => {
+          const selected = current.skills.includes(skill);
+          return {
+            ...current,
+            skills: selected
+              ? current.skills.filter((candidate) => candidate !== skill)
+              : [...current.skills, skill],
+          };
+        },
+        { userEdit: true },
+      ),
+    setSkillInstructions: (value) =>
+      publish((current) => ({ ...current, skillInstructions: value }), { userEdit: true }),
+    toggleToolGroup: (group) =>
+      publish(
+        (current) => {
+          const hasRestriction = current.hasToolGroupRestriction;
+          let groups: BuiltInToolGroup[];
+          if (!hasRestriction) {
+            groups = [group];
+          } else if (current.toolGroups.includes(group)) {
+            groups = current.toolGroups.filter((candidate) => candidate !== group);
+          } else {
+            groups = [...current.toolGroups, group];
+          }
+          return {
+            ...current,
+            hasToolGroupRestriction: true,
+            toolGroups: groups,
+          };
+        },
+        { userEdit: true },
+      ),
+    setPlaceholder: (value) =>
+      publish((current) => ({ ...current, placeholder: value }), { userEdit: true }),
     setAppearance: (value) =>
       publish((current) => ({ ...current, icon: value.icon, color: value.color }), {
         userEdit: true,

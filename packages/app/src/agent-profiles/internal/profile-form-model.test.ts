@@ -96,6 +96,12 @@ describe("openAgentProfileForm", () => {
     const state = model.getState();
 
     expect(state.name).toBe("");
+    expect(state.isBuiltin).toBe(false);
+    expect(state.skills).toEqual([]);
+    expect(state.skillInstructions).toBe("");
+    expect(state.toolGroups).toEqual([]);
+    expect(state.hasToolGroupRestriction).toBe(false);
+    expect(state.placeholder).toBe("");
     expect(state.provider).toBe("");
     expect(state.canSubmit).toBe(false);
     expect(state.submitValue).toBeNull();
@@ -184,7 +190,88 @@ describe("openAgentProfileForm", () => {
       modeId: "read-only",
       options: {},
       systemPrompt: "",
+      skills: [],
     });
+  });
+
+  it("serializes Bot fields cleanly and preserves an empty tool restriction", () => {
+    const model = openWithCatalog({ mode: "create" });
+    model.setName("Video Bot");
+    selectClaude(model);
+    model.toggleSkill("video-studio");
+    model.toggleSkill("video-talkcraft");
+    model.setSkillInstructions("  Build a shot list first.  ");
+    model.setPlaceholder("  Describe your video.  ");
+
+    expect(model.getState().submitValue).toMatchObject({
+      skills: ["video-studio", "video-talkcraft"],
+      skillInstructions: "Build a shot list first.",
+      placeholder: "Describe your video.",
+    });
+    expect(model.getState().submitValue).not.toHaveProperty("toolGroups");
+
+    model.toggleToolGroup("video");
+    expect(model.getState().hasToolGroupRestriction).toBe(true);
+    expect(model.getState().submitValue).toHaveProperty("toolGroups");
+    expect(model.getState().submitValue?.toolGroups).toEqual(["video"]);
+
+    model.toggleToolGroup("video");
+    expect(model.getState().submitValue?.toolGroups).toEqual([]);
+  });
+
+  it("starts the first tool-group toggle from an empty restriction", () => {
+    const model = openWithCatalog({ mode: "create" });
+    model.setName("Video Bot");
+    selectClaude(model);
+
+    model.toggleToolGroup("video");
+    expect(model.getState().toolGroups).toEqual(["video"]);
+
+    model.toggleToolGroup("browser");
+    expect(model.getState().toolGroups).toEqual(["video", "browser"]);
+  });
+
+  it("can clear the last selected tool group as an explicit empty restriction", () => {
+    const model = openWithCatalog({ mode: "create" });
+    model.setName("Video Bot");
+    selectClaude(model);
+
+    model.toggleToolGroup("video");
+    model.toggleToolGroup("video");
+    expect(model.getState().hasToolGroupRestriction).toBe(true);
+    expect(model.getState().toolGroups).toEqual([]);
+    expect(model.getState().submitValue?.toolGroups).toEqual([]);
+  });
+
+  it("seeds and preserves built-in Bot fields on edit", () => {
+    const model = openWithCatalog({
+      mode: "edit",
+      profile: {
+        id: "video-studio",
+        name: "Video Studio",
+        provider: "claude",
+        model: "claude-opus-5",
+        isBuiltin: true,
+        skills: ["video-studio"],
+        skillInstructions: "Use bundled playbooks.",
+        toolGroups: ["video", "browser"],
+        placeholder: "Describe a video",
+      },
+    });
+    expect(model.getState()).toMatchObject({
+      isBuiltin: true,
+      skills: ["video-studio"],
+      skillInstructions: "Use bundled playbooks.",
+      hasToolGroupRestriction: true,
+      toolGroups: ["video", "browser"],
+      placeholder: "Describe a video",
+    });
+    expect(model.getState().submitValue?.isBuiltin).toBe(true);
+
+    model.setSkillInstructions("   ");
+    model.setPlaceholder("   ");
+    expect(model.getState().submitValue).not.toHaveProperty("skillInstructions");
+    expect(model.getState().submitValue).not.toHaveProperty("placeholder");
   });
 
   it("seeds, tracks dirty state, preserves across provider switches, and submits systemPrompt", () => {

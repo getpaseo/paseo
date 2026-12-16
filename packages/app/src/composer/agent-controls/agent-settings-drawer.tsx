@@ -58,6 +58,7 @@ export interface AgentSettingsDrawerProps {
   profiles: AgentProfilePicker | null;
   onSelect: (provider: string, modelId: string) => void;
   onApplyProfile?: (profileId: string) => void;
+  onClearProfile?: () => void;
   onEditProfiles?: () => void;
   onCreateProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditProfile?: (profileId: string) => void;
@@ -87,6 +88,7 @@ export function AgentSettingsDrawer({
   profiles,
   onSelect,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
   onCreateProfile,
   onEditProfile,
@@ -165,6 +167,10 @@ export function AgentSettingsDrawer({
     close();
     onEditProfiles?.();
   }, [close, onEditProfiles]);
+  const handleClearProfile = useCallback(() => {
+    onClearProfile?.();
+    close();
+  }, [close, onClearProfile]);
   const handleCreateProfile = useCallback(
     (seed: AgentProfileSeed) => {
       if (seed.modelId) onSelect(seed.provider, seed.modelId);
@@ -184,6 +190,7 @@ export function AgentSettingsDrawer({
     () => ({
       onSelect: handlePickModel,
       onApplyProfile: handleApplyProfile,
+      onClearProfile: onClearProfile ? handleClearProfile : undefined,
       onEditProfiles: onEditProfiles ? handleEditProfiles : undefined,
       onCreateProfile: onCreateProfile ? handleCreateProfile : undefined,
       onEditProfile: onEditProfile ? handleEditProfile : undefined,
@@ -192,6 +199,7 @@ export function AgentSettingsDrawer({
     }),
     [
       handleApplyProfile,
+      handleClearProfile,
       handleCreateProfile,
       handleEditProfile,
       handleEditProfiles,
@@ -200,6 +208,7 @@ export function AgentSettingsDrawer({
       onCreateProfile,
       onEditProfile,
       onEditProfiles,
+      onClearProfile,
       onRetryProvider,
     ],
   );
@@ -295,6 +304,8 @@ export function AgentSettingsDrawer({
             onToggle={toggleProfiles}
             serverId={serverId}
             onApplyProfile={handleApplyProfile}
+            onClearProfile={handleClearProfile}
+            selectedProfileId={profiles.selectedProfileId}
             onEditProfiles={onEditProfiles ? handleEditProfiles : undefined}
           />
         ) : null}
@@ -310,6 +321,7 @@ export function AgentSettingsDrawer({
     [
       disabled,
       handleApplyProfile,
+      handleClearProfile,
       handleEditProfiles,
       onEditProfiles,
       openModel,

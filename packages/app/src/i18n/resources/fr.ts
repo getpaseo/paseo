@@ -2886,7 +2886,7 @@ export const fr: TranslationResources = {
       connections: "Connexions",
       agents: "Agents",
       tools: "Outils et instructions",
-      agentProfiles: "Profils d’agent",
+      agentProfiles: "Bots et profils",
       metadata: "Métadonnées",
       voice: "Voix",
       workspaces: "Espaces de travail",
@@ -3671,6 +3671,29 @@ export const fr: TranslationResources = {
         systemPromptPlaceholder:
           "Concentre-toi sur la mise en page, l’accessibilité et les jetons de design.",
         systemPromptHint: "S’applique uniquement aux nouveaux agents",
+        builtinBadge: "Intégré",
+        skillsLabel: "Compétences intégrées",
+        skillsHint: "Choisissez les guides Studio intégrés que ce Bot doit utiliser.",
+        skillInstructionsLabel: "Instructions de compétence personnalisées",
+        skillInstructionsHint:
+          "Instructions intégrées au Bot. Elles ne lisent pas ~/.claude/skills.",
+        skillInstructionsPlaceholder:
+          "Décrivez le processus, les critères et le résultat attendus de ce Bot.",
+        toolGroupsLabel: "Groupes d’outils autorisés",
+        toolGroupsHint: "Choisissez les outils Paseo que ce Bot peut utiliser.",
+        placeholderLabel: "Texte indicatif du chat",
+        placeholderHint: "Affiché lorsque ce Bot est actif dans un nouveau chat.",
+        placeholderPlaceholder: "Décrivez ce que ce Bot doit créer",
+        noBotLabel: "Général",
+        noBotHint: "Utiliser le fournisseur et le modèle sans Bot",
+        clearBot: "Retirer le Bot",
+        toolGroupNames: {
+          video: "Vidéo",
+          orchestration: "Orchestration",
+          browser: "Navigateur",
+          schedules: "Planifications",
+          changeRequests: "Demandes de modification",
+        },
         notesLabel: "Quand l’utiliser",
         notesPlaceholder:
           "À utiliser pour le travail sur l’UI : composants, mise en page et design tokens.",

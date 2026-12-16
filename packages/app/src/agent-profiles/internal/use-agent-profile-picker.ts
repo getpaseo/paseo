@@ -21,6 +21,8 @@ import { useAgentProfiles } from "./use-agent-profiles";
 /** The draft composer owns profile application as one state transition. */
 export interface DraftAgentProfileControls {
   applyProfile: (profile: MaterializedAgentProfile) => void;
+  clearProfile?: () => void;
+  selectedProfileId?: string | null;
 }
 
 export type AgentProfileApplyTarget =
@@ -51,7 +53,11 @@ export interface AgentProfilePickerRow {
 
 export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
+  /** The Bot selected for a draft, or the ID last applied to a running agent. */
+  selectedProfileId: string | null;
   applyProfile: (profileId: string) => void;
+  /** Draft-only: return to the provider's normal composer and clear Bot metadata. */
+  clearProfile?: () => void;
   /** What a picked profile configures: a running agent, or the draft of a new one. */
   target: AgentProfileApplyTarget["kind"];
 }
@@ -94,7 +100,8 @@ export function useAgentProfilePicker(
     }
     return selectApplicableProfiles(profiles, availableProviders);
   }, [availableProviders, isSupported, profiles]);
-
+  const selectedProfileId =
+    target.kind === "draft" ? (target.controls.selectedProfileId ?? null) : null;
   const formatFeatureCount = useCallback(
     (count: number) =>
       count === 1
@@ -125,7 +132,6 @@ export function useAgentProfilePicker(
       })),
     [applicableProfiles, entries, formatFeatureCount, systemPromptLabel],
   );
-
   const persistSelection = useCallback(
     (resolved: MaterializedAgentProfile) => {
       void updatePreferences((current) =>
@@ -190,8 +196,24 @@ export function useAgentProfilePicker(
     [applicableProfiles, client, persistSelection, serverId, target, toast],
   );
 
+  const clearProfile = useMemo(() => {
+    if (target.kind !== "draft") {
+      return undefined;
+    }
+    return target.controls.clearProfile;
+  }, [target]);
+
   return useMemo(
-    () => (isSupported && profiles !== null ? { rows, applyProfile, target: target.kind } : null),
-    [applyProfile, isSupported, profiles, rows, target.kind],
+    () =>
+      isSupported && profiles !== null
+        ? {
+            rows,
+            selectedProfileId,
+            applyProfile,
+            ...(clearProfile ? { clearProfile } : {}),
+            target: target.kind,
+          }
+        : null,
+    [applyProfile, clearProfile, isSupported, profiles, rows, selectedProfileId, target.kind],
   );
 }

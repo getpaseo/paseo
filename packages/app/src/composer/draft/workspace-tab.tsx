@@ -47,6 +47,7 @@ import {
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { draftCreationKey } from "@/composer/draft/creation-key";
+import { buildDraftProfileComposerPlaceholder } from "@/composer/draft/agent-profile";
 
 interface AutoSubmitConfig {
   provider: string;
@@ -603,6 +604,7 @@ export function WorkspaceDraftComposer({
         agentControls={composerAgentControls}
         isCompactLayout={isCompactComposerLayout}
         error={formErrorMessage || null}
+        placeholder={buildDraftProfileComposerPlaceholder(composerState.placeholder)}
       />
     </View>
   );

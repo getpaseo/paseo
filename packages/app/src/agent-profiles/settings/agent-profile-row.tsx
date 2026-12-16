@@ -106,6 +106,7 @@ export interface AgentProfileRowProps {
 function AgentProfileRowMenu({
   profileId,
   profileName,
+  isBuiltin,
   isFirst,
   isLast,
   reorderable,
@@ -119,6 +120,7 @@ function AgentProfileRowMenu({
 }: {
   profileId: string;
   profileName: string;
+  isBuiltin: boolean;
   isFirst: boolean;
   isLast: boolean;
   reorderable: boolean;
@@ -188,15 +190,19 @@ function AgentProfileRowMenu({
             ) : null}
           </>
         ) : null}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          destructive
-          leading={removeMenuIcon}
-          onSelect={onRemove}
-          testID={`agent-profile-remove-${profileId}`}
-        >
-          {t("settings.host.agentProfiles.remove")}
-        </DropdownMenuItem>
+        {isBuiltin ? null : (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              destructive
+              leading={removeMenuIcon}
+              onSelect={onRemove}
+              testID={`agent-profile-remove-${profileId}`}
+            >
+              {t("settings.host.agentProfiles.remove")}
+            </DropdownMenuItem>
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -237,9 +243,18 @@ function AgentProfileRowContent({
       <>
         {iconTile}
         <View style={styles.stackedContent}>
-          <Text style={styles.nameText} numberOfLines={1}>
-            {profile.name}
-          </Text>
+          <View style={styles.nameLine}>
+            <Text style={styles.nameText} numberOfLines={1}>
+              {profile.name}
+            </Text>
+            {profile.isBuiltin ? (
+              <View style={styles.builtinBadge}>
+                <Text style={styles.builtinBadgeText}>
+                  {t("settings.host.agentProfiles.builtinBadge")}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text style={styles.stackedSpecText} numberOfLines={1}>
             {fullSummary}
           </Text>
@@ -261,9 +276,18 @@ function AgentProfileRowContent({
     <>
       <View style={styles.colProfile}>
         {iconTile}
-        <Text style={styles.nameText} numberOfLines={1}>
-          {profile.name}
-        </Text>
+        <View style={styles.profileText}>
+          <Text style={styles.nameText} numberOfLines={1}>
+            {profile.name}
+          </Text>
+          {profile.isBuiltin ? (
+            <View style={styles.builtinBadge}>
+              <Text style={styles.builtinBadgeText}>
+                {t("settings.host.agentProfiles.builtinBadge")}
+              </Text>
+            </View>
+          ) : null}
+        </View>
       </View>
       <View style={styles.colRuntime}>
         <View style={styles.modelLine}>
@@ -429,6 +453,7 @@ export function AgentProfileRow({
             <AgentProfileRowMenu
               profileId={profile.id}
               profileName={profile.name}
+              isBuiltin={profile.isBuiltin === true}
               isFirst={isFirst}
               isLast={isLast}
               reorderable={reorderable}
@@ -564,6 +589,28 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.normal,
+  },
+  profileText: {
+    flexShrink: 1,
+    minWidth: 0,
+    gap: theme.spacing[0.5],
+  },
+  nameLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
+  builtinBadge: {
+    alignSelf: "flex-start",
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface3,
+  },
+  builtinBadgeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   modelLine: {
     flexDirection: "row",

@@ -145,6 +145,10 @@ interface ControlledAgentControlsProps {
   modelSelectorProviders?: ProviderSelectorProvider[];
   agentProfiles?: AgentProfilePicker | null;
   onApplyAgentProfile?: (profileId: string) => void;
+  onClearAgentProfile?: () => void;
+  onAgentProfileUserSelection?: () => void;
+  shouldRecordAgentProfileUserSelection?: boolean;
+  selectedAgentProfileId?: string | null;
   onEditAgentProfiles?: () => void;
   onCreateAgentProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditAgentProfile?: (profileId: string) => void;
@@ -177,6 +181,9 @@ export interface DraftAgentControlsProps {
   selectedThinkingOptionId: string;
   onSelectThinkingOption: (thinkingOptionId: string) => void;
   onApplyAgentProfile: DraftAgentProfileControls["applyProfile"];
+  onClearAgentProfile?: DraftAgentProfileControls["clearProfile"];
+  selectedAgentProfileId?: string | null;
+  shouldRecordAgentProfileUserSelection?: boolean;
   /** The controls the daemon described for the draft; absent until it answers. */
   optionControls?: ComposerOptionControls;
   /** What the draft will create with, edits included, whether or not the daemon has answered. */
@@ -478,6 +485,7 @@ function ControlledAgentControls({
   modelSelectorProviders,
   agentProfiles = null,
   onApplyAgentProfile,
+  onClearAgentProfile,
   onEditAgentProfiles,
   onCreateAgentProfile,
   onEditAgentProfile,
@@ -707,6 +715,7 @@ function ControlledAgentControls({
             effortKeys={effortKeys}
             featureItems={items.features}
             onApplyAgentProfile={onApplyAgentProfile}
+            onClearAgentProfile={onClearAgentProfile}
             onEditAgentProfiles={onEditAgentProfiles}
             onCreateAgentProfile={onCreateAgentProfile}
             onEditAgentProfile={onEditAgentProfile}
@@ -740,6 +749,7 @@ function ControlledAgentControls({
             effortKeys={effortKeys}
             featureItems={items.features}
             onApplyAgentProfile={onApplyAgentProfile}
+            onClearAgentProfile={onClearAgentProfile}
             onEditAgentProfiles={onEditAgentProfiles}
             onCreateAgentProfile={onCreateAgentProfile}
             onEditAgentProfile={onEditAgentProfile}
@@ -781,6 +791,7 @@ interface AgentControlsContentProps {
   effortKeys: ReturnType<typeof useShortcutKeys>;
   featureItems: ComposerControlItem[];
   onApplyAgentProfile?: (profileId: string) => void;
+  onClearAgentProfile?: () => void;
   onEditAgentProfiles?: () => void;
   onCreateAgentProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditAgentProfile?: (profileId: string) => void;
@@ -821,6 +832,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     effortKeys,
     featureItems,
     onApplyAgentProfile,
+    onClearAgentProfile,
     onEditAgentProfiles,
     onCreateAgentProfile,
     onEditAgentProfile,
@@ -873,6 +885,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             onSelect={handleDesktopModelSelect}
             profiles={agentProfiles}
             onApplyProfile={onApplyAgentProfile}
+            onClearProfile={onClearAgentProfile}
             onEditProfiles={onEditAgentProfiles}
             onCreateProfile={onCreateAgentProfile}
             onEditProfile={onEditAgentProfile}
@@ -966,6 +979,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     effortKeys,
     featureItems,
     onApplyAgentProfile,
+    onClearAgentProfile,
     onEditAgentProfiles,
     onCreateAgentProfile,
     onEditAgentProfile,
@@ -1006,6 +1020,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       onSelect={handleSheetModelSelect}
       profiles={agentProfiles}
       onApplyProfile={onApplyAgentProfile}
+      onClearProfile={onClearAgentProfile}
       onEditProfiles={onEditAgentProfiles}
       onCreateProfile={onCreateAgentProfile}
       onEditProfile={onEditAgentProfile}
@@ -1723,6 +1738,9 @@ export function DraftAgentControls({
   selectedThinkingOptionId,
   onSelectThinkingOption,
   onApplyAgentProfile,
+  onClearAgentProfile,
+  selectedAgentProfileId,
+  shouldRecordAgentProfileUserSelection,
   optionControls,
   options,
   onSetOption,
@@ -1763,9 +1781,11 @@ export function DraftAgentControls({
       kind: "draft",
       controls: {
         applyProfile: onApplyAgentProfile,
+        ...(onClearAgentProfile ? { clearProfile: onClearAgentProfile } : {}),
+        selectedProfileId: selectedAgentProfileId,
       },
     }),
-    [onApplyAgentProfile],
+    [onApplyAgentProfile, onClearAgentProfile, selectedAgentProfileId],
   );
   const agentProfiles = useAgentProfilePicker({
     serverId: modelSelectorServerId,
@@ -1779,6 +1799,27 @@ export function DraftAgentControls({
   const profileEditor = useAgentProfileEditor(modelSelectorServerId);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
+  const selectProfileEndingMode = useCallback(
+    (modeId: string) => {
+      onSelectMode(modeId);
+    },
+    [onSelectMode],
+  );
+  const selectProfileEndingModel = useCallback(
+    (modelId: string) => {
+      onSelectModel(modelId);
+    },
+    [onSelectModel],
+  );
+  const selectProfileEndingProviderAndModel = useCallback(
+    (provider: AgentProvider, modelId: string) => {
+      return onSelectProviderAndModel(provider, modelId);
+    },
+    [onSelectProviderAndModel],
+  );
+  const handleAgentProfileUserSelection = useCallback(() => {
+    onSetMetadata({ agentProfileId: "none", botSkills: null });
+  }, [onSetMetadata]);
   const modeControl = useMemo<AgentModeControlValue | null>(
     () =>
       selectedProvider && modeOptions.length > 0
@@ -1787,11 +1828,18 @@ export function DraftAgentControls({
             providerDefinitions,
             modeOptions,
             selectedModeId: selectedMode,
-            onSelectMode,
+            onSelectMode: selectProfileEndingMode,
             disabled,
           }
         : null,
-    [selectedProvider, providerDefinitions, modeOptions, selectedMode, onSelectMode, disabled],
+    [
+      disabled,
+      modeOptions,
+      providerDefinitions,
+      selectedMode,
+      selectedProvider,
+      selectProfileEndingMode,
+    ],
   );
 
   const disabledRef = useRef(disabled);
@@ -1809,9 +1857,9 @@ export function DraftAgentControls({
         thinking: effectiveSelectedThinkingOption ?? null,
         options,
         metadata,
-        onSelectProviderAndModel,
-        onSelectModel,
-        onSelectMode,
+        onSelectProviderAndModel: selectProfileEndingProviderAndModel,
+        onSelectModel: selectProfileEndingModel,
+        onSelectMode: selectProfileEndingMode,
         onSelectThinkingOption,
         onSetOption,
         onSetMetadata,
@@ -1822,9 +1870,9 @@ export function DraftAgentControls({
       isLocked,
       effectiveSelectedThinkingOption,
       metadata,
-      onSelectMode,
-      onSelectModel,
-      onSelectProviderAndModel,
+      selectProfileEndingMode,
+      selectProfileEndingModel,
+      selectProfileEndingProviderAndModel,
       onSelectThinkingOption,
       onSetMetadata,
       onSetOption,
@@ -1905,6 +1953,10 @@ export function DraftAgentControls({
               isModelLoading={isAllModelsLoading}
               agentProfiles={agentProfiles}
               onApplyAgentProfile={agentProfiles?.applyProfile}
+              onClearAgentProfile={agentProfiles?.clearProfile}
+              selectedAgentProfileId={selectedAgentProfileId}
+              onAgentProfileUserSelection={handleAgentProfileUserSelection}
+              shouldRecordAgentProfileUserSelection={shouldRecordAgentProfileUserSelection}
               onEditAgentProfiles={handleEditAgentProfiles}
               onCreateAgentProfile={profileActions.create}
               onEditAgentProfile={profileActions.edit}

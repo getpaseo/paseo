@@ -1,4 +1,4 @@
-import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages";
+import type { AgentConfigApply, AgentProfile, BuiltInToolGroup } from "@getpaseo/protocol/messages";
 
 /**
  * A profile with its blank fields resolved away. Storage keeps every field
@@ -7,6 +7,8 @@ import type { AgentConfigApply, AgentProfile } from "@getpaseo/protocol/messages
  * every consumer would otherwise re-derive the same trim-and-drop rules.
  */
 export interface MaterializedAgentProfile {
+  id?: string;
+  isBuiltin?: boolean;
   provider: string;
   /** Empty when the profile names no model, meaning "leave the model alone". */
   modelId: string;
@@ -15,6 +17,10 @@ export interface MaterializedAgentProfile {
   options: Record<string, unknown>;
   /** Creation-only; empty when unset. Ignored when applying to a running agent. */
   systemPrompt: string;
+  skills: string[];
+  skillInstructions: string;
+  toolGroups?: BuiltInToolGroup[];
+  placeholder: string;
 }
 
 function trimmed(value: string | undefined): string {
@@ -23,12 +29,18 @@ function trimmed(value: string | undefined): string {
 
 export function materializeAgentProfile(profile: AgentProfile): MaterializedAgentProfile {
   return {
+    id: profile.id,
+    ...(profile.isBuiltin === undefined ? {} : { isBuiltin: profile.isBuiltin }),
     provider: trimmed(profile.provider),
     modelId: trimmed(profile.model),
     modeId: trimmed(profile.modeId),
     thinkingOptionId: trimmed(profile.thinkingOptionId),
     options: profile.options ?? {},
     systemPrompt: trimmed(profile.systemPrompt),
+    skills: [...(profile.skills ?? [])],
+    skillInstructions: trimmed(profile.skillInstructions),
+    ...(profile.toolGroups ? { toolGroups: [...profile.toolGroups] } : {}),
+    placeholder: trimmed(profile.placeholder),
   };
 }
 

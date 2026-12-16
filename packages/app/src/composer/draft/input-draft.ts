@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { BUILTIN_VIDEO_BOT_ID } from "@getpaseo/protocol/messages";
 import type { UserComposerAttachment } from "@/attachments/types";
+import { useAgentProfiles } from "@/agent-profiles";
+import { materializeAgentProfile } from "@/agent-profiles/internal/materialize-profile";
 import type { TextReplacement } from "@/composer/types";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import type { DraftCommandTarget } from "@/agent-commands";
@@ -27,6 +30,12 @@ import { useDraftStore, type DraftInput } from "@/stores/draft-store";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
+import {
+  buildDraftAgentProfileMetadata,
+  GENERAL_BOT_ID,
+  readActiveDraftAgentProfile,
+  resolveActiveDraftAgentProfile,
+} from "@/composer/draft/agent-profile";
 
 const NO_METADATA: Record<string, JsonValue> = {};
 
@@ -57,6 +66,8 @@ type DraftComposerState = UseAgentFormStateResult & {
   providerOptions: Record<string, unknown> | undefined;
   /** What plugins set on the agent this draft creates. */
   metadata: Record<string, JsonValue>;
+  activeAgentProfile: ReturnType<typeof readActiveDraftAgentProfile>;
+  placeholder: string | null;
   agentControls: DraftAgentControlsProps;
   commandDraft: DraftCommandTarget;
 };
@@ -195,6 +206,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       useDraftStore.getState().patchDraftMetadata({ draftKey, patch }),
     [draftKey],
   );
+  const { profiles: agentProfiles } = useAgentProfiles(formState.selectedServerId);
 
   const getRevision = useCallback(
     () => useDraftStore.getState().getDraftRevision(draftKey),
@@ -301,13 +313,46 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     initialOptions: composerOptions?.initialProviderOptions,
   });
 
+  const activeAgentProfile = useMemo(
+    () => readActiveDraftAgentProfile(agentProfiles, metadata),
+    [agentProfiles, metadata],
+  );
+  useEffect(() => {
+    const profile = resolveActiveDraftAgentProfile(agentProfiles, metadata);
+    if (!profile) {
+      return;
+    }
+    const metadataProfileId =
+      typeof metadata.agentProfileId === "string" ? metadata.agentProfileId : null;
+    const defaultApplied = metadataProfileId === null && profile.id === BUILTIN_VIDEO_BOT_ID;
+    if (metadataProfileId === profile.id) {
+      return;
+    }
+    const active = readActiveDraftAgentProfile(agentProfiles, metadata);
+    if (!active) {
+      return;
+    }
+    if (defaultApplied) {
+      formState.applyProfileFromUser(materializeAgentProfile(profile));
+    }
+    applyProfileOptions({ provider: profile.provider, options: profile.options ?? {} });
+    setMetadata(buildDraftAgentProfileMetadata(active));
+  }, [agentProfiles, applyProfileOptions, formState, metadata, setMetadata]);
+
   const applyDraftAgentProfile = useCallback(
     (profile: Parameters<typeof formState.applyProfileFromUser>[0]) => {
       formState.applyProfileFromUser(profile);
       applyProfileOptions({ provider: profile.provider, options: profile.options });
+      setMetadata({
+        agentProfileId: profile.id ?? GENERAL_BOT_ID,
+        botSkills: profile.skills,
+      });
     },
-    [applyProfileOptions, formState],
+    [applyProfileOptions, formState, setMetadata],
   );
+  const clearDraftAgentProfile = useCallback(() => {
+    setMetadata({ agentProfileId: GENERAL_BOT_ID, botSkills: null });
+  }, [setMetadata]);
   const setDraftThinking = useCallback(
     (thinkingOptionId: string) =>
       formState.setThinkingOptionFromUser(thinkingOptionId, retainLegacyUltracode()),
@@ -349,6 +394,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       effectiveThinkingOptionId,
       providerOptions: draftOptions,
       metadata,
+      activeAgentProfile,
+      placeholder: activeAgentProfile?.placeholder ?? null,
       agentControls: buildDraftAgentControls({
         formState: draftForm,
         effectiveModelId,
@@ -356,6 +403,10 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         options: draftShownOptions,
         onSetOption: setDraftOption,
         onApplyAgentProfile: applyDraftAgentProfile,
+        onClearAgentProfile: clearDraftAgentProfile,
+        selectedAgentProfileId: activeAgentProfile?.id ?? null,
+        shouldRecordAgentProfileUserSelection:
+          typeof metadata.agentProfileId === "string" && activeAgentProfile !== null,
         context: composerOptions.context ?? "draft",
         metadata,
         onSetMetadata: setMetadata,
@@ -374,6 +425,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     setDraftOption,
     setDraftThinking,
     applyDraftAgentProfile,
+    clearDraftAgentProfile,
+    activeAgentProfile,
     formState,
     metadata,
     setMetadata,

@@ -400,7 +400,7 @@ function useAgentProfileRosterActions({
   const handleRemove = useCallback(
     (id: string) => {
       const profile = profiles?.find((entry) => entry.id === id);
-      if (!profile) {
+      if (!profile || profile.isBuiltin) {
         return;
       }
       const confirmAndRemove = async () => {

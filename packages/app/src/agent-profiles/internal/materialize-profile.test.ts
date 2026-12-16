@@ -20,20 +20,31 @@ describe("materializeAgentProfile", () => {
     expect(
       materializeAgentProfile(
         profile({
+          isBuiltin: true,
           model: "claude-opus-5",
           modeId: "plan",
           thinkingOptionId: "think-hard",
           options: { web_search: true },
           systemPrompt: "  Focus on UI tokens.  ",
+          skills: ["video-studio", "video-talkcraft"],
+          skillInstructions: "  Use storyboard beats.  ",
+          toolGroups: ["video", "browser"],
+          placeholder: "  Describe the video.  ",
         }),
       ),
     ).toEqual({
+      id: "ui-work",
+      isBuiltin: true,
       provider: "claude",
       modelId: "claude-opus-5",
       modeId: "plan",
       thinkingOptionId: "think-hard",
       options: { web_search: true },
       systemPrompt: "Focus on UI tokens.",
+      skills: ["video-studio", "video-talkcraft"],
+      skillInstructions: "Use storyboard beats.",
+      toolGroups: ["video", "browser"],
+      placeholder: "Describe the video.",
     });
   });
 
@@ -41,12 +52,16 @@ describe("materializeAgentProfile", () => {
     expect(
       materializeAgentProfile(profile({ model: "   ", modeId: "", systemPrompt: "   " })),
     ).toEqual({
+      id: "ui-work",
       provider: "claude",
       modelId: "",
       modeId: "",
       thinkingOptionId: "",
       options: {},
       systemPrompt: "",
+      skills: [],
+      skillInstructions: "",
+      placeholder: "",
     });
   });
 

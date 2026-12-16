@@ -7,11 +7,17 @@ import type {
   AgentProvider,
   ProviderOptions,
 } from "@getpaseo/protocol/agent-types";
+import {
+  BUNDLED_STUDIO_SKILLS,
+  BUILTIN_TOOL_GROUPS,
+  type BuiltInToolGroup,
+} from "@getpaseo/protocol/messages";
 import { readSelectOption, readToggleOption } from "@/agent-controls/option-controls";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import {
   SettingsCard,
   SettingsCollapsibleRow,
+  SettingsRow,
   SettingsSelect,
   SettingsSwitch,
 } from "@/components/settings";
@@ -19,6 +25,7 @@ import type { ControlSize } from "@/components/ui/control-geometry";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { Switch } from "@/components/ui/switch";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import {
   SelectField,
@@ -41,6 +48,63 @@ import { AgentProfileIconButton } from "./agent-profile-appearance-field";
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
 const UNSET_VALUE = "";
+const TOOL_GROUP_LABEL_KEYS = {
+  video: "video",
+  orchestration: "orchestration",
+  browser: "browser",
+  schedules: "schedules",
+  changeRequests: "changeRequests",
+} as const satisfies Record<BuiltInToolGroup, string>;
+
+function SkillToggleRow({
+  model,
+  skill,
+  selected,
+  disabled,
+}: {
+  model: AgentProfileFormModel;
+  skill: string;
+  selected: boolean;
+  disabled: boolean;
+}): ReactElement {
+  const handleToggle = useCallback(() => model.toggleSkill(skill), [model, skill]);
+  return (
+    <SettingsRow label={skill} testID={`agent-profile-skill-${skill}`}>
+      <Switch
+        value={selected}
+        onValueChange={handleToggle}
+        disabled={disabled}
+        accessibilityLabel={skill}
+      />
+    </SettingsRow>
+  );
+}
+
+function ToolGroupToggleRow({
+  model,
+  group,
+  selected,
+  disabled,
+}: {
+  model: AgentProfileFormModel;
+  group: BuiltInToolGroup;
+  selected: boolean;
+  disabled: boolean;
+}): ReactElement {
+  const { t } = useTranslation();
+  const label = t(`settings.host.agentProfiles.toolGroupNames.${TOOL_GROUP_LABEL_KEYS[group]}`);
+  const handleToggle = useCallback(() => model.toggleToolGroup(group), [group, model]);
+  return (
+    <SettingsRow label={label} testID={`agent-profile-tool-group-${group}`}>
+      <Switch
+        value={selected}
+        onValueChange={handleToggle}
+        disabled={disabled}
+        accessibilityLabel={label}
+      />
+    </SettingsRow>
+  );
+}
 
 function toSelectOptions(options: AgentProfileFormOption[]): SelectFieldOption<string>[] {
   return options.map((option) => ({
@@ -219,6 +283,29 @@ function AgentProfileAdvancedFields({
       ) : null,
     [state.controlsPending],
   );
+  const skillRows = BUNDLED_STUDIO_SKILLS.map((skill) => {
+    return (
+      <SkillToggleRow
+        key={skill}
+        model={model}
+        skill={skill}
+        selected={state.skills.includes(skill)}
+        disabled={state.isSubmitting}
+      />
+    );
+  });
+
+  const toolGroupRows = BUILTIN_TOOL_GROUPS.map((group) => {
+    return (
+      <ToolGroupToggleRow
+        key={group}
+        model={model}
+        group={group}
+        selected={state.toolGroups.includes(group)}
+        disabled={state.isSubmitting}
+      />
+    );
+  });
 
   return (
     <>
@@ -246,6 +333,59 @@ function AgentProfileAdvancedFields({
         onSelectChange={onThinkingSelectChange}
         onSegmentChange={onThinkingSegmentChange}
       />
+
+      <Field
+        label={t("settings.host.agentProfiles.skillsLabel")}
+        hint={t("settings.host.agentProfiles.skillsHint")}
+        testID="agent-profile-skills-field"
+      >
+        <SettingsCard testID="agent-profile-skills-card">{skillRows}</SettingsCard>
+      </Field>
+
+      {!state.isBuiltin ? (
+        <Field
+          label={t("settings.host.agentProfiles.skillInstructionsLabel")}
+          hint={t("settings.host.agentProfiles.skillInstructionsHint")}
+          testID="agent-profile-skill-instructions-field"
+        >
+          <FormTextInput
+            initialValue={state.skillInstructions}
+            onChangeText={model.setSkillInstructions}
+            placeholder={t("settings.host.agentProfiles.skillInstructionsPlaceholder")}
+            multiline
+            numberOfLines={5}
+            style={styles.multilineInput}
+            editable={!state.isSubmitting}
+            size={controlSize}
+            accessibilityLabel={t("settings.host.agentProfiles.skillInstructionsLabel")}
+            testID="agent-profile-skill-instructions-input"
+          />
+        </Field>
+      ) : null}
+
+      <Field
+        label={t("settings.host.agentProfiles.toolGroupsLabel")}
+        hint={t("settings.host.agentProfiles.toolGroupsHint")}
+        testID="agent-profile-tool-groups-field"
+      >
+        <SettingsCard testID="agent-profile-tool-groups-card">{toolGroupRows}</SettingsCard>
+      </Field>
+
+      <Field
+        label={t("settings.host.agentProfiles.placeholderLabel")}
+        hint={t("settings.host.agentProfiles.placeholderHint")}
+        testID="agent-profile-placeholder-field"
+      >
+        <FormTextInput
+          initialValue={state.placeholder}
+          onChangeText={model.setPlaceholder}
+          placeholder={t("settings.host.agentProfiles.placeholderPlaceholder")}
+          editable={!state.isSubmitting}
+          size={controlSize}
+          accessibilityLabel={t("settings.host.agentProfiles.placeholderLabel")}
+          testID="agent-profile-placeholder-input"
+        />
+      </Field>
 
       <Field
         label={t("settings.host.agentProfiles.systemPromptLabel")}
@@ -458,7 +598,19 @@ export function AgentProfileFormFields({
     if (state.systemPrompt.trim()) {
       parts.push(t("settings.host.agentProfiles.systemPromptLabel"));
     }
-    if (!state.notes.trim() && !state.systemPrompt.trim() && hasRuntimeDefaults) {
+    if (state.skills.length > 0) {
+      parts.push(t("settings.host.agentProfiles.skillsLabel"));
+    }
+    if (state.hasToolGroupRestriction) {
+      parts.push(t("settings.host.agentProfiles.toolGroupsLabel"));
+    }
+    if (
+      !state.notes.trim() &&
+      !state.systemPrompt.trim() &&
+      state.skills.length === 0 &&
+      !state.hasToolGroupRestriction &&
+      hasRuntimeDefaults
+    ) {
       parts.push(t("settings.host.agentProfiles.addRoutingNoteShort"));
     }
     return parts.join(" · ");
@@ -467,6 +619,8 @@ export function AgentProfileFormFields({
     state.controls.length,
     state.modeDisplay?.label,
     state.notes,
+    state.hasToolGroupRestriction,
+    state.skills.length,
     state.systemPrompt,
     state.thinkingDisplay?.label,
     t,
@@ -531,6 +685,13 @@ export function AgentProfileFormFields({
               accessibilityLabel={t("settings.host.agentProfiles.nameLabel")}
               testID="agent-profile-name-input"
             />
+            {state.isBuiltin ? (
+              <View style={styles.builtinBadge} testID="agent-profile-builtin-badge">
+                <Text style={styles.builtinBadgeText}>
+                  {t("settings.host.agentProfiles.builtinBadge")}
+                </Text>
+              </View>
+            ) : null}
           </View>
         </View>
       </Field>
@@ -570,6 +731,18 @@ const styles = StyleSheet.create((theme) => ({
   nameInputWrap: {
     flex: 1,
     minWidth: 0,
+  },
+  builtinBadge: {
+    alignSelf: "flex-start",
+    marginTop: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface3,
+  },
+  builtinBadgeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   collapsibleFields: {
     padding: theme.spacing[4],

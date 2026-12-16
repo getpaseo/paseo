@@ -8,6 +8,7 @@ import Layers from "lucide-react-native/icons/layers";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
+import { Button } from "@/components/ui/button";
 import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
 import {
   MODEL_PICKER_HEADING_HEIGHT,
@@ -478,14 +479,18 @@ export function CollapsibleProfilesCard({
   onToggle,
   serverId,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
+  selectedProfileId,
 }: {
   profiles: readonly AgentProfilePickerRow[];
   expanded: boolean;
   onToggle: () => void;
   serverId: string | null;
   onApplyProfile?: (profileId: string) => void;
+  onClearProfile?: () => void;
   onEditProfiles?: () => void;
+  selectedProfileId?: string | null;
 }) {
   const { t } = useTranslation();
   const items = useMemo(
@@ -496,10 +501,11 @@ export function CollapsibleProfilesCard({
     () => ({
       onSelect: noop,
       onApplyProfile,
+      onClearProfile,
       onEditProfiles,
       isRetryingProvider: false,
     }),
-    [onApplyProfile, onEditProfiles],
+    [onApplyProfile, onClearProfile, onEditProfiles],
   );
   const emptyLookup = useMemo(() => new Map<string, AgentProfilePickerRow[]>(), []);
   const renderItem = useCallback(
@@ -523,8 +529,23 @@ export function CollapsibleProfilesCard({
     [],
   );
   const trailingAction = useMemo(
-    () => (expanded && onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null),
-    [expanded, onEditProfiles],
+    () =>
+      expanded && (onClearProfile || onEditProfiles) ? (
+        <View style={styles.profileHeaderActions}>
+          {onClearProfile ? (
+            <Button
+              variant={selectedProfileId === null ? "secondary" : "ghost"}
+              size="sm"
+              onPress={onClearProfile}
+              testID="agent-controls-profile-clear"
+            >
+              {t("settings.host.agentProfiles.noBotLabel")}
+            </Button>
+          ) : null}
+          {onEditProfiles ? <EditProfilesButton onPress={onEditProfiles} /> : null}
+        </View>
+      ) : null,
+    [expanded, onClearProfile, onEditProfiles, selectedProfileId, t],
   );
   const viewportHeight = computeBoundedListHeight(items.length);
 
@@ -1097,6 +1118,11 @@ const styles = StyleSheet.create((theme) => ({
     // Matches the card inset (`styles.sections` / `styles.listCardPage`) so the search box shares
     // its outer left and right rails with the provider cards above it.
     paddingHorizontal: theme.spacing[4],
+  },
+  profileHeaderActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
   },
 }));
 

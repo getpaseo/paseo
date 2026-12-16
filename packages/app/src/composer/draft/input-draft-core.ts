@@ -26,6 +26,9 @@ export function buildDraftAgentControls(input: {
   options: DraftAgentControlsProps["options"];
   onSetOption: DraftAgentControlsProps["onSetOption"];
   onApplyAgentProfile: DraftAgentControlsProps["onApplyAgentProfile"];
+  onClearAgentProfile?: DraftAgentControlsProps["onClearAgentProfile"];
+  selectedAgentProfileId?: string | null;
+  shouldRecordAgentProfileUserSelection?: boolean;
   onDropdownClose?: DraftAgentControlsProps["onDropdownClose"];
   context: NonNullable<DraftAgentControlsProps["context"]>;
   metadata: Record<string, JsonValue>;
@@ -37,6 +40,9 @@ export function buildDraftAgentControls(input: {
     options,
     onSetOption,
     onApplyAgentProfile,
+    onClearAgentProfile,
+    selectedAgentProfileId,
+    shouldRecordAgentProfileUserSelection,
     onDropdownClose,
     context,
     metadata,
@@ -60,6 +66,9 @@ export function buildDraftAgentControls(input: {
     selectedThinkingOptionId: formState.selectedThinkingOptionId,
     onSelectThinkingOption: formState.setThinkingOptionFromUser,
     onApplyAgentProfile,
+    ...(onClearAgentProfile ? { onClearAgentProfile } : {}),
+    selectedAgentProfileId,
+    shouldRecordAgentProfileUserSelection,
     optionControls,
     options,
     onSetOption,

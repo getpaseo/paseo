@@ -172,7 +172,7 @@ function AgentProfileEditModalContent({
     () => (
       <View style={styles.footer}>
         <View style={styles.footerStart}>
-          {mode === "edit" && profile && onRemove ? (
+          {mode === "edit" && profile && onRemove && !profile.isBuiltin ? (
             <Button
               variant="outline"
               onPress={handleRemove}

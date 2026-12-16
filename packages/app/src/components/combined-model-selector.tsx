@@ -48,6 +48,7 @@ interface CombinedModelSelectorProps {
   isLoading: boolean;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
+  onClearProfile?: () => void;
   onEditProfiles?: () => void;
   onCreateProfile?: (seed: AgentProfileSeed) => Promise<AgentProfile | null> | void;
   onEditProfile?: (profileId: string) => void;
@@ -101,6 +102,7 @@ function DesktopCombinedModelSelector({
   isLoading,
   profiles = null,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
   onCreateProfile,
   onEditProfile,
@@ -135,6 +137,7 @@ function DesktopCombinedModelSelector({
     onOpenChange: handleOpenChange,
     onSelect,
     onApplyProfile,
+    onClearProfile,
     onEditProfiles,
     onCreateProfile,
     onEditProfile,
@@ -175,6 +178,7 @@ function DesktopCombinedModelSelector({
         serverId={serverId}
         onSelect={actions.handleSelect}
         onApplyProfile={actions.handleApplyProfile}
+        onClearProfile={actions.handleClearProfile}
         onEditProfiles={onEditProfiles ? actions.handleEditProfiles : undefined}
         onCreateProfile={onCreateProfile ? actions.handleCreateProfile : undefined}
         onEditProfile={onEditProfile ? actions.handleEditProfile : undefined}
@@ -194,6 +198,7 @@ function CompactCombinedModelSelector({
   isLoading,
   profiles = null,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
   onCreateProfile,
   onEditProfile,
@@ -251,6 +256,7 @@ function CompactCombinedModelSelector({
     onOpenChange: handleOpenChange,
     onSelect,
     onApplyProfile,
+    onClearProfile,
     onEditProfiles,
     onCreateProfile,
     onEditProfile,
@@ -259,6 +265,7 @@ function CompactCombinedModelSelector({
     () => ({
       onSelect: actions.handleSelect,
       onApplyProfile: actions.handleApplyProfile,
+      onClearProfile: actions.handleClearProfile,
       onEditProfiles: onEditProfiles ? actions.handleEditProfiles : undefined,
       onCreateProfile: onCreateProfile ? actions.handleCreateProfile : undefined,
       onEditProfile: onEditProfile ? actions.handleEditProfile : undefined,
@@ -352,12 +359,18 @@ function useModelSelectorActions({
   onOpenChange,
   onSelect,
   onApplyProfile,
+  onClearProfile,
   onEditProfiles,
   onCreateProfile,
   onEditProfile,
 }: Pick<
   CombinedModelSelectorProps,
-  "onSelect" | "onApplyProfile" | "onEditProfiles" | "onCreateProfile" | "onEditProfile"
+  | "onSelect"
+  | "onApplyProfile"
+  | "onClearProfile"
+  | "onEditProfiles"
+  | "onCreateProfile"
+  | "onEditProfile"
 > & { onOpenChange: (open: boolean) => void }) {
   const handleSelect = useCallback(
     (provider: string, modelId: string) => {
@@ -377,6 +390,10 @@ function useModelSelectorActions({
     onOpenChange(false);
     onEditProfiles?.();
   }, [onEditProfiles, onOpenChange]);
+  const handleClearProfile = useCallback(() => {
+    onClearProfile?.();
+    onOpenChange(false);
+  }, [onClearProfile, onOpenChange]);
   const handleCreateProfile = useCallback(
     (seed: AgentProfileSeed) => {
       if (seed.modelId) {
@@ -397,6 +414,7 @@ function useModelSelectorActions({
   return {
     handleSelect,
     handleApplyProfile,
+    handleClearProfile,
     handleEditProfiles,
     handleCreateProfile,
     handleEditProfile,
