@@ -1,3 +1,4 @@
+import { shouldRenderImageDiff } from "../image-diff/file-type";
 import { lineNumberGutterWidth } from "@/components/code-insets";
 import { findClusterBreak } from "@marijn/find-cluster-break";
 import {
@@ -228,6 +229,23 @@ function appendNewFileRows(candidate: {
   bodyTop: number;
   gutterWidth: number;
 }): FileRowsResult {
+  if (shouldRenderImageDiff(candidate.file)) {
+    // Allow space for both side-by-side (360) and stacked compact (480) image cards
+    const height = 480;
+    candidate.rows.push({
+      kind: "status",
+      index: candidate.rows.length,
+      fileIndex: candidate.fileIndex,
+      path: candidate.file.path,
+      top: candidate.bodyTop,
+      height,
+      label: "",
+    });
+    return {
+      bottom: candidate.bodyTop + height + DIFF_BODY_BORDER_HEIGHT,
+      maximumHorizontalOverflow: 0,
+    };
+  }
   if (candidate.file.status === "binary" || candidate.file.status === "too_large") {
     const height = candidate.input.typography.lineHeight + 24;
     candidate.rows.push({
