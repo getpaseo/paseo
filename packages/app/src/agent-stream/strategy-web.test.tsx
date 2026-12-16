@@ -1765,4 +1765,58 @@ describe("createWebStreamStrategy", () => {
       ),
     ).toEqual(["client-queued-1", "client-direct-2"]);
   });
+
+  it("reports initial history visibility again when the stream switches agents", () => {
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const input: Omit<StreamRenderInput, "agentId"> = {
+      segments: { historyVirtualized: [], historyMounted: [], liveHead: [] },
+      boundary: {
+        hasVirtualizedHistory: false,
+        hasMountedHistory: false,
+        hasLiveHead: false,
+      },
+      renderers: createRenderers(() => {}),
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearBottomChange: () => {},
+      onNearHistoryStart: async () => true,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    };
+    const draftVisibility = vi.fn();
+    const agentVisibility = vi.fn();
+
+    act(() =>
+      root?.render(
+        strategy.render({
+          ...input,
+          agentId: "draft-tab",
+          onInitialHistoryVisibilityChange: draftVisibility,
+        }),
+      ),
+    );
+    expect(draftVisibility).toHaveBeenLastCalledWith(true);
+
+    act(() =>
+      root?.render(
+        strategy.render({
+          ...input,
+          agentId: "agent-1",
+          onInitialHistoryVisibilityChange: agentVisibility,
+        }),
+      ),
+    );
+    expect(agentVisibility).toHaveBeenLastCalledWith(true);
+  });
 });
