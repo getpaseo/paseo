@@ -17,6 +17,7 @@ import {
   useSheetPaneHostIfAny,
 } from "@/screens/workspace/sheet-pane";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
+import { useWorkspaceRef } from "@/workspace/context";
 
 const NO_SHEETS: readonly SheetTab[] = [];
 
@@ -40,15 +41,11 @@ interface SheetTabSheetProps {
  */
 export function SheetTabs({ onCloseTab }: SheetTabsProps) {
   const host = useSheetPaneHostIfAny();
-  return host ? (
-    <WorkspaceSheetTabs workspaceKey={host.workspaceKey} onCloseTab={onCloseTab} />
-  ) : null;
+  return host ? <WorkspaceSheetTabs onCloseTab={onCloseTab} /> : null;
 }
 
-function WorkspaceSheetTabs({
-  workspaceKey,
-  onCloseTab,
-}: SheetTabsProps & { workspaceKey: string }) {
+function WorkspaceSheetTabs({ onCloseTab }: SheetTabsProps) {
+  const { key: workspaceKey } = useWorkspaceRef();
   const sheets = useWorkspaceLayoutStore(
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
   );

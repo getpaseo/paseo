@@ -653,7 +653,7 @@ test.skipIf(process.platform === "win32")(
   60000,
 );
 
-test("archiving and restoring a projectless managed workspace keeps its directory intact", async () => {
+test("archiving a projectless managed workspace removes its empty directory and restoring recreates it", async () => {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${ctx.daemon.port}/ws`,
     capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
@@ -686,7 +686,8 @@ test("archiving and restoring a projectless managed workspace keeps its director
     ).toEqual(expect.any(String));
     // Legacy client without projectlessWorkspaces capability still omits it.
     expect(await isWorkspaceActive(workspace.id)).toBe(false);
-    expect(existsSync(workspace.workspaceDirectory)).toBe(true);
+    // Nothing was written into the folder, so archiving removed it.
+    expect(existsSync(workspace.workspaceDirectory)).toBe(false);
 
     await client.restoreWorkspace(workspace.id);
     expect(

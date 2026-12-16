@@ -14,7 +14,7 @@ import { page } from "vitest/browser";
 import { LeftSidebar } from "@/components/left-sidebar";
 import { AddHostProvider } from "@/hosts/add-host";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { SidebarModelProvider } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces";
 import { CoreActionsProvider } from "@/core-actions";
 import { ToastProvider } from "@/contexts/toast-context";
 import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
@@ -42,9 +42,10 @@ import { useShellLayout } from "@/shell-layout/provider";
 import type { ShellIntent } from "@/shell-layout/types";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 import { useUsageSummaryLines } from "@/usage/summary-lines";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
@@ -148,7 +149,9 @@ afterEach(async () => {
   pluginRegistry.removeHost(USAGE_HOST_ID);
   const store = getHostRuntimeStore() as unknown as {
     setHostsAndSync: (hosts: HostProfile[]) => void;
+    hostRegistryLoaded: boolean;
   };
+  store.hostRegistryLoaded = false;
   store.setHostsAndSync([]);
   act(() => {
     useSessionStore.setState({ sessions: {} });
@@ -207,6 +210,7 @@ function installUsageHost(options: {
       ...state.sessions,
       [USAGE_HOST_ID]: {
         ...state.sessions[USAGE_HOST_ID],
+        hasHydratedWorkspaces: true,
         serverInfo: {
           serverId: USAGE_HOST_ID,
           hostname: USAGE_HOST_ID,
@@ -389,6 +393,8 @@ function installPluginSidebarView() {
     ) => void;
   };
   controller.updateSnapshot({ client, connectionStatus: "online" });
+  useSessionStore.getState().initializeSession(PLUGIN_HOST_ID, client, 1);
+  useSessionStore.getState().setHasHydratedWorkspaces(PLUGIN_HOST_ID, true);
   pluginExecutionApprovals.setDecision(PLUGIN_HOST_ID, PLUGIN_ID, "approved");
   pluginRegistry.installCatalog(
     PLUGIN_HOST_ID,
@@ -527,6 +533,8 @@ function LayoutProviders({ children }: { children: ReactNode }) {
 }
 
 async function mountCompactSidebar(): Promise<HTMLDivElement> {
+  const store = getHostRuntimeStore() as unknown as { markHostRegistryLoaded: () => void };
+  store.markHostRegistryLoaded();
   await page.viewport(390, 844);
   await expect.poll(() => Dimensions.get("window").width).toBe(390);
   await expect.poll(() => Dimensions.get("window").height).toBe(844);
@@ -794,6 +802,8 @@ function DesktopShellProviders({ children }: { children: ReactNode }) {
 }
 
 async function mountDesktopSidebar(): Promise<HTMLDivElement> {
+  const store = getHostRuntimeStore() as unknown as { markHostRegistryLoaded: () => void };
+  store.markHostRegistryLoaded();
   await page.viewport(1280, 800);
   await expect.poll(() => Dimensions.get("window").width).toBe(1280);
   await expect.poll(() => Dimensions.get("window").height).toBe(800);
@@ -1140,5 +1150,283 @@ describe("Phone sidebar usage strip", () => {
         parseFloat(getComputedStyle(leadingLine).marginBottom),
       0.5,
     );
+  });
+});
+
+function makeColdWorkspace(overrides: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
+  return {
+    id: "ws-cold-1",
+    projectId: "prj-cold",
+    projectDisplayName: "Neutral Repo",
+    projectRootPath: "/repo/neutral",
+    workspaceDirectory: "/repo/neutral/ws-cold-1",
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: "Neutral Workspace",
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    createdAt: null,
+    lastUserMessageAt: null,
+    ...overrides,
+  };
+}
+
+describe("Cold-start compact sidebar loading states", () => {
+  const COLD_HOST_ID = "phone-cold-host";
+
+  function renderColdCompactSidebar(options: { initialActive: boolean }) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    container.style.cssText = "width:390px;height:844px;position:relative";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let setActive!: (next: boolean) => void;
+
+    function ColdHarness() {
+      const [active, updateActive] = React.useState(options.initialActive);
+      setActive = updateActive;
+      const layout = useShellLayout();
+      return (
+        <View style={FILL}>
+          <RegionSlot geometry={layout.leading} testID="leading-region-slot">
+            <SidebarModelProvider active={active} keyboardNavigationActive={false}>
+              <LeftSidebar active={active} />
+            </SidebarModelProvider>
+          </RegionSlot>
+        </View>
+      );
+    }
+
+    act(() => {
+      root.render(
+        <AppProviders queryClient={queryClient} pointerSource={pointerControl.source}>
+          <LayoutProviders>
+            <MobilePanelsProvider>
+              <ColdHarness />
+            </MobilePanelsProvider>
+          </LayoutProviders>
+        </AppProviders>,
+      );
+    });
+    mounted.push({ root, container });
+    return { container, setActive: (next: boolean) => act(() => setActive(next)) };
+  }
+
+  it("never flashes Add project / Import session while cold-hidden startup loads hosts and restores cached pinned rows", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+    useSidebarCollapsedSectionsStore.setState({
+      collapsedPinned: false,
+      collapsedWorkspaces: false,
+    });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container, setActive } = renderColdCompactSidebar({ initialActive: false });
+
+    // Before AsyncStorage resolves hosts: skeleton shows, NEVER the empty-project CTA.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Host registry loads while SQLite cache read is still pending: still skeleton, never empty CTA.
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Dev Box",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+    });
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Replica cache commits pinned + project rows while drawer is STILL closed (active=false).
+    act(() => {
+      seedSessionWorkspaces(
+        COLD_HOST_ID,
+        new Map([
+          [
+            "ws-pin",
+            makeColdWorkspace({
+              id: "ws-pin",
+              name: "Pinned Alpha",
+              pinnedAt: "2026-12-10T09:00:00.000Z",
+            }),
+          ],
+          ["ws-2", makeColdWorkspace({ id: "ws-2", name: "Workspace Beta" })],
+        ]),
+      );
+      useSessionStore.getState().setHasWorkspaceDirectorySnapshot(COLD_HOST_ID, true);
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    // Even before active becomes true (during first swipe!), real pinned rows are already mounted.
+    await expect
+      .poll(() =>
+        container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-pin"]`),
+      )
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-pinned-section"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+
+    // Opening/settling the drawer keeps rows stable with zero empty flash.
+    setActive(true);
+    expect(
+      container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-pin"]`),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+  });
+
+  it("holds skeleton on a cold empty cache while delayed, then shows Add project / Import session once confirmed genuinely empty", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({ hostFilters: [], projectFilters: [], groupMode: "project" });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container } = renderColdCompactSidebar({ initialActive: true });
+
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Fresh Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [
+            {
+              id: "conn-fresh",
+              type: "directTcp",
+              endpoint: "127.0.0.1:65432",
+              useTls: false,
+            },
+          ],
+          preferredConnectionId: "conn-fresh",
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+      // Cache miss: local read settled with no snapshot while connection is still pending.
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    // While live fetch is delayed: skeleton stays visible, never claims emptiness.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Live fetch settles with genuinely zero projects/workspaces: empty state renders truthfully.
+    act(() => {
+      useSessionStore.getState().setHasHydratedWorkspaces(COLD_HOST_ID, true);
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-project-empty-state"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+  });
+
+  it("holds skeleton across persisted hostFilters on cold start while keeping Hosts reachable, then renders rows once hydrated", async () => {
+    pointerControl.setPointerMode("touch");
+    await page.viewport(390, 844);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    usePanelStore.getState().showMobileAgentList();
+    useSidebarViewStore.setState({
+      hostFilters: [COLD_HOST_ID],
+      projectFilters: [],
+      groupMode: "project",
+    });
+
+    const store = getHostRuntimeStore() as unknown as {
+      setHostsAndSync: (hosts: HostProfile[]) => void;
+      markHostRegistryLoaded: () => void;
+      hostRegistryLoaded: boolean;
+    };
+    store.hostRegistryLoaded = false;
+    store.setHostsAndSync([]);
+
+    const { container } = renderColdCompactSidebar({ initialActive: true });
+
+    // Even with a persisted hostFilter, cold start before host registry + cache read shows skeleton, never empty CTA.
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Host loads with a cache miss: keeps skeleton (never flashes empty CTA) and keeps the existing Hosts trigger mounted.
+    act(() => {
+      store.setHostsAndSync([
+        {
+          serverId: COLD_HOST_ID,
+          label: "Offline Host",
+          appearance: defaultHostAppearance(),
+          lifecycle: {},
+          connections: [],
+          preferredConnectionId: null,
+          createdAt: "2026-12-10T00:00:00.000Z",
+          updatedAt: "2026-12-10T00:00:00.000Z",
+        },
+      ]);
+      store.markHostRegistryLoaded();
+      useSessionStore.getState().initializeSession(COLD_HOST_ID, null, 1);
+      useSessionStore.getState().markCachedDirectoryRestored(COLD_HOST_ID);
+    });
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="sidebar-agent-list-skeleton"]'))
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
+
+    // Once the host reconnects and hydrates, skeleton transitions directly to real rows in-place.
+    act(() => {
+      seedSessionWorkspaces(
+        COLD_HOST_ID,
+        new Map([["ws-live", makeColdWorkspace({ id: "ws-live", name: "Reconnected WS" })]]),
+      );
+      useSessionStore.getState().setHasHydratedWorkspaces(COLD_HOST_ID, true);
+    });
+
+    await expect
+      .poll(() =>
+        container.querySelector(`[data-testid="sidebar-workspace-row-${COLD_HOST_ID}:ws-live"]`),
+      )
+      .not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-agent-list-skeleton"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-project-empty-state"]')).toBeNull();
   });
 });

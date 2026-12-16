@@ -1095,6 +1095,13 @@ export const ar: TranslationResources = {
             "سيتم إيقاف وكيل واحد قيد التشغيل ({{count}}) (لا يمكن للتراجع استئناف جولة متوقفة)",
           runningAgents:
             "سيتم إيقاف {{count}} وكلاء قيد التشغيل (لا يمكن للتراجع استئناف جولة متوقفة)",
+          uncommittedFileDeleted: "سيتم حذف {{count}} ملف غير مُودَع نهائيًا",
+          uncommittedFilesDeleted: "سيتم حذف {{count}} ملفات غير مُودَعة نهائيًا",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "سيتم حذف {{count}} عنصر في المجلد نهائيًا",
+          folderItemsDeleted: "سيتم حذف {{count}} عناصر في المجلد نهائيًا",
+          checkFailed: "تعذّر فحص مساحة العمل هذه: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1486,6 +1493,11 @@ export const ar: TranslationResources = {
           'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}}، وإغلاق الطرفيات. لن يتم تغيير الملفات الموجودة على القرص.',
         removeMessageWithRunningAgents:
           'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإيقاف {{runningAgents}} (مع أرشفة {{agents}} وإغلاق الطرفيات). لن يتم تغيير الملفات الموجودة على القرص.',
+        removeMessageDisposingWorktrees:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} وإغلاق الطرفيات وحذف worktrees الخاصة بـ Paseo. لن يتم تغيير مجلد مشروعك.',
+        removeMessageDisposingWorktreesWithAgents:
+          'هل تريد إزالة "{{projectName}}"؟\n\nسيؤدي هذا إلى أرشفة {{workspaces}} و{{agents}} وإغلاق الطرفيات وحذف worktrees الخاصة بـ Paseo. لن يتم تغيير مجلد مشروعك.',
+        removeMessageWithWarnings: 'هل تريد إزالة "{{projectName}}"؟\n\n{{warnings}}',
         workspaceCount_zero: "{{count}} مساحة عمل",
         workspaceCount_one: "{{count}} مساحة عمل",
         workspaceCount_two: "مساحتا عمل ({{count}})",
@@ -1581,6 +1593,7 @@ export const ar: TranslationResources = {
         archivedCount: "تمت أرشفة {{count}} مساحات عمل",
         undoArchive: "تراجع",
         undoArchiveFailed: "تعذّر التراجع عن الأرشفة",
+        archivedDirectoryLeftBehind: "تمت أرشفة مساحة العمل. لا يزال مجلدها على القرص: {{path}}",
       },
     },
   },

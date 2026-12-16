@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CoreActionsProvider } from "@/core-actions";
-import { SidebarModelProvider, useSidebarListModel } from "@/components/sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { ToastProvider } from "@/contexts/toast-context";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { i18n } from "@/i18n/i18next";
@@ -25,11 +25,11 @@ import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
-let SidebarWorkspaceList: typeof import("@/components/sidebar-workspace-list").SidebarWorkspaceList;
+let SidebarWorkspaceList: typeof import("@/components/sidebar/workspaces").SidebarWorkspaceList;
 
 beforeAll(async () => {
   await page.viewport(390, 844);
-  ({ SidebarWorkspaceList } = await import("@/components/sidebar-workspace-list"));
+  ({ SidebarWorkspaceList } = await import("@/components/sidebar/workspaces"));
 });
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
@@ -187,24 +187,7 @@ function seedSidebarSession(hosts: SidebarHostFixture[] = DEFAULT_HOSTS): void {
 }
 
 function SidebarListHarness() {
-  const model = useSidebarListModel();
-  return (
-    <SidebarWorkspaceList
-      workspaceGroups={model.workspaceGroups}
-      projectIconTargets={model.projectIconTargets}
-      pinnedGroups={model.pinnedGroups}
-      projects={model.projects}
-      unownedWorkspaces={model.unownedWorkspaces}
-      hasProjectsBeforeFilter={model.hasProjectsBeforeFilter}
-      hasActiveProjectFilter={model.resolvedProjectFilters.length > 0}
-      entriesStore={model.entriesStore}
-      workspaceEntriesByKey={model.workspaceEntriesByKey}
-      collapsedProjectKeys={model.collapsedProjectKeys}
-      onToggleProjectCollapsed={model.toggleProjectCollapsed}
-      shortcutIndexByWorkspaceKey={model.shortcutModel.shortcutIndexByWorkspaceKey}
-      groupMode={model.groupMode}
-    />
-  );
+  return <SidebarWorkspaceList />;
 }
 
 const GESTURE_ROOT_STYLE = { flex: 1, height: "100%" as const };

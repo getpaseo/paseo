@@ -5,7 +5,17 @@ type AuthoritativeRecoverableWorkspace = Extract<
   { kind: "recoverable" }
 >;
 
-export type SupportedWorkspaceRecoveryAction = "unarchive" | "restore";
+export type SupportedWorkspaceRecoveryAction = "unarchive" | "restore" | "recreate_directory";
+
+const SUPPORTED_RECOVERY_ACTIONS: readonly SupportedWorkspaceRecoveryAction[] = [
+  "unarchive",
+  "restore",
+  "recreate_directory",
+];
+
+function isSupportedRecoveryAction(action: string): action is SupportedWorkspaceRecoveryAction {
+  return SUPPORTED_RECOVERY_ACTIONS.some((supported) => supported === action);
+}
 
 type SupportedRecoverableWorkspace = Omit<AuthoritativeRecoverableWorkspace, "action"> & {
   action: SupportedWorkspaceRecoveryAction;
@@ -53,7 +63,7 @@ function getSupportedRecovery(
   if (recovery?.kind !== "recoverable") {
     return null;
   }
-  if (recovery.action !== "restore" && recovery.action !== "unarchive") {
+  if (!isSupportedRecoveryAction(recovery.action)) {
     return null;
   }
   return { ...recovery, action: recovery.action };

@@ -1,7 +1,8 @@
-import { useId, useMemo } from "react";
+import { useCallback, useId, useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { LocalComposerEditingScope } from "@/composer/editing-session";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   AgentPanelContent,
   type ConversationSurface,
@@ -11,6 +12,8 @@ import { createPaneFocusContextValue, PaneFocusProvider } from "@/panels/pane-co
 import { RetainedChatContent } from "@/panels/retained-chat-content";
 import { useSessionStore } from "@/stores/session-store";
 import { useViewedAgent } from "@/timeline/use-viewed-agent";
+import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import { parseWorkspaceRef } from "@/workspace/ref";
 import { useClaimFocusProps } from "./claim-focus";
 import { useEmbedFocus, useEmbedSurfaceActive } from "./focus";
 
@@ -56,9 +59,19 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
     return (
       session?.agents.get(agentId)?.workspaceId ??
       session?.agentDetails.get(agentId)?.workspaceId ??
-      ""
+      null
     );
   });
+  const workspace = parseWorkspaceRef({ serverId, workspaceId });
+  const isCompact = useIsCompactFormFactor();
+  const openWorkspaceDirectory = useCallback(() => {
+    if (!workspace) return;
+    openExplorerSidebarView({
+      isCompact,
+      workspaceKey: workspace.key,
+      view: "files",
+    });
+  }, [isCompact, workspace]);
 
   return (
     <View {...claimProps} style={styles.root} testID={testID}>
@@ -68,10 +81,11 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
           <RetainedChatContent>
             <AgentPanelContent
               serverId={serverId}
-              workspaceId={workspaceId}
+              workspace={workspace}
               target={target}
               surface={surface}
               isPaneFocused={isPaneFocused}
+              onOpenWorkspaceDirectory={workspace ? openWorkspaceDirectory : undefined}
             />
           </RetainedChatContent>
         </LocalComposerEditingScope>
