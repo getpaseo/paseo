@@ -1,11 +1,23 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { createRealpathAwarePathMatcher } from "../../utils/path.js";
 import { readPaseoWorktreeMetadata } from "../../utils/worktree-metadata.js";
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../../../../..", import.meta.url)));
@@ -1149,6 +1161,68 @@ export default function contribute(server) {
   }
 }, 60_000);
 
+test.each(["current", "before upgrade"])(
+  "archiving a built-in worktree preserves its project directory after a placement hook used it (%s)",
+  async (placement) => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-hook-owner-"));
+    const repository = await createRepo(path.join(root, "repo"));
+    const otherRepository = await createRepo(path.join(root, "other-repo"));
+    const daemon = await createTestPaseoDaemon();
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    try {
+      await client.connect();
+      const builtin = await client.createWorkspace({
+        source: { kind: "worktree", cwd: repository, branchName: "builtin-checkout" },
+      });
+      expect(builtin.error).toBeNull();
+      const projectDirectory = path.dirname(builtin.workspace!.workspaceDirectory);
+      const hookPath = path.join(projectDirectory, "hook-checkout");
+
+      const pluginDir = path.join(root, "placement-hook");
+      await mkdir(pluginDir);
+      await writeFile(
+        path.join(pluginDir, "paseo-plugin.json"),
+        JSON.stringify({ id: "placement-hook", requirements: { paseo: ">=0.17.0" } }),
+      );
+      await writeFile(
+        path.join(pluginDir, "index.server.ts"),
+        `export default function contribute(server) {
+  return server.addHook("worktree.create.before", ({ request }) => ({
+    ...request,
+    path: ${JSON.stringify(hookPath)},
+  }));
+}
+`,
+      );
+      await client.patchDaemonConfig({ pluginsEnabled: true });
+      expect((await client.installDirectoryPlugin(pluginDir)).status).toBe("running");
+
+      const placed = await client.createWorkspace({
+        source: { kind: "worktree", cwd: otherRepository, branchName: "hook-checkout" },
+      });
+      expect(placed.error).toBeNull();
+      expect(createRealpathAwarePathMatcher(hookPath)(placed.workspace!.workspaceDirectory)).toBe(
+        true,
+      );
+      await client.disablePlugin("placement-hook");
+      if (placement === "before upgrade") {
+        // Older versions saved the checkout but did not record its parent directory.
+        await rm(path.join(daemon.paseoHome, "worktree-project-owners"), { recursive: true });
+      }
+
+      expect((await client.archiveWorkspace(placed.workspace!.id)).error).toBeNull();
+      await expect(stat(hookPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await client.archiveWorkspace(builtin.workspace!.id)).error).toBeNull();
+      expect(await readdir(projectDirectory)).toEqual([]);
+    } finally {
+      await client.close();
+      await daemon.close();
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  },
+  60_000,
+);
+
 test("git fallback restore clears manager ownership across sibling workspaces sharing a checkout", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-sibling-owner-"));
   const repository = await createRepo(path.join(root, "repo"));
@@ -1167,13 +1241,14 @@ test("git fallback restore clears manager ownership across sibling workspaces sh
   await writeFile(
     path.join(pluginDir, "index.server.ts"),
     `import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 export default function contribute(server) {
   return server.registerWorktreeManager({
     async create(request) {
-      const target = path.join(path.dirname(request.repoRoot), "managed-" + request.branch);
+      const target = request.path;
+      mkdirSync(path.dirname(target), { recursive: true });
       execFileSync("git", ["worktree", "add", "-b", request.branch, target, request.baseRef], {
         cwd: request.repoRoot,
         stdio: "pipe",
@@ -1195,6 +1270,7 @@ export default function contribute(server) {
 
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  let readOnlyWorktreesRoot: string | undefined;
   try {
     await client.connect();
     await client.patchDaemonConfig({ pluginsEnabled: true });
@@ -1206,6 +1282,8 @@ export default function contribute(server) {
     expect(created.error).toBeNull();
     const firstWorkspaceId = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
+    const projectDirectory = path.dirname(worktreePath);
+    const matchesProjectDirectory = createRealpathAwarePathMatcher(projectDirectory);
 
     // Create a second workspace on a subdirectory of the same managed checkout, sharing ownership.
     const secondCreated = await client.createWorkspace({
@@ -1214,11 +1292,18 @@ export default function contribute(server) {
     expect(secondCreated.error).toBeNull();
     const secondWorkspaceId = secondCreated.workspace!.id;
 
+    if (process.platform !== "win32") {
+      const worktreesRoot = path.dirname(projectDirectory);
+      await chmod(worktreesRoot, 0o555);
+      readOnlyWorktreesRoot = worktreesRoot;
+    }
+
     // Persist the same manager owner on both records, disable the plugin, archive both, and restore via Git fallback.
     await client.disablePlugin("owner-tracking-manager");
     const archived = await client.archivePaseoWorktree({ worktreePath, scope: "worktree" });
     expect(archived.success).toBe(true);
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
 
     // First restore recreates via Git fallback; second restore joins the existing checkout.
     await client.restoreWorkspace(firstWorkspaceId);
@@ -1230,8 +1315,56 @@ export default function contribute(server) {
     expect((await client.archiveWorkspace(firstWorkspaceId)).error).toBeNull();
     expect((await client.archiveWorkspace(secondWorkspaceId)).error).toBeNull();
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
+    // A sibling can recreate the checkout on the next restore.
+    await client.restoreWorkspace(secondWorkspaceId);
+    expect((await client.archiveWorkspace(secondWorkspaceId)).error).toBeNull();
+    await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(projectDirectory)).isDirectory()).toBe(true);
     await expect(readFile(removeCallsFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+
+    if (readOnlyWorktreesRoot) {
+      await chmod(readOnlyWorktreesRoot, 0o755);
+      readOnlyWorktreesRoot = undefined;
+    }
+
+    // A built-in checkout can share the project directory with a plugin checkout.
+    const pluginCheckout = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "plugin-checkout" },
+    });
+    expect(pluginCheckout.error).toBeNull();
+    await client.disablePlugin("owner-tracking-manager");
+    const builtinCheckout = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "builtin-checkout" },
+    });
+    expect(builtinCheckout.error).toBeNull();
+    expect(
+      matchesProjectDirectory(path.dirname(builtinCheckout.workspace!.workspaceDirectory)),
+    ).toBe(true);
+
+    expect((await client.archiveWorkspace(pluginCheckout.workspace!.id)).error).toBeNull();
+    expect((await client.archiveWorkspace(builtinCheckout.workspace!.id)).error).toBeNull();
+    await expect(stat(pluginCheckout.workspace!.workspaceDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(builtinCheckout.workspace!.workspaceDirectory)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await readdir(projectDirectory)).toEqual([]);
+
+    // A replacement directory at the same path does not inherit the previous directory's owner.
+    await rename(projectDirectory, projectDirectory + "-old");
+    const replacement = await client.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "replacement-checkout" },
+    });
+    expect(replacement.error).toBeNull();
+    expect(matchesProjectDirectory(path.dirname(replacement.workspace!.workspaceDirectory))).toBe(
+      true,
+    );
+    expect((await client.archiveWorkspace(replacement.workspace!.id)).error).toBeNull();
+    await expect(stat(projectDirectory)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
+    if (readOnlyWorktreesRoot) await chmod(readOnlyWorktreesRoot, 0o755);
     await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
