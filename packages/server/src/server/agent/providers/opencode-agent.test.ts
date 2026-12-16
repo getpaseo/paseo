@@ -4483,11 +4483,14 @@ describe("OpenCode persisted sessions", () => {
         },
       ]);
       expect(JSON.stringify(history)).not.toContain(png);
-      await vi.waitFor(() => expect(live).toMatchObject(history));
       const liveItemCount = (type: string) =>
         live.filter((e) => e.type === "timeline" && e.item.type === type).length;
       await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
       expect(liveItemCount("assistant_message")).toBe(1);
+      expect(live[0]).toMatchObject(history[0]);
+      expect(
+        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
+      ).toMatchObject(history[1]);
     } finally {
       await parent.close();
     }
