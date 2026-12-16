@@ -1052,7 +1052,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
           case "plugin":
             return (
-              <PluginTimelineItemView agentId={agentId} item={item} serverId={resolvedServerId} />
+              <PluginTimelineItemView
+                agentId={agentId}
+                item={item}
+                serverId={resolvedServerId}
+                supportsTimelineCursor={supportsAgentForkContextCursor}
+                onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
+              />
             );
 
           default:
@@ -1066,6 +1072,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderToolCallItem,
         setTurnExpanded,
         resolvedServerId,
+        supportsAgentForkContextCursor,
+        readOnly,
+        handleForkAssistantTurn,
       ],
     );
 
