@@ -192,7 +192,7 @@ export async function handlePaseoWorktreeArchiveRequest(
     emit: EmitSessionMessage;
     workspaceGitService: Pick<
       WorkspaceGitService,
-      "getSnapshot" | "listWorktrees" | "invalidateWorktrees"
+      "listWorktrees" | "invalidateWorktrees" | "scheduleRefreshForCwd"
     >;
     emitWorkspaceUpdatesForWorkspaceIds: (workspaceIds: Iterable<string>) => Promise<void>;
     workspaceArchive?: WorkspaceArchive;

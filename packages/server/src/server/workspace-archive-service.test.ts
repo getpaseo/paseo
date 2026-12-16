@@ -188,9 +188,9 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
     paseoWorktreesBaseRoot: input.paseoWorktreesBaseRoot,
     github: createGitHubServiceStub(),
     workspaceGitService: {
-      getSnapshot: vi.fn(async () => null),
       invalidateWorktrees: () => {},
-    } as unknown as Pick<WorkspaceGitService, "getSnapshot" | "invalidateWorktrees">,
+      scheduleRefreshForCwd: () => {},
+    } as Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">,
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,
