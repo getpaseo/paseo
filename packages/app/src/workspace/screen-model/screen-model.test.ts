@@ -311,13 +311,13 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
     expect(rightPaneId).toBeTruthy();
 
     const root = fake.layout.getState().layoutByWorkspace[ws.key].root;
-    expect(root.kind).toBe("group");
-    if (root.kind === "group") {
-      model.commands.panes.resize(root.group.id, [0.3, 0.7]);
-      expect(fake.layout.getState().splitSizesByWorkspace[ws.key]?.[root.group.id]).toEqual([
-        0.3, 0.7,
-      ]);
+    if (root.kind !== "group") {
+      throw new Error(`Expected group root, got ${root.kind}`);
     }
+    model.commands.panes.resize(root.group.id, [0.3, 0.7]);
+    expect(fake.layout.getState().splitSizesByWorkspace[ws.key]?.[root.group.id]).toEqual([
+      0.3, 0.7,
+    ]);
 
     // Move t1 explicitly into right pane; left pane still holds [t2, t3] with t3 active.
     model.commands.panes.moveTab(t1, rightPaneId);

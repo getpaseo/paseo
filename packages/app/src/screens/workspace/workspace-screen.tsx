@@ -1821,11 +1821,13 @@ function WorkspaceScreenContent({
   });
 
   const [hoveredCloseTabKey, setHoveredCloseTabKey] = useState<string | null>(null);
-  useEffect(() => {
-    if (hoveredCloseTabKey !== null && !uiTabs.some((tab) => tab.tabId === hoveredCloseTabKey)) {
-      setHoveredCloseTabKey(null);
-    }
-  }, [hoveredCloseTabKey, uiTabs]);
+  const effectiveHoveredCloseTabKey = useMemo(
+    () =>
+      hoveredCloseTabKey !== null && uiTabs.some((tab) => tab.tabId === hoveredCloseTabKey)
+        ? hoveredCloseTabKey
+        : null,
+    [hoveredCloseTabKey, uiTabs],
+  );
   const { handleRenameTab, renamingTab, handleRenameModalSubmit, handleRenameModalClose } =
     useWorkspaceTabRename({
       client,
@@ -2660,10 +2662,10 @@ function WorkspaceScreenContent({
       tabs.map((tab) => ({
         tab,
         isActive: tab.tabId === activeTabDescriptor?.tabId,
-        isCloseHovered: hoveredCloseTabKey === tab.key,
+        isCloseHovered: effectiveHoveredCloseTabKey === tab.key,
         isClosingTab: closingTabIds.has(tab.tabId),
       })),
-    [activeTabDescriptor?.tabId, closingTabIds, hoveredCloseTabKey, tabs],
+    [activeTabDescriptor?.tabId, closingTabIds, effectiveHoveredCloseTabKey, tabs],
   );
 
   const handleReorderTabsInFocusedPane = useCallback(
@@ -2978,7 +2980,7 @@ function WorkspaceScreenContent({
         workspace={workspace}
         isWorkspaceFocused={isPaneRouteFocused}
         uiTabs={uiTabs}
-        hoveredCloseTabKey={hoveredCloseTabKey}
+        hoveredCloseTabKey={effectiveHoveredCloseTabKey}
         setHoveredCloseTabKey={setHoveredCloseTabKey}
         closingTabIds={closingTabIds}
         onCopyResumeCommand={handleCopyResumeCommand}
@@ -3002,7 +3004,7 @@ function WorkspaceScreenContent({
     workspace,
     isPaneRouteFocused,
     uiTabs,
-    hoveredCloseTabKey,
+    effectiveHoveredCloseTabKey,
     closingTabIds,
     handleCopyResumeCommand,
     handleCopyAgentId,
@@ -3132,7 +3134,7 @@ function WorkspaceScreenContent({
         isWorkspaceFocused={isPaneRouteFocused}
         paneFocusSuspended={effectivePaneFocusSuspended}
         closingTabIds={closingTabIds}
-        hoveredCloseTabKey={hoveredCloseTabKey}
+        hoveredCloseTabKey={effectiveHoveredCloseTabKey}
         setHoveredCloseTabKey={setHoveredCloseTabKey}
         onCopyResumeCommand={handleCopyResumeCommand}
         onCopyAgentId={handleCopyAgentId}
@@ -3158,7 +3160,7 @@ function WorkspaceScreenContent({
     isPaneRouteFocused,
     effectivePaneFocusSuspended,
     closingTabIds,
-    hoveredCloseTabKey,
+    effectiveHoveredCloseTabKey,
     handleCopyResumeCommand,
     handleCopyAgentId,
     handleCopyTerminalId,

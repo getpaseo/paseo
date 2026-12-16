@@ -3,8 +3,7 @@ import {
   findPaneById,
   findPaneContainingTab,
   FOCUSED_PANE_PLACEMENT,
-  type OpenWorkspaceTabInput,
-  type WorkspaceLayout,
+  type WorkspaceLayoutStore,
   type WorkspaceTabPlacement,
 } from "@/stores/workspace-layout-store";
 import { findAdjacentPane } from "@/utils/split-navigation";
@@ -14,19 +13,9 @@ import type { WorkspaceRef } from "@/workspace/ref";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
-export interface SplitPaneCommandInput {
-  tabId: string;
-  targetPaneId: string;
-  position: "left" | "right" | "top" | "bottom";
-  newPaneShare?: number;
-}
+export type SplitPaneCommandInput = Parameters<WorkspaceLayoutStore["splitPane"]>[1];
 
-export interface SplitPaneEmptyCommandInput {
-  targetPaneId: string;
-  position: "left" | "right" | "top" | "bottom";
-  newPaneShare?: number;
-  focus?: boolean;
-}
+export type SplitPaneEmptyCommandInput = Parameters<WorkspaceLayoutStore["splitPaneEmpty"]>[1];
 
 export interface OpenTabOptions {
   placement?: WorkspaceTabPlacement;
@@ -40,25 +29,21 @@ export interface CreateTabOptions {
 }
 
 /** Layout store slice consumed by workspace tab and pane commands. */
-export interface WorkspaceLayoutStoreSnapshot {
-  layoutByWorkspace: Record<string, WorkspaceLayout>;
-  focusRestorationByWorkspace: Record<string, { restorePaneId: string | null } | undefined>;
-  openTab: (input: OpenWorkspaceTabInput) => string | null;
-  replaceTab: (
-    workspaceKey: string,
-    tabId: string,
-    target: WorkspaceTabTarget,
-    state?: JsonValue,
-  ) => string | null;
-  setTabState: (workspaceKey: string, tabId: string, state: JsonValue | undefined) => void;
-  selectTabInPane: (workspaceKey: string, paneId: string, tabId: string) => void;
-  focusPane: (workspaceKey: string, paneId: string) => void;
-  splitPane: (workspaceKey: string, input: SplitPaneCommandInput) => string | null;
-  splitPaneEmpty: (workspaceKey: string, input: SplitPaneEmptyCommandInput) => string | null;
-  moveTabToPane: (workspaceKey: string, tabId: string, toPaneId: string) => void;
-  resizeSplit: (workspaceKey: string, groupId: string, sizes: number[]) => void;
-  reorderTabsInPane: (workspaceKey: string, paneId: string, tabIds: string[]) => void;
-}
+export type WorkspaceLayoutStoreSnapshot = Pick<
+  WorkspaceLayoutStore,
+  | "layoutByWorkspace"
+  | "focusRestorationByWorkspace"
+  | "openTab"
+  | "replaceTab"
+  | "setTabState"
+  | "selectTabInPane"
+  | "focusPane"
+  | "splitPane"
+  | "splitPaneEmpty"
+  | "moveTabToPane"
+  | "resizeSplit"
+  | "reorderTabsInPane"
+>;
 
 export interface WorkspaceLayoutStoreApi {
   getState(): WorkspaceLayoutStoreSnapshot;
