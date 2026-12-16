@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -9,6 +9,7 @@ interface CommandCall {
   args: string[];
   timeout?: number;
   maxBuffer?: number;
+  env?: NodeJS.ProcessEnv;
 }
 
 const globalRoot = path.join(path.sep, "global", "lib");
@@ -145,5 +146,52 @@ describe("DefaultNpmGlobalPaseoCli", () => {
     await expect(cli.inspect()).rejects.toThrow(
       "@getpaseo/cli is not installed with npm -g on this host",
     );
+  });
+
+  test("inspects and updates a Bun global cli install without calling npm", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-bun-global-"));
+    tempDirs.push(dir);
+    const bunInstallDir = path.join(dir, ".bun");
+    const globalRootPath = path.join(bunInstallDir, "install", "global");
+    const packagePath = path.join(globalRootPath, "node_modules", "@getpaseo", "cli");
+    mkdirSync(packagePath, { recursive: true });
+    writeFileSync(
+      path.join(packagePath, "package.json"),
+      JSON.stringify({ name: "@getpaseo/cli", version: "0.21.3" }),
+    );
+
+    const calls: CommandCall[] = [];
+    const cli = new DefaultNpmGlobalPaseoCli(async (command, args, options) => {
+      calls.push({
+        command,
+        args,
+        timeout: options?.timeout,
+        maxBuffer: options?.maxBuffer,
+        env: options?.env,
+      });
+      return { exitCode: 0, stdout: "installed @getpaseo/cli@0.22.0", stderr: "" };
+    });
+
+    await expect(cli.inspect({ bunGlobalRootPath: globalRootPath })).resolves.toEqual({
+      version: "0.21.3",
+      packagePath,
+      globalRootPath,
+      isLinked: false,
+    });
+    expect(calls).toEqual([]);
+
+    await expect(cli.install("latest", { bunInstallDir })).resolves.toEqual({
+      exitCode: 0,
+      stdout: "installed @getpaseo/cli@0.22.0",
+      stderr: "",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      command: typeof process.versions.bun === "string" ? process.execPath : "bun",
+      args: ["add", "-g", "@getpaseo/cli@latest"],
+      timeout: 300_000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    expect(calls[0]?.env?.BUN_INSTALL).toBe(bunInstallDir);
   });
 });

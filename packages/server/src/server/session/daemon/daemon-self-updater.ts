@@ -2,6 +2,7 @@ import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import {
   daemonInstallOriginRuntime,
+  resolveBunGlobalInstallLocation,
   resolveNpmGlobalPrefix,
   validateDaemonInstallOrigin,
   type DaemonInstallOriginRuntime,
@@ -65,12 +66,17 @@ export class DaemonSelfUpdater {
     this.inProgress = true;
     try {
       input.onProgress("starting");
-      const npmOptions = {
-        prefix: resolveNpmGlobalPrefix(
-          this.runtime.installOrigin.resolveCurrentServerPackageRoot(),
-        ),
-      };
-      const install = await this.runtime.npm.inspect(npmOptions);
+      const currentServerPackageRoot = this.runtime.installOrigin.resolveCurrentServerPackageRoot();
+      const bunGlobal = resolveBunGlobalInstallLocation(currentServerPackageRoot);
+      const installOptions = bunGlobal
+        ? {
+            bunInstallDir: bunGlobal.bunInstallDir,
+            bunGlobalRootPath: bunGlobal.globalRootPath,
+          }
+        : {
+            prefix: resolveNpmGlobalPrefix(currentServerPackageRoot),
+          };
+      const install = await this.runtime.npm.inspect(installOptions);
       const unsupportedReason = validateDaemonInstallOrigin(
         install,
         input.daemonVersion,
@@ -83,10 +89,12 @@ export class DaemonSelfUpdater {
       input.onProgress("downloading");
       input.onProgress("installing");
 
-      const result = await this.runtime.npm.install(distTagFor(install.version), npmOptions);
+      const result = await this.runtime.npm.install(distTagFor(install.version), installOptions);
       if (result.exitCode !== 0) {
         const error =
-          result.stderr.trim() || result.stdout.trim() || `npm exited with code ${result.exitCode}`;
+          result.stderr.trim() ||
+          result.stdout.trim() ||
+          `${bunGlobal ? "bun" : "npm"} exited with code ${result.exitCode}`;
         input.logger.error(
           { exitCode: result.exitCode, stderr: result.stderr },
           "Daemon self-update failed",
@@ -94,10 +102,12 @@ export class DaemonSelfUpdater {
         return { success: false, error, newVersion: null };
       }
 
-      const updatedInstall = await this.runtime.npm.inspect(npmOptions).catch((error: unknown) => {
-        input.logger.warn({ err: error }, "Unable to read updated npm package version");
-        return null;
-      });
+      const updatedInstall = await this.runtime.npm
+        .inspect(installOptions)
+        .catch((error: unknown) => {
+          input.logger.warn({ err: error }, "Unable to read updated global package version");
+          return null;
+        });
 
       input.onProgress("complete");
       return { success: true, error: null, newVersion: updatedInstall?.version ?? null };

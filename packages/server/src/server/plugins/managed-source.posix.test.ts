@@ -1139,3 +1139,136 @@ it("reports installed-newer when a registry npm pin is older than installed, and
     else process.env.npm_config_userconfig = previous;
   }
 }, 30_000);
+
+it("reads bun.lock artifacts for both custom mirrors and default registry entries", async () => {
+  const { readNpmArtifact } = await import("./managed-source/npm.js");
+  const installRoot = await mkdtemp(path.join(tmpdir(), "paseo-bun-lock-read-"));
+  roots.push(installRoot);
+  await mkdir(path.join(installRoot, "node_modules", "@acme", "sample"), { recursive: true });
+  await writeFile(
+    path.join(installRoot, "package.json"),
+    JSON.stringify({ dependencies: { "@acme/sample": "2.3.4" } }),
+  );
+  await writeFile(
+    path.join(installRoot, "node_modules", "@acme", "sample", "package.json"),
+    JSON.stringify({ name: "@acme/sample", version: "2.3.4" }),
+  );
+  await writeFile(
+    path.join(installRoot, "bun.lock"),
+    `{
+  "lockfileVersion": 2,
+  "packages": {
+    "@acme/sample": ["@acme/sample@2.3.4", "", {}, "sha512-defaultHash=="],
+  }
+}\n`,
+  );
+
+  await expect(readNpmArtifact(installRoot, "@acme/sample")).resolves.toEqual({
+    version: "2.3.4",
+    resolved: "https://registry.npmjs.org/@acme/sample/-/sample-2.3.4.tgz",
+    integrity: "sha512-defaultHash==",
+  });
+
+  await writeFile(
+    path.join(installRoot, "bun.lock"),
+    `{
+  "lockfileVersion": 2,
+  "packages": {
+    "@acme/sample": ["@acme/sample@2.3.4", "https://mirror.example/sample-2.3.4.tgz", {}, "sha512-mirrorHash=="],
+  }
+}\n`,
+  );
+
+  await expect(readNpmArtifact(installRoot, "@acme/sample")).resolves.toEqual({
+    version: "2.3.4",
+    resolved: "https://mirror.example/sample-2.3.4.tgz",
+    integrity: "sha512-mirrorHash==",
+  });
+});
+
+it("falls back to bun when npm is absent from PATH", async () => {
+  const { chmod } = await import("node:fs/promises");
+  const { acquireNpm, resolveNpm } = await import("./managed-source/npm.js");
+  const binDir = await mkdtemp(path.join(tmpdir(), "paseo-bun-only-bin-"));
+  const installRoot = await mkdtemp(path.join(tmpdir(), "paseo-bun-only-install-"));
+  roots.push(binDir, installRoot);
+  const invocationsPath = path.join(binDir, "invocations.log");
+  const fakeBunPath = path.join(binDir, "bun");
+  await writeFile(
+    fakeBunPath,
+    `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(invocationsPath)}, JSON.stringify(args) + "\\n");
+if (args[0] === "--version") {
+  process.stdout.write("1.4.5\\n");
+  process.exit(0);
+}
+if (args[0] === "info") {
+  process.stdout.write(JSON.stringify({
+    name: "paseo-bun-fixture",
+    version: "1.2.3",
+    dist: {
+      tarball: "https://mirror.example/paseo-bun-fixture-1.2.3.tgz",
+      integrity: "sha512-fixtureIntegrity==",
+    },
+  }));
+  process.exit(0);
+}
+if (args[0] === "install") {
+  fs.mkdirSync(path.join(process.cwd(), "node_modules", "paseo-bun-fixture"), { recursive: true });
+  fs.writeFileSync(
+    path.join(process.cwd(), "node_modules", "paseo-bun-fixture", "package.json"),
+    JSON.stringify({ name: "paseo-bun-fixture", version: "1.2.3" }),
+  );
+  fs.writeFileSync(
+    path.join(process.cwd(), "bun.lock"),
+    \`{
+  "lockfileVersion": 2,
+  "packages": {
+    "paseo-bun-fixture": ["paseo-bun-fixture@1.2.3", "https://mirror.example/paseo-bun-fixture-1.2.3.tgz", {}, "sha512-fixtureIntegrity=="],
+  }
+}\\n\`,
+  );
+  process.exit(0);
+}
+process.exit(1);
+`,
+  );
+  await chmod(fakeBunPath, 0o755);
+
+  const previousPath = process.env.PATH;
+  process.env.PATH = binDir;
+  try {
+    const resolved = await resolveNpm("paseo-bun-fixture", "^1.0.0", installRoot);
+    expect(resolved).toEqual({
+      version: "1.2.3",
+      resolved: "https://mirror.example/paseo-bun-fixture-1.2.3.tgz",
+      integrity: "sha512-fixtureIntegrity==",
+    });
+
+    const acquired = await acquireNpm("npm:paseo-bun-fixture@1.2.3", installRoot, resolved);
+    expect(acquired).toEqual({
+      packageName: "paseo-bun-fixture",
+      ...resolved,
+    });
+
+    await expect(
+      acquireNpm("npm:paseo-bun-fixture@1.2.3", installRoot, {
+        ...resolved,
+        integrity: "sha512-tampered==",
+      }),
+    ).rejects.toThrow("changed since review");
+
+    const invocations = (await readFile(invocationsPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[])
+      .filter((args) => args[0] !== "--version");
+    expect(invocations[0]).toEqual(["info", "paseo-bun-fixture@^1.0.0", "--json"]);
+    expect(invocations[1]).toEqual(["install", "--ignore-scripts", "--no-progress"]);
+  } finally {
+    process.env.PATH = previousPath;
+  }
+});

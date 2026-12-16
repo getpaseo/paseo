@@ -16,6 +16,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensurePrivateDirectory } from "../server/private-files.js";
+import { isBunRuntime } from "./bun-pty.js";
 import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-worker-record.js";
 
 // A terminal worker outlives the installation that started it. An npm or desktop update
@@ -72,7 +73,7 @@ export function resolveTerminalWorkerEntry(input: {
   if (import.meta.url.endsWith(".ts")) {
     return {
       scriptPath: fileURLToPath(new URL("./terminal-worker-process.ts", import.meta.url)),
-      execArgv: sourceExecArgv(),
+      execArgv: isBunRuntime() ? [] : sourceExecArgv(),
       runtime: null,
     };
   }
@@ -82,8 +83,12 @@ export function resolveTerminalWorkerEntry(input: {
       `The terminal worker bundle is missing from ${bundleDirectory}; rebuild @getpaseo/server (npm run build).`,
     );
   }
-  const require = createRequire(import.meta.url);
-  const nodePtyDirectory = path.dirname(require.resolve("node-pty/package.json"));
+  // Bun runs terminals via its built-in Bun.Terminal PTY, so the worker copy does not need node-pty.
+  let nodePtyDirectory: string | null = null;
+  if (!isBunRuntime()) {
+    const require = createRequire(import.meta.url);
+    nodePtyDirectory = path.dirname(require.resolve("node-pty/package.json"));
+  }
   return prepareTerminalWorkerRuntime({
     paseoHome: input.paseoHome,
     paseoVersion: input.paseoVersion,
@@ -95,11 +100,15 @@ export function resolveTerminalWorkerEntry(input: {
 function runtimeName(input: {
   paseoVersion: string;
   bundleDirectory: string;
-  nodePtyDirectory: string;
+  nodePtyDirectory: string | null;
 }): string {
   const hash = createHash("sha256");
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
-  hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
+  if (input.nodePtyDirectory) {
+    hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
+  } else {
+    hash.update("bun-terminal");
+  }
   hash.update(`${process.platform}-${process.arch}`);
   const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_");
   return `${version}-${hash.digest("hex").slice(0, 12)}`;
@@ -151,7 +160,7 @@ export function prepareTerminalWorkerRuntime(input: {
   paseoHome: string;
   paseoVersion: string;
   bundleDirectory: string;
-  nodePtyDirectory: string;
+  nodePtyDirectory: string | null;
 }): TerminalWorkerEntry {
   const root = terminalWorkerDirectory(input.paseoHome);
   ensurePrivateDirectory(root);
@@ -177,7 +186,9 @@ export function prepareTerminalWorkerRuntime(input: {
       path.join(input.bundleDirectory, "shell-integration"),
       path.join(temporary, "shell-integration"),
     );
-    copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
+    if (input.nodePtyDirectory) {
+      copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
+    }
     writeFileSync(
       path.join(temporary, RUNTIME_MARKER),
       `${JSON.stringify({ paseoVersion: input.paseoVersion, copiedAt: new Date().toISOString() })}\n`,

@@ -1223,3 +1223,33 @@ it("forks the compiler worker with windowsHide enabled", async () => {
     }),
   ]);
 });
+
+it("compiles when the forked child channel omits ref and unref", async () => {
+  const entries = await createSplitPlugin();
+  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
+    const child = fork(modulePath, args, options);
+    // Bun exposes child.channel as an EventEmitter without ref/unref methods.
+    return new Proxy(child, {
+      get(target, property, receiver) {
+        if (property === "channel" && target.channel) {
+          return new Proxy(target.channel, {
+            get(channelTarget, channelProperty, channelReceiver) {
+              if (channelProperty === "ref" || channelProperty === "unref") return undefined;
+              const value: unknown = Reflect.get(channelTarget, channelProperty, channelReceiver);
+              return typeof value === "function" ? value.bind(channelTarget) : value;
+            },
+          });
+        }
+        const value: unknown = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  });
+
+  const { clientBundle } = await isolatedCompiler.run({
+    kind: "entries",
+    entries: { client: entries.client, server: null },
+  });
+
+  expect(clientBundle).toContain("Client contribution");
+});

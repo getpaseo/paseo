@@ -52,6 +52,16 @@ interface CompilerProcess {
   exited: Promise<void>;
 }
 
+function setChildChannelRef(child: ChildProcess, referenced: boolean): void {
+  const channel: { ref?: () => void; unref?: () => void } | null | undefined = child.channel;
+  // Bun exposes child.channel as an EventEmitter without ref/unref methods.
+  if (referenced) {
+    if (typeof channel?.ref === "function") channel.ref();
+  } else if (typeof channel?.unref === "function") {
+    channel.unref();
+  }
+}
+
 // Reuse the process during a build batch, then release TypeScript's heap.
 // esbuild starts a native child. Terminating a worker thread closes its libuv
 // loop before it can reap that child, leaving a zombie under the daemon PID.
@@ -73,13 +83,13 @@ export class PluginCompiler {
       await this.stopping;
       const worker = this.worker ?? this.startWorker();
       worker.child.ref();
-      worker.child.channel?.ref();
+      setChildChannelRef(worker.child, true);
       try {
         return await this.request<T>(worker, task, onLog);
       } finally {
         if (this.worker === worker) {
           worker.child.unref();
-          worker.child.channel?.unref();
+          setChildChannelRef(worker.child, false);
           this.idleTimer = setTimeout(() => this.stopWorker(worker), IDLE_TIMEOUT_MS);
           this.idleTimer.unref();
         } else {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, onTestFinished, test } from "vitest";
@@ -333,5 +333,49 @@ describe("DaemonSelfUpdater", () => {
     resolveInstall?.({ exitCode: 0, stdout: "updated", stderr: "" });
     await expect(firstUpdate).resolves.toMatchObject({ success: true });
     expect(calls).toEqual(["inspect", "install", "inspect"]);
+  });
+
+  test("probes and updates a Bun global install using BUN_INSTALL without npm", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "paseo-bun-self-update-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const bunInstallDir = path.join(dir, ".bun");
+    const bunGlobalRoot = path.join(bunInstallDir, "install", "global");
+    const bunCliPackagePath = path.join(bunGlobalRoot, "node_modules", "@getpaseo", "cli");
+    const bunServerPackagePath = path.join(bunGlobalRoot, "node_modules", "@getpaseo", "server");
+    mkdirSync(bunCliPackagePath, { recursive: true });
+    mkdirSync(bunServerPackagePath, { recursive: true });
+    const writeCliVersion = (version: string) => {
+      writeFileSync(
+        path.join(bunCliPackagePath, "package.json"),
+        JSON.stringify({ name: "@getpaseo/cli", version }),
+      );
+    };
+    writeCliVersion("0.21.3");
+
+    const invocations: Array<{ command: string; args: string[]; bunInstall?: string }> = [];
+    const npm = new DefaultNpmGlobalPaseoCli(async (command, args, options) => {
+      invocations.push({ command, args, bunInstall: options?.env?.BUN_INSTALL });
+      writeCliVersion("0.22.0");
+      return { exitCode: 0, stdout: "updated", stderr: "" };
+    });
+
+    const { result } = await runUpdate({
+      daemonVersion: "0.21.3",
+      runtime: {
+        npm,
+        installOrigin: {
+          resolveCurrentServerPackageRoot: () => bunServerPackagePath,
+        },
+      },
+    });
+
+    expect(result).toEqual({ success: true, error: null, newVersion: "0.22.0" });
+    expect(invocations).toEqual([
+      {
+        command: typeof process.versions.bun === "string" ? process.execPath : "bun",
+        args: ["add", "-g", "@getpaseo/cli@latest"],
+        bunInstall: bunInstallDir,
+      },
+    ]);
   });
 });

@@ -15,6 +15,33 @@ export const daemonInstallOriginRuntime: DaemonInstallOriginRuntime = {
   resolveCurrentServerPackageRoot,
 };
 
+export interface BunGlobalInstallLocation {
+  bunInstallDir: string;
+  globalRootPath: string;
+}
+
+export function resolveBunGlobalInstallLocation(
+  serverPackageRoot: string | null,
+): BunGlobalInstallLocation | null {
+  if (!serverPackageRoot) return null;
+  let directory = serverPackageRoot;
+  let match: BunGlobalInstallLocation | null = null;
+  while (path.dirname(directory) !== directory) {
+    if (path.basename(directory) === "node_modules") {
+      const root = path.dirname(directory);
+      const installDir = path.dirname(root);
+      if (path.basename(root) === "global" && path.basename(installDir) === "install") {
+        match = {
+          bunInstallDir: path.dirname(installDir),
+          globalRootPath: root,
+        };
+      }
+    }
+    directory = path.dirname(directory);
+  }
+  return match;
+}
+
 export function resolveNpmGlobalPrefix(serverPackageRoot: string | null): string | undefined {
   if (!serverPackageRoot) return undefined;
   let directory = serverPackageRoot;

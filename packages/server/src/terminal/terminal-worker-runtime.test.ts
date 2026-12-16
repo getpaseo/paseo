@@ -160,6 +160,28 @@ describe("terminal worker runtime copy", () => {
     expect(readdirSync(terminalWorkerDirectory(home))).toEqual([]);
   });
 
+  it("prepares a Bun runtime copy without copying node-pty", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+    const nodeEntry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...sources,
+    });
+    const bunEntry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      bundleDirectory: sources.bundleDirectory,
+      nodePtyDirectory: null,
+    });
+
+    const bunDir = path.join(terminalWorkerDirectory(home), bunEntry.runtime!);
+    expect(bunEntry.runtime).not.toBe(nodeEntry.runtime);
+    expect(existsSync(path.join(bunDir, "terminal-worker.mjs"))).toBe(true);
+    expect(existsSync(path.join(bunDir, "shell-integration", "zsh", ".zshenv"))).toBe(true);
+    expect(existsSync(path.join(bunDir, "node_modules"))).toBe(false);
+  });
+
   it("removes only copies no worker record names", async () => {
     const home = makeDir("tw-runtime-home-");
     const used = prepareTerminalWorkerRuntime({

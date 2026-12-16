@@ -1,4 +1,5 @@
-import * as pty from "node-pty";
+import type * as NodePty from "node-pty";
+import { isBunRuntime, spawnBunPty, type PtyProcess, type SpawnPtyOptions } from "./bun-pty.js";
 import type { Terminal as TerminalType } from "@xterm/headless";
 import { randomUUID } from "crypto";
 import {
@@ -691,6 +692,19 @@ export async function assertTerminalCommandCanStart(
   }
 }
 
+function spawnPtyProcess(
+  command: string,
+  args: string[] | string,
+  options: SpawnPtyOptions,
+): PtyProcess {
+  if (isBunRuntime()) {
+    return spawnBunPty(command, args, options);
+  }
+  ensureNodePtySpawnHelperExecutableForCurrentPlatform();
+  const pty = require("node-pty") as typeof NodePty;
+  return pty.spawn(command, args, options);
+}
+
 export async function createTerminal(
   options: CreateTerminalOptions,
 ): Promise<LocalTerminalSession> {
@@ -748,8 +762,6 @@ export async function createTerminal(
 
   const serialize = createTerminalSerializer(terminal);
 
-  ensureNodePtySpawnHelperExecutableForCurrentPlatform();
-
   // Create PTY
   const { command: spawnCommand, args: spawnArgs } = command
     ? await resolveTerminalSpawnCommand(command, args)
@@ -767,7 +779,7 @@ export async function createTerminal(
 
   await assertTerminalCommandCanStart({ command, cwd, env: terminalEnv });
 
-  const ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
+  const ptyProcess = spawnPtyProcess(spawnCommand, spawnArgs, {
     name: "xterm-256color",
     cols,
     rows,

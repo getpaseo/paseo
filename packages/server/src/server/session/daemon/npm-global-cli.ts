@@ -1,4 +1,6 @@
 import { lstatSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
 import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import { z } from "zod";
 import { execCommand } from "../../../utils/spawn.js";
@@ -34,6 +36,7 @@ const CommandErrorSchema = z
 export interface CommandOptions {
   timeout?: number;
   maxBuffer?: number;
+  env?: NodeJS.ProcessEnv;
 }
 
 export interface CommandResult {
@@ -59,7 +62,14 @@ export type NpmDistTag = "latest" | "nightly";
 
 interface NpmGlobalOptions {
   prefix?: string;
+  bunInstallDir?: string;
+  bunGlobalRootPath?: string;
 }
+
+const BunGlobalCliPackageJsonSchema = z.object({
+  name: z.string().optional(),
+  version: z.string(),
+});
 
 export type CommandRunner = (
   command: string,
@@ -76,6 +86,7 @@ async function runExternalCommand(
     const { stdout, stderr } = await execCommand(command, args, {
       timeout: options?.timeout,
       maxBuffer: options?.maxBuffer,
+      ...(options?.env ? { env: options.env } : {}),
     });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
@@ -125,6 +136,9 @@ export class DefaultNpmGlobalPaseoCli implements NpmGlobalPaseoCli {
   constructor(private readonly runCommand: CommandRunner = runExternalCommand) {}
 
   async inspect(options: NpmGlobalOptions = {}): Promise<NpmGlobalPaseoInstall> {
+    if (options.bunGlobalRootPath) {
+      return inspectBunGlobalPaseoInstall(options.bunGlobalRootPath);
+    }
     const prefixArgs = options.prefix ? ["--prefix", options.prefix] : [];
     const result = await this.runCommand(
       "npm",
@@ -147,6 +161,14 @@ export class DefaultNpmGlobalPaseoCli implements NpmGlobalPaseoCli {
   }
 
   install(distTag: NpmDistTag, options: NpmGlobalOptions = {}): Promise<CommandResult> {
+    if (options.bunInstallDir) {
+      const bunExecutable = typeof process.versions.bun === "string" ? process.execPath : "bun";
+      return this.runCommand(bunExecutable, ["add", "-g", `${PASEO_CLI_PACKAGE}@${distTag}`], {
+        timeout: NPM_INSTALL_TIMEOUT_MS,
+        maxBuffer: NPM_MAX_BUFFER_BYTES,
+        env: { ...process.env, BUN_INSTALL: options.bunInstallDir },
+      });
+    }
     const prefixArgs = options.prefix ? ["--prefix", options.prefix] : [];
     return this.runCommand(
       "npm",
@@ -156,6 +178,32 @@ export class DefaultNpmGlobalPaseoCli implements NpmGlobalPaseoCli {
         maxBuffer: NPM_MAX_BUFFER_BYTES,
       },
     );
+  }
+}
+
+async function inspectBunGlobalPaseoInstall(
+  globalRootPath: string,
+): Promise<NpmGlobalPaseoInstall> {
+  const packagePath = path.join(globalRootPath, "node_modules", ...PASEO_CLI_PACKAGE.split("/"));
+  try {
+    const [stat, manifestRaw] = await Promise.all([
+      lstat(packagePath),
+      readFile(path.join(packagePath, "package.json"), "utf8"),
+    ]);
+    const manifest = BunGlobalCliPackageJsonSchema.parse(JSON.parse(manifestRaw));
+    if (manifest.name && manifest.name !== PASEO_CLI_PACKAGE) {
+      throw new Error(`Unexpected package at ${packagePath}: ${manifest.name}`);
+    }
+    return {
+      version: manifest.version,
+      packagePath,
+      globalRootPath,
+      isLinked: stat.isSymbolicLink(),
+    };
+  } catch (error) {
+    throw new Error(`${PASEO_CLI_PACKAGE} is not installed with bun add -g at ${globalRootPath}`, {
+      cause: error,
+    });
   }
 }
 

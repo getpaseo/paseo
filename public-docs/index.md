@@ -25,6 +25,14 @@ npm install -g @getpaseo/cli
 paseo
 ```
 
+You can also install and run the daemon with Bun (`>= 1.4`) without Node.js installed:
+
+```bash
+bun add -g @getpaseo/cli
+```
+
+On Linux and macOS without `node` on `PATH`, run via `bunx @getpaseo/cli` or expose Bun as `node` once (`ln -s "$(which bun)" ~/.bun/bin/node`) so `paseo` and terminal hooks resolve directly. On Windows, Bun's generated shim falls back to Bun automatically.
+
 Paseo starts the daemon locally, then asks whether to enable the end-to-end encrypted relay and print a pairing QR code. If you decline, enter the daemon address manually over TCP, Tailscale, or another VPN.
 
 The daemon can also serve the browser web app itself, so you can use the full UI without the hosted app. See [Self-hosting the web UI](/docs/web-ui).

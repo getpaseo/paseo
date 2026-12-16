@@ -23,6 +23,14 @@ npm install -g @getpaseo/cli
 paseo
 ```
 
+你也可以使用 Bun（`>= 1.4`）在不安装 Node.js 的情况下安装并运行 daemon：
+
+```bash
+bun add -g @getpaseo/cli
+```
+
+在未将 `node` 加入 `PATH` 的 Linux 和 macOS 上，可通过 `bunx @getpaseo/cli` 运行，或执行一次 `ln -s "$(which bun)" ~/.bun/bin/node` 将 Bun 链接为 `node`，让 `paseo` 和终端 hook 直接解析。在 Windows 上，Bun 生成的 shim 会自动回退到 Bun。
+
 Paseo 会在本地启动 daemon，然后询问是否启用端到端加密中继并打印配对二维码。如果你拒绝，可以通过 TCP、Tailscale 或其他 VPN 手动输入 daemon 地址。
 
 daemon 还可以自己提供浏览器网页应用，这样你无需托管版应用也能使用完整界面。参见[自托管网页界面](/docs/web-ui)。
