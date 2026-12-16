@@ -99,7 +99,11 @@ during a drag, its newer revision clears pending commits and gesture ownership a
 toward its target, even an unchanged one: docking mid-swipe keeps `agent` and still returns
 the dragged position to its anchor. The older gesture's remaining updates and finish callback are
 ignored.
-Canceled gestures return to the latest effective target. A successful gesture starts its finishing
+Canceled gestures return to the latest effective target. On iOS, Gesture Handler 2.32 can cancel an
+active manual-activation pan via `onFinalize` without firing `onEnd`, and resigning `active`
+`AppState` can reset a recognizer without either callback; `onFinalize` cancels any still-current
+gesture and `MobilePanelsProvider` snaps any active gesture back to its effective target when
+`AppState` leaves `active`. A successful gesture starts its finishing
 motion immediately; the matching React command adopts that motion instead of restarting it. Position
 settlement and command acceptance may arrive in either order. Activity changes after both agree on
 the same target with no pending gesture commits.
@@ -135,8 +139,9 @@ definition, no longer eligible to begin.
   mouse to select text on a hybrid laptop never moves a panel. Browsers without a touch screen
   (`hooks/pointer-capabilities`) never enable them.
 - Phone web opens a drawer only from the 32px edge it slides in from, so interior swipes stay with
-  terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere.
-  Horizontal-scroll ownership and the open-gesture blocker still take precedence.
+  terminals, code blocks, and diff scrollers. Native drawers and the wide overlay open from anywhere
+  outside the iOS bottom home-indicator safe area. Horizontal-scroll ownership and the open-gesture
+  blocker still take precedence.
 - A focused interactive surface may block panel-opening gestures through
   `useBlockMobilePanelOpenGestures`. Register only while the conflicting interaction is active and
   unregister when the surface is hidden or unfocused. The blocker never disables gestures that close

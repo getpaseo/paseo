@@ -845,6 +845,53 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   expect(snappedClosed.state.gesture).toBeNull();
 });
 
+it("cancels and snaps an active gesture back to its effective target on app resign-active", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 2 });
+  // No-op when idle.
+  const idleCancel = transitionMobilePanel(initial, { type: "gesture.cancel" });
+  expect(idleCancel.state).toBe(initial);
+  expect(idleCancel.snapTarget).toBeUndefined();
+
+  // Mid-drag from settled center -> clears gesture and snaps to center so subsequent drags work.
+  const dragging = transitionMobilePanel(initial, {
+    type: "gesture.begin",
+    origin: "agent",
+  }).state;
+  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+
+  const cancelled = transitionMobilePanel(dragging, { type: "gesture.cancel" });
+  expect(cancelled.snapTarget).toBe("agent");
+  expect(cancelled.animationTarget).toBeUndefined();
+  expect(cancelled.state.gesture).toBeNull();
+  expect(cancelled.state.motionTarget).toBe("agent");
+  expect(cancelled.state.target).toBe("agent");
+  expect(
+    canBeginMobilePanelGesture({
+      state: cancelled.state,
+      origin: "agent",
+      destination: "agent-list",
+      position: 0,
+    }),
+  ).toBe(true);
+
+  // Mid-drag after a pending commit -> snaps to the pending target and preserves the pending echo.
+  const openFinished = transitionMobilePanel(dragging, {
+    type: "gesture.finish",
+    startedRevision: 2,
+    success: true,
+    target: "agent-list",
+  }).state;
+  const reverseDragging = transitionMobilePanel(openFinished, {
+    type: "gesture.begin",
+    origin: "agent-list",
+  }).state;
+  const cancelledReverse = transitionMobilePanel(reverseDragging, { type: "gesture.cancel" });
+  expect(cancelledReverse.snapTarget).toBe("agent-list");
+  expect(cancelledReverse.state.gesture).toBeNull();
+  expect(cancelledReverse.state.motionTarget).toBe("agent-list");
+  expect(cancelledReverse.state.pendingCommits).toEqual([{ revision: 3, target: "agent-list" }]);
+});
+
 describe("mobile workspace switch", () => {
   function scenario() {
     const events: string[] = [];

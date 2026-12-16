@@ -100,6 +100,7 @@ export type MobilePanelEvent =
   | { type: "command"; selection: MobilePanelSelection }
   | { type: "viewport.snap"; target: MobilePanelView; revision: number }
   | { type: "gesture.begin"; origin: MobilePanelView }
+  | { type: "gesture.cancel" }
   | {
       type: "gesture.finish";
       startedRevision: number;
@@ -178,6 +179,37 @@ function transitionMobilePanelCommand(
   };
 }
 
+function transitionMobilePanelGestureFinish(
+  state: MobilePanelMotionState,
+  event: Extract<MobilePanelEvent, { type: "gesture.finish" }>,
+): MobilePanelTransition {
+  "worklet";
+  const currentRevision = getEffectiveRevision(state);
+  const currentTarget = getEffectiveTarget(state);
+  const ownsCurrentRevision = state.gesture?.startedRevision === currentRevision;
+  const ownsFinish = state.gesture?.startedRevision === event.startedRevision;
+  if (!ownsCurrentRevision || !ownsFinish || !state.gesture) {
+    return { state };
+  }
+  const target = event.success ? event.target : currentTarget;
+  const commitsChange = event.success && target !== currentTarget;
+  const pendingCommits = commitsChange
+    ? [...state.pendingCommits, { revision: currentRevision + 1, target }]
+    : state.pendingCommits;
+  return {
+    animationTarget: target,
+    commit: commitsChange
+      ? { startedRevision: currentRevision, origin: currentTarget, target }
+      : undefined,
+    state: {
+      ...state,
+      gesture: null,
+      motionTarget: target,
+      pendingCommits,
+    },
+  };
+}
+
 export function transitionMobilePanel(
   state: MobilePanelMotionState,
   event: MobilePanelEvent,
@@ -217,31 +249,23 @@ export function transitionMobilePanel(
     };
   }
 
-  if (event.type === "gesture.finish") {
-    const currentRevision = getEffectiveRevision(state);
-    const currentTarget = getEffectiveTarget(state);
-    const ownsCurrentRevision = state.gesture?.startedRevision === currentRevision;
-    const ownsFinish = state.gesture?.startedRevision === event.startedRevision;
-    if (!ownsCurrentRevision || !ownsFinish || !state.gesture) {
+  if (event.type === "gesture.cancel") {
+    if (!state.gesture) {
       return { state };
     }
-    const target = event.success ? event.target : currentTarget;
-    const commitsChange = event.success && target !== currentTarget;
-    const pendingCommits = commitsChange
-      ? [...state.pendingCommits, { revision: currentRevision + 1, target }]
-      : state.pendingCommits;
+    const currentTarget = getEffectiveTarget(state);
     return {
-      animationTarget: target,
-      commit: commitsChange
-        ? { startedRevision: currentRevision, origin: currentTarget, target }
-        : undefined,
+      snapTarget: currentTarget,
       state: {
         ...state,
         gesture: null,
-        motionTarget: target,
-        pendingCommits,
+        motionTarget: currentTarget,
       },
     };
+  }
+
+  if (event.type === "gesture.finish") {
+    return transitionMobilePanelGestureFinish(state, event);
   }
 
   if (event.type === "commit.aborted") {

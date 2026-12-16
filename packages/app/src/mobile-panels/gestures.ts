@@ -1,4 +1,5 @@
 import { createContext, useContext, useRef, type RefObject, useCallback, useMemo } from "react";
+import { Platform } from "react-native";
 import { Gesture, PointerType, type GestureType } from "react-native-gesture-handler";
 import { useDerivedValue, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
@@ -17,7 +18,7 @@ import {
   type MobilePanelCommit,
 } from "./model";
 import { useMobilePanelGestureRefs, useMobilePanelsRuntime } from "./provider";
-import { resolveMobilePanelGestureIntent } from "./gesture-intent";
+import { isTouchInBottomSafeArea, resolveMobilePanelGestureIntent } from "./gesture-intent";
 
 /**
  * A horizontal scroller keeps the touches that start on it: no mobile panel opens or closes under
@@ -81,7 +82,8 @@ export function useOpenAgentListGesture(enabled: boolean) {
     updateGesture,
   } = useMobilePanelsRuntime();
   const { width } = useLeadingRegionLayout();
-  const { width: windowWidth } = useViewportSnapshot();
+  const { width: windowWidth, height: windowHeight, safeArea } = useViewportSnapshot();
+  const bottomExclusionHeight = Platform.OS === "ios" ? safeArea.bottom : 0;
   const { touchScreen: hasTouchScreen } = usePointerCapabilities();
   // Phone web keeps interior swipes for the page's horizontal scrollers; the wide overlay opens
   // from anywhere in the workspace.
@@ -110,6 +112,16 @@ export function useOpenAgentListGesture(enabled: boolean) {
           }
           const touch = event.changedTouches[0];
           if (touch) {
+            if (
+              isTouchInBottomSafeArea({
+                startY: touch.absoluteY,
+                windowHeight,
+                bottomInset: bottomExclusionHeight,
+              })
+            ) {
+              stateManager.fail();
+              return;
+            }
             touchStartX.value = touch.absoluteX;
             touchStartY.value = touch.absoluteY;
           }
@@ -186,13 +198,23 @@ export function useOpenAgentListGesture(enabled: boolean) {
           }
         })
         .onFinalize(() => {
+          // On iOS, RNGH 2.32 resets _lastState before UIKit delivers touchesCancelled, so
+          // onEnd is skipped when an active pan is cancelled by a system gesture.
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            finishGesture({
+              startedRevision: startedRevision.value,
+              target: "agent",
+              success: false,
+            });
+          }
           startedRevision.value = -1;
         }),
     [
-      commit,
       beginGesture,
-      gate,
+      bottomExclusionHeight,
+      commit,
       finishGesture,
+      gate,
       hasTouchScreen,
       horizontalScroll?.isAnyScrolledRight,
       leftOpenGestureRef,
@@ -206,6 +228,7 @@ export function useOpenAgentListGesture(enabled: boolean) {
       touchStartY,
       updateGesture,
       width,
+      windowHeight,
       windowWidth,
     ],
   );
@@ -316,6 +339,13 @@ export function useCloseAgentListGesture(enabled = true) {
           }
         })
         .onFinalize(() => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            finishGesture({
+              startedRevision: startedRevision.value,
+              target: "agent-list",
+              success: false,
+            });
+          }
           startedRevision.value = -1;
         }),
     [
@@ -355,7 +385,8 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
     rightOpenGestureRef,
     updateGesture,
   } = useMobilePanelsRuntime();
-  const { width: windowWidth } = useViewportSnapshot();
+  const { width: windowWidth, height: windowHeight, safeArea } = useViewportSnapshot();
+  const bottomExclusionHeight = Platform.OS === "ios" ? safeArea.bottom : 0;
   const { startedRevision, startPosition, touchStartX, touchStartY } = useGestureState();
   const commit = useRevisionCommit(onOpen);
 
@@ -366,13 +397,23 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
         .simultaneousWithExternalGesture(leftOpenGestureRef)
         .enabled(enabled)
         .manualActivation(true)
-        .onTouchesDown((event) => {
+        .onTouchesDown((event, stateManager) => {
           if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
             return;
           }
           startedRevision.value = -1;
           const touch = event.changedTouches[0];
           if (touch) {
+            if (
+              isTouchInBottomSafeArea({
+                startY: touch.absoluteY,
+                windowHeight,
+                bottomInset: bottomExclusionHeight,
+              })
+            ) {
+              stateManager.fail();
+              return;
+            }
             touchStartX.value = touch.absoluteX;
             touchStartY.value = touch.absoluteY;
           }
@@ -451,10 +492,18 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
           }
         })
         .onFinalize(() => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            finishGesture({
+              startedRevision: startedRevision.value,
+              target: "agent",
+              success: false,
+            });
+          }
           startedRevision.value = -1;
         }),
     [
       beginGesture,
+      bottomExclusionHeight,
       commit,
       enabled,
       finishGesture,
@@ -468,6 +517,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
       touchStartX,
       touchStartY,
       updateGesture,
+      windowHeight,
       windowWidth,
     ],
   );
@@ -579,6 +629,13 @@ export function useCloseFileExplorerGesture(enabled = true) {
           }
         })
         .onFinalize(() => {
+          if (isMobilePanelGestureCurrent(motionState.value, startedRevision.value)) {
+            finishGesture({
+              startedRevision: startedRevision.value,
+              target: "file-explorer",
+              success: false,
+            });
+          }
           startedRevision.value = -1;
         }),
     [

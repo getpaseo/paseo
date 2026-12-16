@@ -10,6 +10,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -23,7 +24,7 @@ import {
   useIsMobilePanelActive,
   useSettledMobilePanel,
 } from "./settled-panel";
-import { Keyboard } from "react-native";
+import { AppState, Keyboard } from "react-native";
 import type { GestureType } from "react-native-gesture-handler";
 import {
   cancelAnimation,
@@ -193,6 +194,33 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
     },
     [animateTransition, motionState],
   );
+
+  const cancelActiveGestureOnUI = useCallback(() => {
+    "worklet";
+    const currentState = motionState.value;
+    const transition = transitionMobilePanel(currentState, {
+      type: "gesture.cancel",
+    });
+    if (transition.state === currentState) {
+      return;
+    }
+    motionState.value = transition.state;
+    animateTransition(transition);
+  }, [animateTransition, motionState]);
+
+  // If the app resigns active or enters background mid-drag (e.g. iOS app switcher or notification
+  // shade cancelling UIKit touches without firing RNGH onEnd/onFinalize), snap any active gesture
+  // straight back to its canonical anchor so the overlay never freezes partially open.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active") {
+        scheduleOnUI(cancelActiveGestureOnUI);
+      }
+    });
+    return () => {
+      subscription?.remove();
+    };
+  }, [cancelActiveGestureOnUI]);
 
   // Whenever ViewportSnapshot changes (rotate, fold, resize) or leading stops presenting as an
   // overlay (e.g. docking on toggle), synchronously cancel any in-flight animation or mid-swipe
