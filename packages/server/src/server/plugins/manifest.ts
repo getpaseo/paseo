@@ -22,6 +22,20 @@ const PluginAssetPathSchema = z
       value.split("/").at(-1) !== ".",
     "Expected a relative file path inside the plugin package",
   );
+// Heap limits for the plugin's server subprocess, mapped to the matching V8 flags. Numbers only:
+// a manifest never contributes free-form Node or V8 arguments.
+export const PLUGIN_SERVER_HEAP_BOUNDS = {
+  maxSemiSpaceMb: { min: 1, max: 64 },
+  maxOldSpaceMb: { min: 64, max: 16384 },
+} as const;
+const boundedMegabytes = (bounds: { min: number; max: number }) =>
+  z.number().int().min(bounds.min).max(bounds.max).optional();
+const PluginServerHeapSchema = z.strictObject({
+  maxSemiSpaceMb: boundedMegabytes(PLUGIN_SERVER_HEAP_BOUNDS.maxSemiSpaceMb),
+  maxOldSpaceMb: boundedMegabytes(PLUGIN_SERVER_HEAP_BOUNDS.maxOldSpaceMb),
+});
+export type PluginServerHeap = z.infer<typeof PluginServerHeapSchema>;
+
 const PluginManifestSchema = z.object({
   id: PluginIdSchema,
   name: z.string().trim().min(1).optional(),
@@ -33,6 +47,7 @@ const PluginManifestSchema = z.object({
   media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
   requirements: PluginRequirementsSchema.strip().optional(),
   build: z.array(PluginBuildCommandSchema).min(1).optional(),
+  serverHeap: PluginServerHeapSchema.optional(),
 });
 
 const KNOWN_REQUIREMENT_KEYS = new Set(Object.keys(PluginRequirementsSchema.shape));

@@ -52,6 +52,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
 import { compileDirectoryPlugin } from "./compiler.js";
+import type { PluginServerHeap } from "./manifest.js";
 import type { PluginRequirements, WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type {
   PluginProcessMessage,
@@ -227,7 +228,7 @@ interface PluginRuntimeDependencies {
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
-  spawnChild?: () => PluginChild;
+  spawnChild?: (options: PluginChildOptions) => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
 }
 
@@ -334,9 +335,28 @@ function resolveWorkerExecArgv(): string[] {
   ];
 }
 
-export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
+export interface PluginChildOptions {
+  serverHeap?: PluginServerHeap;
+}
+
+// Each field maps to exactly one V8 flag; the manifest schema bounds the values.
+export function resolveServerHeapExecArgv(serverHeap: PluginServerHeap | undefined): string[] {
+  const flags: string[] = [];
+  if (serverHeap?.maxSemiSpaceMb !== undefined) {
+    flags.push(`--max-semi-space-size=${serverHeap.maxSemiSpaceMb}`);
+  }
+  if (serverHeap?.maxOldSpaceMb !== undefined) {
+    flags.push(`--max-old-space-size=${serverHeap.maxOldSpaceMb}`);
+  }
+  return flags;
+}
+
+export function spawnPluginChild(
+  forkChild: typeof fork = fork,
+  options: PluginChildOptions = {},
+): PluginChild {
   return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
-    execArgv: resolveWorkerExecArgv(),
+    execArgv: [...resolveWorkerExecArgv(), ...resolveServerHeapExecArgv(options.serverHeap)],
     serialization: "advanced",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
@@ -404,7 +424,7 @@ export class PluginRuntime {
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
   private readonly logger: pino.Logger;
-  private readonly spawnChild: () => PluginChild;
+  private readonly spawnChild: (options: PluginChildOptions) => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
@@ -418,7 +438,7 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
-    this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
+    this.spawnChild = dependencies.spawnChild ?? ((options) => spawnPluginChild(fork, options));
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.requireSessionHost().sendPluginNotification(notification),
@@ -1302,7 +1322,7 @@ export class PluginRuntime {
       name: manifest.name ?? pluginId,
       pluginDirectory: directory,
       requirements: manifest.requirements,
-      child: this.spawnChild(),
+      child: this.spawnChild({ serverHeap: manifest.serverHeap }),
       bundle: serverBundle,
       clientBundle: bundles.clientBundle ?? "",
     });
