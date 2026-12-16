@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { isElectronRuntime } from "@/desktop/host";
 import { withPreviewCsp } from "./html-preview-csp";
-import { PREVIEW_STORAGE_SHIM } from "./html-preview-storage";
 
 // `allow-scripts` alone: the file gets an opaque origin, so a plan page can run
 // its own scripts (Excalidraw, charts) but cannot reach the Paseo app's DOM,
@@ -49,8 +48,7 @@ export function FileHtmlPreview({ html, testID }: { html: string; testID?: strin
   // A document URL lets the browser resolve fragment links within the preview.
   // srcDoc would inherit the app URL and navigate the frame back into Paseo.
   const source = useMemo(
-    () =>
-      `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html, { head: PREVIEW_STORAGE_SHIM }))}`,
+    () => `data:text/html;charset=utf-8,${encodeURIComponent(withPreviewCsp(html))}`,
     [html],
   );
   if (source.length > MAX_DESKTOP_PREVIEW_URL_LENGTH && isElectronRuntime()) {
