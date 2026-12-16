@@ -3725,35 +3725,60 @@ export class AgentManager {
       };
     };
     const registry = this.requireRegistry();
-    for (const record of await registry.listAll()) {
-      const configServers = withoutPluginServers(record.config?.mcpServers);
-      const metadataServers = withoutPluginServers(
-        record.persistence?.metadata?.mcpServers as Record<string, McpServerConfig> | undefined,
-      );
-      if (!configServers.changed && !metadataServers.changed) continue;
-      let config = record.config;
-      if (configServers.changed && config) {
-        const { mcpServers: _dropped, ...rest } = config;
-        config = {
-          ...rest,
-          ...(configServers.servers ? { mcpServers: configServers.servers } : {}),
-        };
+    const serversOf = (metadata: { mcpServers?: unknown } | undefined) =>
+      metadata?.mcpServers as Record<string, McpServerConfig> | undefined;
+    const apply = (
+      config: { mcpServers?: Record<string, McpServerConfig> | null } | null | undefined,
+      metadata: { mcpServers?: unknown } | undefined,
+    ): boolean => {
+      const configServers = withoutPluginServers(config?.mcpServers ?? undefined);
+      const metadataServers = withoutPluginServers(serversOf(metadata));
+      if (config && configServers.changed) {
+        if (configServers.servers) config.mcpServers = configServers.servers;
+        else delete config.mcpServers;
       }
-      let persistence = record.persistence;
-      if (metadataServers.changed && persistence) {
-        const metadata = { ...persistence.metadata };
+      if (metadata && metadataServers.changed) {
         if (metadataServers.servers) metadata.mcpServers = metadataServers.servers;
         else delete metadata.mcpServers;
-        persistence = { ...persistence, metadata };
       }
-      await registry
-        .upsert({ ...record, config, persistence })
-        .catch((error) =>
-          this.logger.warn(
-            { err: error, agentId: record.id },
-            "Failed to drop a removed plugin's MCP servers from a saved session",
-          ),
-        );
+      return configServers.changed || metadataServers.changed;
+    };
+    const ids = new Set<string>();
+    const dirty = (
+      config: { mcpServers?: Record<string, McpServerConfig> | null } | null | undefined,
+      metadata: { mcpServers?: unknown } | undefined,
+    ) =>
+      withoutPluginServers(config?.mcpServers ?? undefined).changed ||
+      withoutPluginServers(serversOf(metadata)).changed;
+    for (const record of await registry.listAll()) {
+      if (dirty(record.config, record.persistence?.metadata)) ids.add(record.id);
+    }
+    for (const agent of this.agents.values()) {
+      if (dirty(agent.config, agent.persistence?.metadata)) ids.add(agent.id);
+    }
+    for (const agentId of ids) {
+      await this.runLifecycleMutation(agentId, async () => {
+        const live = this.agents.get(agentId);
+        if (live) apply(live.config, live.persistence?.metadata);
+        await registry
+          .modifyRecord(agentId, (current) => {
+            const config = current.config ? { ...current.config } : current.config;
+            const metadata = current.persistence?.metadata
+              ? { ...current.persistence.metadata }
+              : undefined;
+            const persistence =
+              current.persistence && metadata
+                ? { ...current.persistence, metadata }
+                : current.persistence;
+            return apply(config, metadata) ? { ...current, config, persistence } : null;
+          })
+          .catch((error) =>
+            this.logger.warn(
+              { err: error, agentId },
+              "Failed to drop a removed plugin's MCP servers from a saved session",
+            ),
+          );
+      });
     }
   }
 

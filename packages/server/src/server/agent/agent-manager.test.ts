@@ -2875,7 +2875,11 @@ test("does not persist an initializing session after shutdown closes it", async 
 test("removes only the removed plugin's saved MCP servers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-plugin-mcp-cleanup-test-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const manager = new AgentManager({ clients: {}, registry: storage, logger });
+  const manager = new AgentManager({
+    clients: { codex: new McpCapableTestAgentClient() },
+    registry: storage,
+    logger,
+  });
   const installDirectory = join(
     workdir,
     "plugins",
@@ -2921,28 +2925,59 @@ test("removes only the removed plugin's saved MCP servers", async () => {
   const keep = { "user-mcp": userServer, sibling: siblingServer };
   const withPlugin = "00000000-0000-4000-8000-0000000000a1";
   const pluginOnly = "00000000-0000-4000-8000-0000000000a2";
+  let releaseHold = (): void => undefined;
+  const hold = new Promise<void>((resolve) => {
+    releaseHold = resolve;
+  });
+  let cleanup: Promise<void> = Promise.resolve();
   try {
     await storage.upsert(storedRecord(withPlugin, { plugin: pluginArgServer, ...keep }));
     await storage.upsert(storedRecord(pluginOnly, { plugin: pluginCommandServer }));
-
-    await manager.removePluginMcpServers(installDirectory);
+    await manager.resumeAgentFromPersistence(
+      {
+        provider: "codex",
+        sessionId: `session-${withPlugin}`,
+        metadata: { mcpServers: { plugin: pluginArgServer, ...keep } },
+      },
+      { cwd: workdir },
+      withPlugin,
+    );
+    (storage as unknown as { pendingWrites: Map<string, Promise<void>> }).pendingWrites.set(
+      withPlugin,
+      hold,
+    );
+    cleanup = manager.removePluginMcpServers(installDirectory);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await storage.setTitle(pluginOnly, "Renamed during cleanup");
+    releaseHold();
+    await cleanup;
+    await manager.closeAgent(withPlugin);
+    await storage.flush();
 
     const first = await storage.get(withPlugin);
-    expect({
-      config: first?.config?.mcpServers,
-      persistence: first?.persistence?.metadata?.mcpServers,
-    }).toEqual({ config: keep, persistence: keep });
     const second = await storage.get(pluginOnly);
     expect({
-      config: second?.config?.mcpServers,
-      metadata: second?.persistence?.metadata,
-    }).toEqual({ config: undefined, metadata: {} });
+      loadedConfig: first?.config?.mcpServers,
+      loadedPersistence: first?.persistence?.metadata?.mcpServers,
+      renamedTitle: second?.title,
+      renamedConfig: second?.config?.mcpServers,
+      renamedMetadata: second?.persistence?.metadata,
+    }).toEqual({
+      loadedConfig: keep,
+      loadedPersistence: keep,
+      renamedTitle: "Renamed during cleanup",
+      renamedConfig: undefined,
+      renamedMetadata: {},
+    });
 
     const reloaded = new AgentStorage(join(workdir, "agents"), logger);
     await reloaded.initialize();
     expect((await reloaded.get(withPlugin))?.config?.mcpServers).toEqual(keep);
     expect((await reloaded.get(pluginOnly))?.config?.mcpServers).toBeUndefined();
   } finally {
+    releaseHold();
+    await cleanup.catch(() => undefined);
+    await manager.closeAgent(withPlugin).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });
