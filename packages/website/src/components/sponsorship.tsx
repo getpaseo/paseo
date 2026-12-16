@@ -418,6 +418,43 @@ const SHOWCASE_META_CLASS =
 
 const SHOWCASE_COLUMNS = 4;
 
+const INVITE_LAYOUT = {
+  cell: {
+    link: SHOWCASE_CELL_CLASS,
+    lead: "flex flex-col items-start",
+    icon: "size-8",
+    label: SHOWCASE_TEXT_CLASS,
+    meta: SHOWCASE_META_CLASS,
+  },
+  strip: {
+    link: `group col-span-full flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-background px-7 py-4 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`,
+    lead: "flex items-center gap-3",
+    icon: "size-5",
+    label:
+      "whitespace-nowrap text-sm text-muted-foreground transition-colors group-hover:text-foreground",
+    meta: "flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text",
+  },
+} as const;
+
+/** The homepage's link to an open spot: a grid cell, or a strip across the whole grid. */
+function SponsorInvite({ layout, open }: { layout: keyof typeof INVITE_LAYOUT; open: number }) {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  const style = INVITE_LAYOUT[layout];
+  return (
+    <a href={localize("/sponsor#spot")} className={style.link}>
+      <span className={style.lead}>
+        <SpotIcon className={`${style.icon} text-tick`} />
+        <span className={style.label}>{t("sponsor.becomeSponsor")}</span>
+      </span>
+      <span className={style.meta}>
+        {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
+        <ArrowRight aria-hidden="true" className="size-3" />
+      </span>
+    </a>
+  );
+}
+
 /**
  * The homepage's company sponsors, then one invite to the next sponsor while any spot is
  * open, however many spots are open. The invite closes a partial row as a cell; when the
@@ -427,7 +464,6 @@ export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const open = openSpotCount();
-  const spotsOpen = t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT });
   const sponsorsFillTheirRows = SPONSORS.length % SHOWCASE_COLUMNS === 0;
   return (
     <section aria-labelledby="sponsors-heading">
@@ -456,32 +492,8 @@ export function SponsorShowcase() {
             </span>
           </SponsorLink>
         ))}
-        {open > 0 && !sponsorsFillTheirRows ? (
-          <a href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
-            <SpotIcon className="size-8 text-tick" />
-            <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
-            <span className={SHOWCASE_META_CLASS}>
-              {spotsOpen}
-              <ArrowRight aria-hidden="true" className="size-3" />
-            </span>
-          </a>
-        ) : null}
-        {open > 0 && sponsorsFillTheirRows ? (
-          <a
-            href={localize("/sponsor#spot")}
-            className={`group col-span-full flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-background px-7 py-4 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`}
-          >
-            <span className="flex items-center gap-3">
-              <SpotIcon className="size-5 text-tick" />
-              <span className="whitespace-nowrap text-sm text-muted-foreground transition-colors group-hover:text-foreground">
-                {t("sponsor.becomeSponsor")}
-              </span>
-            </span>
-            <span className="flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text">
-              {spotsOpen}
-              <ArrowRight aria-hidden="true" className="size-3" />
-            </span>
-          </a>
+        {open > 0 ? (
+          <SponsorInvite layout={sponsorsFillTheirRows ? "strip" : "cell"} open={open} />
         ) : null}
       </HairlineGrid>
     </section>

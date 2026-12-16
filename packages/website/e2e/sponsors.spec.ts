@@ -95,6 +95,9 @@ test("the homepage invites one more sponsor in a single cell", async ({ page }) 
   await expect(invite).toContainText(SPOTS_OPEN);
 });
 
+// The showcase grid has four columns at 1280px and two at 800px. The strip replaces the invite
+// cell only when the sponsors fill four-column rows, so a sixth sponsor fails the 800px case:
+// the invite cell would start a row alone there.
 for (const width of [1280, 800]) {
   test(`the homepage invite never starts a sponsor row alone at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
