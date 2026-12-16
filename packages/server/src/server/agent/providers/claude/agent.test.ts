@@ -615,7 +615,7 @@ describe("ClaudeAgentClient binary resolution", () => {
     }
   });
 
-  test("loads user, project, and local Claude settings", async () => {
+  test("loads no filesystem Claude settings", async () => {
     const queryReturn = vi.fn();
     queryReturn.mockResolvedValue(undefined);
     const queryFactory = vi.fn(() => ({
@@ -641,11 +641,7 @@ describe("ClaudeAgentClient binary resolution", () => {
       ).ensureQuery(),
     ).resolves.toBeDefined();
 
-    expect(queryFactory.mock.calls[0]?.[0].options.settingSources).toEqual([
-      "user",
-      "project",
-      "local",
-    ]);
+    expect(queryFactory.mock.calls[0]?.[0].options.settingSources).toEqual([]);
 
     await session.close();
   });
@@ -4009,7 +4005,7 @@ describe("ClaudeAgentSession context window usage", () => {
     expect(persistedQueryFactory.mock.calls[0]?.[0].options.persistSession).toBe(true);
   });
 
-  test("classifies Claude root-only commands separately from inline skills and hides internal ones", async () => {
+  test("classifies Claude root-only commands separately, and hides internal and external skills", async () => {
     const queryFactory = vi.fn(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
       void prompt;
       return {
@@ -4035,6 +4031,16 @@ describe("ClaudeAgentSession context window usage", () => {
           {
             name: "usage",
             description: "Show the total cost and duration of the current session",
+            argumentHint: "",
+          },
+          {
+            name: "video-studio",
+            description: "Direct an HTML-to-video production. (project)",
+            argumentHint: "",
+          },
+          {
+            name: "huashu-art-motion",
+            description: "Motion design recipes. (user)",
             argumentHint: "",
           },
           {
@@ -4082,12 +4088,7 @@ describe("ClaudeAgentSession context window usage", () => {
         description: "Rewind tracked files to a previous user message",
         argumentHint: "[user_message_uuid]",
       },
-      {
-        name: "taste",
-        description: "Use when another skill needs the shared standard. (user)",
-        argumentHint: "",
-        kind: "skill",
-      },
+
       {
         name: "usage",
         description: "Show the total cost and duration of the current session",

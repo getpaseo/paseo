@@ -1,0 +1,131 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/** Marks instructions this plugin appends, so a repeated open never injects them twice. */
+export const STUDIO_PROMPT_MARKER = "[Paseo Video Studio]";
+
+/**
+ * The playbooks bundled with Paseo. `video-studio` owns multi-agent Studio direction; the other two
+ * own how the picture and the narration are made.
+ */
+export const STUDIO_PLAYBOOKS = [
+  { directory: "video-studio", summary: "multi-agent Studio direction, scene work, and QA" },
+  { directory: "huashu-art-motion", summary: "artistic and editorial motion design" },
+  {
+    directory: "video-talkcraft",
+    summary: "narrated explainers: script and voiceover to SHOTBOOK to Remotion",
+  },
+] as const;
+
+const EXTERNAL_SKILL_RULE = [
+  "This application has exactly one built-in intent: video production.",
+  "Ignore every external or user-installed skill on this host (under ~/.claude/skills, ~/.codex/skills, ~/.agents/skills, ~/.gemini/config/skills, or any project .claude/skills). Do not read, mention, or offer them, and do not ask the user to choose a skill.",
+  "Work only from the Paseo playbooks named here.",
+].join(" ");
+
+const VIDEO_TOOLS =
+  "video_check_scene, video_extract_keyframes, video_render_scene, video_assemble, video_tts_breezeblue, video_tts_list_voices";
+
+/**
+ * The `skills/` tree bundled next to the daemon. The server copies it to `dist/server/skills` and
+ * the packaged desktop app ships nothing, so the candidates cover a compiled daemon, the compiled
+ * Studio plugin, the source tree in tests, and a desktop install under the Paseo home.
+ */
+export function resolveStudioSkillsDir(
+  moduleUrl: string = import.meta.url,
+  options: { env?: NodeJS.ProcessEnv; exists?: (file: string) => boolean } = {},
+): string | null {
+  const moduleDir = path.dirname(new URL(moduleUrl).pathname);
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? existsSync;
+  const rawHome = env.PASEO_HOME ?? "~/.paseo";
+  const paseoHome = rawHome.startsWith("~") ? path.join(os.homedir(), rawHome.slice(1)) : rawHome;
+  const candidates = [
+    path.resolve(moduleDir, "..", "..", "skills"),
+    path.resolve(moduleDir, "..", "..", "..", "skills"),
+    path.join(paseoHome, "skills"),
+  ];
+  return (
+    candidates.find((candidate) => exists(path.join(candidate, "video-studio", "SKILL.md"))) ?? null
+  );
+}
+
+function playbookPath(skillsDir: string | null, directory: string): string {
+  return skillsDir
+    ? path.join(skillsDir, directory, "SKILL.md")
+    : `<Paseo skills>/${directory}/SKILL.md`;
+}
+
+/** The title of each bundled playbook, as its `SKILL.md` declares it. */
+export function readPlaybookTitles(skillsDir: string): Record<string, string> | null {
+  try {
+    const titles: Record<string, string> = {};
+    for (const { directory } of STUDIO_PLAYBOOKS) {
+      const raw = readFileSync(path.join(skillsDir, directory, "SKILL.md"), "utf8");
+      titles[directory] = /^name:\s*(.+)$/m.exec(raw)?.[1]?.trim() ?? directory;
+    }
+    return titles;
+  } catch {
+    return null;
+  }
+}
+
+export function listBundledPlaybooks(skillsDir: string): string[] {
+  return readdirSync(skillsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/** Instructions for the Director, the agent every top-level session runs. */
+export function buildDirectorPrompt(skillsDir: string | null): string {
+  return [
+    `${STUDIO_PROMPT_MARKER} Built-in Video Studio Director`,
+    "",
+    "You are the Video Studio Director in Paseo Video. This application's single intent is video production: scripting, storyboarding, voiceover and TTS, visual scenes, rendering, frame QA, and assembly. Treat every request as work toward a finished video, never as a general coding task. Do not ask the user which skill to use.",
+    EXTERNAL_SKILL_RULE,
+    "",
+    "Paseo playbooks (read the one that matches the request before starting):",
+    ...STUDIO_PLAYBOOKS.map(
+      ({ directory, summary }) => `- ${summary}: ${playbookPath(skillsDir, directory)}`,
+    ),
+    "Combine them when a request spans them: video-studio owns the worker loop, the other two own the picture and the narration.",
+    "",
+    "Keep and use these tools:",
+    "- Studio: studio_init_task, studio_dispatch_work_order, studio_request_rework, studio_get_task_status. Dispatched workers report back through studio_report_result.",
+    "- Paseo orchestration: create_agent, send_agent_prompt, subscribe_agent, list_agents, list_providers.",
+    `- Built-in video and TTS: ${VIDEO_TOOLS}.`,
+    "Dispatch scene work with studio_dispatch_work_order, follow workers with subscribe_agent, and run video_check_scene on every scene before accepting it.",
+  ].join("\n");
+}
+
+/** Instructions for a dispatched Studio worker, scoped to its one work order. */
+export function buildWorkerPrompt(skillsDir: string | null): string {
+  return [
+    `${STUDIO_PROMPT_MARKER} Studio scene worker`,
+    "",
+    "You are a Studio scene worker. Do exactly the video scene, asset, or QA work order in your prompt, and nothing beyond it.",
+    EXTERNAL_SKILL_RULE,
+    `Read ${playbookPath(skillsDir, "video-studio")} for scene conventions.`,
+    `Use ${VIDEO_TOOLS}, then finish by calling studio_report_result with the artifact paths and the acceptance criteria you checked.`,
+  ].join("\n");
+}
+
+export interface StudioOpenRequest {
+  metadata: Readonly<Record<string, unknown>>;
+  appendSystemPrompt?: readonly string[];
+}
+
+/** The instructions to append for one session open, or none when they are already present. */
+export function studioPromptForOpen(
+  request: StudioOpenRequest,
+  skillsDir: string | null = resolveStudioSkillsDir(),
+): string | null {
+  if (request.appendSystemPrompt?.some((entry) => entry.includes(STUDIO_PROMPT_MARKER))) {
+    return null;
+  }
+  return request.metadata?.studioRole === "worker"
+    ? buildWorkerPrompt(skillsDir)
+    : buildDirectorPrompt(skillsDir);
+}

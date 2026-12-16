@@ -3646,30 +3646,6 @@ async function readCodexConfiguredDefaults(
   return mergeCodexConfiguredDefaults(savedConfigDefaults, configReadDefaults);
 }
 
-function enabledCodexSkills(
-  entries: unknown[],
-): Array<{ name: string; description: string; path: string }> {
-  const skillsByName = new Map<string, { name: string; description: string; path: string }>();
-  for (const entry of entries) {
-    const skillRecord = toObjectRecord(entry);
-    if (
-      !skillRecord ||
-      skillRecord.enabled === false ||
-      typeof skillRecord.name !== "string" ||
-      typeof skillRecord.path !== "string" ||
-      skillsByName.has(skillRecord.name)
-    ) {
-      continue;
-    }
-    skillsByName.set(skillRecord.name, {
-      name: skillRecord.name,
-      description: resolveSkillDescription(skillRecord),
-      path: skillRecord.path,
-    });
-  }
-  return Array.from(skillsByName.values());
-}
-
 interface CodexTextElement {
   byteRange: {
     start: number;
@@ -4361,35 +4337,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.refreshResolvedCollaborationMode();
   }
 
+  /**
+   * Paseo Video surfaces no Codex skills. Codex still lists the host's skill directories, so the
+   * cache stays empty; the host skills stay out of the model's context through the skills disabled
+   * at launch (see `codexSkillIsolationArgs`).
+   */
   private async loadSkills(): Promise<void> {
-    if (!this.client) return;
-    try {
-      const response = toObjectRecord(
-        await this.client.request("skills/list", {
-          cwds: [this.config.cwd],
-        }),
-      );
-      const entries = Array.isArray(response?.data) ? response.data : [];
-      const allSkills: unknown[] = [];
-      for (const entry of entries) {
-        const entryRecord = toObjectRecord(entry);
-        const list = Array.isArray(entryRecord?.skills) ? entryRecord.skills : [];
-        allSkills.push(...list);
-      }
-      this.cachedSkills = enabledCodexSkills(allSkills);
-    } catch (error) {
-      this.logger.trace(
-        {
-          agentId: this.agentId,
-          provider: CODEX_PROVIDER,
-          sessionId: this.currentThreadId,
-          turnId: this.activeForegroundTurnId ?? undefined,
-          error,
-        },
-        "provider.codex.metadata.skills_failed",
-      );
-      this.cachedSkills = null;
-    }
+    this.cachedSkills = [];
   }
 
   private findCollaborationMode(target: "code" | "plan"): {
@@ -4897,6 +4851,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!hasCodexSkillMentionCandidate(prompt)) {
       return { skills: [], prompt };
     }
+    // A `$skill` mention is read back out of the prompt, so it stays plain prompt text.
     await this.loadSkills();
     return resolveCodexSkillMentions(prompt, this.cachedSkills ?? []);
   }
@@ -5201,8 +5156,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.matchesSteerAdmission(admission)) {
       return false;
     }
-    // Codex app-server only resolves skills at turn start (turn/steer ignores skill items and
-    // $skill mentions), so fall back to turn replacement whenever a steered prompt mentions a skill.
+    // Codex app-server resolves skills only at turn start (turn/steer ignores skill items and
+    // $skill mentions), so a prompt that mentions a listed skill has to start a new turn. Paseo
+    // Video lists none, so this check only ever sees an empty list.
     if ((await this.resolveMentionedSkills(prompt)).skills.length > 0) {
       return false;
     }
@@ -8804,6 +8760,7 @@ export class CodexAppServerAgentClient implements AgentClient {
   ): Promise<string> {
     return readCommandVersionOutput({
       command: launch.command,
+      // The skills override is config, not a flag, so it is only passed to the app-server above.
       args: [...launch.args, "--version"],
       env: this.runtimeSettings?.env,
       signal,
@@ -8908,8 +8865,44 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  /**
+   * `-c skills.config=[{path, enabled=false}]` turns off every skill under the skill directories
+   * Paseo knows (the workspace's and the host's), so the model receives no skill instructions. The
+   * override changes nothing on disk. `-c` would refuse to start the app-server over a value Codex
+   * cannot parse, so a Codex that rejects the table starts again without it.
+   */
+  private async codexSkillIsolationArgs(
+    cwd: string | null,
+    env: Record<string, string>,
+  ): Promise<string[]> {
+    const home = env.HOME || os.homedir();
+    const roots = [
+      ...(cwd ? [path.join(cwd, ".codex", "skills")] : []),
+      path.join(env.CODEX_HOME ?? path.join(home, ".codex"), "skills"),
+      path.join(home, ".agents", "skills"),
+    ];
+    const configs: Array<{ path: string; enabled: boolean }> = [];
+    for (const root of new Set(roots.map((entry) => path.resolve(entry)))) {
+      let children: Dirent[];
+      try {
+        children = await fs.readdir(root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const child of children) {
+        if (!child.isDirectory() && !child.isSymbolicLink()) continue;
+        const skillPath = path.join(root, child.name, "SKILL.md");
+        if (await fs.stat(skillPath).catch(() => null))
+          configs.push({ path: skillPath, enabled: false });
+      }
+    }
+    return configs.length > 0 ? ["-c", `skills.config=${JSON.stringify(configs)}`] : [];
+  }
+
   private async prepareAppServerSpawn(options: {
     environment: Record<string, string>;
+    /** The workspace whose skills this app-server stays isolated from; null when it lists only. */
+    cwd?: string | null;
     goalsEnabled?: boolean;
     agentId?: string;
     wrap?: AgentLaunchContext["wrap"];
@@ -8920,6 +8913,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     if (options.goalsEnabled) {
       args.push("--enable", "goals");
     }
+    args.push(...(await this.codexSkillIsolationArgs(options.cwd ?? null, options.environment)));
     return () => {
       this.logger.trace(
         {
@@ -8985,6 +8979,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
     const spawn = await this.prepareAppServerSpawn({
       environment,
+      cwd: config.cwd,
       goalsEnabled,
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
@@ -9042,6 +9037,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
     const spawn = await this.prepareAppServerSpawn({
       environment,
+      cwd: merged.cwd,
       goalsEnabled,
       agentId: launchContext?.agentId,
       wrap: launchContext?.wrap,
@@ -9388,14 +9384,4 @@ function buildCodexThinkingOptionMap(
     });
   }
   return thinkingById;
-}
-
-function resolveSkillDescription(skill: Record<string, unknown>): string {
-  if (typeof skill.description === "string") {
-    return skill.description;
-  }
-  if (typeof skill.shortDescription === "string") {
-    return skill.shortDescription;
-  }
-  return "Skill";
 }

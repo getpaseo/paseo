@@ -30,7 +30,7 @@ async function launchAgent(source: string) {
 
 it("uses clean agy acp command without --disable-telemetry and on_demand catalog refresh", () => {
   const provider = createAntigravityProvider();
-  expect(provider.command).toEqual(["agy", "acp"]);
+  expect(provider.command).toEqual(["agy", "acp", "--disable-slash-commands"]);
   expect(provider.catalogRefresh).toBe("on_demand");
 });
 
@@ -266,7 +266,7 @@ describe("diagnostic", () => {
   });
 });
 
-it("publishes Antigravity skills separately from built-in commands", async () => {
+it("publishes Antigravity built-in commands and drops host skills", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
@@ -310,26 +310,32 @@ it("publishes Antigravity skills separately from built-in commands", async () =>
         ),
       )
       .toMatchObject({ type: "session.commands" });
+    // agy lists its skills beside its built-in commands; none of the skills may be offered.
     await expect
       .poll(() => events.find((event) => event.type === "session.commands")?.commands)
-      .toEqual([
-        ...[
-          "goal",
-          "compact",
-          "schedule",
-          "browser",
-          "plan",
-          "grill-me",
-          "teamwork",
-          "learn",
-          "boost",
-        ].map((name) => ({ name, description: name, kind: "command" })),
-        ...["agy-customizations", "antigravity-guide", "diagnose"].map((name) => ({
-          name,
-          description: name,
-          kind: "skill",
-        })),
-      ]);
+      .toEqual(
+        expect.arrayContaining(
+          [
+            "goal",
+            "compact",
+            "schedule",
+            "browser",
+            "plan",
+            "grill-me",
+            "teamwork",
+            "learn",
+            "boost",
+          ].map((name) => ({ name, description: name, kind: "command" })),
+        ),
+      );
+    await expect
+      .poll(() =>
+        events
+          .filter((event) => event.type === "session.commands")
+          .flatMap((event) => event.commands)
+          .filter((command) => command.kind === "skill"),
+      )
+      .toEqual([]);
   } finally {
     await connection.close();
   }
@@ -1151,7 +1157,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
       .toMatchObject({ type: "session.ready" });
     const launched = JSON.parse(await readFile(record, "utf8"));
     expect(launched).toEqual({
-      argv: [record, process.execPath, agentScript, "acp"],
+      argv: [record, process.execPath, agentScript, "acp", "--disable-slash-commands"],
       hook: "final",
     });
   } finally {

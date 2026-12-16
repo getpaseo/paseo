@@ -715,10 +715,10 @@ async function assemblePaseoDaemon({
       },
     },
   });
+  // Paseo Video keeps its playbooks bundled and injects them through the Studio plugin. The boot
+  // auto-update stays off, so the daemon never copies skills into the host's ~/.claude, ~/.codex,
+  // ~/.agents, or ~/.gemini skill directories.
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
-  void orchestrationSkills.autoUpdate().catch((error) => {
-    logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
-  });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
   const videoRenderPool = createVideoRenderPool({ logger });
