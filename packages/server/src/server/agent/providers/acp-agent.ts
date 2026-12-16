@@ -971,9 +971,9 @@ function deriveACPModelThinking(input: {
     isDefault ? sessionThinking.defaultThinkingOptionId : undefined,
     reasoningEffort,
     markedDefault ? (markedDefault.value ?? markedDefault.id) : undefined,
-    // A model that names no default of its own keeps the level the agent is currently on,
-    // when it offers that level.
-    sessionThinking.defaultThinkingOptionId,
+    // Vibe lists only level ids, so a model without a default keeps the level the agent is
+    // currently on, when it offers that level.
+    parsed.data.reasoningEfforts ? undefined : sessionThinking.defaultThinkingOptionId,
   ];
   const defaultThinkingOptionId =
     defaultCandidates.find((id) => id && ids.includes(id)) ?? undefined;

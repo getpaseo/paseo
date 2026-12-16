@@ -7162,3 +7162,30 @@ describe("ACPAgentClient catalog discovery for agents that list levels on model 
     expect(agentConnection.signal.aborted).toBe(false);
   });
 });
+
+describe("deriveModelDefinitionsFromACP default thinking level", () => {
+  test("leaves a non-active model without a default when its reasoningEfforts name none", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          {
+            modelId: "other",
+            name: "Other",
+            _meta: {
+              reasoningEfforts: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high"], "high")],
+    );
+
+    expect(models.find((model) => model.id === "other")?.defaultThinkingOptionId).toBeUndefined();
+  });
+});
