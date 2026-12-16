@@ -103,19 +103,41 @@ describe("getGitBlob", () => {
   test("preserves literal filenames containing newlines or carriage returns", async () => {
     const nlName = "line\nbreak.png";
     const crName = "carriage\rreturn.png";
-    writeFileSync(join(repoDir, nlName), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a]));
-    writeFileSync(join(repoDir, crName), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d]));
-    execFileSync("git", ["add", nlName, crName], { cwd: repoDir });
-    execFileSync("git", ["commit", "-m", "add control-char image filenames"], { cwd: repoDir });
+    const gitOutput = (args: string[], input?: Buffer | string): string =>
+      execFileSync("git", args, { cwd: repoDir, input }).toString("utf8").trim();
 
-    const nlResult = await getGitBlob({ cwd: repoDir, ref: "HEAD", path: nlName });
+    // Write Git tree/commit objects directly because Windows rejects control chars on disk.
+    const nlBlob = gitOutput(
+      ["hash-object", "-w", "--stdin"],
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a]),
+    );
+    const crBlob = gitOutput(
+      ["hash-object", "-w", "--stdin"],
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d]),
+    );
+    const tree = gitOutput(
+      ["mktree", "-z"],
+      `100644 blob ${nlBlob}\t${nlName}\u0000100644 blob ${crBlob}\t${crName}\u0000`,
+    );
+    const sha = gitOutput([
+      "-c",
+      "commit.gpgsign=false",
+      "commit-tree",
+      tree,
+      "-p",
+      "HEAD",
+      "-m",
+      "add control-char image filenames",
+    ]);
+
+    const nlResult = await getGitBlob({ cwd: repoDir, ref: sha, path: nlName });
     assertBlobStatus(nlResult, "ok");
     expect(nlResult.size).toBe(5);
     expect(Buffer.from(nlResult.base64Data, "base64")).toEqual(
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0a]),
     );
 
-    const crResult = await getGitBlob({ cwd: repoDir, ref: "HEAD", path: crName });
+    const crResult = await getGitBlob({ cwd: repoDir, ref: sha, path: crName });
     assertBlobStatus(crResult, "ok");
     expect(crResult.size).toBe(5);
     expect(Buffer.from(crResult.base64Data, "base64")).toEqual(
