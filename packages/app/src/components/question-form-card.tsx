@@ -19,6 +19,7 @@ import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
 import { FormTextInput } from "@/components/ui/form-field";
+import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { ScrollableCodeSurface } from "@/components/ui/scrollable-code-surface";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
@@ -688,9 +689,11 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     flexShrink: 1,
     minHeight: 0,
+    margin: -CONTROL_FOCUS_RING_EXTENT,
   },
   bodyContent: {
     gap: theme.spacing[3],
+    padding: CONTROL_FOCUS_RING_EXTENT,
   },
   questionBlock: {
     gap: theme.spacing[2],

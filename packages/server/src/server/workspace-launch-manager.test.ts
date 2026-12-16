@@ -32,6 +32,16 @@ import {
 import { WorkspaceRuntimeEnvironmentService } from "./workspace-runtime-environment.js";
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+
+type TestLaunchDependencies = Omit<WorkspaceLaunchManagerDependencies, "projectConfigStore">;
+
+function createLaunchManager(dependencies: TestLaunchDependencies): WorkspaceLaunchManager {
+  return new WorkspaceLaunchManager({
+    ...dependencies,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
 
 describe("WorkspaceLaunchManager", () => {
   const tempDirs: string[] = [];
@@ -61,7 +71,7 @@ describe("WorkspaceLaunchManager", () => {
 
       const terminalManager = createTerminalManager();
       const runtimeEnvironment = new WorkspaceRuntimeEnvironmentService();
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminalManager.manager,
 
         workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -186,7 +196,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -255,7 +265,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -306,7 +316,7 @@ describe("WorkspaceLaunchManager", () => {
     let policy = { range: "42000-42003", blockSize: 4 };
     let reads = 0;
     const terminalManager = createTerminalManager();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService({
@@ -381,11 +391,11 @@ describe("WorkspaceLaunchManager", () => {
       },
       logger: pino({ level: "silent" }),
     };
-    const original = new WorkspaceLaunchManager({
+    const original = createLaunchManager({
       ...dependencies,
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
     });
-    const recovered = new WorkspaceLaunchManager({
+    const recovered = createLaunchManager({
       ...dependencies,
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
     });
@@ -460,7 +470,7 @@ describe("WorkspaceLaunchManager", () => {
         projectSlug: "app",
         branchName: null,
       };
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminalManager.manager,
 
         workspaceRuntimeEnvironment: environment,
@@ -515,7 +525,7 @@ describe("WorkspaceLaunchManager", () => {
         random: () => 0,
         checkPortAvailable: async () => true,
       });
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminals.manager,
         workspaceRuntimeEnvironment: environment,
         assertAutomationAllowed: async () => {},
@@ -577,7 +587,7 @@ describe("WorkspaceLaunchManager", () => {
     const runtimeStore = new WorkspaceScriptRuntimeStore();
     const closeScriptTunnel = vi.fn(async () => {});
     const emitScriptStatus = vi.fn(async () => {});
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
       scriptRuntimeStore: runtimeStore,
@@ -588,6 +598,7 @@ describe("WorkspaceLaunchManager", () => {
     });
     const getProject = vi.fn(async () => null);
     const scripts = createWorkspaceScriptsService({
+      projectConfigStore: createTestProjectConfigStore(),
       terminalManager: terminals.manager,
       scriptRuntimeStore: runtimeStore,
       workspaceRegistry: { get: async () => workspace },
@@ -658,7 +669,7 @@ describe("WorkspaceLaunchManager", () => {
       checkPortAvailable: async () => true,
       random: () => 0,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -723,7 +734,7 @@ describe("WorkspaceLaunchManager", () => {
           return await environment.adopt(input);
         },
       };
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: controlledEnvironment,
@@ -796,7 +807,7 @@ describe("WorkspaceLaunchManager", () => {
 
         logger: pino({ level: "silent" }),
       };
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         ...dependencies,
         workspaceRuntimeEnvironment: environment,
       });
@@ -831,7 +842,7 @@ describe("WorkspaceLaunchManager", () => {
       });
 
       const restartedEnvironment = new WorkspaceRuntimeEnvironmentService();
-      const restarted = new WorkspaceLaunchManager({
+      const restarted = createLaunchManager({
         ...dependencies,
         workspaceRuntimeEnvironment: restartedEnvironment,
       });
@@ -867,7 +878,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -924,7 +935,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -978,7 +989,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -1058,7 +1069,7 @@ describe("WorkspaceLaunchManager", () => {
         random: () => 0,
         checkPortAvailable: async () => true,
       });
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminalManager.manager,
 
         workspaceRuntimeEnvironment: environment,
@@ -1129,7 +1140,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -1181,7 +1192,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const deps: WorkspaceLaunchManagerDependencies = {
+    const deps: TestLaunchDependencies = {
       terminalManager: terminals.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -1189,7 +1200,7 @@ describe("WorkspaceLaunchManager", () => {
 
       logger: pino({ level: "silent" }),
     };
-    const manager = new WorkspaceLaunchManager(deps);
+    const manager = createLaunchManager(deps);
     const context = {
       workspaceId: "retired-worker",
       workspaceDirectory: directory,
@@ -1237,7 +1248,7 @@ describe("WorkspaceLaunchManager", () => {
     const unavailable = new Error("Terminals are held by a newer Paseo");
     const terminalManager = createTerminalManager({ unavailableError: unavailable });
     const environment = new WorkspaceRuntimeEnvironmentService();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: environment,
@@ -1285,7 +1296,7 @@ describe("WorkspaceLaunchManager", () => {
     );
 
     const terminalManager = createRealTerminalManager();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -1356,7 +1367,7 @@ describe("WorkspaceLaunchManager", () => {
       services: [{ scriptName: "dev" }],
       allocatePort: async () => port,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -1451,7 +1462,7 @@ describe("WorkspaceLaunchManager", () => {
         checkPortAvailable: async () => true,
         random: () => 0,
       });
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminalManager.manager,
 
         workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -1507,7 +1518,7 @@ describe("WorkspaceLaunchManager", () => {
       workspaceScriptName: "dev",
     });
     const runtimeEnvironment = new WorkspaceRuntimeEnvironmentService();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -1571,7 +1582,7 @@ describe("WorkspaceLaunchManager", () => {
     await listen(firstServer, port);
     await listen(secondServer, port + 1);
     await listen(thirdServer, port + 2);
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -1640,7 +1651,7 @@ describe("WorkspaceLaunchManager", () => {
         launches: { dev: { command: "./bin/dev" } },
       }),
     );
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment,
@@ -1675,7 +1686,7 @@ describe("WorkspaceLaunchManager", () => {
       }),
     );
 
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -1727,7 +1738,7 @@ describe("WorkspaceLaunchManager", () => {
       }),
     );
 
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -1769,7 +1780,7 @@ describe("WorkspaceLaunchManager", () => {
     });
     writeFileSync(configPath, config);
     const terminalManager = createTerminalManager();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -1848,7 +1859,7 @@ describe("WorkspaceLaunchManager", () => {
       services: [{ scriptName: "api" }],
       allocatePort: async () => plannedServicePort,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService({
@@ -1903,7 +1914,7 @@ describe("WorkspaceLaunchManager", () => {
       projectSlug: "example-project",
       branchName: "feature/launch",
     };
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService({
@@ -1960,7 +1971,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -2042,7 +2053,7 @@ describe("WorkspaceLaunchManager", () => {
         random: () => 0,
         checkPortAvailable: async () => true,
       });
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminals.manager,
         workspaceRuntimeEnvironment: environment,
         scriptRuntimeStore: runtimeStore,
@@ -2096,7 +2107,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
       workspaceRuntimeEnvironment: environment,
       getSiblingWorkspaceIds: async (id) => workspaceIds.filter((other) => other !== id),
@@ -2176,7 +2187,7 @@ describe("WorkspaceLaunchManager", () => {
           exitCode: null,
         });
       }
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager: terminalManager.manager,
 
         scriptRuntimeStore,
@@ -2248,7 +2259,7 @@ describe("WorkspaceLaunchManager", () => {
       random: () => 0,
       checkPortAvailable: async () => true,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -2312,7 +2323,7 @@ describe("WorkspaceLaunchManager", () => {
     });
     await servicePlanStarted.promise;
 
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService({
@@ -2353,7 +2364,7 @@ describe("WorkspaceLaunchManager", () => {
     const assertAutomationAllowed = vi.fn(async () => {
       if (archived) throw new Error(`Workspace not found: ${workspaceId}`);
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: null,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -2388,7 +2399,7 @@ describe("WorkspaceLaunchManager", () => {
       checkPortAvailable: async () => true,
       random: () => 0,
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: null,
 
       workspaceRuntimeEnvironment: runtimeEnvironment,
@@ -2433,7 +2444,7 @@ describe("WorkspaceLaunchManager", () => {
         }),
       );
       const terminalManager = createRealTerminalManager();
-      const manager = new WorkspaceLaunchManager({
+      const manager = createLaunchManager({
         terminalManager,
 
         workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -2490,7 +2501,7 @@ describe("WorkspaceLaunchManager", () => {
     );
 
     const terminalManager = createTerminalManager();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: terminalManager.manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -2538,7 +2549,7 @@ describe("WorkspaceLaunchManager", () => {
 
     const probeStarted = createDeferred();
     const continueProbe = createDeferred();
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -2605,7 +2616,7 @@ describe("WorkspaceLaunchManager", () => {
       active -= 1;
       return false;
     });
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService({
@@ -2663,7 +2674,7 @@ describe("WorkspaceLaunchManager", () => {
     let listening = true;
     let now = 1_000;
     const probeHttp = vi.fn().mockResolvedValue(false);
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),
@@ -2749,7 +2760,7 @@ describe("WorkspaceLaunchManager", () => {
     );
 
     let portIsListening = false;
-    const manager = new WorkspaceLaunchManager({
+    const manager = createLaunchManager({
       terminalManager: createTerminalManager().manager,
 
       workspaceRuntimeEnvironment: new WorkspaceRuntimeEnvironmentService(),

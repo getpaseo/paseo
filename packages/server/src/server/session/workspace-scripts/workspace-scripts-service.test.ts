@@ -28,6 +28,7 @@ import type {
   WorktreeScriptResult,
 } from "../../worktree-bootstrap.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "./workspace-scripts-service.js";
 import {
   createPersistedProjectRecord,
@@ -135,6 +136,7 @@ function buildService(options: BuildOptions = {}) {
     terminalManager:
       options.terminalManager === undefined ? availableTerminalManager : options.terminalManager,
     tunnelManager: options.tunnelManager ?? null,
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: fakeWorkspaceRegistry(workspace),
     projectRegistry: { get: async () => options.project ?? null },
     workspaceRuntimeStore: options.runtimeStore ?? fakeRuntimeStore(),

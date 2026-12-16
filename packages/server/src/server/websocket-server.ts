@@ -43,6 +43,8 @@ import {
   type KnownHelloRejectedReason,
   type WSHelloRejectedMessage,
 } from "@getpaseo/protocol/messages";
+import type { FileObserver } from "./file-explorer/observer.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -108,11 +110,27 @@ import type { HubRelationshipManagement } from "./hub/relationship-controller.js
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
+import type { WorkspaceArchiveFactory } from "./workspace-archive/index.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 
 function resolveWorkspaceArchiveOperations(
   operations: WorkspaceArchiveOperations | undefined,
 ): WorkspaceArchiveOperations {
   return operations ?? new WorkspaceArchiveOperations();
+}
+
+function resolveProjectIconStore(input: {
+  store: ProjectIconStore | undefined;
+  paseoHome: string;
+  worktreesRoot: string | undefined;
+}): ProjectIconStore {
+  return (
+    input.store ??
+    new ProjectIconStore({
+      paseoHome: input.paseoHome,
+      worktreesRoot: input.worktreesRoot,
+    })
+  );
 }
 
 function resolveAgentMessageQueueStore(
@@ -265,6 +283,8 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   monotonicNow?: () => number;
   suspendGapDetector?: SuspendGapDetector;
+  workspaceFileObserver: FileObserver;
+  projectConfigStore: ProjectConfigStore;
 }
 
 interface InflightRequestTracker {
@@ -364,6 +384,10 @@ function createFallbackWorkspaceGitService(): WorkspaceGitService {
       isPaseoOwnedWorktree: false,
       mainRepoRoot: null,
     }),
+    getGitSnapshot: async (cwd: string) => {
+      const { cwd: snapshotCwd, git, forgeWeb } = createFallbackWorkspaceGitSnapshot(cwd);
+      return { cwd: snapshotCwd, git, ...(forgeWeb ? { forgeWeb } : {}) };
+    },
     getSnapshot: async (cwd: string) => createFallbackWorkspaceGitSnapshot(cwd),
     peekSnapshot: () => null,
     resolveForge: async () => null,
@@ -771,8 +795,11 @@ export class VoiceAssistantWebSocketServer {
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly archiveHeads: ArchiveHeads;
+  private readonly workspaceFileObserver: FileObserver;
+  private readonly projectConfigStore: ProjectConfigStore;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
+  private readonly projectIconStore: ProjectIconStore;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly workspaceBaseBranch: WorkspaceBaseBranchService;
   private readonly workspaceLabelService: WorkspaceLabelService | null;
@@ -919,8 +946,12 @@ export class VoiceAssistantWebSocketServer {
     tunnelManager?: TunnelManager | null,
     agentMessageQueueStore?: AgentMessageQueueStore,
     private readonly mcpServer?: PaseoMcpServer,
+    private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
+    projectIconStore?: ProjectIconStore,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
+    this.workspaceFileObserver = wsConfig.workspaceFileObserver;
+    this.projectConfigStore = wsConfig.projectConfigStore;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
@@ -1079,6 +1110,11 @@ export class VoiceAssistantWebSocketServer {
     this.github = github ?? createGitHubService();
     this.workspaceGitService = workspaceGitService ?? createFallbackWorkspaceGitService();
     this.worktreesRoot = daemonRuntimeConfig?.worktreesRoot;
+    this.projectIconStore = resolveProjectIconStore({
+      store: projectIconStore,
+      paseoHome,
+      worktreesRoot: this.worktreesRoot,
+    });
     this.workspaceBaseBranch = createWorkspaceBaseBranchService({
       paseoHome,
       worktreesRoot: this.worktreesRoot,
@@ -2123,8 +2159,11 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
+      workspaceFileObserver: this.workspaceFileObserver,
+      projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
+      projectIconStore: this.projectIconStore,
       workspaceRegistry: this.workspaceRegistry,
       workspaceBaseBranch: this.workspaceBaseBranch,
       workspaceLabelService: this.workspaceLabelService ?? undefined,
@@ -2153,6 +2192,7 @@ export class VoiceAssistantWebSocketServer {
       workspaceSetupObservation: this.workspaceSetupObservation,
       workspaceSetupRuntime: this.workspaceSetupRuntime,
       workspaceArchiveOperations: this.workspaceArchiveOperations,
+      createWorkspaceArchive: this.createWorkspaceArchive,
       onBranchChanged: this.onBranchChanged ?? undefined,
       getDaemonTcpPort: this.getDaemonTcpPort ?? undefined,
       getDaemonTcpHost: this.getDaemonTcpHost ?? undefined,
@@ -2855,6 +2895,8 @@ export class VoiceAssistantWebSocketServer {
         daemonPasswordManagement: true,
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: true,
+        // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
+        workspaceArchiveWarnings: true,
       },
     };
   }

@@ -33,7 +33,7 @@ export { mcpServerSchema } from "./internal/schema.js";
 
 const TUNNEL_EXPOSURE_ID = "mcp-server";
 const WILDCARD_HOSTS = new Set(["0.0.0.0", "::", "[::]"]);
-const TUNNEL_REQUIRES_AUTH_MESSAGE = "Keep tokens or sign-in on while a tunnel is configured.";
+const TUNNEL_REQUIRES_AUTH_MESSAGE = "Keep Bearer tokens or OAuth on while a tunnel is set.";
 /** Paths that serve MCP on the daemon port. */
 // COMPAT(legacyExternalMcpPath): added in v0.21.4, remove `/mcp/agents` after 2027-06-14.
 const DAEMON_MCP_PATHS = ["/mcp", "/mcp/agents"];
@@ -426,7 +426,7 @@ export class PaseoMcpServer {
   ): { code: string; expiresAt: string } {
     assertSubset(permissions, grantor);
     if (!resolveAuth(this.options.config.read()).oauth) {
-      throw new McpServerError("unavailable", "Turn on sign-in before creating an approval code.");
+      throw new McpServerError("unavailable", "Turn on OAuth before creating an approval code.");
     }
     const oauth = this.oauthAvailability();
     if (oauth.kind === "unavailable") {
@@ -502,9 +502,11 @@ export class PaseoMcpServer {
     }
 
     const currentExposure = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID);
+    // A tunnel that reports an error stays open but may not recover, so saving it again reopens it.
     const keepCurrentTunnel =
       canOpenTunnel &&
       currentExposure?.providerId === savedProviderId &&
+      currentExposure.state !== "error" &&
       this.tunnelListener.kind === "listening" &&
       currentExposure.target.host === "127.0.0.1" &&
       currentExposure.target.port === this.tunnelListener.port;
@@ -588,7 +590,7 @@ export class PaseoMcpServer {
     if (!authenticated) {
       this.options.logger.warn(
         { providerId: savedProviderId },
-        "MCP Server refuses to open a tunnel while tokens and sign-in are off",
+        "MCP Server refuses to open a tunnel while Bearer tokens and OAuth are off",
       );
       this.tunnel = {
         providerId: savedProviderId,
@@ -632,6 +634,10 @@ export class PaseoMcpServer {
       this.trackExposure(this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID) ?? exposure);
     } catch (error) {
       await this.closeTunnelListener();
+      this.options.logger.warn(
+        { err: error, providerId: savedProviderId },
+        "MCP Server could not open its tunnel",
+      );
       // Provider plugins register late. A providers.changed event retries.
       this.tunnel = {
         providerId: savedProviderId,
@@ -647,23 +653,24 @@ export class PaseoMcpServer {
   private trackExposure(exposure: TunnelExposure): void {
     if (exposure.providerId !== this.options.config.read().tunnelProviderId) return;
     if (!this.active || isOpen(this.auth)) return;
+    // TunnelManager drops an exposure once it ends, whether closed or failed.
+    const ended = this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID) === null;
     this.tunnel = {
       providerId: exposure.providerId,
       state: exposure.state,
-      url: exposure.url,
-      stability: exposure.stability,
+      url: ended ? null : exposure.url,
+      stability: ended ? null : exposure.stability,
       detail: exposure.detail,
       error: exposure.error,
     };
     this.emitStatus();
-    // When a provider closes an exposure on its own, TunnelManager removes it without calling
-    // reconcile(). Tear down the internal listener for that port so no unused listener stays open.
+    // An exposure that ends on its own is removed without calling reconcile(). Tear down the
+    // internal listener for that port so no unused listener stays open.
     if (
-      exposure.state === "closed" &&
+      ended &&
       this.tunnelListener.kind === "listening" &&
       exposure.target.host === "127.0.0.1" &&
-      exposure.target.port === this.tunnelListener.port &&
-      !this.options.tunnels.getExposure(TUNNEL_EXPOSURE_ID)
+      exposure.target.port === this.tunnelListener.port
     ) {
       const portToClose = exposure.target.port;
       const run = this.applying.then(() => this.closeOrphanedTunnelListener(portToClose));
@@ -699,7 +706,7 @@ export class PaseoMcpServer {
 
   private tunnelOrigin(): string | null {
     const tunnel = this.tunnel;
-    if (!tunnel || tunnel.state === "closed" || !tunnel.url) return null;
+    if (!tunnel?.url) return null;
     return new URL(tunnel.url).origin;
   }
 

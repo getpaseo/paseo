@@ -227,6 +227,41 @@ test("ordinary routed APIs isolate scopes and enforce one-hop, disable and origi
   await paseo.dispose();
 });
 
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import { DaemonClient as LocalDaemonClient } from "../test-utils/daemon-client.js";
+
+test("routed APIs receive archive warnings, so a non-forced archive keeps a non-empty directory", async () => {
+  const b = await daemon();
+  const wire = await hostWire(b);
+  const local = new LocalDaemonClient({
+    url: `ws://127.0.0.1:${b.port}/ws`,
+    capabilities: {
+      [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+      [CLIENT_CAPS.projectlessWorkspaces]: true,
+    },
+  });
+  cleanup.push(() => local.close());
+  await local.connect();
+  const created = await local.createWorkspace({ source: { kind: "managed_directory" } });
+  const workspaceId = created.workspace!.id;
+  await writeFile(join(created.workspace!.workspaceDirectory, "notes.md"), "keep\n");
+  const a = await daemon();
+  const { paseo } = await api(a);
+  await paseo.hosts.add({ connection: wire.connection, label: "B" });
+  const remote = await paseo.hosts.client((await online(paseo)).hosts[0]!.serverId!);
+
+  const blocked = await remote.workspaces.archive(workspaceId);
+  expect(blocked.archivedAt).toBeNull();
+  expect(blocked.warnings?.map((warning) => warning.code)).toEqual(["directory.not_empty"]);
+  expect(await readFile(join(created.workspace!.workspaceDirectory, "notes.md"), "utf8")).toBe(
+    "keep\n",
+  );
+
+  const forced = await remote.workspaces.archive(workspaceId, { force: true });
+  expect(forced.archivedAt).toBeTruthy();
+  await remote.dispose();
+});
+
 test("routed authority isolates simultaneous sessions and preserves ordinary permission RPC errors", async () => {
   const b = await daemon();
   const a = await daemon();

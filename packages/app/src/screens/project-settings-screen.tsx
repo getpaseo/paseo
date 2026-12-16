@@ -986,23 +986,20 @@ function ProjectConfigForm({
           trailing={launchesTrailing}
           testID="launches-group"
         >
-          <View style={settingsStyles.card} testID="launches-list">
+          <SettingsCard testID="launches-list">
             {draft.launches.length === 0 ? (
-              <View style={settingsStyles.row}>
-                <Text style={styles.emptyScripts}>{t("settings.project.launches.empty")}</Text>
-              </View>
+              <SettingsRow hint={t("settings.project.launches.empty")} />
             ) : (
-              draft.launches.map((launch, index) => (
+              draft.launches.map((launch) => (
                 <LaunchRow
                   key={launch.id}
                   launch={launch}
-                  isFirst={index === 0}
                   onEdit={handleEditLaunch}
                   onRemove={handleRemoveLaunch}
                 />
               ))
             )}
-          </View>
+          </SettingsCard>
         </SettingsGroup>
       ) : null}
 
@@ -1199,24 +1196,21 @@ function ScriptRow({ script, onEdit, onRemove }: ScriptRowProps) {
 
 interface LaunchRowProps {
   launch: ProjectLaunchDraft;
-  isFirst: boolean;
   onEdit: (launch: ProjectLaunchDraft) => void;
   onRemove: (launch: ProjectLaunchDraft) => void;
 }
 
-function LaunchRow({ launch, isFirst, onEdit, onRemove }: LaunchRowProps) {
+function LaunchRow({ launch, onEdit, onRemove }: LaunchRowProps) {
   const { t } = useTranslation();
   const handleEdit = useCallback(() => onEdit(launch), [launch, onEdit]);
   const handleRemove = useCallback(() => onRemove(launch), [launch, onRemove]);
-  const rowStyle = isFirst ? styles.scriptRow : styles.scriptRowWithBorder;
-
   return (
-    <View style={rowStyle} testID={`launch-row-${launch.id}`}>
+    <View style={styles.scriptRow} testID={`launch-row-${launch.id}`}>
       <Pressable style={styles.scriptRowMain} onPress={handleEdit}>
-        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+        <Text style={styles.scriptTitle} numberOfLines={1}>
           {launch.name || t("settings.project.launches.untitled")}
         </Text>
-        <Text style={settingsStyles.rowHint} numberOfLines={1}>
+        <Text style={styles.scriptHint} numberOfLines={1}>
           {launch.commandText.split("\n")[0] ?? ""}
         </Text>
       </Pressable>

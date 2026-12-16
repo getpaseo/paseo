@@ -13,11 +13,11 @@ import type {
   PaseoServicePortAllocation,
 } from "@getpaseo/protocol/paseo-config-schema";
 import { getWorkspaceServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import {
   getExplicitWorkspaceServicePorts,
   getWorkspaceLaunchConfigs,
   paseoConfigParseError,
-  readPaseoConfig,
 } from "../utils/worktree.js";
 import {
   adoptWorkspaceServicePort,
@@ -98,6 +98,7 @@ export interface WorkspaceLaunchEndpointProbe {
 
 export interface WorkspaceLaunchManagerDependencies {
   terminalManager: TerminalManager | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   closeScriptTunnel?: (workspaceId: string, scriptName: string) => Promise<void>;
   emitScriptStatus?: (workspaceId: string) => Promise<void>;
   workspaceRuntimeEnvironment: Pick<
@@ -278,7 +279,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   ): Promise<void> {
     if (!this.deps.getSiblingWorkspaceIds) return;
     await this.deps.assertAutomationAllowed(context.workspaceId);
-    const result = await readPaseoConfig(this.getConfigDirectory(context));
+    const result = await this.deps.projectConfigStore.read(this.getConfigDirectory(context));
     if (!result.ok) throw paseoConfigParseError(result);
     if (!getWorkspaceLaunchConfigs(result.config).has(launchName)) return;
     for (const workspaceId of await this.deps.getSiblingWorkspaceIds(context.workspaceId)) {
@@ -300,7 +301,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
     context: WorkspaceLaunchContext,
     launchName: string,
   ): Promise<WorkspaceLaunchPayload> {
-    const configResult = await readPaseoConfig(this.getConfigDirectory(context));
+    const configResult = await this.deps.projectConfigStore.read(this.getConfigDirectory(context));
     if (!configResult.ok) {
       throw paseoConfigParseError(configResult);
     }
@@ -894,7 +895,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
       return ports;
     }
 
-    const workspaceConfig = await readPaseoConfig(context.workspaceDirectory);
+    const workspaceConfig = await this.deps.projectConfigStore.read(context.workspaceDirectory);
     if (!workspaceConfig.ok) {
       throw paseoConfigParseError(workspaceConfig);
     }
@@ -1023,7 +1024,7 @@ export class WorkspaceLaunchManager implements WorkspaceLaunchService {
   }
 
   private async readLaunchConfigNames(workspaceDirectory: string): Promise<string[] | null> {
-    const configResult = await readPaseoConfig(workspaceDirectory);
+    const configResult = await this.deps.projectConfigStore.read(workspaceDirectory);
     if (!configResult.ok) {
       this.deps.logger.warn(
         { err: configResult.error, configPath: configResult.configPath },

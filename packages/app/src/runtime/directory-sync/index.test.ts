@@ -357,7 +357,61 @@ describe("DirectorySync session readiness", () => {
     finishRead({ agents: new Map(), workspaces: new Map(), projects: new Map() });
     await restored;
     expect(hasRestoredCachedDirectory("restoring-empty-cache")).toBe(true);
+    expect(
+      useSessionStore.getState().sessions["restoring-empty-cache"]?.hasWorkspaceDirectorySnapshot,
+    ).toBe(false);
     directory.dispose();
+  });
+
+  it("marks a workspace directory snapshot available when an empty cache has both workspace and project checkpoints", async () => {
+    const directory = createCachedDirectory("restoring-empty-checkpoint", async () => ({
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: {
+        workspaces: { generation: "gen-1", afterSeq: 0 },
+        projects: { generation: "gen-1", afterSeq: 0 },
+      },
+    }));
+
+    await directory.restoreCachedDirectory();
+
+    const session = useSessionStore.getState().sessions["restoring-empty-checkpoint"];
+    expect(session?.hasRestoredCachedDirectory).toBe(true);
+    expect(session?.hasWorkspaceDirectorySnapshot).toBe(true);
+    directory.dispose();
+  });
+
+  it("does not mark an empty cache as a valid snapshot when schema invalidation stripped either workspace or project checkpoint", async () => {
+    const invalidatedWorkspaces = createCachedDirectory("invalidated-ws-cache", async () => ({
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { projects: { generation: "gen-1", afterSeq: 0 } },
+    }));
+    await invalidatedWorkspaces.restoreCachedDirectory();
+    expect(
+      useSessionStore.getState().sessions["invalidated-ws-cache"]?.hasRestoredCachedDirectory,
+    ).toBe(true);
+    expect(
+      useSessionStore.getState().sessions["invalidated-ws-cache"]?.hasWorkspaceDirectorySnapshot,
+    ).toBe(false);
+    invalidatedWorkspaces.dispose();
+
+    const invalidatedProjects = createCachedDirectory("invalidated-prj-cache", async () => ({
+      agents: new Map(),
+      workspaces: new Map(),
+      projects: new Map(),
+      checkpoint: { workspaces: { generation: "gen-1", afterSeq: 0 } },
+    }));
+    await invalidatedProjects.restoreCachedDirectory();
+    expect(
+      useSessionStore.getState().sessions["invalidated-prj-cache"]?.hasRestoredCachedDirectory,
+    ).toBe(true);
+    expect(
+      useSessionStore.getState().sessions["invalidated-prj-cache"]?.hasWorkspaceDirectorySnapshot,
+    ).toBe(false);
+    invalidatedProjects.dispose();
   });
 
   it("records the cached directory as restored when its read fails", async () => {

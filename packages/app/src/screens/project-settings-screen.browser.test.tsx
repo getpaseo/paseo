@@ -381,9 +381,7 @@ describe("ProjectSettingsScreen remove project", () => {
 
     expect(removeProject).toHaveBeenCalledWith(PROJECT_ID);
     expect(onBackToProjects).not.toHaveBeenCalled();
-    await expect
-      .poll(() => document.body.textContent)
-      .toContain("Failed to remove some workspaces");
+    await expect.poll(() => document.body.textContent).toContain("Boom");
   });
 
   it("skips navigation when the user leaves Project Settings before removal completes", async () => {

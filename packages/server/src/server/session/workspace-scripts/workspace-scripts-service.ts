@@ -23,13 +23,10 @@ import {
   buildWorkspaceScriptPayloads,
   readPaseoConfigForProjection,
 } from "../../script-status-projection.js";
+import type { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import { closeServiceTunnel, openServiceTunnel, type TunnelManager } from "../../tunnels/index.js";
 import { deriveProjectSlug } from "../../workspace-git-metadata.js";
-import {
-  getWorkspaceLaunchConfigs,
-  paseoConfigParseError,
-  readPaseoConfig,
-} from "../../../utils/worktree.js";
+import { getWorkspaceLaunchConfigs, paseoConfigParseError } from "../../../utils/worktree.js";
 import type { PaseoServicePortAllocation } from "@getpaseo/protocol/paseo-config-schema";
 import type { WorkspaceRuntimeEnvironmentService } from "../../workspace-runtime-environment.js";
 
@@ -71,6 +68,7 @@ export function createWorkspaceScriptsService(deps: {
   terminalManager: TerminalManager | null;
   tunnelManager?: Pick<TunnelManager, "getExposure" | "expose" | "close"> | null;
   projectRegistry: { get(id: string): Promise<PersistedProjectRecord | null> };
+  projectConfigStore: Pick<ProjectConfigStore, "readForProjection" | "read">;
   workspaceRegistry: Pick<WorkspaceRegistry, "get">;
   workspaceRuntimeStore: Pick<WorkspaceRuntimeStore, "get">;
   getDaemonTcpHost: (() => string | null) | null;
@@ -92,6 +90,7 @@ export function createWorkspaceScriptsService(deps: {
     terminalManager,
     tunnelManager,
     projectRegistry,
+    projectConfigStore,
     workspaceRegistry,
     workspaceRuntimeStore,
     getDaemonTcpHost,
@@ -136,7 +135,11 @@ export function createWorkspaceScriptsService(deps: {
     if (!scriptRuntimeStore) return [];
     return buildWorkspaceScriptPayloads({
       workspaceId: workspace.workspaceId,
-      paseoConfig: await readPaseoConfigForProjection(workspace.cwd, logger),
+      paseoConfig: await readPaseoConfigForProjection({
+        workspaceDirectory: workspace.cwd,
+        logger,
+        projectConfigStore,
+      }),
       suppressedScriptNames,
       runtimeStore: scriptRuntimeStore,
       tunnelManager,
@@ -190,7 +193,7 @@ export function createWorkspaceScriptsService(deps: {
       const workspace = await getWorkspace(input.workspaceId);
       await assertAutomationAllowed(workspace.workspaceId);
       const project = await getWorkspaceProject(workspace);
-      const projectConfig = await readPaseoConfig(project?.rootPath ?? workspace.cwd);
+      const projectConfig = await projectConfigStore.read(project?.rootPath ?? workspace.cwd);
       if (!projectConfig.ok) throw paseoConfigParseError(projectConfig);
       const launchConfigs = getWorkspaceLaunchConfigs(projectConfig.config);
       const suppressedScriptNames = await includeLiveLaunchNames(
@@ -211,6 +214,7 @@ export function createWorkspaceScriptsService(deps: {
         suppressedScriptNames,
         daemonListenHost: getDaemonTcpHost?.() ?? null,
         tunnelManager,
+        projectConfigStore,
         runtimeStore: available.runtimeStore,
         terminalManager: available.terminalManager,
         globalServicePorts,
@@ -330,9 +334,12 @@ export function createWorkspaceScriptsService(deps: {
     project: PersistedProjectRecord | null,
   ): Promise<Set<string>> {
     const configDirectory = project?.rootPath ?? workspace.cwd;
-    const configuredNames = new Set(
-      getWorkspaceLaunchConfigs(await readPaseoConfigForProjection(configDirectory, logger)).keys(),
-    );
+    const config = await readPaseoConfigForProjection({
+      workspaceDirectory: configDirectory,
+      logger,
+      projectConfigStore,
+    });
+    const configuredNames = new Set(getWorkspaceLaunchConfigs(config).keys());
     return await includeLiveLaunchNames(workspace, configuredNames);
   }
 

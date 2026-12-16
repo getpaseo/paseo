@@ -31,6 +31,28 @@ process.stdout.write("\\x1b]11;?\\x07");
 setTimeout(finish, 700);
 `;
 
+// What Pi does on startup: ask for all 16 ANSI palette colors, then send DA1 as a sentinel.
+const OSC4_CAPTURE_SCRIPT = `
+let captured = Buffer.alloc(0);
+
+if (process.stdin.isTTY) {
+  process.stdin.setRawMode(true);
+}
+process.stdin.resume();
+process.stdin.on("data", (chunk) => {
+  captured = Buffer.concat([captured, chunk]);
+});
+let query = "";
+for (let index = 0; index < 16; index += 1) {
+  query += "\\x1b]4;" + index + ";?\\x07";
+}
+process.stdout.write(query + "\\x1b[c");
+setTimeout(() => {
+  process.stdout.write("PASEO_OSC4_CAPTURE:" + JSON.stringify(captured.toString("latin1")) + "\\n");
+  process.exit(0);
+}, 700);
+`;
+
 const TERMINAL_PALETTE_PROBE_SCRIPT = `
 process.stdin.setRawMode(true);
 process.stdin.resume();
@@ -283,6 +305,7 @@ test.describe("Terminal protocol queries", () => {
   test.beforeAll(async () => {
     harness = await TerminalE2EHarness.create({ tempPrefix: "terminal-protocol-query-" });
     await writeFile(path.join(harness.tempRepo.path, "osc11-capture.cjs"), OSC11_CAPTURE_SCRIPT);
+    await writeFile(path.join(harness.tempRepo.path, "osc4-capture.cjs"), OSC4_CAPTURE_SCRIPT);
     await writeFile(
       path.join(harness.tempRepo.path, "palette-probe.cjs"),
       TERMINAL_PALETTE_PROBE_SCRIPT,
@@ -317,6 +340,27 @@ test.describe("Terminal protocol queries", () => {
       expect(browserOscReplies).toEqual([]);
       const afterCapture = text.slice(text.indexOf("PASEO_OSC11_CAPTURE:") + captureLine.length);
       expect(afterCapture).not.toContain("rgb:");
+    } finally {
+      await harness.killTerminal(terminalInstance.id);
+    }
+  });
+
+  test("does not send browser OSC 4 palette-query replies back to the PTY", async ({ page }) => {
+    const terminalInstance = await harness.createTerminal({ name: "osc4-query" });
+    try {
+      await harness.openTerminal(page, { terminalId: terminalInstance.id });
+      await harness.setupPrompt(page);
+
+      const terminal = harness.terminalSurface(page);
+      await terminal.pressSequentially("node osc4-capture.cjs\n", { delay: 0 });
+
+      await waitForTerminalContent(page, (text) => text.includes("PASEO_OSC4_CAPTURE:"), 10_000);
+      await page.waitForTimeout(500);
+
+      const text = await getTerminalBufferText(page);
+      const captureLine =
+        text.split("\n").find((line) => line.includes("PASEO_OSC4_CAPTURE:")) ?? "";
+      expect(captureLine).not.toContain("rgb:");
     } finally {
       await harness.killTerminal(terminalInstance.id);
     }

@@ -29,9 +29,10 @@ import {
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
-import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useShortcutKeys } from "@/keyboard";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -187,22 +188,15 @@ function workspaceHeaderMenuButtonStyle({
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
 }
 
 export function WorkspaceHeaderMenuDesktop({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -261,14 +255,13 @@ function HeaderMenuProfileItem({
 
 export type WorkspaceHeaderLaunchesInput = Omit<
   WorkspaceLaunchesSectionProps,
-  "launchErrors" | "onLaunchError" | "onClearLaunchError"
+  "serverId" | "workspaceId" | "launchErrors" | "onLaunchError" | "onClearLaunchError"
 >;
 
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   launches: WorkspaceHeaderLaunchesInput;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
@@ -288,8 +281,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  * same reason.
  */
 export function WorkspaceHeaderMenuMobile({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   launches,
   scripts,
   showCreateBrowserTab,
@@ -302,6 +294,7 @@ export function WorkspaceHeaderMenuMobile({
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
+  const { serverId, workspaceId } = workspace;
   const paneId = pane?.id;
   const handleCreateBrowser = useCallback(
     () => onCreateBrowser({ paneId }),
@@ -314,31 +307,24 @@ export function WorkspaceHeaderMenuMobile({
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  const { config } = useDaemonConfig(normalizedServerId);
+  const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
     [config?.terminalProfiles],
   );
 
   const handleEditProfiles = useCallback(() => {
-    router.push(buildSettingsHostSectionRoute(normalizedServerId, "terminals") as Href);
-  }, [normalizedServerId, router]);
-  const { canArchive, archive } = useActiveWorkspaceArchive();
+    router.push(buildSettingsHostSectionRoute(serverId, "terminals") as Href);
+  }, [serverId, router]);
+  const { canArchive, archive } = useWorkspaceArchiveAction(workspace);
   const handleArchiveWorkspace = useCallback(() => {
     archive();
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
-  const { launchErrors, onLaunchError, onClearLaunchError } = useWorkspaceLaunchErrors(
-    launches.workspaceId,
-  );
+  const { launchErrors, onLaunchError, onClearLaunchError } = useWorkspaceLaunchErrors(workspaceId);
   const hasLaunches = launches.launches.length > 0;
-  const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(
     () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
@@ -392,6 +378,8 @@ export function WorkspaceHeaderMenuMobile({
         {hasLaunches ? (
           <WorkspaceLaunchesSection
             {...launches}
+            serverId={serverId}
+            workspaceId={workspaceId}
             launchErrors={launchErrors}
             onLaunchError={onLaunchError}
             onClearLaunchError={onClearLaunchError}

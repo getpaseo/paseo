@@ -22,6 +22,7 @@ import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/ut
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
+import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
@@ -120,6 +121,11 @@ export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
     recordWorkspaceVisit({ serverId, workspaceId });
   }, [serverId, workspaceId]);
   return selection;
+}
+
+export function useActiveWorkspaceRef(): WorkspaceRef | null {
+  const selection = useActiveWorkspaceSelection();
+  return selection ? parseWorkspaceRef(selection) : null;
 }
 
 export function useLastWorkspaceSelection(): ActiveWorkspaceSelection | null {

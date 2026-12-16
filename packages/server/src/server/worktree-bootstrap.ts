@@ -8,12 +8,12 @@ import {
   isServiceScript,
   paseoConfigParseError,
   processCarriageReturns,
-  readPaseoConfig,
   runWorktreeSetupCommands,
   type WorktreeConfig,
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
 } from "../utils/worktree.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { closeServiceTunnel, type TunnelManager } from "./tunnels/index.js";
@@ -327,12 +327,18 @@ export async function runWorktreeAutoTerminals(options: {
   workspaceCwd: string;
   runtimeEnv: WorktreeRuntimeEnv;
   terminalManager: TerminalManager | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   logger?: Logger;
 }): Promise<void> {
   if (!options.terminalManager) return;
   const terminalManager = options.terminalManager;
   await Promise.all(
-    (await getWorktreeTerminalSpecs(options.workspaceCwd)).map(async (spec) => {
+    (
+      await getWorktreeTerminalSpecs({
+        repoRoot: options.workspaceCwd,
+        projectConfigStore: options.projectConfigStore,
+      })
+    ).map(async (spec) => {
       try {
         const terminal = await terminalManager.createTerminal({
           origin: { source: "worktree", input: spec.command },
@@ -373,6 +379,7 @@ export interface SpawnWorkspaceScriptOptions {
   runtimeStore: WorkspaceScriptRuntimeStore;
   terminalManager: TerminalManager;
   tunnelManager?: Pick<TunnelManager, "close"> | null;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   globalServicePorts?: PaseoServicePortAllocation;
   workspaceRuntimeEnvironment?: Pick<WorkspaceRuntimeEnvironmentService, "ensure"> &
     Partial<Pick<WorkspaceRuntimeEnvironmentService, "getReservedPorts">>;
@@ -608,12 +615,13 @@ export async function spawnWorkspaceScript(
     runtimeStore,
     terminalManager,
     tunnelManager,
+    projectConfigStore,
     globalServicePorts,
     workspaceRuntimeEnvironment,
     logger,
     onLifecycleChanged,
   } = options;
-  const configResult = await readPaseoConfig(repoRoot);
+  const configResult = await projectConfigStore.read(repoRoot);
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);
   }
