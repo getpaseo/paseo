@@ -4368,13 +4368,31 @@ describe("WorkspaceGitServiceImpl against a tree past the observer's directory l
   // The real observer service, the real observation lifetime and the real Linux backend: only the
   // directory limit is injected. A fake host that keeps a failed backend alive would hide the
   // fail() -> close() teardown this retry schedule exists for.
+  // Paths follow the host. Forcing the Linux path API drops a Windows C:\ temp `.git` as outside
+  // the root, so the live-tree case counts four directories against a limit of three and never
+  // reaches two active observations. This file runs in the Windows server unit jobs.
+  function directoryLimitObserverPaths() {
+    return createObserverPaths(process.platform);
+  }
+
   function createLimitedObserver(maxWatchedDirectories: number): FileObserver {
-    const paths = createObserverPaths("linux");
+    const paths = directoryLimitObserverPaths();
     return new FileObserverService(
       (host) => createLinuxBackend(host, paths, undefined, { maxWatchedDirectories }),
       paths,
     );
   }
+
+  test("a Windows absolute .git stays inside its root under win32 path rules", () => {
+    const root = "C:\\Users\\runner\\AppData\\Local\\Temp\\paseo-directory-limit-abc";
+    const gitDir = `${root}\\.git`;
+    const resolved = path.win32.resolve(gitDir);
+    expect(createObserverPaths("win32").normalizeIgnoredRoots(root, [gitDir])).toEqual([resolved]);
+    expect(createObserverPaths("linux").normalizeIgnoredRoots(root, [gitDir])).toEqual([]);
+    expect(directoryLimitObserverPaths().normalizeIgnoredRoots(root, [gitDir])).toEqual(
+      process.platform === "win32" ? [resolved] : [],
+    );
+  });
 
   function observeSubscribes(observer: FileObserver, watchPath: string) {
     const attempts: number[] = [];
