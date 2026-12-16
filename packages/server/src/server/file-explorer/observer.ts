@@ -100,14 +100,12 @@ export class FileObserver {
       };
       this.observed.set(target, observed);
       this.startWatching(target, directory, observed);
-      if (observed.watcher) {
-        captureIdentity = this.captureInitialDirectoryIdentity({
-          target,
-          directory,
-          observed,
-          initialWatcher: observed.watcher,
-        });
-      }
+      captureIdentity = this.captureInitialDirectoryIdentity({
+        target,
+        directory,
+        observed,
+        initialWatcher: observed.watcher,
+      });
     }
     const [initial] = await Promise.all([
       getExplorerFileVersion({
@@ -148,7 +146,7 @@ export class FileObserver {
     target: string;
     directory: string;
     observed: ObservedFile;
-    initialWatcher: FileWatch;
+    initialWatcher: FileWatch | null;
   }): Promise<void> {
     const { target, directory, observed, initialWatcher } = options;
     const identity = await readDirectoryIdentity(directory);
