@@ -224,10 +224,9 @@ function ProviderSubagentPanel() {
   const sheetTabFor = useSubagentSheetTab(workspace.key, tabId);
   const openOutsideDirectory = useOpenOutsideWorkspaceFolder(workspace.serverId);
   const openWorkspaceDirectory = useCallback(
-    (directoryPath: string, sourceRoot?: string) => {
+    (directoryPath: string) => {
       openWorkspaceExplorerDirectory({
         workspace,
-        sourceRoot,
         directoryPath,
         isCompact,
         onOutsideDirectory: openOutsideDirectory,

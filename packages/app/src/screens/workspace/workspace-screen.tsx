@@ -3490,15 +3490,16 @@ function WorkspaceScreenContent({ workspace, isFocused: isRouteFocused }: Worksp
   const openMarkdownFile = useStableEvent((location: WorkspaceFileLocation) => {
     handleOpenPreferredAssistantFile({ location, parentTabId: activeTabId });
   });
+  const openMarkdownOutsideDirectory = useOpenOutsideWorkspaceFolder(normalizedServerId);
   const openMarkdownDirectory = useStableEvent((directoryPath: string) => {
     openWorkspaceExplorerDirectory({
       workspace,
       workspaceRoot: workspaceDirectory,
       directoryPath,
       isCompact: isMobile,
+      onOutsideDirectory: openMarkdownOutsideDirectory,
     });
   });
-  const openMarkdownOutsideDirectory = useOpenOutsideWorkspaceFolder(normalizedServerId);
   const markdownPathOpener = useMemo(
     () =>
       createInlinePathOpener({

@@ -55,6 +55,7 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import { useRevealedText } from "@/hooks/use-revealed-text";
+import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
@@ -257,7 +258,7 @@ export interface AgentStreamViewHandle {
 export interface AgentStreamViewProps {
   agentId: string;
   serverId?: string;
-  workspace?: WorkspaceRef | null;
+  workspace?: WorkspaceRef;
   context: AgentScreenAgent;
   streamItems: StreamItem[];
   streamHead?: StreamItem[];
@@ -276,7 +277,7 @@ export interface AgentStreamViewProps {
   bottomOverlayControlClearance?: number;
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
-  onOpenWorkspaceDirectory?: (directoryPath: string, sourceRoot?: string) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
   readOnly?: boolean;
   historyPagination?: {
     hasOlder: boolean;
@@ -533,7 +534,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
     );
     const openInlineDirectory = useStableEvent((directoryPath: string) => {
-      onOpenWorkspaceDirectory?.(directoryPath, workspaceRoot || undefined);
+      const targetPath = workspaceRoot
+        ? buildAbsoluteExplorerPath({ workspaceRoot, entryPath: directoryPath })
+        : directoryPath;
+      onOpenWorkspaceDirectory?.(targetPath);
     });
     const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
     const inlinePathOpener = useMemo(

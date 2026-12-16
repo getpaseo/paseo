@@ -67,11 +67,10 @@ export function AgentEmbed({ serverId, agentId, composer, testID }: AgentEmbedPr
   const isCompact = useIsCompactFormFactor();
   const openOutsideDirectory = useOpenOutsideWorkspaceFolder(serverId);
   const openWorkspaceDirectory = useCallback(
-    (directoryPath: string, sourceRoot?: string) => {
+    (directoryPath: string) => {
       if (!workspace) return;
       openWorkspaceExplorerDirectory({
         workspace,
-        sourceRoot,
         directoryPath,
         isCompact,
         onOutsideDirectory: openOutsideDirectory,

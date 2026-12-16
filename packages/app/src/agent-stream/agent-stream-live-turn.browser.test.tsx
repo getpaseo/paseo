@@ -1115,7 +1115,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
     expect(frame3.userTops).toEqual(frame2.userTops);
   });
 
-  it("passes context.cwd as sourceRoot when opening an inline directory link", async () => {
+  it("passes the resolved absolute directory path when opening an inline directory link", async () => {
     const onOpenWorkspaceDirectory = vi.fn();
     useSessionStore.getState().clearSession("host-a");
     useSessionStore.getState().initializeSession("host-a", {
@@ -1141,7 +1141,7 @@ describe("AgentStreamView optimistic steer footer geometry", () => {
       await link.click();
 
       await vi.waitFor(() => {
-        expect(onOpenWorkspaceDirectory).toHaveBeenCalledWith("src", "/repo/app");
+        expect(onOpenWorkspaceDirectory).toHaveBeenCalledWith("/repo/app/src");
       });
     } finally {
       useSessionStore.getState().clearSession("host-a");

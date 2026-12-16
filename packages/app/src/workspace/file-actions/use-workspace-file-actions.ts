@@ -33,20 +33,21 @@ const COPIED_LABEL_KEYS = {
   relativePath: "workspace.fileActions.relativePathCopiedLabel",
 } as const;
 
-export type WorkspaceFileActionsInput =
+export type WorkspaceFileScope =
   | {
       workspace: WorkspaceRef;
       workspaceRoot: string;
-      /** Runs before the Explorer opens, so a sheet covering it can close. */
-      onRevealInFiles?: () => void;
     }
   | {
+      workspace: null;
       serverId: string;
-      workspace: WorkspaceRef | null;
       workspaceRoot: string;
-      /** Runs before the Explorer opens, so a sheet covering it can close. */
-      onRevealInFiles?: () => void;
     };
+
+export type WorkspaceFileActionsInput = WorkspaceFileScope & {
+  /** Runs before the Explorer opens, so a sheet covering it can close. */
+  onRevealInFiles?: () => void;
+};
 
 /**
  * What a user can do with a file or folder named by path: one workspace's paths, whether they come
@@ -54,7 +55,7 @@ export type WorkspaceFileActionsInput =
  */
 export function useWorkspaceFileActions(input: WorkspaceFileActionsInput): WorkspaceFileCommands {
   const { workspace, workspaceRoot, onRevealInFiles } = input;
-  const serverId = "serverId" in input ? input.serverId : input.workspace.serverId;
+  const serverId = input.workspace ? input.workspace.serverId : input.serverId;
   const { t } = useTranslation();
   const toast = useToast();
   const isCompact = useIsCompactFormFactor();

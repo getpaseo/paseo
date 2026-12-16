@@ -25,7 +25,7 @@ export interface AssistantFileLinkResolverConfig {
   client?: AssistantFileLinkDaemonClient | null;
   serverId?: string;
   /** The workspace the Markdown belongs to, for actions that change its panes. */
-  workspace?: WorkspaceRef | null;
+  workspace?: WorkspaceRef;
   workspaceRoot?: string;
   relativePathBase?: string;
   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;

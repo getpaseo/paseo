@@ -20,7 +20,12 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import { MarkdownBlockStack } from "./block-stack";
-import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
+import {
+  LinkMenu,
+  useLinkMenuLongPress,
+  type LinkMenuSubject,
+  type LinkMenuWorkspace,
+} from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
@@ -229,6 +234,22 @@ function resolveHostImageContext(
   };
 }
 
+function resolveLinkMenuWorkspace(
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
+  httpsOnly: boolean,
+): LinkMenuWorkspace | null {
+  if (httpsOnly || !environment.workspaceRoot) return null;
+  if (environment.workspace) {
+    return { workspace: environment.workspace, workspaceRoot: environment.workspaceRoot };
+  }
+  if (!environment.serverId) return null;
+  return {
+    workspace: null,
+    serverId: environment.serverId,
+    workspaceRoot: environment.workspaceRoot,
+  };
+}
+
 const MarkdownPart = memo(function MarkdownPart({
   text,
   compact = false,
@@ -299,15 +320,7 @@ const MarkdownPart = memo(function MarkdownPart({
   });
   const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
     const link = readLink(pressed);
-    const { serverId, workspace, workspaceRoot } = environment;
-    const linkWorkspace =
-      !httpsOnly && serverId && workspaceRoot
-        ? {
-            serverId,
-            workspace: workspace ?? null,
-            workspaceRoot,
-          }
-        : null;
+    const linkWorkspace = resolveLinkMenuWorkspace(environment, httpsOnly);
     const describeUrl = (url: string): LinkMenuSubject | null => {
       const classified = classifyLink(url);
       if (classified.kind === "block") return null;

@@ -194,7 +194,7 @@ describe("workspace file explorer cross-host isolation", () => {
     expect(useWorkspaceLayoutStore.getState().layoutByWorkspace[hostB.key]).toBeUndefined();
   });
 
-  it("rebases a subdirectory sourceRoot onto workspaceDirectory when revealing a directory", async () => {
+  it("relativizes an absolute subdirectory path onto workspaceDirectory when revealing a directory", async () => {
     const listedCalls: Array<{ cwd: string; path: string }> = [];
     const sessions = useSessionStore.getState();
     sessions.clearSession(hostA.serverId);
@@ -213,8 +213,7 @@ describe("workspace file explorer cross-host isolation", () => {
 
     openWorkspaceExplorerDirectory({
       workspace: hostA,
-      sourceRoot: "/repo/app",
-      directoryPath: "src",
+      directoryPath: "/repo/app/src/",
       isCompact: false,
     });
 
@@ -232,7 +231,7 @@ describe("workspace file explorer cross-host isolation", () => {
     ]);
   });
 
-  it("reveals sourceRoot itself inside workspaceDirectory when directoryPath is dot", async () => {
+  it("reveals the workspace root when directoryPath resolves to workspaceDirectory via dot or parent segments", async () => {
     const listedCalls: Array<{ cwd: string; path: string }> = [];
     const sessions = useSessionStore.getState();
     sessions.clearSession(hostA.serverId);
@@ -250,24 +249,51 @@ describe("workspace file explorer cross-host isolation", () => {
 
     openWorkspaceExplorerDirectory({
       workspace: hostA,
-      sourceRoot: "/repo/app",
-      directoryPath: ".",
+      directoryPath: "/repo/app/..",
+      isCompact: false,
+    });
+
+    await vi.waitFor(() =>
+      expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual(["."]),
+    );
+    expect(listedCalls).toEqual([{ cwd: "/repo", path: "." }]);
+  });
+
+  it("normalizes parent segments that stay inside workspaceDirectory", async () => {
+    const listedCalls: Array<{ cwd: string; path: string }> = [];
+    const sessions = useSessionStore.getState();
+    sessions.clearSession(hostA.serverId);
+    sessions.initializeSession(
+      hostA.serverId,
+      createFakeClient(
+        {
+          ".": [{ name: "other", path: "other", kind: "directory" }],
+          other: [],
+        },
+        listedCalls,
+      ),
+    );
+    seedWorkspace(hostA.serverId, hostA.workspaceId, "/repo");
+
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      directoryPath: "/repo/app/../other/",
       isCompact: false,
     });
 
     await vi.waitFor(() =>
       expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toEqual([
         ".",
-        "app",
+        "other",
       ]),
     );
     expect(listedCalls).toEqual([
       { cwd: "/repo", path: "." },
-      { cwd: "/repo", path: "app" },
+      { cwd: "/repo", path: "other" },
     ]);
   });
 
-  it("rebases Windows subdirectory sourceRoot with mixed drive casing and backslashes", async () => {
+  it("relativizes Windows subdirectory paths with mixed drive casing and backslashes", async () => {
     const listedCalls: Array<{ cwd: string; path: string }> = [];
     const sessions = useSessionStore.getState();
     sessions.clearSession(hostA.serverId);
@@ -290,8 +316,7 @@ describe("workspace file explorer cross-host isolation", () => {
 
     openWorkspaceExplorerDirectory({
       workspace: hostA,
-      sourceRoot: "c:\\repo\\packages\\app\\",
-      directoryPath: "src\\nested",
+      directoryPath: "c:\\repo\\packages\\app\\src\\nested\\",
       isCompact: false,
     });
 
@@ -313,7 +338,7 @@ describe("workspace file explorer cross-host isolation", () => {
     ]);
   });
 
-  it("routes an outside sourceRoot to onOutsideDirectory without listing or opening the Files sidebar", async () => {
+  it("routes outside-workspace directories (including prefix traps and .. escapes) to onOutsideDirectory", async () => {
     const listedCalls: Array<{ cwd: string; path: string }> = [];
     const onOutsideDirectory = vi.fn();
     const sessions = useSessionStore.getState();
@@ -332,22 +357,27 @@ describe("workspace file explorer cross-host isolation", () => {
 
     openWorkspaceExplorerDirectory({
       workspace: hostA,
-      sourceRoot: "/outside/cwd",
-      directoryPath: "src",
+      directoryPath: "/outside/cwd/src",
       isCompact: false,
       onOutsideDirectory,
     });
     openWorkspaceExplorerDirectory({
       workspace: hostA,
-      sourceRoot: "/outside/cwd",
-      directoryPath: ".",
+      directoryPath: "/repo-other/src",
+      isCompact: false,
+      onOutsideDirectory,
+    });
+    openWorkspaceExplorerDirectory({
+      workspace: hostA,
+      directoryPath: "/repo/app/../../outside",
       isCompact: false,
       onOutsideDirectory,
     });
 
     await Promise.resolve();
     expect(onOutsideDirectory).toHaveBeenNthCalledWith(1, "/outside/cwd/src");
-    expect(onOutsideDirectory).toHaveBeenNthCalledWith(2, "/outside/cwd");
+    expect(onOutsideDirectory).toHaveBeenNthCalledWith(2, "/repo-other/src");
+    expect(onOutsideDirectory).toHaveBeenNthCalledWith(3, "/outside");
     expect(listedCalls).toEqual([]);
     expect(selectExpandedPathsForWorkspace(usePanelStore.getState(), hostA)).toBeUndefined();
     expect(
