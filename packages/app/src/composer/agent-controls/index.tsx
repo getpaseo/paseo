@@ -1799,27 +1799,30 @@ export function DraftAgentControls({
   const profileEditor = useAgentProfileEditor(modelSelectorServerId);
   const profileActions = resolveAgentProfileEditorActions(agentProfiles !== null, profileEditor);
 
-  const selectProfileEndingMode = useCallback(
-    (modeId: string) => {
-      onSelectMode(modeId);
-    },
-    [onSelectMode],
-  );
-  const selectProfileEndingModel = useCallback(
-    (modelId: string) => {
-      onSelectModel(modelId);
-    },
-    [onSelectModel],
-  );
-  const selectProfileEndingProviderAndModel = useCallback(
-    (provider: AgentProvider, modelId: string) => {
-      return onSelectProviderAndModel(provider, modelId);
-    },
-    [onSelectProviderAndModel],
-  );
   const handleAgentProfileUserSelection = useCallback(() => {
     onSetMetadata({ agentProfileId: "none", botSkills: null });
   }, [onSetMetadata]);
+  const handleSelectModeBeforeProfileClear = useCallback(
+    (modeId: string) => {
+      handleAgentProfileUserSelection();
+      onSelectMode(modeId);
+    },
+    [handleAgentProfileUserSelection, onSelectMode],
+  );
+  const handleSelectModelBeforeProfileClear = useCallback(
+    (modelId: string) => {
+      handleAgentProfileUserSelection();
+      onSelectModel(modelId);
+    },
+    [handleAgentProfileUserSelection, onSelectModel],
+  );
+  const handleSelectProviderAndModelBeforeProfileClear = useCallback(
+    (provider: AgentProvider, modelId: string) => {
+      handleAgentProfileUserSelection();
+      return onSelectProviderAndModel(provider, modelId);
+    },
+    [handleAgentProfileUserSelection, onSelectProviderAndModel],
+  );
   const modeControl = useMemo<AgentModeControlValue | null>(
     () =>
       selectedProvider && modeOptions.length > 0
@@ -1828,7 +1831,7 @@ export function DraftAgentControls({
             providerDefinitions,
             modeOptions,
             selectedModeId: selectedMode,
-            onSelectMode: selectProfileEndingMode,
+            onSelectMode: handleSelectModeBeforeProfileClear,
             disabled,
           }
         : null,
@@ -1838,7 +1841,7 @@ export function DraftAgentControls({
       providerDefinitions,
       selectedMode,
       selectedProvider,
-      selectProfileEndingMode,
+      handleSelectModeBeforeProfileClear,
     ],
   );
 
@@ -1857,9 +1860,9 @@ export function DraftAgentControls({
         thinking: effectiveSelectedThinkingOption ?? null,
         options,
         metadata,
-        onSelectProviderAndModel: selectProfileEndingProviderAndModel,
-        onSelectModel: selectProfileEndingModel,
-        onSelectMode: selectProfileEndingMode,
+        onSelectProviderAndModel: handleSelectProviderAndModelBeforeProfileClear,
+        onSelectModel: handleSelectModelBeforeProfileClear,
+        onSelectMode: handleSelectModeBeforeProfileClear,
         onSelectThinkingOption,
         onSetOption,
         onSetMetadata,
@@ -1870,9 +1873,9 @@ export function DraftAgentControls({
       isLocked,
       effectiveSelectedThinkingOption,
       metadata,
-      selectProfileEndingMode,
-      selectProfileEndingModel,
-      selectProfileEndingProviderAndModel,
+      handleSelectModeBeforeProfileClear,
+      handleSelectModelBeforeProfileClear,
+      handleSelectProviderAndModelBeforeProfileClear,
       onSelectThinkingOption,
       onSetMetadata,
       onSetOption,
