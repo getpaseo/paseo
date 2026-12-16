@@ -154,6 +154,10 @@ function PresentedSheetTab({
       // The pane scrolls on its own; the sheet drags from its handle and header.
       enableContentPanningGesture={false}
       enableDismissOnClose={false}
+      // The pane moves itself with the keyboard through `@/keyboard/shift`, as it does full
+      // screen. Any Gorhom keyboard behavior would also lift the sheet or shrink its content,
+      // lifting the pane twice and leaving a blank band above the keyboard.
+      keyboardBehavior="none"
       backgroundComponent={SheetBackground}
       handleComponent={SheetHandle}
       backdropOpacity={0.45}

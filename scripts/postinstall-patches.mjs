@@ -125,6 +125,8 @@ const patchedPackages = [
   // Dimensions subscription cleanup: https://github.com/gorhom/react-native-bottom-sheet/issues/2734
   // and https://github.com/gorhom/react-native-bottom-sheet/pull/2751. Remove the useAnimatedLayout
   // hunks once an installed release includes the cleanup; retain the other local hunks.
+  // Adds keyboardBehavior "none" so a sheet whose content moves itself with the keyboard can opt
+  // out of Gorhom's keyboard handling on iOS too (Android only had the adjustResize opt-out).
   {
     nodeModulesPath: "node_modules/@gorhom/bottom-sheet",
     patchPrefix: "@gorhom+bottom-sheet+",

@@ -543,7 +543,8 @@ function MenuSheetSurface({
       // point is the content's own height — so a short page does not grow, the keyboard comes up
       // over it, and the field you are typing into is behind the keys. `interactive` moves the
       // sheet up instead, which is the only thing a content-sized sheet can usefully do.
-      keyboardBehavior="interactive"
+      // A fill page is a sheet pane that moves itself with the keyboard; see `SheetTabs`.
+      keyboardBehavior={fillPage ? "none" : "interactive"}
       keyboardBlurBehavior="restore"
     >
       {renderSheetBody()}

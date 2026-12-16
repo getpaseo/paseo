@@ -1,3 +1,30 @@
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheet/BottomSheet.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheet/BottomSheet.js
+index a7748c0..7de2107 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheet/BottomSheet.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheet/BottomSheet.js
+@@ -1179,6 +1179,22 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+       });
+     }
+ 
++    /**
++     * if the keyboard behavior is none, then record the keyboard with no height
++     * within the container and exit the method.
++     */
++    if (keyboardBehavior === _constants.KEYBOARD_BEHAVIOR.none) {
++      animatedKeyboardState.set({
++        target,
++        status,
++        height,
++        easing,
++        duration,
++        heightWithinContainer: 0
++      });
++      return;
++    }
++
+     /**
+      * if platform is android and the input mode is resize, then exit the method
+      */
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetDraggableView/BottomSheetDraggableView.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetDraggableView/BottomSheetDraggableView.js
 index f3d8f55..72d4322 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/components/bottomSheetDraggableView/BottomSheetDraggableView.js
@@ -66,6 +93,20 @@ index ee51e76..0bf3883 100644
      if (_providedOnChange) {
        _providedOnChange(_index, _position, _type);
      }
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/constants.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/constants.js
+index bee71b4..79a0be8 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/constants.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/commonjs/constants.js
+@@ -102,7 +102,8 @@ const MODAL_STACK_BEHAVIOR = exports.MODAL_STACK_BEHAVIOR = {
+ const KEYBOARD_BEHAVIOR = exports.KEYBOARD_BEHAVIOR = {
+   interactive: 'interactive',
+   extend: 'extend',
+-  fillParent: 'fillParent'
++  fillParent: 'fillParent',
++  none: 'none'
+ };
+ const KEYBOARD_BLUR_BEHAVIOR = exports.KEYBOARD_BLUR_BEHAVIOR = {
+   none: 'none',
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useAnimatedLayout.js b/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useAnimatedLayout.js
 index 973d05c..b484b5f 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/commonjs/hooks/useAnimatedLayout.js
@@ -113,6 +154,33 @@ index e44ad86..96555ef 100644
  var _useScrollEventsHandlersDefault = require("./hooks/useScrollEventsHandlersDefault");
  var _useGestureEventsHandlersDefault = require("./hooks/useGestureEventsHandlersDefault");
  var _useBottomSheetGestureHandlers = require("./hooks/useBottomSheetGestureHandlers");
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheet/BottomSheet.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheet/BottomSheet.js
+index ca4bb3b..db8cfdc 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheet/BottomSheet.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheet/BottomSheet.js
+@@ -1172,6 +1172,22 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+       });
+     }
+ 
++    /**
++     * if the keyboard behavior is none, then record the keyboard with no height
++     * within the container and exit the method.
++     */
++    if (keyboardBehavior === KEYBOARD_BEHAVIOR.none) {
++      animatedKeyboardState.set({
++        target,
++        status,
++        height,
++        easing,
++        duration,
++        heightWithinContainer: 0
++      });
++      return;
++    }
++
+     /**
+      * if platform is android and the input mode is resize, then exit the method
+      */
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetDraggableView/BottomSheetDraggableView.js b/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetDraggableView/BottomSheetDraggableView.js
 index 9efadd2..942b78a 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/components/bottomSheetDraggableView/BottomSheetDraggableView.js
@@ -181,6 +249,20 @@ index 94fabdb..e1e9526 100644
      if (_providedOnChange) {
        _providedOnChange(_index, _position, _type);
      }
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/constants.js b/node_modules/@gorhom/bottom-sheet/lib/module/constants.js
+index f000e8b..2e21b63 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/module/constants.js
++++ b/node_modules/@gorhom/bottom-sheet/lib/module/constants.js
+@@ -98,7 +98,8 @@ const MODAL_STACK_BEHAVIOR = {
+ const KEYBOARD_BEHAVIOR = {
+   interactive: 'interactive',
+   extend: 'extend',
+-  fillParent: 'fillParent'
++  fillParent: 'fillParent',
++  none: 'none'
+ };
+ const KEYBOARD_BLUR_BEHAVIOR = {
+   none: 'none',
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useAnimatedLayout.js b/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useAnimatedLayout.js
 index b0eec93..67713a2 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/module/hooks/useAnimatedLayout.js
@@ -215,10 +297,20 @@ index 8259637..eb057fe 100644
  export { useGestureEventsHandlersDefault } from './hooks/useGestureEventsHandlersDefault';
  export { useBottomSheetGestureHandlers } from './hooks/useBottomSheetGestureHandlers';
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/typescript/components/bottomSheet/types.d.ts b/node_modules/@gorhom/bottom-sheet/lib/typescript/components/bottomSheet/types.d.ts
-index 6b23056..8d92aae 100644
+index 6b23056..d92bce6 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/typescript/components/bottomSheet/types.d.ts
 +++ b/node_modules/@gorhom/bottom-sheet/lib/typescript/components/bottomSheet/types.d.ts
-@@ -353,6 +353,6 @@ export type BottomSheetGestureProps = {
+@@ -161,7 +161,8 @@ export interface BottomSheetProps
+    * - `interactive`: offset the sheet by the size of the keyboard.
+    * - `extend`: extend the sheet to its maximum snap point.
+    * - `fillParent`: extend the sheet to fill parent.
+-   * @type `interactive` | `extend` | `fillParent`
++   * - `none`: leave the sheet and its content where they are; the content handles the keyboard.
++   * @type `interactive` | `extend` | `fillParent` | `none`
+    * @default interactive
+    */
+   keyboardBehavior?: keyof typeof KEYBOARD_BEHAVIOR;
+@@ -353,6 +354,6 @@ export type BottomSheetGestureProps = {
  
    simultaneousHandlers: Parameters<
      PanGesture['simultaneousWithExternalGesture']
@@ -227,6 +319,18 @@ index 6b23056..8d92aae 100644
 +  >[0] | Parameters<PanGesture['simultaneousWithExternalGesture']>;
 +  waitFor: Parameters<PanGesture['requireExternalGestureToFail']>[0] | Parameters<PanGesture['requireExternalGestureToFail']>;
  };
+diff --git a/node_modules/@gorhom/bottom-sheet/lib/typescript/constants.d.ts b/node_modules/@gorhom/bottom-sheet/lib/typescript/constants.d.ts
+index cd4401c..95b0443 100644
+--- a/node_modules/@gorhom/bottom-sheet/lib/typescript/constants.d.ts
++++ b/node_modules/@gorhom/bottom-sheet/lib/typescript/constants.d.ts
+@@ -70,6 +70,7 @@ declare const KEYBOARD_BEHAVIOR: {
+     readonly interactive: "interactive";
+     readonly extend: "extend";
+     readonly fillParent: "fillParent";
++    readonly none: "none";
+ };
+ declare const KEYBOARD_BLUR_BEHAVIOR: {
+     readonly none: "none";
 diff --git a/node_modules/@gorhom/bottom-sheet/lib/typescript/index.d.ts b/node_modules/@gorhom/bottom-sheet/lib/typescript/index.d.ts
 index ffc6caa..550f1b3 100644
 --- a/node_modules/@gorhom/bottom-sheet/lib/typescript/index.d.ts
@@ -240,11 +344,48 @@ index ffc6caa..550f1b3 100644
  export { useScrollEventsHandlersDefault } from './hooks/useScrollEventsHandlersDefault';
  export { useGestureEventsHandlersDefault } from './hooks/useGestureEventsHandlersDefault';
  export { useBottomSheetGestureHandlers } from './hooks/useBottomSheetGestureHandlers';
+diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/BottomSheet.tsx b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/BottomSheet.tsx
+index fc52033..0062d94 100644
+--- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/BottomSheet.tsx
++++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/BottomSheet.tsx
+@@ -1686,6 +1686,22 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+           });
+         }
+ 
++        /**
++         * if the keyboard behavior is none, then record the keyboard with no height
++         * within the container and exit the method.
++         */
++        if (keyboardBehavior === KEYBOARD_BEHAVIOR.none) {
++          animatedKeyboardState.set({
++            target,
++            status,
++            height,
++            easing,
++            duration,
++            heightWithinContainer: 0,
++          });
++          return;
++        }
++
+         /**
+          * if platform is android and the input mode is resize, then exit the method
+          */
 diff --git a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/types.d.ts b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/types.d.ts
-index 6b23056..8d92aae 100644
+index 6b23056..d92bce6 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/types.d.ts
 +++ b/node_modules/@gorhom/bottom-sheet/src/components/bottomSheet/types.d.ts
-@@ -353,6 +353,6 @@ export type BottomSheetGestureProps = {
+@@ -161,7 +161,8 @@ export interface BottomSheetProps
+    * - `interactive`: offset the sheet by the size of the keyboard.
+    * - `extend`: extend the sheet to its maximum snap point.
+    * - `fillParent`: extend the sheet to fill parent.
+-   * @type `interactive` | `extend` | `fillParent`
++   * - `none`: leave the sheet and its content where they are; the content handles the keyboard.
++   * @type `interactive` | `extend` | `fillParent` | `none`
+    * @default interactive
+    */
+   keyboardBehavior?: keyof typeof KEYBOARD_BEHAVIOR;
+@@ -353,6 +354,6 @@ export type BottomSheetGestureProps = {
  
    simultaneousHandlers: Parameters<
      PanGesture['simultaneousWithExternalGesture']
@@ -336,6 +477,18 @@ index 2954b3f..980a378 100644
  
        if (_providedOnChange) {
          _providedOnChange(_index, _position, _type);
+diff --git a/node_modules/@gorhom/bottom-sheet/src/constants.ts b/node_modules/@gorhom/bottom-sheet/src/constants.ts
+index 8d9c3a9..1b41fe3 100644
+--- a/node_modules/@gorhom/bottom-sheet/src/constants.ts
++++ b/node_modules/@gorhom/bottom-sheet/src/constants.ts
+@@ -103,6 +103,7 @@ const KEYBOARD_BEHAVIOR = {
+   interactive: 'interactive',
+   extend: 'extend',
+   fillParent: 'fillParent',
++  none: 'none',
+ } as const;
+ 
+ const KEYBOARD_BLUR_BEHAVIOR = {
 diff --git a/node_modules/@gorhom/bottom-sheet/src/hooks/useAnimatedLayout.ts b/node_modules/@gorhom/bottom-sheet/src/hooks/useAnimatedLayout.ts
 index 68c674d..564833c 100644
 --- a/node_modules/@gorhom/bottom-sheet/src/hooks/useAnimatedLayout.ts
