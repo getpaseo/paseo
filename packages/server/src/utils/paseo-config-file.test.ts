@@ -12,7 +12,7 @@ import {
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { writeFile, truncate, rm } from "node:fs/promises";
+import { writeFile, truncate, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1150,6 +1150,75 @@ describe("ProjectConfigStore observation and projection", () => {
           ok: true,
           config: { scripts: { direct: { command: "npm run direct" } } },
         });
+      } finally {
+        unsub();
+        fileObserver.dispose();
+      }
+    },
+  );
+
+  // POSIX-only: Windows locks an actively watched directory against rename.
+  it.skipIf(isPlatform("win32"))(
+    "reloads and keeps watching when a watched workspace directory is renamed and recreated",
+    async () => {
+      const parent = makeRoot("project-config-replace-");
+      const root = join(parent, "repo");
+      const moved = join(parent, "repo-old");
+      mkdirSync(root);
+      writeFileSync(
+        join(root, "paseo.json"),
+        JSON.stringify({ scripts: { oldScript: { command: "npm run old" } } }),
+      );
+
+      const fileObserver = new FileObserver();
+      const store = makeStore(fileObserver);
+      let notifications = 0;
+      const unsub = store.observe({
+        repoRoot: root,
+        onChange: () => {
+          notifications += 1;
+        },
+      });
+      try {
+        await waitUntilWatchedReady(store, root);
+        expect(await store.readForProjection(root)).toEqual({
+          ok: true,
+          config: { scripts: { oldScript: { command: "npm run old" } } },
+        });
+
+        await rename(root, moved);
+        mkdirSync(root);
+        writeFileSync(
+          join(root, "paseo.json"),
+          JSON.stringify({ scripts: { newScript: { command: "npm run new" } } }),
+        );
+
+        await vi.waitFor(
+          async () => {
+            expect(notifications).toBeGreaterThanOrEqual(1);
+            expect(await store.readForProjection(root)).toEqual({
+              ok: true,
+              config: { scripts: { newScript: { command: "npm run new" } } },
+            });
+          },
+          { timeout: 3_000 },
+        );
+
+        const afterReplace = notifications;
+        writeFileSync(
+          join(root, "paseo.json"),
+          JSON.stringify({ scripts: { followUp: { command: "npm run followup" } } }),
+        );
+        await vi.waitFor(
+          async () => {
+            expect(notifications).toBeGreaterThan(afterReplace);
+            expect(await store.readForProjection(root)).toEqual({
+              ok: true,
+              config: { scripts: { followUp: { command: "npm run followup" } } },
+            });
+          },
+          { timeout: 3_000 },
+        );
       } finally {
         unsub();
         fileObserver.dispose();
