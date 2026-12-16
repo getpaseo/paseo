@@ -1,4 +1,4 @@
-import type { PluginSidebarGroup } from "@/plugins/sidebar-groups";
+import { isPluginSidebarFooterIcon, type PluginSidebarGroup } from "@/plugins/sidebar-groups";
 import {
   isBuiltinSidebarItemId,
   moveSidebarNavItem,
@@ -34,7 +34,7 @@ function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
 }
 
 function isFooterIcon(item: SidebarNavItem): boolean {
-  return item.kind === "plugin" && item.group.kind === "item" && item.group.presentation === "icon";
+  return item.kind === "plugin" && isPluginSidebarFooterIcon(item.group);
 }
 
 const footerRows: Holding<SidebarNavItem<"footer">> = {

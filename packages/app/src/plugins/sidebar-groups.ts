@@ -1,5 +1,5 @@
 import {
-  getPreferredPluginContributionHost,
+  getPluginContributionHosts,
   legacySidebarItemHostKey,
   pluginScreensHostKey,
 } from "./contribution-host";
@@ -36,7 +36,6 @@ interface PluginSidebarGroupBase {
 export type PluginSidebarGroup =
   | (PluginSidebarGroupBase & {
       kind: "item";
-      presentation?: "icon";
       targets: PluginSidebarTarget[];
     })
   | (PluginSidebarGroupBase & {
@@ -81,7 +80,6 @@ export function groupPluginSidebarItems(
       else if (!existing) {
         groups.set(key, {
           kind: "item",
-          presentation: item.presentation,
           key,
           pluginId: plugin.id,
           contributionId: item.id,
@@ -102,8 +100,9 @@ export function groupPluginSidebarItems(
 export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
   group: Group,
   currentHostId: string | null,
+  preferredHosts = getPluginContributionHosts(),
 ): Group["targets"][number] {
-  const rememberedHostId = getPreferredPluginContributionHost(
+  const rememberedHostId = preferredHosts.get(
     group.kind === "legacy" ? group.key : pluginScreensHostKey(group.pluginId),
   );
   const targets: Group["targets"] = group.targets;
@@ -112,4 +111,23 @@ export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
     targets.find((target) => target.plugin.serverId === rememberedHostId) ??
     targets[0]
   );
+}
+
+/** Footer placement and rendering must use the same installation for this arrangement. */
+export function scopePluginSidebarFooterGroup(
+  group: PluginSidebarGroup,
+  currentHostId: string | null,
+  preferredHosts = getPluginContributionHosts(),
+): PluginSidebarGroup {
+  if (group.kind !== "item") return group;
+  const target = selectPluginSidebarTarget(group, currentHostId, preferredHosts);
+  return {
+    ...group,
+    title: target.plugin.i18n.resolve(target.item.title, target.plugin.locale),
+    targets: [target],
+  };
+}
+
+export function isPluginSidebarFooterIcon(group: PluginSidebarGroup): boolean {
+  return group.kind === "item" && group.targets[0]?.item.presentation === "icon";
 }

@@ -1,9 +1,15 @@
-import { useCallback, useMemo } from "react";
+import { usePathname } from "expo-router";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { AppSettings } from "@/hooks/use-settings/storage";
 import { useInstalledPlugins } from "@/plugins/registry";
-import { groupPluginSidebarItems } from "@/plugins/sidebar-groups";
+import {
+  getPluginContributionHosts,
+  subscribePluginContributionHosts,
+} from "@/plugins/contribution-host";
+import { hostIdFromPathname } from "@/plugins/routes";
+import { groupPluginSidebarItems, scopePluginSidebarFooterGroup } from "@/plugins/sidebar-groups";
 import {
   arrangeSidebarItems,
   moveSidebarItem,
@@ -31,12 +37,27 @@ type StoredLists = Pick<AppSettings, (typeof PREFERENCE_FIELDS)[SidebarSection]>
 
 function usePluginGroups(): PluginGroups {
   const plugins = useInstalledPlugins();
-  return useMemo(
+  const currentHostId = hostIdFromPathname(usePathname());
+  const preferredHosts = useSyncExternalStore(
+    subscribePluginContributionHosts,
+    getPluginContributionHosts,
+    getPluginContributionHosts,
+  );
+  const groups = useMemo(
     () => ({
       header: groupPluginSidebarItems(plugins, "header"),
       footer: groupPluginSidebarItems(plugins, "footer"),
     }),
     [plugins],
+  );
+  return useMemo(
+    () => ({
+      header: groups.header,
+      footer: groups.footer.map((group) =>
+        scopePluginSidebarFooterGroup(group, currentHostId, preferredHosts),
+      ),
+    }),
+    [currentHostId, groups, preferredHosts],
   );
 }
 

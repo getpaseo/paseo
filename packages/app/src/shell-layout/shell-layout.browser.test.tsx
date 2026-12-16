@@ -1,4 +1,5 @@
 import { router } from "expo-router";
+import { pluginScreensHostKey, rememberPluginContributionHost } from "@/plugins/contribution-host";
 import { pluginRegistry } from "@/plugins/registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
@@ -450,6 +451,91 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       queryClient.clear();
     }
   });
+
+  it.each(["row", "icon"] as const)(
+    "lays out a mixed-version footer item when the %s host comes first",
+    async (first: "row" | "icon") => {
+      await setBrowserViewport(1000, 700);
+      const queryClient = new QueryClient();
+      const intent = makeIntent({ leadingPreferredWidth: 320, leadingUsageItemShown: true });
+      const plugin = `synthetic-footer-${first}-first`;
+      const other = first === "row" ? "icon" : "row";
+      const hosts = { [first]: `a-${first}`, [other]: `z-${other}` };
+      const sections = {
+        row: "addSidebarFooterItem",
+        icon: "addSidebarFooterIcon",
+      };
+      const components = { row: "SidebarRow", icon: "SidebarFooterIcon" };
+      const titles = { row: "Quick tools (row)", icon: "Quick tools (icon)" };
+      const bottomLine = page.getByTestId("sidebar-footer-bottom-line");
+      const screenshots = (import.meta as { env?: Record<string, string> }).env
+        ?.VITE_FOOTER_QA_SCREENSHOT_DIR;
+      async function assertPlacement(kind: "row" | "icon") {
+        const alternate = kind === "row" ? "icon" : "row";
+        const button = page.getByRole("button", { name: titles[kind] });
+        await expect.element(button).toBeVisible();
+        await expect
+          .element(page.getByRole("button", { name: titles[alternate] }))
+          .not.toBeInTheDocument();
+        expect(bottomLine.element().contains(button.element())).toBe(kind === "icon");
+      }
+      try {
+        await act(async () => {
+          for (const kind of [first, other] as const) {
+            const host = hosts[kind];
+            pluginExecutionApprovals.setDecision(host, plugin, "approved");
+            pluginRegistry.installCatalog(
+              host,
+              [
+                {
+                  id: plugin,
+                  requirements: { paseo: `>=${appPackage.version}` },
+                  clientBundle: `(function(require) {
+                const React = require("react");
+                const ui = require("@getpaseo/plugin/client/ui");
+                return { default(client) {
+                  return client.${sections[kind]}({
+                    id: "tools", title: ${JSON.stringify(titles[kind])},
+                    Component() {
+                      return React.createElement(ui.${components[kind]}, {
+                        icon: "SlidersHorizontal", onPress() {},
+                      });
+                    },
+                  });
+                } };
+              })`,
+                },
+              ],
+              { audio: { play: async () => 0 } },
+            );
+          }
+          root.render(<SidebarFooterHarness queryClient={queryClient} intent={intent} />);
+        });
+        await assertPlacement(first);
+        await act(async () =>
+          rememberPluginContributionHost(pluginScreensHostKey(plugin), hosts[other]),
+        );
+        await assertPlacement(other);
+        if (screenshots) {
+          await page.getByTestId("sidebar-footer").screenshot({
+            path: `${screenshots}/${first}-first-selected-${other}.png`,
+          });
+        }
+        await act(async () =>
+          rememberPluginContributionHost(pluginScreensHostKey(plugin), hosts[first]),
+        );
+        await assertPlacement(first);
+      } finally {
+        await act(async () => {
+          for (const host of Object.values(hosts)) {
+            pluginRegistry.removeHost(host);
+            pluginExecutionApprovals.clearHost(host);
+          }
+        });
+        queryClient.clear();
+      }
+    },
+  );
 
   it("mounts FloatingHeaderLayout with deterministic Frame-1 topOverlayInset (never bounces from 0)", async () => {
     await setBrowserViewport(420, 800);

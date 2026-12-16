@@ -81,6 +81,7 @@ import {
 } from "@/components/sidebar/workspaces";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
   builtinSidebarNavIcon,
@@ -763,7 +764,7 @@ export function SidebarFooter({
   const footerItems = shownSidebarItems(arrangement.footer);
   const iconItems = footerItems.filter(
     (item): item is PluginSidebarNavItem =>
-      item.kind === "plugin" && item.group.kind === "item" && item.group.presentation === "icon",
+      item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
   );
   const iconKeys = iconItems.map((item) => item.key);
   const layout = iconKeys.length
