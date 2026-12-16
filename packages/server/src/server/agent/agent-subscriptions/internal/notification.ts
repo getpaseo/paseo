@@ -96,6 +96,11 @@ export function formatSubscriptionNotificationBody(
   if (params.reason === "needs permission" && params.permissionRequest) {
     sections.push(
       "Respond with `respond_to_permission` using the `agentId` and `requestId` below.",
+      ...(params.permissionRequest.kind === "question"
+        ? [
+            'For a question, use `response: { behavior: "allow", updatedInput: { answers: { "<question key>": "<answer>" } } }`. Use the provider-specific key shown in the request. ACP questions use `selectedActionId` for an offered option.',
+          ]
+        : []),
       `<permission-request>\n${JSON.stringify(
         {
           agentId: params.targetAgentId,
