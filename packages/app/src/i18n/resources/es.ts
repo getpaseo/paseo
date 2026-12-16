@@ -3265,6 +3265,15 @@ export const es: TranslationResources = {
         codeSizeHint: "Se usa en código, diferencias y la salida del terminal",
         codeSizeAccessibility: "Tamaño de fuente del código",
       },
+      timing: {
+        title: "Tiempos del chat",
+        promptTimestamp: "Hora del mensaje",
+        agentCompletionTimestamp: "Hora de finalización del agente",
+        duration: "Duración de la ejecución del agente",
+        always: "Siempre",
+        hover: "Al pasar el cursor",
+        never: "Nunca",
+      },
       layout: {
         title: "Diseño",
         contentWidth: "Ancho del contenido",

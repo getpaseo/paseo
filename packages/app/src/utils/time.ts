@@ -126,14 +126,29 @@ export function formatTimeOfDay(date: Date): string {
   return getTimeFormatter().format(date);
 }
 
+let secondsFormatter: Intl.DateTimeFormat | undefined;
+function getSecondsFormatter() {
+  return (secondsFormatter ??= new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: getTimeFormatter().resolvedOptions().hourCycle,
+  }));
+}
+
 /**
  * Format a chat-message timestamp for hover-revealed UI.
  * - Same day: "10:11 PM" or "22:11" depending on user preference
  * - The previous 6 calendar days: "Wednesday 10:11 PM"
  * - Older, including today's weekday last week: "14 May 2026, 10:11 PM"
  */
-export function formatMessageTimestamp(date: Date, now: Date = new Date()): string {
-  const time = formatTimeOfDay(date);
+export function formatMessageTimestamp(
+  date: Date,
+  now: Date = new Date(),
+  seconds = false,
+): string {
+  if (!Number.isFinite(date.getTime())) return "";
+  const time = seconds ? getSecondsFormatter().format(date) : formatTimeOfDay(date);
   const daysAgo = localCalendarDaysBetween(date, now);
 
   if (daysAgo === 0) {

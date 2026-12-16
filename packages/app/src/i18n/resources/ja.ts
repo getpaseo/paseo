@@ -3225,6 +3225,15 @@ export const ja: TranslationResources = {
         codeSizeHint: "コード、差分、ターミナル出力に使用されます",
         codeSizeAccessibility: "コードフォントサイズ",
       },
+      timing: {
+        title: "チャットの時刻",
+        promptTimestamp: "プロンプトの送信時刻",
+        agentCompletionTimestamp: "エージェントの完了時刻",
+        duration: "エージェントの実行時間",
+        always: "常に表示",
+        hover: "ホバー時",
+        never: "非表示",
+      },
       layout: {
         title: "レイアウト",
         contentWidth: "コンテンツ幅",

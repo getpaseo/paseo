@@ -3256,6 +3256,15 @@ export const ar: TranslationResources = {
         codeSizeHint: "يُستخدم للكود والفروقات ومخرجات الطرفية",
         codeSizeAccessibility: "حجم خط الكود",
       },
+      timing: {
+        title: "توقيت المحادثة",
+        promptTimestamp: "وقت إرسال الطلب",
+        agentCompletionTimestamp: "وقت انتهاء الوكيل",
+        duration: "مدة تنفيذ الوكيل",
+        always: "دائمًا",
+        hover: "عند التمرير",
+        never: "أبدًا",
+      },
       layout: {
         title: "التخطيط",
         contentWidth: "عرض المحتوى",

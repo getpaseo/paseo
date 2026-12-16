@@ -3245,6 +3245,15 @@ export const ptBR: TranslationResources = {
         codeSizeHint: "Usado em código, diffs e saída do terminal",
         codeSizeAccessibility: "Tamanho da fonte de código",
       },
+      timing: {
+        title: "Tempos do chat",
+        promptTimestamp: "Hora da mensagem",
+        agentCompletionTimestamp: "Hora de conclusão do agente",
+        duration: "Duração da execução do agente",
+        always: "Sempre",
+        hover: "Ao passar o mouse",
+        never: "Nunca",
+      },
       layout: {
         title: "Layout",
         contentWidth: "Largura do conteúdo",

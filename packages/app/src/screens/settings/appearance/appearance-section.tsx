@@ -11,7 +11,7 @@ import {
 } from "@getpaseo/highlight";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { ThemePicker } from "@/appearance/theme-picker";
 import { FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -259,6 +259,19 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
 export function AppearanceSection() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
+  const changePromptTimestamp = useCallback(
+    (promptTimestamp: AppSettings["promptTimestamp"]) => void updateSettings({ promptTimestamp }),
+    [updateSettings],
+  );
+  const changeCompletionTimestamp = useCallback(
+    (agentCompletionTimestamp: AppSettings["agentCompletionTimestamp"]) =>
+      void updateSettings({ agentCompletionTimestamp }),
+    [updateSettings],
+  );
+  const changeDuration = useCallback(
+    (agentExecutionDuration: boolean) => void updateSettings({ agentExecutionDuration }),
+    [updateSettings],
+  );
   const showInterfaceFontFamilyRow = !isNative;
   const uiFontPlaceholder = resolveDefaultStackPlaceholder(t, DEFAULT_UI_FONT_STACK);
   const monoFontPlaceholder = resolveDefaultStackPlaceholder(t, DEFAULT_MONO_FONT_STACK);
@@ -449,6 +462,34 @@ export function AppearanceSection() {
       <SettingsSection title={t("settings.appearance.layout.title")}>
         <SettingsCard>
           <ContentWidthRow value={settings.contentWidth} onChange={handleContentWidthChange} />
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection title={t("settings.appearance.timing.title")}>
+        <SettingsCard>
+          {(["promptTimestamp", "agentCompletionTimestamp"] as const).map((key) => (
+            <SettingsRow
+              key={key}
+              label={t(`settings.appearance.timing.${key}`)}
+              controlLayout="fill"
+            >
+              <SegmentedControl<AppSettings["promptTimestamp"]>
+                testID={key}
+                value={settings[key]}
+                onValueChange={
+                  key === "promptTimestamp" ? changePromptTimestamp : changeCompletionTimestamp
+                }
+                options={(["always", "hover", "never"] as const).map((value) => ({
+                  value,
+                  label: t(`settings.appearance.timing.${value}`),
+                }))}
+              />
+            </SettingsRow>
+          ))}
+          <SettingsSwitch
+            label={t("settings.appearance.timing.duration")}
+            value={settings.agentExecutionDuration}
+            onValueChange={changeDuration}
+          />
         </SettingsCard>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.syntax.title")}>

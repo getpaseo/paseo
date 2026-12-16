@@ -3357,6 +3357,15 @@ export const en = {
         codeSizeHint: "Used for code, diffs, and terminal output",
         codeSizeAccessibility: "Code font size",
       },
+      timing: {
+        title: "Chat timing",
+        promptTimestamp: "Prompt timestamp",
+        agentCompletionTimestamp: "Agent completion timestamp",
+        duration: "Agent execution duration",
+        always: "Always",
+        hover: "On hover",
+        never: "Never",
+      },
       layout: {
         title: "Layout",
         contentWidth: "Content width",

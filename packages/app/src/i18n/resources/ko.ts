@@ -3276,6 +3276,15 @@ export const ko: TranslationResources = {
         codeSizeHint: "코드, diff 및 터미널 출력에 사용됩니다",
         codeSizeAccessibility: "코드 글꼴 크기",
       },
+      timing: {
+        title: "채팅 시간",
+        promptTimestamp: "프롬프트 전송 시각",
+        agentCompletionTimestamp: "에이전트 완료 시각",
+        duration: "에이전트 실행 시간",
+        always: "항상",
+        hover: "마우스를 올릴 때",
+        never: "표시 안 함",
+      },
       layout: {
         title: "레이아웃",
         contentWidth: "콘텐츠 너비",

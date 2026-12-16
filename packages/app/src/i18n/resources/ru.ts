@@ -3261,6 +3261,15 @@ export const ru: TranslationResources = {
         codeSizeHint: "Используется для кода, диффов и вывода терминала",
         codeSizeAccessibility: "Размер шрифта кода",
       },
+      timing: {
+        title: "Время в чате",
+        promptTimestamp: "Время запроса",
+        agentCompletionTimestamp: "Время завершения работы агента",
+        duration: "Длительность работы агента",
+        always: "Всегда",
+        hover: "При наведении",
+        never: "Никогда",
+      },
       layout: {
         title: "Макет",
         contentWidth: "Ширина содержимого",

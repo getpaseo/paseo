@@ -3158,6 +3158,15 @@ export const zhCN: TranslationResources = {
         codeSizeHint: "用于代码、差异和终端输出",
         codeSizeAccessibility: "代码字号",
       },
+      timing: {
+        title: "聊天时间",
+        promptTimestamp: "提示词时间戳",
+        agentCompletionTimestamp: "智能体完成时间戳",
+        duration: "智能体执行耗时",
+        always: "始终",
+        hover: "悬停时",
+        never: "从不",
+      },
       layout: {
         title: "布局",
         contentWidth: "内容宽度",

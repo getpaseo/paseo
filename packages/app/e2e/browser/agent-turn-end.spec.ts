@@ -1,3 +1,4 @@
+import { openSettingsSection } from "../support/helpers/settings";
 import type { Page } from "@playwright/test";
 import { expect, test as baseTest } from "../support/fixtures";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
@@ -523,4 +524,62 @@ test("keeps the latest turn's footer in the chat column while it runs and after 
   await expectAgentIdle(page);
   await expect(page.getByTestId("turn-working-indicator")).toHaveCount(0);
   await expectFootersInOneColumn(page);
+});
+
+test("shows pinned timestamps alongside duration and hides timing independently after reload", async ({
+  page,
+  agent,
+}, testInfo) => {
+  await page.goto("/settings");
+  await openSettingsSection(page, "appearance");
+  const prompt = page.getByTestId("promptTimestamp");
+  const completion = page.getByTestId("agentCompletionTimestamp");
+  await prompt.getByText("Always", { exact: true }).click();
+  await completion.getByText("Always", { exact: true }).click();
+  await openAgentRoute(page, agent);
+  const stamp = page.getByTestId("user-message-timestamp").last();
+  const timing = page.getByTestId("turn-footer-timing-label").last();
+  await expect(stamp).toHaveText(/\d+:\d\d:\d\d/);
+  await expect(page.getByTestId("user-message-trailing-row").last()).toHaveCSS("opacity", "1");
+  await expect(timing).toHaveText(/\d+[smh] · .*\d+:\d\d:\d\d/);
+  const bubble = page.getByTestId("user-message-bubble").last();
+  const row = page.getByTestId("user-message-trailing-row").last();
+  const copy = row.getByRole("button", { name: "Copy message" });
+  const rewind = row.getByTestId("rewind-menu-trigger");
+  await expect(copy).toBeVisible();
+  await expect(rewind).toBeVisible();
+  const left = (element: typeof stamp) =>
+    element.evaluate((node) => node.getBoundingClientRect().left);
+  const before = await left(stamp);
+  expect(before).toBeLessThan(await left(rewind));
+  expect(await left(rewind)).toBeLessThan(await left(copy));
+  await page.screenshot({ path: testInfo.outputPath("chat-timing.png") });
+  await bubble.hover();
+  expect(await left(stamp)).toBeCloseTo(before, 0);
+  await page.goto("/settings");
+  await openSettingsSection(page, "appearance");
+  await prompt.getByText("Never", { exact: true }).click();
+  await completion.getByText("Never", { exact: true }).click();
+  await page.getByRole("switch", { name: "Agent execution duration" }).click();
+  await openAgentRoute(page, agent);
+  await expect(page.getByTestId("user-message").last()).toBeVisible();
+  await expect(page.getByTestId("turn-footer").last()).toBeVisible();
+  await expect(stamp).toHaveCount(0);
+  await bubble.hover();
+  await expect(copy).toBeVisible();
+  await expect(rewind).toBeVisible();
+  await expect(timing).toHaveCount(0);
+});
+
+test.describe("touch timing", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test("shows prompt time and reveals completion on tap", async ({ page, agent }) => {
+    await openAgentRoute(page, agent);
+    await expect(page.getByTestId("user-message-trailing-row").last()).toHaveCSS("opacity", "1");
+    const label = page.getByRole("button", { name: /^Worked for/ }).last();
+    await label.tap();
+    await expect(label.getByTestId("turn-footer-timing-label")).toContainText(/\d:\d\d/);
+    await label.tap();
+    await expect(label.getByTestId("turn-footer-timing-label")).toContainText("Worked for");
+  });
 });

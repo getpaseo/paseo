@@ -1,3 +1,4 @@
+import { useChatTiming } from "@/appearance/chat-timing";
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MessagePreview, MessageSender } from "@/components/user-message";
@@ -385,6 +386,30 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
+function usePromptTiming(
+  timestamp: number,
+  isPending: boolean,
+  hasText: boolean,
+  isHovered: boolean,
+) {
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const { promptTimestamp } = useChatTiming();
+  const formattedTimestamp = useMemo(
+    () =>
+      promptTimestamp === "never" || !Number.isFinite(timestamp)
+        ? ""
+        : formatMessageTimestamp(new Date(timestamp), undefined, promptTimestamp === "always"),
+    [timestamp, promptTimestamp],
+  );
+  const always = promptTimestamp === "always";
+  const hasRow = hasText || (always && Boolean(formattedTimestamp));
+  return {
+    formattedTimestamp,
+    hasRow,
+    showTrailingRow: !isPending && (always || revealsWithoutHover || isHovered),
+  };
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
@@ -402,7 +427,6 @@ export const UserMessage = memo(function UserMessage({
   isPending = false,
   disableOuterSpacing,
 }: UserMessageProps) {
-  const revealsWithoutHover = useRevealsWithoutHover();
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
@@ -412,10 +436,11 @@ export const UserMessage = memo(function UserMessage({
   const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
     setAttachmentLineWidth(event.nativeEvent.layout.width);
   }, []);
-  const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
-  const formattedTimestamp = useMemo(
-    () => formatMessageTimestamp(new Date(timestamp)),
-    [timestamp],
+  const { formattedTimestamp, showTrailingRow, hasRow } = usePromptTiming(
+    timestamp,
+    isPending,
+    hasText,
+    isHovered,
   );
   const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
 
@@ -458,7 +483,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        <View style={userMessageStylesheet.bubble}>
+        <View style={userMessageStylesheet.bubble} testID="user-message-bubble">
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments
               images={images}
@@ -479,28 +504,34 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </MessagePreview>
         </View>
-        {hasText ? (
+        {hasRow ? (
           <View
             style={trailingRowStyle}
             pointerEvents={showTrailingRow ? "auto" : "none"}
             testID="user-message-trailing-row"
           >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {capabilities && isRewindableMessage(messageId, message) ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
+            {formattedTimestamp ? (
+              <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+                {formattedTimestamp}
+              </Text>
             ) : null}
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
+            {hasText ? (
+              <>
+                {capabilities && isRewindableMessage(messageId, message) ? (
+                  <RewindMenu
+                    capabilities={capabilities}
+                    isPending={rewindMutation.isPending}
+                    rewoundText={message}
+                    onRewind={handleRewind}
+                  />
+                ) : null}
+                <TurnCopyButton
+                  getContent={getMessageContent}
+                  containerStyle={userMessageStylesheet.copyButton}
+                  accessibilityLabel={t("message.actions.copyMessage")}
+                />
+              </>
+            ) : null}
           </View>
         ) : null}
       </View>
@@ -571,9 +602,51 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
 
 const TIMESTAMP_REVEAL_MS = 3000;
 
+function useTurnTiming({
+  completedAt,
+  durationMs,
+  finePointer,
+  hovered,
+  pressedReveal,
+}: Pick<AssistantTurnFooterProps, "completedAt" | "durationMs"> & {
+  finePointer: boolean;
+  hovered: boolean;
+  pressedReveal: boolean;
+}) {
+  const { t } = useTranslation();
+  const { agentCompletionTimestamp, agentExecutionDuration } = useChatTiming();
+  const timestampLabel = useMemo(
+    () =>
+      completedAt && agentCompletionTimestamp !== "never"
+        ? formatMessageTimestamp(
+            completedAt,
+            undefined,
+            agentCompletionTimestamp === "always" || !agentExecutionDuration,
+          )
+        : "",
+    [completedAt, agentCompletionTimestamp, agentExecutionDuration],
+  );
+  const combined = agentCompletionTimestamp === "always" && Boolean(timestampLabel);
+  const durationLabel = useMemo(() => {
+    if (!agentExecutionDuration || durationMs == null) return "";
+    return combined ? formatDuration(durationMs) : getTurnDurationLabel(durationMs, t);
+  }, [durationMs, t, agentExecutionDuration, combined]);
+  // Keep the historical timestamp fallback when the start of a turn is missing.
+  const hoverOnly = agentCompletionTimestamp === "hover" && !agentExecutionDuration && finePointer;
+  const primaryLabel =
+    combined && durationLabel
+      ? `${durationLabel} · ${timestampLabel}`
+      : durationLabel || timestampLabel;
+  const canSwap = !combined && Boolean(durationLabel && timestampLabel);
+  const showTimestamp = canSwap && (finePointer ? hovered : pressedReveal);
+  const hidePrimary = showTimestamp || (hoverOnly && !hovered);
+
+  return { primaryLabel, canSwap, showTimestamp, hidePrimary, timestampLabel, durationLabel };
+}
+
 /**
  * Footer rendered next to the copy button at the end of an assistant turn.
- * Shows the turn duration and swaps to the end timestamp when both are known.
+ * By default, swaps the duration for the end timestamp on hover or tap.
  * A turn without a visible start shows its end timestamp directly.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
@@ -583,7 +656,6 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   onFork,
   metrics,
 }: AssistantTurnFooterProps) {
-  const { t } = useTranslation();
   const { finePointer } = usePointerCapabilities();
   const [hovered, setHovered] = useState(false);
   const [pressedReveal, setPressedReveal] = useState(false);
@@ -598,20 +670,8 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
     };
   }, []);
 
-  const durationLabel = useMemo(
-    () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
-    [durationMs, t],
-  );
-  const timestampLabel = useMemo(
-    () => (completedAt ? formatMessageTimestamp(completedAt) : ""),
-    [completedAt],
-  );
-
-  const primaryLabel = durationLabel || timestampLabel;
-  const canSwap = Boolean(durationLabel && timestampLabel);
-  const showTimestamp = canSwap && (finePointer ? hovered : pressedReveal);
-
+  const { primaryLabel, canSwap, showTimestamp, hidePrimary, timestampLabel, durationLabel } =
+    useTurnTiming({ completedAt, durationMs, finePointer, hovered, pressedReveal });
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
   const handlePress = useCallback(() => {
@@ -660,11 +720,11 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
           {/* Both labels participate in layout at the available width. Overlapping their
               columns reserves the taller wrapped height without measuring text or characters. */}
           <Text
-            testID={!showTimestamp ? "turn-footer-timing-label" : undefined}
-            aria-hidden={showTimestamp}
+            testID={!hidePrimary ? "turn-footer-timing-label" : undefined}
+            aria-hidden={hidePrimary}
             style={[
               assistantTurnFooterStylesheet.label,
-              showTimestamp && assistantTurnFooterStylesheet.hiddenLabel,
+              hidePrimary && assistantTurnFooterStylesheet.hiddenLabel,
             ]}
           >
             {primaryLabel}

@@ -89,6 +89,7 @@ export const MAX_FONT_FAMILY_LENGTH = 200;
 export { DEFAULT_CONTENT_MAX_WIDTH };
 const WIDE_CONTENT_MAX_WIDTH = 1200;
 const legacyContentMaxWidthSchema = clampedNumber(600, 4000);
+const timestampVisibilitySchema = z.enum(["always", "hover", "never"]);
 const contentWidthPresetSchema = z.enum(["default", "wide", "full"]);
 export type ContentWidthPreset = z.infer<typeof contentWidthPresetSchema>;
 type ContentWidth = ContentWidthPreset | number;
@@ -109,6 +110,9 @@ export interface AppSettings {
   contentFontSize: number; // clamped px, platform default 15 or 16
   codeFontSize: number; // clamped px, default 12
   /** Numbers preserve widths saved before presets were introduced. */
+  promptTimestamp: z.infer<typeof timestampVisibilitySchema>;
+  agentCompletionTimestamp: z.infer<typeof timestampVisibilitySchema>;
+  agentExecutionDuration: boolean;
   contentWidth: ContentWidth;
   syntaxTheme: SyntaxThemeId; // default "one"
   workspaceTitleSource: WorkspaceTitleSource;
@@ -173,6 +177,9 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   uiBaseFontSize: DEFAULT_UI_BASE_FONT_SIZE,
   contentFontSize: DEFAULT_CONTENT_FONT_SIZE,
   codeFontSize: DEFAULT_CODE_FONT_SIZE,
+  promptTimestamp: "hover",
+  agentCompletionTimestamp: "hover",
+  agentExecutionDuration: true,
   contentWidth: "default",
   syntaxTheme: "one",
   workspaceTitleSource: "title",
@@ -269,6 +276,9 @@ const StoredAppSettingsSchema = z
     codeFontSize: clampedNumber(MIN_CODE_FONT_SIZE, MAX_CODE_FONT_SIZE).catch(
       DEFAULT_CODE_FONT_SIZE,
     ),
+    promptTimestamp: timestampVisibilitySchema.catch("hover"),
+    agentCompletionTimestamp: timestampVisibilitySchema.catch("hover"),
+    agentExecutionDuration: z.boolean().catch(true),
     contentWidth: contentWidthPresetSchema
       .or(legacyContentMaxWidthSchema)
       .optional()

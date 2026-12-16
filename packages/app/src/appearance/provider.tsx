@@ -1,3 +1,4 @@
+import { ChatTimingContext } from "./chat-timing";
 import {
   createContext,
   type ReactNode,
@@ -109,6 +110,11 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
     void updateSettings({ pluginThemeSnapshot: snapshot });
   }, [isLoading, snapshot, settings.pluginThemeSnapshot, updateSettings]);
 
+  const { promptTimestamp, agentCompletionTimestamp, agentExecutionDuration } = settings;
+  const chatTiming = useMemo(
+    () => ({ promptTimestamp, agentCompletionTimestamp, agentExecutionDuration }),
+    [promptTimestamp, agentCompletionTimestamp, agentExecutionDuration],
+  );
   const contentMaxWidth = resolveContentMaxWidth(settings);
   useEffect(() => {
     if (isLoading) return;
@@ -156,7 +162,7 @@ export function AppearanceProvider({ children }: { children: ReactNode }) {
   return (
     <ContributedThemesContext.Provider value={value}>
       <AppearanceSystemBars />
-      {children}
+      <ChatTimingContext.Provider value={chatTiming}>{children}</ChatTimingContext.Provider>
     </ContributedThemesContext.Provider>
   );
 }

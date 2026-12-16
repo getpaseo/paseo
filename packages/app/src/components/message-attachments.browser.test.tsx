@@ -9,7 +9,8 @@ import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
-import { UserMessage } from "./message";
+import { ChatTimingContext } from "@/appearance/chat-timing";
+import { AssistantTurnFooter, UserMessage } from "./message";
 import { createUserMessageExpansion } from "./user-message/expansion";
 import { UserMessageExpansionContext } from "./user-message/expansion-context";
 
@@ -160,3 +161,46 @@ it("names a sent workspace file without an extension by its name, not its path",
   expect(container?.textContent).not.toContain("src/config");
   expect(bounds("attachment-line").height).toBe(28);
 });
+
+const modes = ["always", "hover", "never"] as const;
+const timingCases = modes.flatMap((promptTimestamp) =>
+  modes.flatMap((agentCompletionTimestamp) =>
+    [true, false].map((agentExecutionDuration) => ({
+      promptTimestamp,
+      agentCompletionTimestamp,
+      agentExecutionDuration,
+    })),
+  ),
+);
+it.each(timingCases)(
+  "renders attachments and actions with $promptTimestamp prompts, $agentCompletionTimestamp completions and duration $agentExecutionDuration",
+  async (timing) => {
+    const { promptTimestamp, agentCompletionTimestamp, agentExecutionDuration } = timing;
+    const completedAt = new Date(2026, 4, 14, 9, 4, 48);
+    await page.viewport(1280, 852);
+    await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+    container = document.body.appendChild(document.createElement("div"));
+    root = createRoot(container);
+    act(() =>
+      root?.render(
+        <ChatTimingContext.Provider value={timing}>
+          <SentMessage message="Use these" attachments={files} columnWidth={880} />
+          <AssistantTurnFooter completedAt={completedAt} durationMs={205000} />
+        </ChatTimingContext.Provider>,
+      ),
+    );
+    const stamp = container.querySelector('[data-testid="user-message-timestamp"]');
+    expect(Boolean(stamp)).toBe(promptTimestamp !== "never");
+    const row = container.querySelector('[data-testid="user-message-trailing-row"]');
+    expect(getComputedStyle(row!).opacity).toBe(promptTimestamp === "always" ? "1" : "0");
+    expect(row?.querySelector('[aria-label="Copy message"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="attachment-line"]')).toBeTruthy();
+    const label =
+      container.querySelector('[data-testid="turn-footer-timing-label"]')?.textContent ?? "";
+    expect(label.includes("3m 25s")).toBe(agentExecutionDuration);
+    expect(label.includes(":04:48")).toBe(agentCompletionTimestamp === "always");
+    expect(label.includes(" · ")).toBe(
+      agentCompletionTimestamp === "always" && agentExecutionDuration,
+    );
+  },
+);

@@ -1374,3 +1374,32 @@ describe("notification preferences storage", () => {
     });
   });
 });
+
+describe("chat timing", () => {
+  const modes = ["always", "hover", "never"] as const;
+  for (const promptTimestamp of modes) {
+    for (const agentCompletionTimestamp of modes) {
+      it.each([true, false])(
+        `restores ${promptTimestamp} prompts and ${agentCompletionTimestamp} completions with duration %s`,
+        async (agentExecutionDuration) => {
+          const deps = makeDeps();
+          const updates = { promptTimestamp, agentCompletionTimestamp, agentExecutionDuration };
+          await saveAppSettings({ queryClient: new QueryClient(), deps, updates });
+          expect(await loadAppSettingsFromStorage(deps)).toMatchObject(updates);
+        },
+      );
+    }
+  }
+  it("keeps the original display for legacy or malformed preferences", async () => {
+    const deps = makeDeps();
+    await deps.storage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ promptTimestamp: "bad", agentExecutionDuration: "false" }),
+    );
+    expect(await loadAppSettingsFromStorage(deps)).toMatchObject({
+      promptTimestamp: "hover",
+      agentCompletionTimestamp: "hover",
+      agentExecutionDuration: true,
+    });
+  });
+});

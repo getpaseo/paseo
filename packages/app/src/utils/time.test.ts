@@ -153,3 +153,10 @@ describe("formatMessageTimestamp", () => {
     expect(formatted).toMatch(/2026/);
   });
 });
+
+it("keeps calendar context and seconds across midnight and ignores invalid dates", () => {
+  const now = new Date(2026, 4, 14, 0, 1);
+  const prior = new Date(2026, 4, 13, 23, 59, 48);
+  expect(formatMessageTimestamp(prior, now, true)).toMatch(/Wednesday .*:59:48/);
+  expect(formatMessageTimestamp(new Date(NaN), now, true)).toBe("");
+});
