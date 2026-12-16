@@ -971,6 +971,9 @@ function deriveACPModelThinking(input: {
     isDefault ? sessionThinking.defaultThinkingOptionId : undefined,
     reasoningEffort,
     markedDefault ? (markedDefault.value ?? markedDefault.id) : undefined,
+    // A model that names no default of its own keeps the level the agent is currently on,
+    // when it offers that level.
+    sessionThinking.defaultThinkingOptionId,
   ];
   const defaultThinkingOptionId =
     defaultCandidates.find((id) => id && ids.includes(id)) ?? undefined;

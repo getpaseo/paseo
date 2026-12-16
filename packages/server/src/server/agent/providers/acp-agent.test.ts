@@ -7147,12 +7147,17 @@ describe("ACPAgentClient catalog discovery for agents that list levels on model 
       thinkingByModel.push({
         id: model.id,
         thinking: model.thinkingOptions?.map((option) => option.id),
+        defaultThinking: model.defaultThinkingOptionId,
       });
     }
     expect(thinkingByModel).toEqual([
-      { id: "subq", thinking: ["low", "high", "max"] },
-      { id: "ember", thinking: ["minimal", "low", "medium", "high", "xhigh", "max"] },
-      { id: "flash", thinking: ["off", "high"] },
+      { id: "subq", thinking: ["low", "high", "max"], defaultThinking: "high" },
+      {
+        id: "ember",
+        thinking: ["minimal", "low", "medium", "high", "xhigh", "max"],
+        defaultThinking: "high",
+      },
+      { id: "flash", thinking: ["off", "high"], defaultThinking: "high" },
     ]);
     expect(agentConnection.signal.aborted).toBe(false);
   });
