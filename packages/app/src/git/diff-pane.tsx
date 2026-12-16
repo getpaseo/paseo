@@ -97,6 +97,7 @@ import { useWorkspaceFileActions } from "@/workspace/file-actions";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import { openForgeUrl } from "@/git/open-forge-url";
 import { openWorkspacePullRequest } from "@/workspace-tabs/open-supporting-view";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 
@@ -177,8 +178,7 @@ function useDiscardChangesAction({
 }
 
 interface ChangesSurfaceProps {
-  serverId: string;
-  workspaceId?: string | null;
+  workspace: WorkspaceRef;
   cwd: string;
   enabled?: boolean;
   presentation?: ChangesPresentation;
@@ -1669,8 +1669,7 @@ function useChangesWorkingMode({
 }
 
 export function ChangesSurface({
-  serverId,
-  workspaceId,
+  workspace,
   cwd,
   enabled,
   presentation = "combined",
@@ -1683,6 +1682,7 @@ export function ChangesSurface({
   state: changesState,
   onStateChange,
 }: ChangesSurfaceProps) {
+  const { serverId, workspaceId } = workspace;
   const { settings: appSettings } = useAppSettings();
   const { preferences, updatePreferences } = useChangesPreferences();
   const isActive = resolveSurfaceActive(useRetainedPanelActive(), enabled);
@@ -1777,15 +1777,14 @@ export function ChangesSurface({
     reviewFeedback,
   } = useWorkingDiff({
     presentation,
-    serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspace,
     cwd,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: isActive,
   });
   usePublishWorkingDiffAttachment({
     serverId,
-    workspaceId: workspaceId ?? undefined,
+    workspaceId,
     cwd,
     attachment: reviewAttachment,
     enabled: true,
@@ -1947,8 +1946,7 @@ export function ChangesSurface({
         hasDiff={presentation !== "tree"}
         model={reviewFeedback.model}
         state={reviewFeedback.state}
-        serverId={serverId}
-        workspaceId={workspaceId}
+        workspace={workspace}
       />
     </View>
   );

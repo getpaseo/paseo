@@ -29,6 +29,7 @@ import {
   WorkspaceDesktopTabsRow,
   WorkspaceTabMeasurementScope,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
+import { workspaceRef } from "@/workspace/ref";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -219,8 +220,7 @@ function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TAB
         isFocused
         ownsKeyboardShortcuts={false}
         tabs={tabs}
-        normalizedServerId="srv"
-        normalizedWorkspaceId="ws"
+        workspace={workspaceRef("srv", "ws")}
         setHoveredCloseTabKey={NOOP}
         onNavigateTab={NOOP}
         onCloseTab={NOOP}

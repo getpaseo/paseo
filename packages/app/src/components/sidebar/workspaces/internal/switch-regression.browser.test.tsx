@@ -49,6 +49,7 @@ import { useSidebarViewStore, type SidebarGroupMode } from "@/stores/sidebar-vie
 import { seedRuntimeWorkspaces, seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
+import { workspaceRef } from "@/workspace/ref";
 import { acceptWorkspaceRowPress } from "../../../../../modules/paseo-press-feedback/src/accept";
 
 beforeAll(async () => {
@@ -801,7 +802,7 @@ describe("persistent centered spinner host continuity", () => {
           {opening ? (
             <AgentPanelContent
               serverId={SERVER_A}
-              workspaceId="ws-2"
+              workspace={workspaceRef(SERVER_A, "ws-2")}
               target={UNAVAILABLE_TARGET}
               surface={UNAVAILABLE_SURFACE}
               isPaneFocused

@@ -22,6 +22,7 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { WorkspacePaneContent } from "@/screens/workspace/workspace-pane-content";
 import { useWorkspaceLayoutStore, type SheetTab } from "@/stores/workspace-layout-store";
 import { useWorkspaceFileActions, WorkspaceFileActionItems } from "@/workspace/file-actions";
+import { useWorkspaceRef } from "@/workspace/context";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { useSheetPaneHost } from "./host";
@@ -63,6 +64,7 @@ const SheetPaneExitContext = createContext<SheetPaneExit | null>(null);
  */
 export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: SheetPaneProps) {
   const { t } = useTranslation();
+  const workspace = useWorkspaceRef();
   const host = useSheetPaneHost();
   const { tab } = sheet;
   const registration = getPanelRegistration(tab.target.kind);
@@ -70,19 +72,18 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
     throw new Error(`No panel registration for kind: ${tab.target.kind}`);
   }
   const descriptor = registration.useDescriptor(tab.target as never, {
-    serverId: host.serverId,
-    workspaceId: host.workspaceId,
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
     tabId: tab.tabId,
   });
   const attributes = usePanelInstanceAttributes({
-    serverId: host.serverId,
-    workspaceId: host.workspaceId,
+    workspace,
     tabId: tab.tabId,
   });
   const title = attributes.title ?? descriptor.label;
 
   const openTabInFront = useWorkspaceLayoutStore((state) => state.openTabInFront);
-  const { workspaceKey } = host;
+  const workspaceKey = workspace.key;
   const handleOpenAsTab = useCallback(
     () => openTabInFront(workspaceKey, sheet),
     [openTabInFront, sheet, workspaceKey],
@@ -131,7 +132,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
   const isPaneFocused = isTop && host.isWorkspaceFocused;
   useViewedAgent({
     sourceId: `${workspaceKey}:sheet:${tab.tabId}`,
-    serverId: host.serverId,
+    serverId: workspace.serverId,
     agentId: isPaneFocused && tab.target.kind === "agent" ? tab.target.agentId : null,
   });
 
@@ -162,7 +163,7 @@ export function SheetPane({ sheet, onClose, onBack, opener = null, isTop }: Shee
 /** A file sheet's `…` menu. */
 function SheetFileMenu({ path, onClose }: { path: string; onClose: () => void }) {
   const { t } = useTranslation();
-  const { serverId, workspaceId } = useSheetPaneHost();
+  const { serverId, workspaceId } = useWorkspaceRef();
   const workspaceRoot = useWorkspaceDirectory(serverId, workspaceId) ?? "";
   const fileActions = useWorkspaceFileActions({
     serverId,

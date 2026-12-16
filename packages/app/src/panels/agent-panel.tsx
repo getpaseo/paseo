@@ -117,7 +117,9 @@ import {
   useSessionStore,
 } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey, type WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { openWorkspaceChanges } from "@/workspace-tabs/open-supporting-view";
 import { useSettings } from "@/hooks/use-settings";
 import { useActionHandler } from "@/actions";
@@ -407,8 +409,16 @@ function surfaceShowsComposer(surface: ConversationSurface): boolean {
  * first prompt creates the agent and the tab retargets. The agent gates are idle for a draft.
  */
 export function AgentConversationPanel() {
-  const { serverId, workspaceId, target, openFileInWorkspace, tabId, host } = usePaneContext();
+  const { workspace, target, openFileInWorkspace, tabId, host } = usePaneContext();
   const { isInteractive } = usePaneFocus();
+  const isCompact = useIsCompactFormFactor();
+  const openWorkspaceDirectory = useCallback(() => {
+    openExplorerSidebarView({
+      isCompact,
+      workspaceKey: workspace.key,
+      view: "files",
+    });
+  }, [isCompact, workspace.key]);
   const surface = useMemo<ConversationSurface>(
     () => ({ kind: "pane", id: tabId, host }),
     [host, tabId],
@@ -421,12 +431,13 @@ export function AgentConversationPanel() {
   return (
     <RetainedChatContent>
       <AgentPanelContent
-        serverId={serverId}
-        workspaceId={workspaceId}
+        serverId={workspace.serverId}
+        workspace={workspace}
         target={target}
         surface={surface}
         isPaneFocused={isInteractive}
         onOpenWorkspaceFile={openFileInWorkspace}
+        onOpenWorkspaceDirectory={openWorkspaceDirectory}
       />
     </RetainedChatContent>
   );
@@ -505,18 +516,20 @@ type AgentLookupState =
 
 export function AgentPanelContent({
   serverId,
-  workspaceId,
+  workspace,
   target,
   surface,
   isPaneFocused,
   onOpenWorkspaceFile,
+  onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef | null;
   target: ConversationTarget;
   surface: ConversationSurface;
   isPaneFocused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
   const { t } = useTranslation();
   const resolvedAgentId = resolveConversationAgentId(target);
@@ -566,7 +579,7 @@ export function AgentPanelContent({
   return (
     <AgentPanelBody
       serverId={resolvedServerId ?? serverId}
-      workspaceId={workspaceId}
+      workspace={workspace}
       target={target}
       surface={surface}
       isPaneFocused={isPaneFocused}
@@ -574,13 +587,14 @@ export function AgentPanelContent({
       isConnected={runtimeIsConnected}
       isConnectionRefused={runtimeHelloRejection !== null}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
+      onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
     />
   );
 }
 
 function AgentPanelBody({
   serverId,
-  workspaceId,
+  workspace,
   target,
   surface,
   isPaneFocused,
@@ -588,9 +602,10 @@ function AgentPanelBody({
   isConnected,
   isConnectionRefused,
   onOpenWorkspaceFile,
+  onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef | null;
   target: ConversationTarget;
   surface: ConversationSurface;
   isPaneFocused: boolean;
@@ -598,6 +613,7 @@ function AgentPanelBody({
   isConnected: boolean;
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
   const agentId = resolveConversationAgentId(target);
   const { isArchivingAgent: _isArchivingAgent } = useArchiveAgent();
@@ -706,7 +722,7 @@ function AgentPanelBody({
   return (
     <ChatAgentContent
       serverId={serverId}
-      workspaceId={workspaceId}
+      workspace={workspace}
       target={target}
       surface={surface}
       isPaneFocused={isPaneFocused}
@@ -714,6 +730,7 @@ function AgentPanelBody({
       isConnected={isConnected}
       isConnectionRefused={isConnectionRefused}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
+      onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
     />
   );
 }
@@ -781,7 +798,7 @@ function shouldCoverHistorySync(
 
 function ChatAgentContent({
   serverId,
-  workspaceId,
+  workspace,
   target,
   surface,
   isPaneFocused,
@@ -789,9 +806,10 @@ function ChatAgentContent({
   isConnected,
   isConnectionRefused,
   onOpenWorkspaceFile,
+  onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef | null;
   target: ConversationTarget;
   surface: ConversationSurface;
   isPaneFocused: boolean;
@@ -799,6 +817,7 @@ function ChatAgentContent({
   isConnected: boolean;
   isConnectionRefused: boolean;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
   const tabId = surface.id;
   const agentId = resolveConversationAgentId(target);
@@ -883,7 +902,7 @@ function ChatAgentContent({
 
   const focusRequest = useWorkspaceLayoutStore((state) => {
     const request = state.focusRequest;
-    return request?.workspaceKey === `${serverId}:${workspaceId}` && request.tabId === tabId
+    return workspace !== null && request?.workspaceKey === workspace.key && request.tabId === tabId
       ? request
       : null;
   });
@@ -1102,10 +1121,15 @@ function ChatAgentContent({
 
   const draft = useMemo<DraftConversation | null>(
     () =>
-      target.kind === "draft"
-        ? { tabId, workspaceId, draftId: target.draftId, setup: target.setup }
+      target.kind === "draft" && workspace !== null
+        ? {
+            tabId,
+            workspaceId: workspace.workspaceId,
+            draftId: target.draftId,
+            setup: target.setup,
+          }
         : null,
-    [tabId, target, workspaceId],
+    [tabId, target, workspace],
   );
   const nonReadyView = renderConversationNonReadyView({
     serverId,
@@ -1127,7 +1151,7 @@ function ChatAgentContent({
   return (
     <ChatAgentReadyContent
       serverId={serverId}
-      workspaceId={workspaceId}
+      workspaceId={workspace?.workspaceId ?? null}
       agentId={agentId ?? tabId}
       draft={draft}
       surface={surface}
@@ -1153,6 +1177,7 @@ function ChatAgentContent({
       onAttentionInputFocus={attentionController.clearOnInputFocus}
       onAttentionPromptSend={attentionController.clearOnPromptSend}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
+      onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
     />
   );
 }
@@ -1185,9 +1210,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onAttentionInputFocus,
   onAttentionPromptSend,
   onOpenWorkspaceFile,
+  onOpenWorkspaceDirectory,
 }: {
   serverId: string;
-  workspaceId: string;
+  workspaceId: string | null;
   /** The agent's id, or the tab id while a draft has no agent yet. */
   agentId: string;
   draft: DraftConversation | null;
@@ -1214,6 +1240,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onAttentionInputFocus: () => void;
   onAttentionPromptSend: () => void;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
   const { t } = useTranslation();
   const showsComposer = draft !== null || surfaceShowsComposer(surface);
@@ -1373,15 +1400,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           onInitialHistoryVisibilityChange={handleInitialHistoryVisibilityChange}
           toast={toastApi}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
         />
       </RenderProfile>
       {showsTrack && !draft ? (
-        <AgentTracks
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agentId}
-          parentAgentId={parentPillAgentId}
-        />
+        <AgentTracks agentId={agentId} parentAgentId={parentPillAgentId} />
       ) : null}
     </View>
   );
@@ -1631,6 +1654,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   onInitialHistoryVisibilityChange,
   toast,
   onOpenWorkspaceFile,
+  onOpenWorkspaceDirectory,
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   serverId: string;
@@ -1646,6 +1670,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   onInitialHistoryVisibilityChange?: (visible: boolean) => void;
   toast: ReturnType<typeof useToastHost>["api"];
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
   // The track bar's space is reserved whenever the bar is mounted, pills or not: pills come and go
@@ -1717,6 +1742,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
         pendingMessageSubmissions={draftTimeline.pendingMessageSubmissions}
         turnPresentation={draftTimeline.turnPresentation}
         onOpenWorkspaceFile={onOpenWorkspaceFile}
+        onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
       />
     );
   }
@@ -1742,6 +1768,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       pendingMessageSubmissions={pendingMessageSubmissions}
       turnPresentation={turnPresentation}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
+      onOpenWorkspaceDirectory={onOpenWorkspaceDirectory}
     />
   );
 });
@@ -1758,7 +1785,7 @@ function DraftComposerSection({
   isPaneFocused: boolean;
   editingSession: ComposerEditingSession;
 }) {
-  const { openImportSheet, retargetCurrentTab } = usePaneContext();
+  const { workspace, openImportSheet, retargetCurrentTab } = usePaneContext();
   const handleCreated = useCallback(
     (agentSnapshot: Parameters<typeof normalizeAgentSnapshot>[0]) => {
       const normalized = normalizeAgentSnapshot(agentSnapshot, serverId);
@@ -1771,8 +1798,7 @@ function DraftComposerSection({
 
   return (
     <WorkspaceDraftComposer
-      serverId={serverId}
-      workspaceId={draft.workspaceId}
+      workspace={workspace}
       tabId={draft.tabId}
       draftId={draft.draftId}
       initialSetup={draft.setup}
@@ -1943,9 +1969,8 @@ function AgentComposer({
 function PaneAgentComposer(props: AgentComposerProps) {
   const { agentId, serverId, cwd } = props;
   const isCompactFormFactor = useIsCompactFormFactor();
-  const paneContext = usePaneContext();
+  const { workspace, tabId, retargetCurrentTab } = usePaneContext();
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
-  const { workspaceId, tabId, retargetCurrentTab } = paneContext;
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);
   const hideWorkspaceAgent = useWorkspaceLayoutStore((state) => state.hideAgent);
@@ -1953,7 +1978,7 @@ function PaneAgentComposer(props: AgentComposerProps) {
   const workspaceAttachmentScopeKey = useWorkspaceAttachmentScopeKey({
     serverId,
     cwd,
-    workspaceId,
+    workspaceId: workspace.workspaceId,
   });
   const attachmentScopeKeys = useMemo(
     () => [workspaceAttachmentScopeKey],
@@ -1966,11 +1991,11 @@ function PaneAgentComposer(props: AgentComposerProps) {
       }
       openWorkspaceChanges({
         isCompact: isCompactFormFactor,
-        workspaceKey: buildWorkspaceTabPersistenceKey({ serverId, workspaceId }),
+        workspaceKey: workspace.key,
         preferences: openInSidePane,
       });
     },
-    [isCompactFormFactor, openInSidePane, serverId, workspaceId],
+    [isCompactFormFactor, openInSidePane, workspace.key],
   );
 
   const handleClientSlashCommand = useCallback(
@@ -1980,11 +2005,8 @@ function PaneAgentComposer(props: AgentComposerProps) {
         throw new Error("Agent not found");
       }
 
-      const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-      if (workspaceKey) {
-        unpinWorkspaceAgent(workspaceKey, agentId);
-        hideWorkspaceAgent(workspaceKey, agentId);
-      }
+      unpinWorkspaceAgent(workspace.key, agentId);
+      hideWorkspaceAgent(workspace.key, agentId);
 
       if (command.kind === "replace-agent-with-draft") {
         retargetCurrentTab({
@@ -1992,8 +2014,8 @@ function PaneAgentComposer(props: AgentComposerProps) {
           draftId: generateDraftId(),
           setup: buildDraftAgentSetup(agent),
         });
-      } else if (workspaceKey) {
-        closeWorkspaceTab(workspaceKey, tabId);
+      } else {
+        closeWorkspaceTab(workspace.key, tabId);
       }
 
       await archiveAgent({ serverId, agentId });
@@ -2007,14 +2029,14 @@ function PaneAgentComposer(props: AgentComposerProps) {
       serverId,
       tabId,
       unpinWorkspaceAgent,
-      workspaceId,
+      workspace.key,
     ],
   );
 
   return (
     <AgentComposer
       {...props}
-      workspaceId={workspaceId}
+      workspaceId={workspace.workspaceId}
       onClientSlashCommand={handleClientSlashCommand}
       attachmentScopeKeys={attachmentScopeKeys}
       onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
