@@ -43,6 +43,8 @@ import {
   type KnownHelloRejectedReason,
   type WSHelloRejectedMessage,
 } from "@getpaseo/protocol/messages";
+import { FileObserver } from "./file-explorer/observer.js";
+import { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -264,12 +266,40 @@ interface WebSocketServerConfig {
   startPaused?: boolean;
   monotonicNow?: () => number;
   suspendGapDetector?: SuspendGapDetector;
+  workspaceFileObserver?: FileObserver;
+  projectConfigStore?: ProjectConfigStore;
 }
 
 interface InflightRequestTracker {
   session: Session;
   sessionPeak: number;
   daemonPeak: number;
+}
+
+function resolveWebSocketConfigResources(
+  wsConfig: WebSocketServerConfig,
+  logger: pino.Logger,
+): {
+  workspaceFileObserver: FileObserver;
+  ownsWorkspaceFileObserver: boolean;
+  projectConfigStore: ProjectConfigStore;
+  ownsProjectConfigStore: boolean;
+} {
+  const ownsWorkspaceFileObserver = !wsConfig.workspaceFileObserver;
+  const workspaceFileObserver = wsConfig.workspaceFileObserver ?? new FileObserver();
+  const ownsProjectConfigStore = !wsConfig.projectConfigStore;
+  const projectConfigStore =
+    wsConfig.projectConfigStore ??
+    new ProjectConfigStore({
+      fileObserver: workspaceFileObserver,
+      logger,
+    });
+  return {
+    workspaceFileObserver,
+    ownsWorkspaceFileObserver,
+    projectConfigStore,
+    ownsProjectConfigStore,
+  };
 }
 
 function resolveSuspendGapDetector(
@@ -769,6 +799,10 @@ export class VoiceAssistantWebSocketServer {
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
   readonly agentQueue: AgentQueueBackend;
   private readonly archiveHeads: ArchiveHeads;
+  private readonly workspaceFileObserver: FileObserver;
+  private readonly ownsWorkspaceFileObserver: boolean;
+  private readonly projectConfigStore: ProjectConfigStore;
+  private readonly ownsProjectConfigStore: boolean;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -918,6 +952,11 @@ export class VoiceAssistantWebSocketServer {
     private readonly createWorkspaceArchive?: WorkspaceArchiveFactory,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
+    const configResources = resolveWebSocketConfigResources(wsConfig, this.logger);
+    this.ownsWorkspaceFileObserver = configResources.ownsWorkspaceFileObserver;
+    this.workspaceFileObserver = configResources.workspaceFileObserver;
+    this.ownsProjectConfigStore = configResources.ownsProjectConfigStore;
+    this.projectConfigStore = configResources.projectConfigStore;
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
@@ -1566,6 +1605,12 @@ export class VoiceAssistantWebSocketServer {
     }
 
     await Promise.all(cleanupPromises);
+    if (this.ownsProjectConfigStore) {
+      this.projectConfigStore.dispose();
+    }
+    if (this.ownsWorkspaceFileObserver) {
+      this.workspaceFileObserver.dispose();
+    }
     this.providerSnapshotManager.destroy();
     await this.checkoutDiffManager.dispose();
     await this.workspaceGitService.dispose();
@@ -2104,6 +2149,8 @@ export class VoiceAssistantWebSocketServer {
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
       archiveHeads: this.archiveHeads,
+      workspaceFileObserver: this.workspaceFileObserver,
+      projectConfigStore: this.projectConfigStore,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,

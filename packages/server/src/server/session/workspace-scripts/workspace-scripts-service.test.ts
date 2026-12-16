@@ -27,6 +27,7 @@ import type {
   WorktreeScriptResult,
 } from "../../worktree-bootstrap.js";
 import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
+import { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import { createWorkspaceScriptsService } from "./workspace-scripts-service.js";
 
 const logger = pino({ level: "silent" });
@@ -89,6 +90,7 @@ function buildService(options: BuildOptions = {}) {
     terminalManager:
       options.terminalManager === undefined ? availableTerminalManager : options.terminalManager,
     tunnelManager: options.tunnelManager ?? null,
+    projectConfigStore: new ProjectConfigStore(),
     workspaceRegistry: fakeWorkspaceRegistry(workspace),
     workspaceRuntimeStore: options.runtimeStore ?? fakeRuntimeStore(),
     getDaemonTcpHost: () => "127.0.0.1",

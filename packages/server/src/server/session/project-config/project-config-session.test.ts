@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import { ProjectConfigSession, type ProjectConfigSessionHost } from "./project-config-session.js";
-import { statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
+import { ProjectConfigStore, statPaseoConfigPath } from "../../../utils/paseo-config-file.js";
 import type { PersistedProjectRecord } from "../../workspace-registry.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "../../../utils/run-git-command.js";
@@ -42,6 +42,7 @@ function makeSubsystem(records: PersistedProjectRecord[]) {
   const subsystem = new ProjectConfigSession({
     host,
     projectRegistry: { list: async () => records },
+    projectConfigStore: new ProjectConfigStore(),
     logger: pino({ level: "silent" }),
   });
   return { subsystem, emitted };
@@ -312,6 +313,7 @@ describe("ProjectConfigSession", () => {
           return [projectRecord(repoRoot)];
         },
       },
+      projectConfigStore: new ProjectConfigStore(),
       logger: pino({ level: "silent" }),
     });
 

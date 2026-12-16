@@ -13,6 +13,7 @@ import {
   type WorktreeSetupCommandResult,
   type WorktreeRuntimeEnv,
 } from "../utils/worktree.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { allocateWorkspaceServicePort } from "./workspace-service-port-allocator.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
 import { closeServiceTunnel, type TunnelManager } from "./tunnels/index.js";
@@ -364,6 +365,7 @@ export interface SpawnWorkspaceScriptOptions {
   runtimeStore: WorkspaceScriptRuntimeStore;
   terminalManager: TerminalManager;
   tunnelManager?: Pick<TunnelManager, "close"> | null;
+  projectConfigStore?: Pick<ProjectConfigStore, "read">;
   globalServicePorts?: PaseoServicePortAllocation;
   logger?: Logger;
   onLifecycleChanged?: () => void;
@@ -506,11 +508,14 @@ export async function spawnWorkspaceScript(
     runtimeStore,
     terminalManager,
     tunnelManager,
+    projectConfigStore,
     globalServicePorts,
     logger,
     onLifecycleChanged,
   } = options;
-  const configResult = await readPaseoConfig(repoRoot);
+  const configResult = await (projectConfigStore
+    ? projectConfigStore.read(repoRoot)
+    : readPaseoConfig(repoRoot));
   if (!configResult.ok) {
     throw paseoConfigParseError(configResult);
   }

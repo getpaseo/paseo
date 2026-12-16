@@ -169,5 +169,3 @@ function fingerprint(version: FileVersion): string {
   if (version.status !== "ready") return version.status;
   return `${version.status}:${version.revision ?? `${version.size}:${version.modifiedAt}`}`;
 }
-
-export const workspaceFileObserver = new FileObserver();

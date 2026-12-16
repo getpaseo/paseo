@@ -5,7 +5,7 @@ import type {
   WorkspaceScriptPayload,
 } from "@getpaseo/protocol/messages";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
-import { readPaseoConfigOrLastKnown } from "../utils/paseo-config-file.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { getScriptConfigs, isServiceScript } from "../utils/worktree.js";
 import type { ScriptHealthEntry, ScriptHealthState } from "./script-health-monitor.js";
 import {
@@ -30,8 +30,9 @@ interface BuildWorkspaceScriptPayloadsOptions {
 export async function readPaseoConfigForProjection(
   workspaceDirectory: string,
   logger: Logger,
+  projectConfigStore: Pick<ProjectConfigStore, "readForProjection">,
 ): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfigOrLastKnown(workspaceDirectory);
+  const result = await projectConfigStore.readForProjection(workspaceDirectory);
   if (result.ok) {
     return result.config;
   }
@@ -220,6 +221,7 @@ function buildScriptStatusUpdateMessage(params: {
 export function createScriptStatusEmitter({
   sessions,
   runtimeStore,
+  projectConfigStore,
   tunnelManager,
   resolveWorkspaceDirectory,
   resolveHealth,
@@ -227,6 +229,7 @@ export function createScriptStatusEmitter({
 }: {
   sessions: () => SessionEmitter[];
   runtimeStore: WorkspaceScriptRuntimeStore;
+  projectConfigStore: Pick<ProjectConfigStore, "readForProjection">;
   tunnelManager?: Pick<TunnelManager, "getExposure"> | null;
   resolveWorkspaceDirectory: (workspaceId: string) => string | null | Promise<string | null>;
   resolveHealth?: (workspaceId: string, scriptName: string) => ScriptHealthState | null;
@@ -245,7 +248,11 @@ export function createScriptStatusEmitter({
 
       const projected = buildWorkspaceScriptPayloads({
         workspaceId,
-        paseoConfig: await readPaseoConfigForProjection(workspaceDirectory, logger),
+        paseoConfig: await readPaseoConfigForProjection(
+          workspaceDirectory,
+          logger,
+          projectConfigStore,
+        ),
         runtimeStore,
         tunnelManager,
         resolveHealth: (scriptName) =>

@@ -1,13 +1,16 @@
+import { createHook } from "node:async_hooks";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { writeFile, truncate, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { build } from "esbuild";
+import type { FileVersion } from "@getpaseo/protocol/messages";
 import { isPlatform } from "../test-utils/platform.js";
+import { FileObserver } from "../server/file-explorer/observer.js";
 import {
   readPaseoConfig,
   PaseoConfigSchema,
@@ -17,9 +20,9 @@ import {
   getWorktreeTeardownTimeoutMs,
 } from "./worktree.js";
 import {
-  readPaseoConfigForEdit,
+  ProjectConfigStore,
+  type ProjectConfigFileObserver,
   statPaseoConfigPath,
-  writePaseoConfigForEdit,
 } from "./paseo-config-file.js";
 
 let probeDirectory: string;
@@ -51,7 +54,7 @@ async function measureConfigRead(directory: string) {
   });
   process.stderr.write(stderr);
   return JSON.parse(stdout) as {
-    result: Awaited<ReturnType<typeof readPaseoConfigForEdit>>;
+    result: Awaited<ReturnType<ProjectConfigStore["readForEdit"]>>;
     blockingMs: number;
     filesystemRequests: number;
     yields: number;
@@ -61,12 +64,15 @@ async function measureConfigRead(directory: string) {
 
 describe("paseo config file substrate", () => {
   let tempDir: string;
+  let store: ProjectConfigStore;
 
   beforeEach(() => {
     tempDir = realpathSync(mkdtempSync(join(tmpdir(), "paseo-config-file-test-")));
+    store = new ProjectConfigStore();
   });
 
   afterEach(() => {
+    store.dispose();
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -75,7 +81,7 @@ describe("paseo config file substrate", () => {
       join(tempDir, "paseo.json"),
       JSON.stringify({ extra: "x".repeat(2 * 1024 * 1024) }),
     );
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+    expect(await store.readForEdit(tempDir)).toEqual({
       ok: false,
       error: { code: "invalid_project_config" },
     });
@@ -85,7 +91,7 @@ describe("paseo config file substrate", () => {
     const configPath = join(tempDir, "paseo.json");
     await writeFile(configPath, "");
     await truncate(configPath, 1024 * 1024 * 1024);
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+    expect(await store.readForEdit(tempDir)).toEqual({
       ok: false,
       error: { code: "invalid_project_config" },
     });
@@ -94,8 +100,9 @@ describe("paseo config file substrate", () => {
   it.skipIf(isPlatform("win32"))("rejects a FIFO without waiting for a writer", async () => {
     await promisify(execFile)("mkfifo", [join(tempDir, "paseo.json")]);
     const modulePath = fileURLToPath(new URL("./paseo-config-file.ts", import.meta.url));
-    const script = `import { readPaseoConfigForEdit } from ${JSON.stringify(modulePath)};
-      const result = await readPaseoConfigForEdit(${JSON.stringify(tempDir)});
+    const script = `import { ProjectConfigStore } from ${JSON.stringify(modulePath)};
+      const store = new ProjectConfigStore();
+      const result = await store.readForEdit(${JSON.stringify(tempDir)});
       if (JSON.stringify(result) !== JSON.stringify({ok:false,error:{code:"invalid_project_config"}})) process.exit(1);`;
     // Isolate the regression: the old sync reader blocks on the pipe and must be killed.
     await promisify(execFile)(
@@ -107,7 +114,7 @@ describe("paseo config file substrate", () => {
 
   it("excludes test-runner and loader activity from the config read budget", async () => {
     await writeFile(join(tempDir, "paseo.json"), JSON.stringify({ worktree: { setup: "npm ci" } }));
-    const unrelatedWork = new Promise<void>((resolve) => {
+    const unrelatedWork = new Promise<void>((done) => {
       setImmediate(() => {
         const threadCpuUsage: (previous?: NodeJS.CpuUsage) => NodeJS.CpuUsage = Reflect.get(
           process,
@@ -118,7 +125,7 @@ describe("paseo config file substrate", () => {
         do {
           elapsed = threadCpuUsage(start);
         } while (elapsed.user + elapsed.system < 80_000);
-        resolve();
+        done();
       });
     });
     const { result, blockingMs, filesystemRequests, workerMessages } =
@@ -184,12 +191,12 @@ describe("paseo config file substrate", () => {
   ])("preserves edit and runtime schema behavior with grouped validation (%#)", async (config) => {
     await writeFile(join(tempDir, "paseo.json"), JSON.stringify(config));
     const expected = PaseoConfigRawSchema.safeParse(config);
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual(
+    expect(await store.readForEdit(tempDir)).toEqual(
       expected.success
         ? { ok: true, config: expected.data, revision: await statPaseoConfigPath(tempDir) }
         : { ok: false, error: { code: "invalid_project_config" } },
     );
-    expect(await readPaseoConfig(tempDir)).toEqual({
+    expect(await store.read(tempDir)).toEqual({
       ok: true,
       config: PaseoConfigSchema.parse(config),
     });
@@ -198,20 +205,20 @@ describe("paseo config file substrate", () => {
   it("refreshes snapshots after an external edit, repair, and removal", async () => {
     const configPath = join(tempDir, "paseo.json");
     await writeFile(configPath, JSON.stringify({ worktree: { setup: "old" } }));
-    const original = await readPaseoConfig(tempDir);
+    const original = await store.read(tempDir);
     expect(original).toEqual({ ok: true, config: { worktree: { setup: ["old"], teardown: [] } } });
     await writeFile(configPath, "{ malformed");
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+    expect(await store.readForEdit(tempDir)).toEqual({
       ok: false,
       error: { code: "invalid_project_config" },
     });
     await writeFile(configPath, JSON.stringify({ worktree: { setup: "repaired" } }));
-    expect(await readPaseoConfig(tempDir)).toEqual({
+    expect(await store.read(tempDir)).toEqual({
       ok: true,
       config: { worktree: { setup: ["repaired"], teardown: [] } },
     });
     await rm(configPath);
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+    expect(await store.readForEdit(tempDir)).toEqual({
       ok: true,
       config: null,
       revision: null,
@@ -221,14 +228,14 @@ describe("paseo config file substrate", () => {
   it("serializes competing edits so exactly one matching revision commits", async () => {
     const results = await Promise.all(
       ["first", "second"].map((setup) =>
-        writePaseoConfigForEdit({
+        store.write({
           repoRoot: tempDir,
           config: { worktree: { setup } },
           expectedRevision: null,
         }),
       ),
     );
-    const saved = await readPaseoConfigForEdit(tempDir);
+    const saved = await store.readForEdit(tempDir);
     expect(results[0]).toEqual(saved);
     expect(results[1]).toEqual({
       ok: false,
@@ -240,7 +247,7 @@ describe("paseo config file substrate", () => {
   });
 
   it("returns null config and revision when paseo.json is missing", async () => {
-    const result = await readPaseoConfigForEdit(tempDir);
+    const result = await store.readForEdit(tempDir);
 
     expect(result).toEqual({ ok: true, config: null, revision: null });
   });
@@ -248,7 +255,7 @@ describe("paseo config file substrate", () => {
   it("returns invalid_project_config for invalid JSON", async () => {
     writeFileSync(join(tempDir, "paseo.json"), "{ invalid json\n");
 
-    const result = await readPaseoConfigForEdit(tempDir);
+    const result = await store.readForEdit(tempDir);
 
     expect(result).toEqual({
       ok: false,
@@ -267,7 +274,7 @@ describe("paseo config file substrate", () => {
       }),
     );
 
-    const result = await readPaseoConfigForEdit(tempDir);
+    const result = await store.readForEdit(tempDir);
 
     expect(result).toEqual({
       ok: true,
@@ -294,6 +301,15 @@ describe("paseo config file substrate", () => {
 
     expect(await getWorktreeSetupCommands(tempDir)).toEqual(["npm install"]);
     expect(await getWorktreeTeardownCommands(tempDir)).toEqual(["npm run clean", "npm run reset"]);
+    expect(await readPaseoConfig(tempDir)).toEqual({
+      ok: true,
+      config: {
+        worktree: {
+          setup: ["npm install"],
+          teardown: ["npm run clean", "npm run reset"],
+        },
+      },
+    });
   });
 
   it("reads the teardown time limit and defaults to one minute", async () => {
@@ -316,7 +332,7 @@ describe("paseo config file substrate", () => {
 
       expect(await getWorktreeTeardownTimeoutMs(tempDir)).toBe(60_000);
       expect(await getWorktreeTeardownCommands(tempDir)).toEqual(["npm run clean"]);
-      expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+      expect(await store.readForEdit(tempDir)).toEqual({
         ok: true,
         config,
         revision: await statPaseoConfigPath(tempDir),
@@ -328,7 +344,7 @@ describe("paseo config file substrate", () => {
     writeFileSync(join(tempDir, "paseo.json"), JSON.stringify({ worktree: { setup: "old" } }));
     const expectedRevision = await statPaseoConfigPath(tempDir);
 
-    const result = await writePaseoConfigForEdit({
+    const result = await store.write({
       repoRoot: tempDir,
       config: { worktree: { setup: "npm install" } },
       expectedRevision,
@@ -353,7 +369,7 @@ describe("paseo config file substrate", () => {
       writeFileSync(join(tempDir, "paseo.json"), JSON.stringify({ worktree: { setup: "new" } }));
       const currentRevision = await statPaseoConfigPath(tempDir);
 
-      const result = await writePaseoConfigForEdit({
+      const result = await store.write({
         repoRoot: tempDir,
         config: { worktree: { setup: "from editor" } },
         expectedRevision,
@@ -385,7 +401,7 @@ describe("paseo config file substrate", () => {
       },
     };
 
-    const result = await writePaseoConfigForEdit({
+    const result = await store.write({
       repoRoot: tempDir,
       config,
       expectedRevision: null,
@@ -396,7 +412,7 @@ describe("paseo config file substrate", () => {
       config,
       revision: await statPaseoConfigPath(tempDir),
     });
-    expect(await readPaseoConfigForEdit(tempDir)).toEqual({
+    expect(await store.readForEdit(tempDir)).toEqual({
       ok: true,
       config,
       revision: await statPaseoConfigPath(tempDir),
@@ -407,7 +423,7 @@ describe("paseo config file substrate", () => {
     const fileRoot = join(tempDir, "not-a-directory");
     writeFileSync(fileRoot, "file");
 
-    const result = await writePaseoConfigForEdit({
+    const result = await store.write({
       repoRoot: fileRoot,
       config: { worktree: { setup: "npm install" } },
       expectedRevision: null,
@@ -422,7 +438,7 @@ describe("paseo config file substrate", () => {
   it("creates paseo.json when the file is still missing and expected revision is null", async () => {
     mkdirSync(join(tempDir, "nested"));
 
-    const result = await writePaseoConfigForEdit({
+    const result = await store.write({
       repoRoot: join(tempDir, "nested"),
       config: { scripts: { dev: { command: "npm run dev" } } },
       expectedRevision: null,
@@ -433,5 +449,566 @@ describe("paseo config file substrate", () => {
       config: { scripts: { dev: { command: "npm run dev" } } },
       revision: await statPaseoConfigPath(join(tempDir, "nested")),
     });
+  });
+});
+
+class ControlledFileObserver implements ProjectConfigFileObserver {
+  subscribeCalls: Array<{ cwd: string; path: string }> = [];
+  unsubscribeCalls: string[] = [];
+  private readonly listeners = new Map<string, Set<(version: FileVersion) => void>>();
+  private readonly pendingSubscribes: Array<() => void> = [];
+  private readonly failRoots = new Set<string>();
+  deferSubscribes = false;
+
+  failNextFor(cwd: string): void {
+    this.failRoots.add(resolve(cwd));
+  }
+
+  async subscribe(
+    input: { cwd: string; path: string },
+    listener: (version: FileVersion) => void,
+  ): Promise<{ initial: FileVersion; unsubscribe: () => void }> {
+    const normalizedCwd = resolve(input.cwd);
+    this.subscribeCalls.push({ cwd: normalizedCwd, path: input.path });
+    if (this.failRoots.has(normalizedCwd)) {
+      throw new Error(`watch failed for ${normalizedCwd}`);
+    }
+    if (this.deferSubscribes) {
+      await new Promise<void>((done) => this.pendingSubscribes.push(done));
+    }
+    let set = this.listeners.get(normalizedCwd);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(normalizedCwd, set);
+    }
+    set.add(listener);
+    return {
+      initial: { status: "missing", cwd: normalizedCwd, path: input.path },
+      unsubscribe: () => {
+        this.unsubscribeCalls.push(normalizedCwd);
+        this.listeners.get(normalizedCwd)?.delete(listener);
+        if (this.listeners.get(normalizedCwd)?.size === 0) {
+          this.listeners.delete(normalizedCwd);
+        }
+      },
+    };
+  }
+
+  releasePendingSubscribes(): void {
+    for (const done of this.pendingSubscribes.splice(0)) {
+      done();
+    }
+  }
+
+  emitChange(cwd: string): void {
+    const normalizedCwd = resolve(cwd);
+    const set = this.listeners.get(normalizedCwd);
+    if (!set || set.size === 0) {
+      throw new Error(`No active watcher for ${normalizedCwd}`);
+    }
+    for (const listener of Array.from(set)) {
+      listener({ status: "missing", cwd: normalizedCwd, path: "paseo.json" });
+    }
+  }
+
+  activeWatchCount(cwd: string): number {
+    return this.listeners.get(resolve(cwd))?.size ?? 0;
+  }
+}
+
+async function countFilesystemRequests<T>(action: () => Promise<T>): Promise<{
+  result: T;
+  fsRequests: number;
+}> {
+  let fsRequests = 0;
+  const hook = createHook({
+    init(_id, type) {
+      if (type.startsWith("FSREQ")) fsRequests += 1;
+    },
+  }).enable();
+  try {
+    const result = await action();
+    return { result, fsRequests };
+  } finally {
+    hook.disable();
+  }
+}
+
+async function flushAsyncWork(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await new Promise<void>((done) => setImmediate(done));
+  }
+}
+
+async function waitUntilWatchedReady(store: ProjectConfigStore, root: string): Promise<void> {
+  await vi.waitFor(async () => {
+    const probe = await countFilesystemRequests(() => store.readForProjection(root));
+    expect(probe.fsRequests).toBe(0);
+  });
+}
+
+describe("ProjectConfigStore observation and projection", () => {
+  const dirs: string[] = [];
+  const stores: ProjectConfigStore[] = [];
+
+  function makeRoot(prefix = "project-config-store-"): string {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+    dirs.push(dir);
+    return dir;
+  }
+
+  function makeStore(fileObserver?: ProjectConfigFileObserver): ProjectConfigStore {
+    const store = new ProjectConfigStore(fileObserver ? { fileObserver } : undefined);
+    stores.push(store);
+    return store;
+  }
+
+  afterEach(() => {
+    for (const store of stores.splice(0)) {
+      store.dispose();
+    }
+    for (const dir of dirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("performs 0 filesystem syscalls on repeated readForProjection for watched roots with and without paseo.json", async () => {
+    const withConfig = makeRoot();
+    const withoutConfig = makeRoot();
+    writeFileSync(
+      join(withConfig, "paseo.json"),
+      JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }),
+    );
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    const changes: string[] = [];
+    const unsubWith = store.observe(withConfig, () => changes.push("with"));
+    const unsubWithout = store.observe(withoutConfig, () => changes.push("without"));
+    await waitUntilWatchedReady(store, withConfig);
+    await waitUntilWatchedReady(store, withoutConfig);
+
+    expect(changes).toEqual([]);
+
+    const measured = await countFilesystemRequests(async () => {
+      const results = [];
+      for (let i = 0; i < 20; i += 1) {
+        results.push(await store.readForProjection(withConfig));
+        results.push(await store.readForProjection(withoutConfig));
+      }
+      return results;
+    });
+
+    expect(measured.fsRequests).toBe(0);
+    expect(measured.result[0]).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+    expect(measured.result[1]).toEqual({ ok: true, config: null });
+
+    unsubWith();
+    unsubWithout();
+  });
+
+  it("does not fire a spurious connect-time onChange burst for already-cached unchanged paseo.json", async () => {
+    const root = makeRoot();
+    writeFileSync(
+      join(root, "paseo.json"),
+      JSON.stringify({ scripts: { api: { type: "service", command: "npm run api" } } }),
+    );
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    const initial = await store.readForProjection(root);
+    expect(initial).toEqual({
+      ok: true,
+      config: { scripts: { api: { type: "service", command: "npm run api" } } },
+    });
+
+    const changes: number[] = [];
+    const unsub1 = store.observe(root, () => changes.push(1));
+    await waitUntilWatchedReady(store, root);
+    const unsub2 = store.observe(root, () => changes.push(2));
+    await flushAsyncWork();
+
+    expect(observer.subscribeCalls).toHaveLength(1);
+    expect(changes).toEqual([]);
+
+    unsub1();
+    expect(observer.unsubscribeCalls).toEqual([]);
+    unsub2();
+    expect(observer.unsubscribeCalls).toEqual([root]);
+  });
+
+  it("reloads and fires onChange on external create, edit, invalid JSON, repair, and delete on a watched root", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    await waitUntilWatchedReady(store, root);
+    expect(notifications).toBe(0);
+    expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+
+    // Create
+    writeFileSync(configPath, JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }));
+    observer.emitChange(root);
+    await vi.waitFor(() => expect(notifications).toBe(1));
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+
+    // No-op watcher ping (unchanged content) does not re-notify
+    observer.emitChange(root);
+    await flushAsyncWork();
+    expect(notifications).toBe(1);
+
+    // Edit
+    writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+    observer.emitChange(root);
+    await vi.waitFor(() => expect(notifications).toBe(2));
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+
+    // Invalid JSON
+    writeFileSync(configPath, "{ broken json");
+    observer.emitChange(root);
+    await vi.waitFor(() => expect(notifications).toBe(3));
+    const invalid = await store.readForProjection(root);
+    expect(invalid.ok).toBe(false);
+
+    // Repair
+    writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+    observer.emitChange(root);
+    await vi.waitFor(() => expect(notifications).toBe(4));
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+
+    // Delete
+    await rm(configPath);
+    observer.emitChange(root);
+    await vi.waitFor(() => expect(notifications).toBe(5));
+    expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+
+    unsub();
+  });
+
+  it("detects deletion racing between initial readForProjection and observe() setup", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }));
+    const observer = new ControlledFileObserver();
+    observer.deferSubscribes = true;
+    const store = makeStore(observer);
+
+    // Initial cold projection caches the existing config.
+    expect(await store.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { dev: { command: "npm run dev" } } },
+    });
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+
+    // File is removed BEFORE watch subscription settles (the old missing-file TOCTOU gap).
+    await rm(configPath);
+    observer.releasePendingSubscribes();
+    await vi.waitFor(() => expect(notifications).toBe(1));
+    expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+
+    unsub();
+  });
+
+  it("detects deletion racing while an in-flight read is still running on a watched root", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }));
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    await waitUntilWatchedReady(store, root);
+
+    // Start a fresh disk read and simultaneously delete the file + emit watch change so
+    // reload cannot coalesce onto the stale in-flight read.
+    const inFlightRead = store.read(root);
+    await rm(configPath);
+    observer.emitChange(root);
+    await inFlightRead;
+
+    await vi.waitFor(async () => {
+      expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+    });
+    expect(notifications).toBe(1);
+
+    unsub();
+  });
+
+  it("updates cache and notifies observers immediately on write() without duplicating on watcher echo", async () => {
+    const root = makeRoot();
+    writeFileSync(
+      join(root, "paseo.json"),
+      JSON.stringify({ scripts: { api: { command: "npm run api" } } }),
+    );
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    await waitUntilWatchedReady(store, root);
+    expect(notifications).toBe(0);
+
+    const before = await store.readForEdit(root);
+    if (!before.ok) throw new Error("expected readable config");
+    const written = await store.write({
+      repoRoot: root,
+      config: { scripts: { web: { command: "npm run web" } } },
+      expectedRevision: before.revision,
+    });
+    expect(written.ok).toBe(true);
+    expect(notifications).toBe(1);
+
+    const measured = await countFilesystemRequests(() => store.readForProjection(root));
+    expect(measured.fsRequests).toBe(0);
+    expect(measured.result).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+
+    // Delayed OS watcher event for the rename must not trigger a duplicate notification.
+    observer.emitChange(root);
+    await flushAsyncWork();
+    expect(notifications).toBe(1);
+
+    unsub();
+  });
+
+  it("read() and readForEdit() still verify disk inside the watcher debounce window and notify observers", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ scripts: { api: { command: "npm run api" } } }));
+    const observer = new ControlledFileObserver();
+    const store = makeStore(observer);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    await waitUntilWatchedReady(store, root);
+
+    // External edit happens BEFORE the watcher emits any event.
+    writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+
+    const freshEdit = await store.readForEdit(root);
+    expect(freshEdit).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+      revision: await statPaseoConfigPath(root),
+    });
+    expect(notifications).toBe(1);
+
+    // Second external edit verified through read().
+    writeFileSync(
+      configPath,
+      JSON.stringify({ scripts: { worker: { command: "npm run worker" } } }),
+    );
+    const freshRuntime = await store.read(root);
+    expect(freshRuntime).toEqual({
+      ok: true,
+      config: { scripts: { worker: { command: "npm run worker" } } },
+    });
+    expect(notifications).toBe(2);
+
+    // Late watcher event matching already-observed state does not double-notify.
+    observer.emitChange(root);
+    await flushAsyncWork();
+    expect(notifications).toBe(2);
+
+    unsub();
+  });
+
+  it("falls back to disk reads for unwatched roots and when watch setup fails", async () => {
+    const unwatched = makeRoot();
+    const failedWatch = makeRoot();
+    const missingDir = join(makeRoot(), "does-not-exist");
+
+    writeFileSync(
+      join(unwatched, "paseo.json"),
+      JSON.stringify({ scripts: { api: { command: "npm run api" } } }),
+    );
+    writeFileSync(
+      join(failedWatch, "paseo.json"),
+      JSON.stringify({ scripts: { api: { command: "npm run api" } } }),
+    );
+
+    const observer = new ControlledFileObserver();
+    observer.failNextFor(failedWatch);
+    observer.failNextFor(missingDir);
+    const store = makeStore(observer);
+
+    const unsubFailed = store.observe(failedWatch, () => undefined);
+    const unsubMissing = store.observe(missingDir, () => undefined);
+    await flushAsyncWork();
+
+    expect(await store.readForProjection(unwatched)).toEqual({
+      ok: true,
+      config: { scripts: { api: { command: "npm run api" } } },
+    });
+    expect(await store.readForProjection(failedWatch)).toEqual({
+      ok: true,
+      config: { scripts: { api: { command: "npm run api" } } },
+    });
+    expect(await store.readForProjection(missingDir)).toEqual({ ok: true, config: null });
+
+    // Editing both unwatched and watch-failed roots is picked up without pinning stale data.
+    writeFileSync(
+      join(unwatched, "paseo.json"),
+      JSON.stringify({ scripts: { web: { command: "npm run web" } } }),
+    );
+    writeFileSync(
+      join(failedWatch, "paseo.json"),
+      JSON.stringify({ scripts: { web: { command: "npm run web" } } }),
+    );
+
+    expect(await store.readForProjection(unwatched)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+    expect(await store.readForProjection(failedWatch)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+
+    unsubFailed();
+    unsubMissing();
+  });
+
+  it("releases an observation unsubscribed before fileObserver.subscribe settles", async () => {
+    const root = makeRoot();
+    const observer = new ControlledFileObserver();
+    observer.deferSubscribes = true;
+    const store = makeStore(observer);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    unsub();
+    expect(observer.unsubscribeCalls).toEqual([]);
+
+    observer.releasePendingSubscribes();
+    await vi.waitFor(() => expect(observer.unsubscribeCalls).toEqual([root]));
+
+    expect(observer.activeWatchCount(root)).toBe(0);
+    expect(notifications).toBe(0);
+  });
+
+  it("isolates two ProjectConfigStore instances completely and supports independent dispose()", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    writeFileSync(configPath, JSON.stringify({ scripts: { api: { command: "npm run api" } } }));
+
+    const observerA = new ControlledFileObserver();
+    const observerB = new ControlledFileObserver();
+    const storeA = makeStore(observerA);
+    const storeB = makeStore(observerB);
+
+    let changesA = 0;
+    let changesB = 0;
+    storeA.observe(root, () => {
+      changesA += 1;
+    });
+    storeB.observe(root, () => {
+      changesB += 1;
+    });
+    await waitUntilWatchedReady(storeA, root);
+    await waitUntilWatchedReady(storeB, root);
+
+    expect(observerA.activeWatchCount(root)).toBe(1);
+    expect(observerB.activeWatchCount(root)).toBe(1);
+
+    // Mutate disk and notify only storeA's observer: storeB still serves its own cached snapshot.
+    writeFileSync(configPath, JSON.stringify({ scripts: { web: { command: "npm run web" } } }));
+    observerA.emitChange(root);
+    await vi.waitFor(() => expect(changesA).toBe(1));
+
+    expect(changesB).toBe(0);
+    expect(await storeA.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+    expect(await storeB.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { api: { command: "npm run api" } } },
+    });
+
+    // Disposing storeA tears down only observerA; storeB keeps watching and serving normally.
+    storeA.dispose();
+    expect(observerA.activeWatchCount(root)).toBe(0);
+    expect(observerB.activeWatchCount(root)).toBe(1);
+
+    observerB.emitChange(root);
+    await vi.waitFor(() => expect(changesB).toBe(1));
+    expect(await storeB.readForProjection(root)).toEqual({
+      ok: true,
+      config: { scripts: { web: { command: "npm run web" } } },
+    });
+  });
+
+  it("works end-to-end with a real FileObserver on create, edit, and delete", async () => {
+    const root = makeRoot();
+    const configPath = join(root, "paseo.json");
+    const fileObserver = new FileObserver();
+    const store = makeStore(fileObserver);
+
+    let notifications = 0;
+    const unsub = store.observe(root, () => {
+      notifications += 1;
+    });
+    try {
+      await waitUntilWatchedReady(store, root);
+      expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+
+      writeFileSync(configPath, JSON.stringify({ scripts: { dev: { command: "npm run dev" } } }));
+      await vi.waitFor(
+        async () => {
+          expect(notifications).toBeGreaterThanOrEqual(1);
+          expect(await store.readForProjection(root)).toEqual({
+            ok: true,
+            config: { scripts: { dev: { command: "npm run dev" } } },
+          });
+        },
+        { timeout: 3_000 },
+      );
+
+      const afterCreate = notifications;
+      await rm(configPath);
+      await vi.waitFor(
+        async () => {
+          expect(notifications).toBeGreaterThan(afterCreate);
+          expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+        },
+        { timeout: 3_000 },
+      );
+    } finally {
+      unsub();
+      fileObserver.dispose();
+    }
   });
 });
