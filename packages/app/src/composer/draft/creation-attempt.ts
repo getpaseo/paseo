@@ -36,6 +36,7 @@ const RecordSchema = z.object({
   worktreeSlug: z.string().optional(),
   workspace: WorkspaceDescriptorPayloadSchema.optional(),
   workspacePlacementKey: z.string().optional(),
+  replacedWorkspaceId: z.string().optional(),
   agentIntentKey: z.string().optional(),
 });
 type Record = z.infer<typeof RecordSchema>;
@@ -80,6 +81,10 @@ type ObserveCreation = (
 interface WorkspaceRetryInput extends Identity {
   request: object;
   validateNewWorkspace?: () => void;
+  host?: {
+    fetchWorkspace(id: string): Promise<WorkspaceDescriptorPayload | null>;
+    listProjects(): Promise<{ projects: { projectId: string; projectRootPath: string }[] }>;
+  };
   observe?: ObserveCreation;
 }
 
@@ -125,14 +130,60 @@ function isStandaloneReplay(attempt: Attempt, draftId: string, request: object):
   return attempt.kind === "agent" && attempt.key === draftCreationKey(draftId, request);
 }
 
+function workspaceKey(record: Record, input: Identity & { request: object }): string {
+  return draftCreationKey(
+    input.draftId,
+    record.replacedWorkspaceId
+      ? { request: input.request, replaces: record.replacedWorkspaceId }
+      : input.request,
+  );
+}
+
+// Re-registration can change the project ID, but never relax branch, host or isolation.
+function matchesRetainedSource(record: Record, input: WorkspaceRetryInput): boolean {
+  const source = workspaceRequest(input.request).source;
+  const ready = record.workspace;
+  if (!source || !("projectId" in source) || !ready?.projectId || !ready.projectRootPath)
+    return false;
+  const root = source.kind === "directory" ? source.path : source.cwd;
+  return (
+    root === ready.projectRootPath &&
+    !!source.projectId &&
+    record.workspacePlacementKey ===
+      workspacePlacementKey({ source: { ...source, projectId: ready.projectId } })
+  );
+}
+
+function validateLiveWorkspace(
+  ready: WorkspaceDescriptorPayload,
+  live: WorkspaceDescriptorPayload,
+  projectId: string | undefined,
+) {
+  if (
+    live.id !== ready.id ||
+    live.archivingAt ||
+    live.projectId !== projectId ||
+    live.projectRootPath !== ready.projectRootPath ||
+    live.workspaceDirectory !== ready.workspaceDirectory ||
+    live.workspaceKind !== ready.workspaceKind ||
+    (ready.branch && live.branch !== ready.branch)
+  ) {
+    throw new Error("Workspace placement has changed. Check the selected project and branch.");
+  }
+}
+
 function receiptForWorkspaceRetry(record: Record, input: WorkspaceRetryInput): Attempt | undefined {
   const prior = record.attempt;
-  if (
-    !prior ||
-    prior.outcome === "failed" ||
-    prior.key === draftCreationKey(input.draftId, input.request)
-  )
+  if (!prior || prior.outcome === "failed" || prior.key === workspaceKey(record, input))
     return undefined;
+  if (
+    record.workspace &&
+    input.host &&
+    matchesRetainedSource(record, input) &&
+    record.workspacePlacementKey !== workspacePlacementKey(input.request) &&
+    (prior.outcome === "pending" || prior.outcome === "unknown")
+  )
+    return prior;
   // Chat retries reconcile separately; cached readiness cannot settle a workspace-only retry.
   if (
     record.workspace &&
@@ -395,6 +446,71 @@ export function createDraftCreations(deps: Dependencies) {
     );
   }
 
+  async function recoverPlacement(
+    scope: Scope,
+    retained: Record,
+    input: WorkspaceRetryInput,
+  ): Promise<WorkspaceRetry | null> {
+    const prior = retained.attempt;
+    const ready = retained.workspace;
+    if (
+      input.host &&
+      ready &&
+      prior?.outcome === "failed" &&
+      matchesRetainedSource(retained, input)
+    ) {
+      const source = workspaceRequest(input.request).source;
+      if (!("projectId" in source)) throw new Error("Expected a project checkout");
+      const live = await input.host.fetchWorkspace(ready.id);
+      if (live) {
+        validateLiveWorkspace(ready, live, source.projectId);
+        if (live.projectId !== ready.projectId) return { kind: "reuse", workspace: live };
+      } else {
+        const { projects } = await input.host.listProjects();
+        const matches = projects.filter(
+          (project) => project.projectRootPath === ready.projectRootPath,
+        );
+        if (
+          matches.length !== 1 ||
+          matches[0]?.projectId !== source.projectId ||
+          (ready.projectId !== source.projectId &&
+            projects.some((project) => project.projectId === ready.projectId))
+        ) {
+          throw new Error(
+            "Workspace placement has changed. Check the selected project and branch.",
+          );
+        }
+        input.validateNewWorkspace?.();
+        // Keep the draft and its attachments. Retire only the dead workspace receipt.
+        await serialize(
+          scope,
+          async () => {
+            const current = scope.record;
+            if (
+              current.admissionRevision !== retained.admissionRevision ||
+              current.workspace?.id !== ready.id ||
+              current.attempt?.key !== prior.key ||
+              current.attempt.outcome !== "failed" ||
+              current.attempt.revision !== prior.revision
+            )
+              throw new DraftCreationOutcomeUnknownError(prior, deps.outcomeUnknownMessage());
+            const next: Record = {
+              admissionRevision: (current.admissionRevision ?? 0) + 1,
+              attempt: null,
+              replacedWorkspaceId: ready.id,
+              worktreeSlug: current.worktreeSlug,
+            };
+            await deps.storage.setItem(scope.key, JSON.stringify(next));
+            scope.record = next;
+          },
+          "admission",
+        );
+        return { kind: "create" };
+      }
+    }
+    return null;
+  }
+
   async function workspaceRetry(input: WorkspaceRetryInput): Promise<WorkspaceRetry> {
     const scope = await scopeFor(input);
     await scope.writes;
@@ -423,9 +539,11 @@ export function createDraftCreations(deps: Dependencies) {
       if (!prior || prior.outcome === "failed") input.validateNewWorkspace?.();
       return { kind: "create" };
     }
-    const prior = scope.record.attempt;
-    const sameRequest =
-      prior?.kind === "workspace" && prior.key === draftCreationKey(input.draftId, input.request);
+    const retained = scope.record;
+    const prior = retained.attempt;
+    const recovery = await recoverPlacement(scope, retained, input);
+    if (recovery) return recovery;
+    const sameRequest = prior?.kind === "workspace" && prior.key === workspaceKey(retained, input);
     if (sameRequest) return { kind: "replay" };
     // A terminal/empty launch would retire the draft ID on success. It must not
     // detach saved chat content from an agent whose outcome is still unresolved.
@@ -513,7 +631,10 @@ export function createDraftCreations(deps: Dependencies) {
 
   async function submit<Result>(input: Submission<Result>): Promise<Result> {
     const scope = await scopeFor(input);
-    const key = draftCreationKey(input.draftId, input.request);
+    const key =
+      input.kind === "workspace"
+        ? workspaceKey(scope.record, input)
+        : draftCreationKey(input.draftId, input.request);
     const identity = JSON.stringify([scope.key, input.kind, key]);
     const pending = inFlight.get(identity);
     if (pending) {
@@ -550,6 +671,8 @@ export function createDraftCreations(deps: Dependencies) {
         async () => {
           const previous = scope.record;
           const prior = previous.attempt;
+          if (input.kind === "workspace" && workspaceKey(previous, input) !== key)
+            throw new Error("The draft changed during recovery. Retry from the current draft.");
           const sameRequest = prior?.key === key && prior.kind === input.kind;
           const firstAgentInReadyWorkspace = canStartFirstAgent(previous, input);
           if (prior && prior.outcome !== "failed" && !sameRequest && !firstAgentInReadyWorkspace) {

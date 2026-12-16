@@ -369,6 +369,7 @@ async function submitWorkspaceCreation(input: {
     draftId: input.draftId,
     request: admissionRequest,
     validateNewWorkspace: input.validateNewWorkspace,
+    host: input.client,
     observe: (kind, key, onEvent) => client.waitForCreation(kind, key, onEvent),
   });
   if (retry.kind === "reuse") {
@@ -1192,10 +1193,19 @@ function NewWorkspaceScreenReady({
     const identity = { serverId: selectedServerId, draftKey };
     const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);
     const currentId = useDraftStore.getState().getDraftCreationId(identity);
-    return saved && saved.creationId === currentId && saved.target.serverId === selectedServerId
-      ? saved
-      : null;
-  }, [draftKey, selectedServerId]);
+    if (!saved || saved.creationId !== currentId || saved.target.serverId !== selectedServerId)
+      return null;
+    if (!saved.target.projectId || !saved.sourceDirectory) return saved;
+    const hosts = projects
+      .flatMap((project) => project.hosts)
+      .filter((host) => host.serverId === selectedServerId);
+    if (hosts.some((host) => host.projectId === saved.target.projectId)) return saved;
+    const matches = hosts.filter((host) => host.iconWorkingDir === saved.sourceDirectory);
+    const replacementId = matches.length === 1 ? matches[0]?.projectId : null;
+    return replacementId
+      ? { ...saved, target: { ...saved.target, projectId: replacementId } }
+      : saved;
+  }, [draftKey, selectedServerId, projects]);
   const {
     choice: projectChoice,
     selectedProject,
@@ -1574,6 +1584,7 @@ function NewWorkspaceScreenReady({
                 draftKey,
                 placement: {
                   creationId: creationDraftId,
+                  sourceDirectory: selectedSourceDirectory ?? undefined,
                   ...(composerSetup
                     ? { composerSetup: WorkspaceDraftTabSetupStorageSchema.parse(composerSetup) }
                     : {}),
@@ -2105,6 +2116,14 @@ function usePluginSetup(input: {
     const saved = useWorkspaceDraftSubmissionStore.getState().getPlacement(identity);
     const currentId = useDraftStore.getState().getDraftCreationId(identity);
     const placement = saved?.creationId === currentId ? saved : undefined;
+    const sameRoot =
+      placement?.sourceDirectory &&
+      project?.hosts.some(
+        (host) =>
+          host.serverId === serverId &&
+          host.projectId === projectId &&
+          host.iconWorkingDir === placement.sourceDirectory,
+      );
     return createNewWorkspaceSetup(
       inputs,
       {
@@ -2112,7 +2131,9 @@ function usePluginSetup(input: {
         syncBaseAttachment: (item) =>
           setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
       },
-      placement,
+      sameRoot && placement && projectId
+        ? { ...placement, target: { serverId, projectId } }
+        : placement,
     );
   });
   useLayoutEffect(() => setup.syncInputs(inputs));

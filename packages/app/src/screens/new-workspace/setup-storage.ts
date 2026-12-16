@@ -17,6 +17,7 @@ const PickerItemSchema = z.discriminatedUnion("kind", [
 
 export const WorkspacePlacementSchema = z.object({
   creationId: z.string(),
+  sourceDirectory: z.string().optional(),
   composerSetup: WorkspaceDraftTabSetupStorageSchema.optional(),
   target: z.object({ serverId: z.string(), projectId: z.string().nullable() }),
   state: z.object({

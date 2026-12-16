@@ -2197,3 +2197,115 @@ it("retains shared completion when another tab's identical retry was not sent", 
   );
   expect(JSON.parse(values!).attempt.outcome).toBe("completed");
 });
+describe("automatic recovery after project re-registration", () => {
+  const original = {
+    ...worktreeRequest,
+    source: { ...worktreeRequest.source, projectId: "project" },
+  };
+  const changed = { ...original, source: { ...original.source, projectId: "new" } };
+  async function setup(unknown = false) {
+    const disk = storage();
+    await creationsFor(disk).submit({
+      ...scope,
+      kind: "workspace",
+      request: original,
+      send: async ({ idempotencyKey, onEvent }) => {
+        onEvent({
+          ...failure({ kind: "workspace", idempotencyKey, unknown }),
+          workspace: handedOffWorkspace,
+        });
+      },
+    });
+    const host = {
+      fetchWorkspace: vi.fn(async (): Promise<typeof handedOffWorkspace | null> => null),
+      listProjects: vi.fn(async () => ({
+        projects: [{ projectRootPath: "/repo", projectId: "new" }],
+      })),
+    };
+    return { disk, host, creations: creationsFor(disk) };
+  }
+  it("replaces a vanished workspace once, retaining the draft and a stable new receipt", async () => {
+    const { disk, host, creations } = await setup();
+    const input = { ...scope, request: changed, host };
+    expect(await creations.workspaceRetry(input)).toEqual({ kind: "create" });
+    const send = vi.fn(async ({ idempotencyKey }: { idempotencyKey: string }) => idempotencyKey);
+    const key = await creations.submit({ ...input, kind: "workspace", send });
+    expect(key).not.toEqual(draftCreationKey(scope.draftId, original));
+    expect(await creationsFor(disk).submit({ ...input, kind: "workspace", send })).toBe(key);
+    expect(host.fetchWorkspace).toHaveBeenCalledWith("workspace-1");
+  });
+  it("reuses a confirmed active placement without cloning it", async () => {
+    const { host, creations } = await setup();
+    const workspace = { ...handedOffWorkspace, projectId: "new" };
+    host.fetchWorkspace.mockResolvedValue(workspace);
+    expect(await creations.workspaceRetry({ ...scope, request: changed, host })).toEqual({
+      kind: "reuse",
+      workspace,
+    });
+  });
+  it("refuses ambiguous catalogs, changed branches and offline lookups", async () => {
+    const { host, creations } = await setup();
+    host.listProjects.mockResolvedValue({
+      projects: ["new", "project"].map((projectId) => ({ projectId, projectRootPath: "/repo" })),
+    });
+    await expect(creations.workspaceRetry({ ...scope, request: changed, host })).rejects.toThrow(
+      "placement",
+    );
+    await expect(
+      creations.workspaceRetry({
+        ...scope,
+        request: { ...changed, source: { ...changed.source, branchName: "elsewhere" } },
+        host,
+      }),
+    ).rejects.toThrow("placement");
+    host.fetchWorkspace.mockRejectedValue(new Error("offline"));
+    await expect(creations.workspaceRetry({ ...scope, request: changed, host })).rejects.toThrow(
+      "offline",
+    );
+  });
+  it("never resets uncertain starts on a missing receipt", async () => {
+    const { host, creations } = await setup(true);
+    const observe = vi.fn(async () => null);
+    await expect(
+      creations.workspaceRetry({ ...scope, request: changed, host, observe }),
+    ).rejects.toBeInstanceOf(DraftCreationOutcomeUnknownError);
+    expect(observe).toHaveBeenCalledOnce();
+    expect(host.fetchWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps the new key when the same project loses its failed workspace", async () => {
+  const disk = storage();
+  const source = { ...worktreeRequest.source, projectId: "project" };
+  const input = { ...scope, request: { ...worktreeRequest, source } };
+  const creations = creationsFor(disk);
+  const first = await creations.submit({
+    ...input,
+    kind: "workspace",
+    send: async ({ onEvent, idempotencyKey }) => {
+      onEvent({
+        ...failure({ kind: "workspace", idempotencyKey, unknown: false }),
+        workspace: handedOffWorkspace,
+      });
+      return idempotencyKey;
+    },
+  });
+  const host = {
+    fetchWorkspace: async () => null,
+    listProjects: async () => ({ projects: [{ projectRootPath: "/repo", projectId: "project" }] }),
+  };
+  expect(await creations.workspaceRetry({ ...input, host })).toEqual({ kind: "create" });
+  const retry = await creations.submit({
+    ...input,
+    kind: "workspace",
+    send: async ({ idempotencyKey }) => idempotencyKey,
+  });
+  expect(retry).not.toBe(first);
+  expect(
+    await creationsFor(disk).submit({
+      ...input,
+      kind: "workspace",
+      send: async ({ idempotencyKey }) => idempotencyKey,
+    }),
+  ).toBe(retry);
+});
