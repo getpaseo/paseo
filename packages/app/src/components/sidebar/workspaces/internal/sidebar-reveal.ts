@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useState } from "react";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   matchesSidebarJumpProject,
@@ -9,6 +10,7 @@ import {
 import { createSidebarRowRevealStore } from "@/components/sidebar/sidebar-list-scroll";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { expandSidebarFold } from "./actions";
+import { useIsSidebarRowSelected } from "./model-provider";
 import type { SidebarProjection, SidebarSection } from "./types";
 
 function findJumpPath(
@@ -25,20 +27,16 @@ function findJumpPath(
     ) {
       return [section];
     }
-    if (
-      jump.kind === "workspace" &&
-      section.leading?.key === jump.key &&
-      section.leading.selected
-    ) {
-      return [section];
+    if (jump.kind === "workspace") {
+      const visible = resolveSidebarGroupVisibility(section.rows, jump.key);
+      if (visible.leading?.key === jump.key || visible.items.some((row) => row.key === jump.key)) {
+        return [section];
+      }
     }
     for (const block of section.body) {
       if (block.kind === "sections") {
         const path = findJumpPath(block.items, jump);
         if (path) return [section, ...path];
-      }
-      if (jump.kind === "workspace" && block.kind === "rows") {
-        if (block.items.some((row) => row.key === jump.key && row.selected)) return [section];
       }
     }
   }
@@ -51,6 +49,9 @@ export function useSidebarWorkspaceReveal(
 ) {
   const active = useRetainedPanelActive();
   const pending = useSidebarJump((state) => (active ? state.pending : null));
+  const workspaceSelected = useIsSidebarRowSelected(
+    pending?.kind === "workspace" ? pending.key : "",
+  );
   const [store] = useState(createSidebarRowRevealStore);
   const expandIfClipped = useCallback(() => {
     if (pending?.kind !== "workspace") return false;
@@ -69,14 +70,17 @@ export function useSidebarWorkspaceReveal(
       return;
     }
     if (!pending) return;
-    const path = findJumpPath(projection.sections, pending);
+    const path =
+      pending.kind === "project" || workspaceSelected
+        ? findJumpPath(projection.sections, pending)
+        : null;
     takeSidebarJump(pending, store, {
       groupMode: useSidebarViewStore.getState().groupMode,
       visibleWorkspaceKey: path && pending.kind === "workspace" ? pending.key : null,
       projectKey: path?.at(-1)?.orderKey ?? undefined,
       expandIfClipped: pending.kind === "workspace" ? expandIfClipped : undefined,
     });
-  }, [active, expandIfClipped, pending, projection, store]);
+  }, [active, expandIfClipped, pending, projection, store, workspaceSelected]);
 
   return store;
 }
