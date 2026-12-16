@@ -2994,6 +2994,9 @@ async function tryFetchWorktreeTrackingRemote(options: {
   headRef: string;
   timeoutMs?: number;
 }): Promise<{ name: string; headRef: string } | undefined> {
+  // The rule is a config mapping, not a fetch result: writing it first keeps the branch tracked
+  // when the fetch times out, where the timeout would otherwise leave nothing to resolve through.
+  await ensureRemoteFetchesBranch(options);
   const result = await runGitCommand(
     [
       "fetch",
@@ -3004,13 +3007,18 @@ async function tryFetchWorktreeTrackingRemote(options: {
       cwd: options.cwd,
       timeout: options.timeoutMs ?? 120_000,
       acceptExitCodes: [0, 1, 128],
+      // Keeps Git's missing-ref wording below stable, whatever the user's locale.
+      envOverlay: { LC_ALL: "C" },
     },
   );
-  if (result.exitCode !== 0) {
-    return undefined;
+  if (result.exitCode === 0) {
+    return { name: options.remoteName, headRef: options.headRef };
   }
-  await ensureRemoteFetchesBranch(options);
-  return { name: options.remoteName, headRef: options.headRef };
+  // The remote branch is gone, and a rule that maps it fails every later fetch of that remote.
+  if (result.stderr.includes("couldn't find remote ref")) {
+    await removePaseoAddedFetchRefspec(options);
+  }
+  return undefined;
 }
 
 async function ensureRemoteFetchesBranch(options: {
@@ -3035,6 +3043,29 @@ async function ensureRemoteFetchesBranch(options: {
   const addedKey = PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY;
   await runGitCommand(["config", "--add", configKey, `+${exactRefspec}`], { cwd: options.cwd });
   await runGitCommand(["config", "--add", addedKey, `+${exactRefspec}`], { cwd: options.cwd });
+}
+
+// Drops the exact rule this module recorded for `headRef`, and nothing else: a clone's own rule
+// carries no record, so a branch the remote no longer has cannot take the clone's mapping with it.
+async function removePaseoAddedFetchRefspec(options: {
+  cwd: string;
+  remoteName: string;
+  headRef: string;
+}): Promise<void> {
+  const exact = `+refs/heads/${options.headRef}:refs/remotes/${options.remoteName}/${options.headRef}`;
+  const { stdout } = await runGitCommand(
+    ["config", "--get-all", PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY],
+    { cwd: options.cwd, acceptExitCodes: [0, 1] },
+  );
+  if (!stdout.split("\n").some((entry) => entry.trim() === exact)) return;
+  await runGitCommand(
+    ["config", "--unset-all", "--fixed-value", `remote.${options.remoteName}.fetch`, exact],
+    { cwd: options.cwd },
+  );
+  await runGitCommand(
+    ["config", "--unset-all", "--fixed-value", PASEO_ADDED_FETCH_REFSPEC_CONFIG_KEY, exact],
+    { cwd: options.cwd },
+  );
 }
 
 // Without the rule Git finds no upstream tracking ref, so a restored branch reinstalls it

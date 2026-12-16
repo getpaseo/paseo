@@ -767,6 +767,36 @@ process.exitCode = 1;`,
     ).toBe("origin/pr-branch");
   });
 
+  it("writes the branch mapping before a restore fetch that never answers", async () => {
+    const worktreePath = await createPrWorktreeOnNarrowClone();
+    await deletePaseoWorktree({ cwd: repoDir, worktreePath, paseoHome });
+    const exactRefspec = "+refs/heads/pr-branch:refs/remotes/origin/pr-branch";
+    expect(gitTry(["config", "--get-all", "remote.origin.fetch"])).not.toContain(exactRefspec);
+
+    const silentRemote = await startSilentRemote();
+    gitAt(["remote", "set-url", "origin", silentRemote.url]);
+    const restoring = createWorktreePrimitive({
+      cwd: repoDir,
+      paseoHome,
+      worktreeSlug: "pr-branch-restored-offline",
+      source: { kind: "restore", branchName: "pr-branch", baseRef: "main" },
+    });
+    try {
+      // A fetch still waiting on the remote confirms nothing, so the mapping has to reach config
+      // before it runs or a timeout takes the branch's tracking with it.
+      await expect
+        .poll(() => gitTry(["config", "--get-all", "remote.origin.fetch"]), { timeout: 5_000 })
+        .toContain(exactRefspec);
+      await silentRemote.close();
+      const restored = await restoring;
+      expect(existsSync(restored.worktreePath)).toBe(true);
+    } finally {
+      await silentRemote.close();
+      await restoring.catch(() => undefined);
+    }
+    expect(gitTry(["config", "--get-all", "remote.origin.fetch"])).toContain(exactRefspec);
+  });
+
   it("leaves the surrounding checkout's rule alone when the deleted worktree lost its .git", async () => {
     await makeNarrowClone(["nested"]);
     gitAt(["branch", "--set-upstream-to", "origin/main", "main"]);
