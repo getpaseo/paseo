@@ -1920,10 +1920,22 @@ describe("checkout_status_request vs checkout_pr_status_request forge hydration"
     git(root, "commit", "-m", "init");
 
     let forgeCalls = 0;
+    let referenceRepoCalls = 0;
     const logger = pino({ level: "silent" });
+    const fakeGithub = {
+      ...createGitHubService(),
+      isAuthenticated: async () => true,
+      invalidate: () => {},
+      getReferenceRepository: async () => {
+        referenceRepoCalls += 1;
+        return null;
+      },
+    };
     const workspaceGitService = new WorkspaceGitServiceImpl({
       logger,
+      paseoHome: join(root, ".paseo"),
       deps: {
+        forgeOverrides: { github: fakeGithub },
         getPullRequestStatus: async () => {
           forgeCalls += 1;
           return {
@@ -1954,7 +1966,7 @@ describe("checkout_status_request vs checkout_pr_status_request forge hydration"
         },
         gitMutation: createGitMutationService({ workspaceGitService, logger }),
         workspaceGitService,
-        github: createGitHubService(),
+        github: fakeGithub,
         checkoutDiffManager: createFakeDiffSubscriber({ cwd: "", files: [], error: null })
           .subscriber,
         gitMetadataGenerator: {
@@ -1973,6 +1985,7 @@ describe("checkout_status_request vs checkout_pr_status_request forge hydration"
       });
 
       expect(forgeCalls).toBe(0);
+      expect(referenceRepoCalls).toBe(0);
       const statusResponse = emitted.find((m) => m.type === "checkout_status_response");
       expect(statusResponse).toMatchObject({
         type: "checkout_status_response",
