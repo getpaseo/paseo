@@ -185,6 +185,51 @@ it("preserves the separator before dot-prefixed folders in plain Windows paths",
   expect(links).not.toContain(String.raw`C:\Work.abc\xyz.md`);
 });
 
+it("keeps backslashes in angle-bracket autolink destinations", () => {
+  const source = String.raw`Open <https://example.com/?path=C:\Work\.abc\xyz.md> now.`;
+  expect(prepareMarkdownSource(source).render()).toBe(source);
+});
+
+function collectLinks(node: ASTNode): string[] {
+  const links: string[] = [];
+  const visit = (current: ASTNode) => {
+    if (current.type === "Link") links.push(String(current.attributes?.url));
+    current.children?.forEach(visit);
+  };
+  visit(node);
+  return links;
+}
+
+// MD4C does not autolink a bare URL whose dot separator is escaped, so prose keeps its separator.
+it.each([
+  String.raw`https://example.com/?path=C:\Work\.abc\xyz.md`,
+  String.raw`http://example.com/?path=C:\Work\.abc\xyz.md`,
+  String.raw`www.example.com/?path=C:\Work\.abc\xyz.md`,
+  String.raw`https://example.com/foo。C:\Work\.abc\xyz.md`,
+  String.raw`(https://example.com/foo)C:\Work\.abc\xyz.md`,
+  String.raw`https://example.com/foo)C:\Work\.abc\xyz.md`,
+])("doubles the dot separator in prose that resembles a bare URL: %s", async (text) => {
+  const source = `Open ${text} now.`;
+  const rendered = prepareMarkdownSource(source).render();
+  const doubled = text.split(String.raw`\.`).join(String.raw`\\.`);
+  expect(rendered).toBe(`Open ${doubled} now.`);
+  const tree = await parseMarkdown(rendered, { latexMath: false });
+  expect(JSON.stringify(tree)).toContain(String.raw`\\.abc`);
+});
+
+it.each([String.raw`C:\Work\https\.hidden\file.md`, String.raw`C:\www.site\.hidden\file.md`])(
+  "preserves dot-folder separators in paths that merely look like URLs: %s",
+  async (path) => {
+    const prepared = prepareMarkdownSource(`Open ${path} now.`);
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render(), { latexMath: false }),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    expect(collectLinks(tree)).toContain(path);
+  },
+);
+
 it("keeps ordinary Markdown escapes outside Windows paths", () => {
   const source = String.raw`Escaped \. and \* stay, while C:\Work\file.md links.`;
   expect(prepareMarkdownSource(source).render()).toBe(source);

@@ -386,21 +386,30 @@ export function prepareMarkdownSource(
     );
     if (text !== slice) edits.push({ start, end, text });
   }
-  function adaptWindowText(start: number, end: number) {
+  function adaptWindowText(start: number, end: number, inAutolink = false) {
     const slice = source.slice(start, end);
     // Leave text that still contains & or ||, or overlaps math, to the
     // existing adaptation. In other prose, double only the backslash
     // before a dot inside an absolute Windows path so that separator
-    // survives Markdown.
+    // survives Markdown. Autolink text is a URI, where a backslash is a
+    // literal and MD4C keeps it in the destination.
     const overlapsMath = mathRanges.some((range) => start < range.end && end > range.start);
     const preserved =
-      httpsOnly || overlapsMath || slice.includes("&") || slice.includes("||")
+      inAutolink || httpsOnly || overlapsMath || slice.includes("&") || slice.includes("||")
         ? slice
         : preserveWindowsDotSeparators(slice);
     if (preserved !== slice) edits.push({ start, end, text: preserved });
     else adaptTextNode(start, end);
   }
-  function visit(node: Nodes, previous?: Nodes) {
+  function isAutolink(node: Nodes): boolean {
+    return (
+      node.type === "link" &&
+      node.children.length === 1 &&
+      node.children[0].type === "text" &&
+      node.children[0].value.replace(/&amp;/g, "&") === node.url
+    );
+  }
+  function visit(node: Nodes, previous?: Nodes, inAutolink = false) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
@@ -421,10 +430,12 @@ export function prepareMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptWindowText(start, end);
+      if (node.type === "text") adaptWindowText(start, end, inAutolink);
     }
     if ("children" in node)
-      node.children.forEach((child, index) => visit(child, node.children[index - 1]));
+      node.children.forEach((child, index) =>
+        visit(child, node.children[index - 1], inAutolink || isAutolink(node)),
+      );
   }
   visit(getTree());
   return {
