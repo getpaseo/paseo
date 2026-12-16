@@ -38,7 +38,7 @@ export interface AgentArchiveReconcilerPorts {
     serverId: string,
   ):
     | (Pick<DaemonClient, "archiveAgent" | "refreshAgent" | "closeItems"> &
-        Partial<Pick<DaemonClient, "unarchiveAgent" | "getLastServerInfoMessage">>)
+        Partial<Pick<DaemonClient, "unarchiveAgent">>)
     | null;
   isConnected(serverId: string): boolean;
   getServerInfo(serverId: string): { features?: { unarchiveAgent?: boolean } } | null | undefined;
@@ -218,7 +218,8 @@ export function createAgentArchiveReconciler(
       return;
     }
 
-    const serverInfo = ports.getServerInfo(serverId) ?? client.getLastServerInfoMessage?.();
+    // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+    const serverInfo = ports.getServerInfo(serverId);
     if (serverInfo?.features?.unarchiveAgent === true && client.unarchiveAgent) {
       await client.unarchiveAgent(agentId);
     } else {
