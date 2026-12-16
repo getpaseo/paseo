@@ -167,6 +167,25 @@ function listed(
 }
 
 describe("command center tabs", () => {
+  it("puts local typo matches after strong results", () => {
+    const exact = workspace("paymetns-exact", { title: "Paymetns" });
+    const prefix = workspace("paymetns-prefix", { title: "Paymetns pipeline" });
+    const substring = workspace("paymetns-substring", { title: "Old multipaymetns" });
+    const typo = workspace("typo-payments", { title: "Payments" });
+    const rows = listed("workspaces", "paymetns", {
+      extraWorkspaces: [typo, substring, prefix, exact],
+    });
+    const strong = listed("workspaces", "paymetns", {
+      extraWorkspaces: [substring, prefix, exact],
+    });
+    expect(
+      rows.filter((row) => [exact.id, prefix.id, substring.id, typo.id].includes(row)),
+    ).toEqual([
+      ...strong.filter((row) => [exact.id, prefix.id, substring.id].includes(row)),
+      typo.id,
+    ]);
+  });
+
   it("All leads with the three most recent workspaces, then actions, before a query", () => {
     expect(listed("all", "")).toEqual([
       "# Recent workspaces",

@@ -1,3 +1,4 @@
+import { createNameTypoMatcher } from "./name-typo";
 import { describe, expect, it } from "vitest";
 import type { CommandCenterWorkspaceAgent, CommandCenterWorkspaceResult } from "./results";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -442,5 +443,43 @@ describe("workspace ranking", () => {
         "old",
       ]);
     });
+  });
+});
+
+describe("workspace and agent typo fallback", () => {
+  it("finds insertions, deletions, substitutions, and adjacent swaps", () => {
+    for (const query of ["paymments", "payents", "paymints", "paymetns", "ledger paymetns"]) {
+      expect(createNameTypoMatcher(query)?.("Payments ledger"), query).toBe(true);
+    }
+  });
+
+  it("does not expand short terms, paths, refs, or names more than one edit away", () => {
+    for (const query of [
+      "cta",
+      "34",
+      "/tmp/paymetns",
+      "feature/paymetns",
+      "#1234",
+      "paxmetns",
+      "ledgar paymetns",
+    ]) {
+      expect(createNameTypoMatcher(query)?.("Payments ledger") ?? false, query).toBe(false);
+    }
+  });
+
+  it("opens the matched agent and leaves branch and host subtitles strict", () => {
+    const opened: string[] = [];
+    const row = workspace({
+      id: "billing",
+      subtitle: "Payments host · feature/payments",
+      agents: [agent("target", "Receipt reconciliation")],
+      opened,
+    });
+    const rank = createWorkspaceRanker();
+    const [match] = rank.typos([row], new Set(), createNameTypoMatcher("recepit")!);
+    expect(match.matchedAgent?.id).toBe("target");
+    match.run();
+    expect(opened).toEqual(["target"]);
+    expect(rank.typos([row], new Set(), createNameTypoMatcher("paymetns")!)).toEqual([]);
   });
 });

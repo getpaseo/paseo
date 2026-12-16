@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { expect } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createIdleAgent, createMockIdleAgent } from "../support/helpers/archive-tab";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 import {
   commandCenterSection,
@@ -350,4 +350,42 @@ test.describe("Compact sidebar inspection", () => {
       await seeded.cleanup();
     }
   });
+});
+
+test("Cmd-K finds an active workspace and its agent through name typos", async ({
+  page,
+}, testInfo) => {
+  const workspace = await seedWorkspace({
+    repoPrefix: "atlas-demo-",
+    title: "Atlas migration",
+  });
+  try {
+    const agent = await createMockIdleAgent(workspace.client, {
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      title: "Receipt reconciliation",
+    });
+    await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
+    const panel = await openCommandCenter(page);
+    await selectCommandCenterTab(panel, "Workspaces");
+    const field = panel.getByTestId("command-center-input");
+    const row = panel.getByTestId(
+      `command-center-workspace-${getServerId()}:${workspace.workspaceId}`,
+    );
+
+    await field.fill("Atals");
+    await expect(row).toContainText("Atlas migration");
+    await panel.screenshot({ path: testInfo.outputPath("workspace-typo.png") });
+
+    await field.fill("Recepit");
+    await expect(row.getByTestId("command-center-workspace-agent")).toHaveText(
+      "Receipt reconciliation",
+    );
+    await panel.screenshot({ path: testInfo.outputPath("agent-title-typo.png") });
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeHidden();
+    await expectAgentTabActive(page, agent.id);
+  } finally {
+    await workspace.cleanup();
+  }
 });
