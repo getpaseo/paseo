@@ -22,8 +22,14 @@ const PNG_1X1 = Buffer.from([
   0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
 ]);
 const PNG_1X1_ALT = Buffer.concat([PNG_1X1, Buffer.from([1])]);
-const PNG_1X1_ICON = { data: PNG_1X1.toString("base64"), mimeType: "image/png" };
-const PNG_1X1_ALT_ICON = { data: PNG_1X1_ALT.toString("base64"), mimeType: "image/png" };
+const PNG_1X1_ICON = {
+  data: PNG_1X1.toString("base64"),
+  mimeType: "image/png",
+};
+const PNG_1X1_ALT_ICON = {
+  data: PNG_1X1_ALT.toString("base64"),
+  mimeType: "image/png",
+};
 
 const cleanup: Array<() => Promise<void>> = [];
 
@@ -138,27 +144,36 @@ describe("ProjectIconStore and ProjectIconReader", () => {
 
     await target.set({ type: "upload", data: ico.toString("base64") });
 
-    const expected = { data: largePng.toString("base64"), mimeType: "image/png" };
+    const expected = {
+      data: largePng.toString("base64"),
+      mimeType: "image/png",
+    };
     await expect(target.read()).resolves.toEqual(expected);
 
+    let storedBytes: Buffer | null = null;
     const restarted = new ProjectIconStore({
       paseoHome: target.paseoHome,
       readCustomIconFile: async (path) => {
-        const bytes = await readFile(path);
-        expect(bytes).toEqual(largePng);
-        return bytes;
+        storedBytes = await readFile(path);
+        return storedBytes;
       },
     });
     expect((await restarted.getSnapshot(target.record())).icon).toEqual(expected);
+    expect(storedBytes).toEqual(largePng);
   });
 
   it("unwraps a previously cached PNG-bearing ICO file on read", async () => {
     const png32 = pngWithSize(32);
     const ico = makeIco([{ width: 32, height: 32, payload: png32 }]);
-    const target = await createProjectFixture({ readCustomIconFile: async () => ico });
+    const target = await createProjectFixture({
+      readCustomIconFile: async () => ico,
+    });
     target.setRecord({ ...target.record(), customIconRevision: "legacy" });
     const snapshot = await target.snapshot();
-    expect(snapshot.icon).toEqual({ data: png32.toString("base64"), mimeType: "image/png" });
+    expect(snapshot.icon).toEqual({
+      data: png32.toString("base64"),
+      mimeType: "image/png",
+    });
     await target.set({ type: "upload", data: png32.toString("base64") });
     expect((await target.snapshot()).revision).toBe(snapshot.revision);
   });
@@ -214,9 +229,15 @@ describe("ProjectIconStore and ProjectIconReader", () => {
     const sessionA = new ProjectIconReader(freshStore);
     const sessionB = new ProjectIconReader(freshStore);
 
-    await expect(sessionA.snapshot(target.record())).resolves.toMatchObject({ icon: PNG_1X1_ICON });
-    await expect(sessionB.snapshot(target.record())).resolves.toMatchObject({ icon: PNG_1X1_ICON });
-    await expect(sessionA.snapshot(target.record())).resolves.toMatchObject({ icon: PNG_1X1_ICON });
+    await expect(sessionA.snapshot(target.record())).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
+    await expect(sessionB.snapshot(target.record())).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
+    await expect(sessionA.snapshot(target.record())).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
     expect(freshStoreReads).toBe(1);
   });
 
@@ -451,7 +472,10 @@ describe("ProjectIconStore and ProjectIconReader", () => {
 
   it("caches missing and corrupt custom icons, but retries after transient custom icon read errors", async () => {
     const target = await createProjectFixture();
-    const stored = await target.set({ type: "upload", data: PNG_1X1.toString("base64") });
+    const stored = await target.set({
+      type: "upload",
+      data: PNG_1X1.toString("base64"),
+    });
 
     // 1. Transient read failure (EIO) returns no-icon without poisoning cache; next call recovers.
     let transientReads = 0;
@@ -518,8 +542,13 @@ describe("ProjectIconStore and ProjectIconReader", () => {
 
   it("drops the stored image and invalidates cache when the project is removed", async () => {
     const target = await createProjectFixture();
-    const stored = await target.set({ type: "upload", data: PNG_1X1.toString("base64") });
-    await expect(target.store.getSnapshot(stored)).resolves.toMatchObject({ icon: PNG_1X1_ICON });
+    const stored = await target.set({
+      type: "upload",
+      data: PNG_1X1.toString("base64"),
+    });
+    await expect(target.store.getSnapshot(stored)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
 
     await target.remove();
 
@@ -547,8 +576,13 @@ describe("ProjectIconStore and ProjectIconReader", () => {
     expect(afterMove.icon).toEqual(PNG_1X1_ALT_ICON);
 
     // Changing customIconRevision bypasses the custom cache immediately.
-    const stored = await target.set({ type: "upload", data: PNG_1X1.toString("base64") });
-    await expect(target.store.getSnapshot(stored)).resolves.toMatchObject({ icon: PNG_1X1_ICON });
+    const stored = await target.set({
+      type: "upload",
+      data: PNG_1X1.toString("base64"),
+    });
+    await expect(target.store.getSnapshot(stored)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
     // Overwrite disk with new bytes under a new revision (simulating external state update).
     const otherStore = new ProjectIconStore({ paseoHome: target.paseoHome });
     const updatedExternal = await otherStore.setCustomIcon({
@@ -688,8 +722,12 @@ describe("ProjectIconStore and ProjectIconReader", () => {
     const updatedA = await saveAPromise;
 
     // Cache entries stay strictly isolated between storeA and storeB.
-    await expect(storeA.getSnapshot(updatedA)).resolves.toMatchObject({ icon: PNG_1X1_ICON });
-    await expect(storeB.getSnapshot(updatedB)).resolves.toMatchObject({ icon: PNG_1X1_ALT_ICON });
+    await expect(storeA.getSnapshot(updatedA)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
+    await expect(storeB.getSnapshot(updatedB)).resolves.toMatchObject({
+      icon: PNG_1X1_ALT_ICON,
+    });
   });
 
   it("skips symlinked icon candidates pointing into daemon state in snapshots", async () => {
@@ -766,7 +804,9 @@ describe("ProjectIconStore and ProjectIconReader", () => {
       updatedAt: "2026-07-22T12:00:00.000Z",
     });
 
-    await expect(ownerReader.snapshot(record)).resolves.toMatchObject({ icon: PNG_1X1_ICON });
+    await expect(ownerReader.snapshot(record)).resolves.toMatchObject({
+      icon: PNG_1X1_ICON,
+    });
     await expect(ownerReader.read(record)).resolves.toEqual(PNG_1X1_ICON);
 
     // Scoped reader sharing the same store must NOT receive the owner's daemon-state icon.

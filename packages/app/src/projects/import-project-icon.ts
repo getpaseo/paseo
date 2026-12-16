@@ -4,6 +4,14 @@ import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 const MAX_ICON_BYTES = 512 * 1024;
 const MAX_HTML_BYTES = 512 * 1024;
 const MAX_ICON_CANDIDATES = 8;
+const SUPPORTED_ICON_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+]);
 
 type UploadSource = Extract<ProjectIconSource, { type: "upload" }>;
 type FetchIcon = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -84,7 +92,10 @@ export async function importProjectIconFromUrl(
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
 
   if (!contentType.includes("text/html")) {
-    return { type: "upload", data: (await readBytes(response, MAX_ICON_BYTES)).toString("base64") };
+    return {
+      type: "upload",
+      data: (await readBytes(response, MAX_ICON_BYTES)).toString("base64"),
+    };
   }
 
   const html = (await readBytes(response, MAX_HTML_BYTES)).toString("utf8");
@@ -92,6 +103,14 @@ export async function importProjectIconFromUrl(
   for (const candidate of iconCandidates(html, url)) {
     try {
       const iconResponse = await fetchOk(fetchIcon, candidate);
+      const iconType = iconResponse.headers
+        .get("content-type")
+        ?.split(";")[0]
+        ?.trim()
+        .toLowerCase();
+      if (iconType?.startsWith("image/") && !SUPPORTED_ICON_TYPES.has(iconType)) {
+        throw new Error("Unsupported icon format");
+      }
       return {
         type: "upload",
         data: (await readBytes(iconResponse, MAX_ICON_BYTES)).toString("base64"),

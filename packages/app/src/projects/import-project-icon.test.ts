@@ -14,7 +14,10 @@ describe("project icon URL import", () => {
       response(IMAGE.buffer, "image/png"),
     );
 
-    expect(source).toEqual({ type: "upload", data: Buffer.from(IMAGE).toString("base64") });
+    expect(source).toEqual({
+      type: "upload",
+      data: Buffer.from(IMAGE).toString("base64"),
+    });
   });
 
   it("fetches a website icon on the client and returns an upload payload", async () => {
@@ -78,6 +81,32 @@ describe("project icon URL import", () => {
       "https://example.com/",
       "https://example.com/missing.png",
       "https://example.com/custom.ico?v=1",
+    ]);
+    expect(source.type).toBe("upload");
+  });
+
+  it("skips preferred icons in formats the daemon rejects and falls back to .ico", async () => {
+    const requested: string[] = [];
+    const source = await importProjectIconFromUrl("https://example.com", async (input) => {
+      const url = input.toString();
+      requested.push(url);
+      if (url === "https://example.com/") {
+        return response(
+          [
+            '<link rel="icon" type="image/x-icon" href="/favicon.ico">',
+            '<link rel="icon" type="image/avif" href="/icon.avif">',
+          ].join(""),
+          "text/html",
+        );
+      }
+      if (url.endsWith(".avif")) return response(IMAGE.buffer, "image/avif");
+      return response(IMAGE.buffer, "image/x-icon");
+    });
+
+    expect(requested).toEqual([
+      "https://example.com/",
+      "https://example.com/icon.avif",
+      "https://example.com/favicon.ico",
     ]);
     expect(source.type).toBe("upload");
   });

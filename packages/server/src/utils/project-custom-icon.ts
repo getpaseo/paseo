@@ -8,9 +8,9 @@ import { writeFileAtomic } from "../server/atomic-file.js";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../server/workspace-registry.js";
 import {
-  extractIcoPngFrame,
   getImageDimensions,
   getProjectIcon,
+  unwrapIcoPngFrame,
   type ProjectIcon,
 } from "./project-icon.js";
 
@@ -247,7 +247,11 @@ export class ProjectIconStore {
     const existing = this.cache.get(input.projectId)?.[slot];
     if (
       existing &&
-      this.isReusableAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
+      this.isReusableAutomaticEntry({
+        entry: existing,
+        rootPath: input.rootPath,
+        nowMs,
+      })
     ) {
       return existing.promise;
     }
@@ -307,7 +311,10 @@ export class ProjectIconStore {
           expectedEntry: input.entry,
         });
       }
-      return { icon: null, revision: `custom:none:${input.customIconRevision}` };
+      return {
+        icon: null,
+        revision: `custom:none:${input.customIconRevision}`,
+      };
     }
   }
 
@@ -322,7 +329,9 @@ export class ProjectIconStore {
       const daemonState = input.allowDaemonState
         ? this.ownerDaemonState
         : this.restrictedDaemonState;
-      const icon = await this.loadAutomaticIcon(input.rootPath, { daemonState });
+      const icon = await this.loadAutomaticIcon(input.rootPath, {
+        daemonState,
+      });
       input.entry.loadedAtMs = this.now();
       if (this.automaticIconTtlMs <= 0) {
         this.clearBucketSlot({
@@ -483,19 +492,15 @@ function validateIcon(buffer: Buffer): { bytes: Buffer; icon: ProjectIcon } {
   if (buffer.length === 0 || buffer.length > MAX_ICON_BYTES) {
     throw new InvalidProjectIconError(ICON_TOO_LARGE_ERROR);
   }
-  let mimeType = detectMimeType(buffer);
-  if (!mimeType) throw new InvalidProjectIconError("Unsupported or invalid icon file");
-  let normalized = buffer;
-  if (mimeType === "image/x-icon") {
-    const pngFrame = extractIcoPngFrame(buffer);
-    if (pngFrame) {
-      normalized = pngFrame;
-      mimeType = "image/png";
-    }
-  }
+  const detected = detectMimeType(buffer);
+  if (!detected) throw new InvalidProjectIconError("Unsupported or invalid icon file");
+  const { buffer: normalized, mimeType } = unwrapIcoPngFrame(buffer, detected);
   const size = getImageDimensions(normalized, mimeType);
   if (!size || size.width <= 0 || size.width !== size.height || size.width > 1024) {
     throw new InvalidProjectIconError("Icon must be a square image up to 1024×1024");
   }
-  return { bytes: normalized, icon: { data: normalized.toString("base64"), mimeType } };
+  return {
+    bytes: normalized,
+    icon: { data: normalized.toString("base64"), mimeType },
+  };
 }
