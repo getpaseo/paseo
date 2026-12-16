@@ -1495,6 +1495,19 @@ export class Session {
       emit: (message) => this.emit(message),
       enrichAgentPayload: (payload) => this.enrichAgentPayload(payload),
       buildStoredAgentPayload: (record) => this.buildStoredAgentPayload(record),
+      resolveLatestAgentPayload: async (agentId) => {
+        const stored = await this.agentStorage.get(agentId);
+        if (!stored) {
+          return null;
+        }
+        if (!stored.archivedAt) {
+          const live = this.agentManager.getAgent(agentId);
+          if (live?.config) {
+            return this.buildAgentPayload(live);
+          }
+        }
+        return this.buildStoredAgentPayload(stored);
+      },
       isProviderVisibleToClient: (provider) => this.isProviderVisibleToClient(provider),
       buildProjectPlacementForWorkspaceId: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
@@ -4429,14 +4442,21 @@ export class Session {
     this.sessionLogger.info({ agentId, requestId }, `Unarchiving agent ${agentId}`);
 
     try {
-      const didUnarchive = await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
+      const preRecord = await this.agentStorage.get(agentId);
+      const preLiveAgent = this.agentManager.getAgent(agentId);
+      if ((!preRecord && !preLiveAgent) || preLiveAgent?.internal || preRecord?.internal) {
+        throw new Error(`Unknown agent '${agentId}'`);
+      }
+
+      await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
       const record = await this.agentStorage.get(agentId);
       const liveAgent = this.agentManager.getAgent(agentId);
-      if (!record && !liveAgent) {
-        throw new Error(`Agent not found: ${agentId}`);
+      if ((!record && !liveAgent) || liveAgent?.internal || record?.internal) {
+        throw new Error(`Unknown agent '${agentId}'`);
       }
-      if (didUnarchive && record && !record.internal) {
-        // Wait for queued upsert broadcasts so agent.unarchive.response lands after them.
+      if (record && !record.internal) {
+        // Wait for any queued agent_update (including from a concurrent unarchive) so
+        // agent.unarchive.response lands after the upsert.
         await this.agentUpdates.flushAgentUpdates(agentId);
       }
 

@@ -344,4 +344,72 @@ describe("ProviderSubagentStore", () => {
     await timeline.close();
     database.close();
   });
+
+  test("archiveFinished supports subagentIds filtering, non-null parentSubagentId scoping, and deleteParent cleans up archived children", async () => {
+    const dbPath = nextTestDatabasePath();
+    const database = openTestTimelineDatabase(dbPath);
+    const timeline = new AgentTimeline(new SqliteTimelineBackend(database));
+    const subagents = new ProviderSubagentStore(timeline);
+
+    await subagents.apply("parent-1", "claude", {
+      type: "upsert",
+      id: "root-done",
+      title: "Root Done",
+      status: "completed",
+      timestamp: "2026-12-16T01:00:00.000Z",
+    });
+    await subagents.apply("parent-1", "claude", {
+      type: "upsert",
+      id: "child-done-1",
+      title: "Nested Done 1",
+      parentSubagentId: "root-done",
+      status: "completed",
+      timestamp: "2026-12-16T01:00:01.000Z",
+    });
+    await subagents.apply("parent-1", "claude", {
+      type: "upsert",
+      id: "child-done-2",
+      title: "Nested Done 2",
+      parentSubagentId: "root-done",
+      status: "completed",
+      timestamp: "2026-12-16T01:00:02.000Z",
+    });
+    await subagents.apply("parent-1", "claude", {
+      type: "upsert",
+      id: "child-running",
+      title: "Nested Running",
+      parentSubagentId: "root-done",
+      status: "running",
+      timestamp: "2026-12-16T01:00:03.000Z",
+    });
+
+    // Scope by both parentSubagentId and subagentIds.
+    const targeted = await subagents.archiveFinished("parent-1", {
+      parentSubagentId: "root-done",
+      subagentIds: ["child-done-1", "child-running"],
+      archivedAt: "2026-12-16T02:00:00.000Z",
+    });
+    expect(targeted.archived).toEqual([
+      { subagentId: "child-done-1", archivedAt: "2026-12-16T02:00:00.000Z" },
+    ]);
+    expect(targeted.skippedIds).toEqual(["child-running"]);
+    expect((await subagents.list("parent-1")).map((c) => c.id)).toEqual([
+      "root-done",
+      "child-done-2",
+      "child-running",
+    ]);
+
+    // deleteParent removes both active and archived children and emits remove for each.
+    const removals = await subagents.deleteParent("parent-1");
+    expect(removals.map((event) => event.subagentId)).toEqual([
+      "root-done",
+      "child-done-1",
+      "child-done-2",
+      "child-running",
+    ]);
+    expect(await subagents.list("parent-1", { includeArchived: true })).toEqual([]);
+
+    await timeline.close();
+    database.close();
+  });
 });

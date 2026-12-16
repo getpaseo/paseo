@@ -105,6 +105,9 @@ function buildHarness() {
   let providerVisible: (provider: string) => boolean = () => true;
   let buildAgentPayloadError: Error | null = null;
   let enrichProjectedPayload = false;
+  let resolveLatestAgentPayloadOverride:
+    | ((agentId: string) => Promise<AgentSnapshotPayload | null>)
+    | null = null;
   const directorySync = new DirectorySyncService("test-generation");
 
   const service = createAgentUpdatesService({
@@ -130,6 +133,16 @@ function buildHarness() {
       const payload = payloadById.get(record.id);
       if (!payload) {
         throw new Error(`no payload registered for ${record.id}`);
+      }
+      return payload;
+    },
+    resolveLatestAgentPayload: async (agentId) => {
+      if (resolveLatestAgentPayloadOverride) {
+        return resolveLatestAgentPayloadOverride(agentId);
+      }
+      const payload = payloadById.get(agentId);
+      if (!payload) {
+        throw new Error(`no payload registered for ${agentId}`);
       }
       return payload;
     },
@@ -175,6 +188,11 @@ function buildHarness() {
     },
     useProjectedPayload() {
       enrichProjectedPayload = true;
+    },
+    setResolveLatestAgentPayload(
+      resolver: (agentId: string) => Promise<AgentSnapshotPayload | null>,
+    ) {
+      resolveLatestAgentPayloadOverride = resolver;
     },
     failBuildAgentPayload(error: Error) {
       buildAgentPayloadError = error;
@@ -950,4 +968,73 @@ test("serializes emitStoredRecord behind an in-flight forwardLiveAgent via liveA
     { kind: "upsert", agent: livePayload, project: makeProject() },
     { kind: "remove", agentId: "a" },
   ]);
+});
+
+test("emitStoredRecord resolves latest state inside liveAgentUpdateTails and never overwrites an unarchive with stale remove", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: [] });
+
+  const unarchivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: null,
+  });
+  h.register(unarchivedPayload);
+
+  let current = unarchivedPayload;
+  h.setResolveLatestAgentPayload(async () => current);
+
+  const slowQueued = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowQueued.promise);
+  const inFlight = h.service.forwardLiveAgent(h.managed("a"));
+  const staleArchiveEmit = h.service.emitStoredRecord({
+    ...h.stored("a"),
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+
+  slowQueued.resolve(unarchivedPayload);
+  const [_, returnedPayload] = await Promise.all([inFlight, staleArchiveEmit]);
+
+  expect(returnedPayload.archivedAt).toBeNull();
+  expect(h.agentUpdates()).toEqual([
+    { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
+    { kind: "upsert", agent: unarchivedPayload, project: makeProject() },
+  ]);
+});
+
+test("forwardStoredAgent resolves latest state inside liveAgentUpdateTails and emits remove after intervening archive", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
+  h.service.flushBootstrapped("sub", { snapshotAgentIds: ["a"] });
+
+  const activePayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: null,
+  });
+  const archivedPayload = makeAgentPayload({
+    id: "a",
+    workspaceId: "ws-1",
+    status: "closed",
+    archivedAt: "2026-03-02T00:00:00.000Z",
+  });
+  h.register(activePayload);
+
+  let current = activePayload;
+  h.setResolveLatestAgentPayload(async () => current);
+
+  const slowQueued = deferred<AgentSnapshotPayload>();
+  h.queuePayloadBuilds(slowQueued.promise);
+  const inFlight = h.service.forwardLiveAgent(h.managed("a"));
+  const staleForwardStored = h.service.forwardStoredAgent(h.stored("a"));
+
+  // Storage transitions to archived before either queued update publishes.
+  current = archivedPayload;
+  slowQueued.resolve(archivedPayload);
+  await Promise.all([inFlight, staleForwardStored]);
+
+  expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
 });

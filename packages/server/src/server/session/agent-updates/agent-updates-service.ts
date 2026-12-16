@@ -87,6 +87,8 @@ export interface AgentUpdatesServiceDeps {
   emit(message: SessionOutboundMessage): void;
   enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload>;
   buildStoredAgentPayload(record: StoredAgentRecord): AgentSnapshotPayload;
+  /** Resolve current live/stored payload when publishing a stored snapshot inside `liveAgentUpdateTails`. */
+  resolveLatestAgentPayload?(agentId: string): Promise<AgentSnapshotPayload | null>;
   isProviderVisibleToClient(provider: string): boolean;
   buildProjectPlacementForWorkspaceId(workspaceId: string): Promise<ProjectPlacementPayload | null>;
   resolveWorkspacePlacement?(workspaceId: string): Promise<{
@@ -410,10 +412,23 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     }
   }
 
+  async function resolveStoredPayload(
+    record: StoredAgentRecord,
+  ): Promise<AgentSnapshotPayload | null> {
+    if (deps.resolveLatestAgentPayload) {
+      return deps.resolveLatestAgentPayload(record.id);
+    }
+    return deps.buildStoredAgentPayload(record);
+  }
+
   async function emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload> {
-    const payload = deps.buildStoredAgentPayload(record);
-    await enqueueAgentUpdate(record.id, () => publishPayload(payload));
-    return payload;
+    let emittedPayload: AgentSnapshotPayload | null = null;
+    await enqueueAgentUpdate(record.id, async () => {
+      emittedPayload = await resolveStoredPayload(record);
+      if (!emittedPayload) return;
+      await publishPayload(emittedPayload);
+    });
+    return emittedPayload ?? deps.buildStoredAgentPayload(record);
   }
 
   function triggerWorkspaceUpdate(workspaceId: string): Promise<void> {
@@ -428,10 +443,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   }
 
   async function emitAgentPayload(
-    projectPayload: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
+    projectPayload: () => AgentSnapshotPayload | null | Promise<AgentSnapshotPayload | null>,
   ): Promise<void> {
     try {
-      if (hasSubscription()) await publishPayload(await projectPayload());
+      if (!hasSubscription()) return;
+      const payload = await projectPayload();
+      if (payload) await publishPayload(payload);
     } catch (error) {
       deps.logger.error({ err: error }, "Failed to emit agent update");
     }
@@ -455,7 +472,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   function forwardWithWorkspaceUpdate(
     agentId: string,
     workspaceId: string | undefined,
-    projectPayload: () => AgentSnapshotPayload | Promise<AgentSnapshotPayload>,
+    projectPayload: () => AgentSnapshotPayload | null | Promise<AgentSnapshotPayload | null>,
   ): Promise<void> {
     if (!hasSubscription()) {
       return workspaceId ? triggerWorkspaceUpdate(workspaceId) : Promise.resolve();
@@ -485,7 +502,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
   function forwardStoredAgent(record: StoredAgentRecord): Promise<void> {
     if (!hasSubscription() && !record.workspaceId) return Promise.resolve();
     return forwardWithWorkspaceUpdate(record.id, record.workspaceId, () =>
-      deps.buildStoredAgentPayload(record),
+      resolveStoredPayload(record),
     );
   }
 

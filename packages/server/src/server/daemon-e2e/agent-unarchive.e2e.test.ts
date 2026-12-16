@@ -95,7 +95,7 @@ test("unarchiveAgent restores an archived agent without close/respawn/history-re
 
     // Unknown agent returns an error.
     await expect(client.unarchiveAgent("00000000-0000-4000-8000-000000000404")).rejects.toThrow(
-      /not found/i,
+      /unknown agent/i,
     );
 
     const providers: Array<{ provider: "codex" | "claude" | "opencode"; nativeArchive: boolean }> =
