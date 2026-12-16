@@ -435,7 +435,7 @@ describe("AgentManager provider switching", () => {
   });
 
   it("restores the chat when a previous native session can no longer be restored", async () => {
-    const { cwd, manager, claude, codex } = createHarness();
+    const { cwd, manager, storage, claude, codex } = createHarness();
     const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
     await runAndWaitIdle(manager, created.id, "First", "msg-1");
     const toCodex = await manager.switchAgentProvider(created.id, {
@@ -445,12 +445,13 @@ describe("AgentManager provider switching", () => {
     });
     await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
     await manager.archiveAgent(created.id);
+    expect((await storage.get(created.id))?.archivedAt).toEqual(expect.any(String));
     claude.failUnarchiveSessionIds.add("claude-sess-1");
 
     await manager.unarchiveSnapshot(created.id);
 
     expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
-    expect((await manager.getAgent(created.id))?.archivedAt ?? null).toBeNull();
+    expect(await storage.get(created.id)).toMatchObject({ archivedAt: null });
   });
 
   it("keeps the original session live and leaves no switch marker when target creation fails", async () => {
