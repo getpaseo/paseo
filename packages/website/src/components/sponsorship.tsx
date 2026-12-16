@@ -371,13 +371,11 @@ function SponsorLogo({ sponsor, className }: { sponsor: Sponsor; className: stri
 function SponsorLink({
   sponsor,
   surface,
-  title,
   className,
   children,
 }: {
   sponsor: Sponsor;
   surface: SponsorSurface;
-  title?: string;
   className: string;
   children: React.ReactNode;
 }) {
@@ -386,7 +384,6 @@ function SponsorLink({
       href={sponsorHref(sponsor, "website", surface)}
       target="_blank"
       rel="noopener noreferrer"
-      title={title}
       className={className}
     >
       {children}
@@ -419,14 +416,55 @@ const SHOWCASE_TEXT_CLASS = "mt-3.5 text-sm leading-normal text-pretty text-mute
 const SHOWCASE_META_CLASS =
   "mt-auto flex items-center gap-1.5 pt-5 font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text";
 
+const SHOWCASE_COLUMNS = 4;
+
+const INVITE_LAYOUT = {
+  cell: {
+    link: SHOWCASE_CELL_CLASS,
+    lead: "flex flex-col items-start",
+    icon: "size-8",
+    label: SHOWCASE_TEXT_CLASS,
+    meta: SHOWCASE_META_CLASS,
+  },
+  strip: {
+    link: `group col-span-full flex flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-background px-7 py-4 transition-colors hover:bg-card ${CELL_FOCUS_CLASS}`,
+    lead: "flex items-center gap-3",
+    icon: "size-5",
+    label:
+      "whitespace-nowrap text-sm text-muted-foreground transition-colors group-hover:text-foreground",
+    meta: "flex items-center gap-1.5 whitespace-nowrap font-mono text-[11px] text-extra-muted-foreground transition-colors group-hover:text-accent-text",
+  },
+} as const;
+
+/** The homepage's link to an open spot: a grid cell, or a strip across the whole grid. */
+function SponsorInvite({ layout, open }: { layout: keyof typeof INVITE_LAYOUT; open: number }) {
+  const { t } = useTranslation();
+  const localize = useLocalizePath();
+  const style = INVITE_LAYOUT[layout];
+  return (
+    <a href={localize("/sponsor#spot")} className={style.link}>
+      <span className={style.lead}>
+        <SpotIcon className={`${style.icon} text-tick`} />
+        <span className={style.label}>{t("sponsor.becomeSponsor")}</span>
+      </span>
+      <span className={style.meta}>
+        {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
+        <ArrowRight aria-hidden="true" className="size-3" />
+      </span>
+    </a>
+  );
+}
+
 /**
- * The homepage's company sponsors, then one cell inviting the next sponsor while any
- * spot is open. The invite is a single cell, however many spots are open.
+ * The homepage's company sponsors, then one invite to the next sponsor while any spot is
+ * open, however many spots are open. The invite closes a partial row as a cell; when the
+ * sponsors fill their rows it becomes a strip across the grid instead of starting a row alone.
  */
 export function SponsorShowcase() {
   const { t } = useTranslation();
   const localize = useLocalizePath();
   const open = openSpotCount();
+  const sponsorsFillTheirRows = SPONSORS.length % SHOWCASE_COLUMNS === 0;
   return (
     <section aria-labelledby="sponsors-heading">
       <div className="mb-7 flex items-center justify-between gap-4">
@@ -455,27 +493,14 @@ export function SponsorShowcase() {
           </SponsorLink>
         ))}
         {open > 0 ? (
-          <a href={localize("/sponsor#spot")} className={SHOWCASE_CELL_CLASS}>
-            <SpotIcon className="size-8 text-tick" />
-            <span className={SHOWCASE_TEXT_CLASS}>{t("sponsor.becomeSponsor")}</span>
-            <span className={SHOWCASE_META_CLASS}>
-              {t("sponsor.company.spotsOpen", { open, count: SPONSOR_SPOT_COUNT })}
-              <ArrowRight aria-hidden="true" className="size-3" />
-            </span>
-          </a>
+          <SponsorInvite layout={sponsorsFillTheirRows ? "strip" : "cell"} open={open} />
         ) : null}
       </HairlineGrid>
     </section>
   );
 }
 
-/** One column per sponsor on desktop, so the band never wraps into a ragged row. */
-const BAND_LAYOUT =
-  SPONSORS.length > 3
-    ? { list: "grid-cols-2 gap-x-6 md:grid-cols-4", logo: "h-7 md:h-[30px]" }
-    : { list: "grid-cols-1 gap-x-8 sm:grid-cols-3", logo: "h-7 sm:h-9" };
-
-/** The band above a page's footer: each sponsor's logo and description. */
+/** The band above a page's footer: each sponsor's logo and description, four to a row. */
 export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
   const { t } = useTranslation();
   const localize = useLocalizePath();
@@ -497,7 +522,7 @@ export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
           <QuietLink href={localize("/sponsor#spot")}>{t("sponsor.becomeSponsor")}</QuietLink>
         ) : null}
       </div>
-      <ul className={`grid items-start gap-y-7 ${BAND_LAYOUT.list}`}>
+      <ul className="grid grid-cols-2 items-start gap-x-6 gap-y-[26px] md:grid-cols-4">
         {SPONSORS.map((sponsor) => (
           <li key={sponsor.url} className="min-w-0">
             <SponsorLink
@@ -505,51 +530,14 @@ export function SponsorsSection({ surface }: { surface: SponsorSurface }) {
               surface={surface}
               className={`block w-fit opacity-85 transition-opacity hover:opacity-100 ${LINK_FOCUS_CLASS}`}
             >
-              <SponsorLogo sponsor={sponsor} className={BAND_LAYOUT.logo} />
+              <SponsorLogo sponsor={sponsor} className="h-6" />
             </SponsorLink>
-            <p className="mt-1.5 max-w-72 text-xs text-pretty text-muted-foreground">
+            <p className="mt-[7px] max-w-72 text-xs leading-[1.45] text-pretty text-muted-foreground">
               {sponsor.description}
             </p>
           </li>
         ))}
       </ul>
     </section>
-  );
-}
-
-/** Logos only, under the docs outline, where they stay on screen while the reader scrolls. */
-export function SponsorsRail() {
-  const { t } = useTranslation();
-  const localize = useLocalizePath();
-  const labelId = React.useId();
-  return (
-    <div
-      role="group"
-      aria-labelledby={labelId}
-      className="shrink-0 pt-1 pr-4 pb-8 pl-3 first:pt-[42px]"
-    >
-      <div id={labelId} className="mb-3.5 text-xs font-medium text-muted-foreground">
-        {t("sponsor.sponsors")}
-      </div>
-      <ul className="flex flex-col items-start gap-3.5">
-        {SPONSORS.map((sponsor) => (
-          <li key={sponsor.url}>
-            <SponsorLink
-              sponsor={sponsor}
-              surface="docs-toc"
-              title={sponsor.description}
-              className={`block opacity-75 transition-opacity hover:opacity-100 focus-visible:opacity-100 ${LINK_FOCUS_CLASS}`}
-            >
-              <SponsorLogo sponsor={sponsor} className="h-[22px]" />
-            </SponsorLink>
-          </li>
-        ))}
-      </ul>
-      {openSpotCount() > 0 ? (
-        <QuietLink href={localize("/sponsor#spot")} className="mt-4">
-          {t("sponsor.becomeSponsor")}
-        </QuietLink>
-      ) : null}
-    </div>
   );
 }

@@ -9,6 +9,7 @@ export default function contribute(server: PluginServerContext) {
     icon: "icon.svg",
     provider: "codex",
     providers: ["codex", "opencode", "pi"],
+    locatorEnvKeys: ["CODEX_HOME", "OPENCODE_DB", "PI_CODING_AGENT_DIR"],
     input: inputSchema,
     discover: (scope) => discover(scope),
     fetch: fetchUsage,

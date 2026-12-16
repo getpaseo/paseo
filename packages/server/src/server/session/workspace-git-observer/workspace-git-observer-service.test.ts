@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type pino from "pino";
 import { describe, expect, test } from "vitest";
-import type { FileObserver } from "../../file-explorer/observer.js";
+import type { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import type { WorkspaceDescriptorPayload } from "../../messages.js";
 import type {
   WorkspaceGitListener,
@@ -15,10 +15,9 @@ import { createWorkspaceGitObserverService } from "./workspace-git-observer-serv
 const WS1 = resolve("/repo/ws1");
 const WS2 = resolve("/repo/ws2");
 
-// The service reads only WorkspaceGitService.registerWorkspace plus a handful of injected
-// session callbacks. The harness below implements exactly that slice as in-memory adapters:
-// registerWorkspace captures the per-cwd listener so a test can drive a git snapshot, and the
-// callbacks are capture-arrays. No mocks — the seams are the injected ports.
+// The service reads only WorkspaceGitService.registerWorkspace, ProjectConfigStore.observe,
+// plus a handful of injected session callbacks. The harness below implements exactly those
+// slices as in-memory adapters. No mocks — the seams are the injected ports.
 
 function makeDescriptor(overrides: {
   id: string;
@@ -50,9 +49,7 @@ function flushMicrotasks(): Promise<void> {
   return new Promise((done) => setImmediate(done));
 }
 
-function buildHarness(
-  opts: { emitCwdRejects?: boolean; configWatchRejects?: boolean; configExists?: boolean } = {},
-) {
+function buildHarness(opts: { emitCwdRejects?: boolean } = {}) {
   const listeners = new Map<string, WorkspaceGitListener>();
   const registerCalls: string[] = [];
   const unsubscribeCalls: string[] = [];
@@ -60,27 +57,19 @@ function buildHarness(
   const statusCalls: Array<{ cwd: string; branch: string | null }> = [];
   const branchChanges: Array<[string, string | null, string | null]> = [];
   const warnCalls: unknown[][] = [];
-  const configWatchCalls: Array<{ cwd: string; path: string }> = [];
+  const configWatchCalls: string[] = [];
   const configUnwatchCalls: string[] = [];
   const configListeners = new Map<string, () => void>();
-  const pendingConfigWatches: Array<() => void> = [];
 
-  // paseo.json watches stay pending until a test calls resolveConfigWatches(), so a test
-  // controls when each watch starts.
-  const configObserver: Pick<FileObserver, "subscribe"> = {
-    async subscribe(input, listener) {
-      configWatchCalls.push(input);
-      if (opts.configWatchRejects) throw new Error("watch boom");
-      await new Promise<void>((done) => pendingConfigWatches.push(done));
-      configListeners.set(input.cwd, () => listener({ status: "missing", ...input }));
-      return {
-        initial: opts.configExists
-          ? { status: "ready", ...input, size: 2, modifiedAt: "2026-01-01T00:00:00.000Z" }
-          : { status: "missing", ...input },
-        unsubscribe() {
-          configUnwatchCalls.push(input.cwd);
-          configListeners.delete(input.cwd);
-        },
+  const projectConfigStore: Pick<ProjectConfigStore, "observe"> = {
+    observe({ repoRoot, onChange }) {
+      configWatchCalls.push(repoRoot);
+      configListeners.set(repoRoot, onChange);
+      return () => {
+        configUnwatchCalls.push(repoRoot);
+        if (configListeners.get(repoRoot) === onChange) {
+          configListeners.delete(repoRoot);
+        }
       };
     },
   };
@@ -100,6 +89,7 @@ function buildHarness(
 
   const service = createWorkspaceGitObserverService({
     workspaceGitService,
+    projectConfigStore,
     emitWorkspaceUpdateForCwd: async (cwd) => {
       emitCwdCalls.push(cwd);
       if (opts.emitCwdRejects) {
@@ -112,7 +102,6 @@ function buildHarness(
     onBranchChanged: (workspaceId, oldBranch, newBranch) => {
       branchChanges.push([workspaceId, oldBranch, newBranch]);
     },
-    configObserver,
     logger: { warn: (...args: unknown[]) => warnCalls.push(args) } as unknown as pino.Logger,
   });
 
@@ -132,15 +121,10 @@ function buildHarness(
     listener();
   }
 
-  function resolveConfigWatches(): void {
-    for (const done of pendingConfigWatches.splice(0)) done();
-  }
-
   return {
     service,
     emitSnapshot,
     changeConfig,
-    resolveConfigWatches,
     configWatchCalls,
     configUnwatchCalls,
     registerCalls,
@@ -396,34 +380,29 @@ describe("paseo.json observation", () => {
       workspaceKind: "directory",
     });
 
-  test("watches paseo.json for Git and directory workspaces and refreshes on start and change", async () => {
-    const h = buildHarness({ configExists: true });
+  test("observes paseo.json via ProjectConfigStore for Git and directory workspaces without a connect-time refresh burst", async () => {
+    const h = buildHarness();
     h.service.syncObservers([
       directory("ws1", WS1),
       makeDescriptor({ id: "ws2", workspaceDirectory: WS2 }),
     ]);
-    expect(h.configWatchCalls).toEqual([
-      { cwd: WS1, path: "paseo.json" },
-      { cwd: WS2, path: "paseo.json" },
-    ]);
-
-    h.resolveConfigWatches();
-    await flushMicrotasks();
-    expect(h.emitCwdCalls).toEqual([WS1, WS2]);
+    expect(h.configWatchCalls).toEqual([WS1, WS2]);
+    expect(h.emitCwdCalls).toEqual([]);
 
     h.changeConfig(WS1);
     await flushMicrotasks();
-    expect(h.emitCwdCalls).toEqual([WS1, WS2, WS1]);
+    expect(h.emitCwdCalls).toEqual([WS1]);
   });
 
   test("shares one watch per directory until its last workspace is removed", async () => {
     const h = buildHarness();
     h.service.syncObservers([directory("ws1", WS1), directory("ws2", WS1)]);
     h.service.syncObservers([directory("ws1", WS1)]);
-    h.resolveConfigWatches();
+    expect(h.configWatchCalls).toEqual([WS1]);
+
+    h.changeConfig(WS1);
     await flushMicrotasks();
-    expect(h.configWatchCalls).toHaveLength(1);
-    expect(h.emitCwdCalls).toEqual([]);
+    expect(h.emitCwdCalls).toEqual([WS1]);
 
     h.service.removeForWorkspaceId("ws1");
     expect(h.configUnwatchCalls).toEqual([]);
@@ -431,32 +410,17 @@ describe("paseo.json observation", () => {
     expect(h.configUnwatchCalls).toEqual([WS1]);
   });
 
-  test("moves the watch when a workspace changes directory", async () => {
+  test("moves the watch when a workspace changes directory", () => {
     const h = buildHarness();
     h.service.syncObservers([directory("ws1", WS1)]);
-    h.resolveConfigWatches();
-    await flushMicrotasks();
     h.service.syncObservers([directory("ws1", WS2)]);
     expect(h.configUnwatchCalls).toEqual([WS1]);
-    expect(h.configWatchCalls.map((call) => call.cwd)).toEqual([WS1, WS2]);
+    expect(h.configWatchCalls).toEqual([WS1, WS2]);
   });
 
-  test("releases a watch removed before its subscription resolves", async () => {
-    const h = buildHarness();
-    h.service.syncObservers([directory("ws1", WS1)]);
-    h.service.removeForWorkspaceId("ws1");
-    expect(h.configUnwatchCalls).toEqual([]);
-
-    h.resolveConfigWatches();
-    await flushMicrotasks();
-    expect(h.configUnwatchCalls).toEqual([WS1]);
-  });
-
-  test("reconcile and dispose release watches", async () => {
+  test("reconcile and dispose release watches", () => {
     const h = buildHarness();
     h.service.syncObservers([directory("ws1", WS1), directory("ws2", WS2)]);
-    h.resolveConfigWatches();
-    await flushMicrotasks();
 
     h.service.reconcileObservers([directory("ws2", WS2)]);
     expect(h.configUnwatchCalls).toEqual([WS1]);
@@ -464,9 +428,10 @@ describe("paseo.json observation", () => {
     expect(h.configUnwatchCalls).toEqual([WS1, WS2]);
   });
 
-  test("logs a failed watch without failing the sync", async () => {
-    const h = buildHarness({ configWatchRejects: true });
-    expect(() => h.service.syncObservers([directory("ws1", WS1)])).not.toThrow();
+  test("logs and swallows an emit failure on paseo.json change", async () => {
+    const h = buildHarness({ emitCwdRejects: true });
+    h.service.syncObservers([directory("ws1", WS1)]);
+    expect(() => h.changeConfig(WS1)).not.toThrow();
     await flushMicrotasks();
     expect(h.warnCalls).toHaveLength(1);
   });

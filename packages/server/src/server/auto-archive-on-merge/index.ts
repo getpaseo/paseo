@@ -65,6 +65,7 @@ export function setupAutoArchiveOnMerge(
         freshSnapshot = await options.workspaceGitService.getSnapshot(snapshot.cwd, {
           force: true,
           afterInFlight: true,
+          includeForge: true,
           reason: "auto-archive-on-merge",
         });
       } catch (error) {

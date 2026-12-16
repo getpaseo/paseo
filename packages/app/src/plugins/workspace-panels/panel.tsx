@@ -165,7 +165,8 @@ function ValidatedPluginPanel({
 }
 
 function PluginPanelBody({ theme }: { theme: PluginTheme }) {
-  const { serverId, workspaceId, target, panelRevision } = usePaneContext();
+  const { workspace, target, panelRevision } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const { isInteractive } = usePaneFocus();
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
   const plugin = useInstalledPlugin(serverId, target.pluginId);

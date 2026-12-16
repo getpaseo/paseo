@@ -43,9 +43,9 @@ describe("desktop app updater — check", () => {
     const { updater, port } = createUpdater();
     port.nextCheckResult(buildFakeCheckResult());
 
-    await updater.checkForUpdates({ releaseChannel: "beta" });
+    await updater.checkForUpdates({ releaseChannel: "nightly" });
 
-    expect(port.recordedChecks).toEqual([{ releaseChannel: "beta", intent: "manual" }]);
+    expect(port.recordedChecks).toEqual([{ releaseChannel: "nightly", intent: "manual" }]);
   });
 
   it("forwards automatic check intent independently from silent UI state", async () => {
@@ -348,9 +348,9 @@ describe("desktop app updater — install", () => {
     const { updater, port } = createUpdater();
     port.nextInstallResult(buildFakeInstallResult({ installed: true }));
 
-    await updater.installUpdate({ releaseChannel: "beta" });
+    await updater.installUpdate({ releaseChannel: "nightly" });
 
-    expect(port.recordedInstalls).toEqual([{ releaseChannel: "beta" }]);
+    expect(port.recordedInstalls).toEqual([{ releaseChannel: "nightly" }]);
   });
 
   it("moves to 'installed' when the install reports installation succeeded", async () => {

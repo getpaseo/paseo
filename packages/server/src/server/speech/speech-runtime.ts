@@ -318,7 +318,7 @@ export interface SpeechService {
   resolveTts: () => TextToSpeechProvider | null;
   resolveTurnDetection: () => TurnDetectionProvider | null;
   resolveDictationStt: () => SpeechToTextProvider | null;
-  resolveDictationSttLanguage: () => string;
+  resolveDictationSttLanguage: () => string | undefined;
   getReadiness: () => SpeechReadinessSnapshot;
   onReadinessChange: (listener: (snapshot: SpeechReadinessSnapshot) => void) => () => void;
   // Applies new provider/model settings without restarting the daemon.
@@ -743,7 +743,7 @@ export function createSpeechService(
     resolveSttLanguage: () => speechConfig?.sttLanguages?.voice ?? "en",
     resolveTts: () => ttsService,
     resolveDictationStt: () => dictationSttService,
-    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation ?? "en",
+    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation,
     getReadiness: () => lastPublishedReadinessSnapshot ?? computeReadinessSnapshot(),
     onReadinessChange: subscribeSpeechReadiness,
     reconfigure,

@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -87,6 +88,60 @@ export interface OpenCodeServerManagerOptions {
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
 }
 
+interface RuntimeSettingsMismatch {
+  existingRuntimeSettingsFingerprint: string;
+  requestedRuntimeSettingsFingerprint: string;
+  differingFields: string[];
+  differingEnvKeys: string[];
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function fingerprintRuntimeSettings(settings: ProviderRuntimeSettings | undefined): string {
+  return createHash("sha256")
+    .update(canonicalJson(settings ?? {}))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+function differingKeys(
+  existing: Record<string, unknown> | undefined,
+  requested: Record<string, unknown> | undefined,
+): string[] {
+  const keys = new Set([...Object.keys(existing ?? {}), ...Object.keys(requested ?? {})]);
+  return [...keys]
+    .filter((key) => canonicalJson(existing?.[key]) !== canonicalJson(requested?.[key]))
+    .sort();
+}
+
+/**
+ * Names which runtime settings differ without exposing their values: env values and command
+ * arguments can carry credentials and must never reach the daemon log.
+ */
+function describeRuntimeSettingsMismatch(
+  existing: ProviderRuntimeSettings | undefined,
+  requested: ProviderRuntimeSettings | undefined,
+): RuntimeSettingsMismatch {
+  return {
+    existingRuntimeSettingsFingerprint: fingerprintRuntimeSettings(existing),
+    requestedRuntimeSettingsFingerprint: fingerprintRuntimeSettings(requested),
+    differingFields: differingKeys(existing, requested),
+    differingEnvKeys: differingKeys(existing?.env, requested?.env),
+  };
+}
+
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private static instance: OpenCodeServerManager | null = null;
   private static exitHandlerRegistered = false;
@@ -148,10 +203,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       OpenCodeServerManager.registerExitHandler();
     } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
       logger.warn(
-        {
-          existingRuntimeSettings: OpenCodeServerManager.instance.runtimeSettingsKey,
-          requestedRuntimeSettings: nextSettingsKey,
-        },
+        describeRuntimeSettingsMismatch(
+          OpenCodeServerManager.instance.runtimeSettings,
+          runtimeSettings,
+        ),
         "OpenCode server manager already initialized with different runtime settings",
       );
     }

@@ -23,6 +23,7 @@ function recordViewportLength(length: number) {
   viewportLengths.push(length);
 }
 const EMPTY = <Text testID="empty">No results</Text>;
+const SEARCHING_FOOTER = <Text testID="searching-footer">Searching archived…</Text>;
 
 function rowsFor(titles: readonly string[]): readonly CommandCenterListRow[] {
   return projectCommandCenterRows(
@@ -56,10 +57,14 @@ function renderRow(row: CommandCenterListRow) {
 function Results({
   rows,
   frame = FRAME,
+  empty = EMPTY,
+  footer = null,
   onViewportLength = ignore,
 }: {
   rows: readonly CommandCenterListRow[];
   frame?: CommandCenterResultsFrame;
+  empty?: React.ReactElement | null;
+  footer?: React.ReactElement | null;
   onViewportLength?: (length: number) => void;
 }) {
   return (
@@ -68,7 +73,8 @@ function Results({
         listRef={ignore}
         rows={rows}
         renderRow={renderRow}
-        empty={EMPTY}
+        empty={empty}
+        footer={footer}
         frame={frame}
         onViewportLength={onViewportLength}
         onTouchStart={ignore}
@@ -120,5 +126,13 @@ describe("CommandCenterPhoneResults", () => {
     await waitFor(() =>
       expect(viewportLengths.at(-1)).toBe(SCREEN.height - UNDER_THE_BAR.nearEndClearance),
     );
+  });
+
+  it("renders a quiet far-end footer upright even when no near-band rows exist yet", async () => {
+    const view = render(<Results rows={[]} empty={null} footer={SEARCHING_FOOTER} />);
+    await waitFor(() =>
+      expect(view.getByTestId("searching-footer").textContent).toBe("Searching archived…"),
+    );
+    expect(view.queryByTestId("empty")).toBeNull();
   });
 });
