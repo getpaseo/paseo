@@ -42,7 +42,12 @@ function toPage(x: number, y: number): { x: number; y: number } {
   return { x: x * scale, y: y * scale };
 }
 
-async function swipeTouch(fromX: number, toX: number, y: number) {
+async function swipeTouch(
+  fromX: number,
+  toX: number,
+  y: number,
+  options?: { beforeEnd?: () => void },
+) {
   const session = cdp();
   const touch = (type: "touchStart" | "touchMove", x: number) =>
     session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
@@ -52,7 +57,49 @@ async function swipeTouch(fromX: number, toX: number, y: number) {
     const x = fromX + ((toX - fromX) * i) / steps;
     await touch("touchMove", x);
   }
+  options?.beforeEnd?.();
   await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
+
+function createAnimationFrameGate() {
+  const realRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+  const realCancelAnimationFrame = window.cancelAnimationFrame.bind(window);
+  let paused = false;
+  let nextHandle = 1;
+  const queued = new Map<number, FrameRequestCallback>();
+
+  window.requestAnimationFrame = (callback) => {
+    if (!paused) {
+      return realRequestAnimationFrame(callback);
+    }
+    const handle = nextHandle++;
+    queued.set(handle, callback);
+    return handle;
+  };
+  window.cancelAnimationFrame = (handle) => {
+    if (handle != null && queued.delete(handle)) return;
+    realCancelAnimationFrame(handle);
+  };
+
+  return {
+    pause() {
+      paused = true;
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      const pending = Array.from(queued.values());
+      queued.clear();
+      for (const callback of pending) {
+        realRequestAnimationFrame(callback);
+      }
+    },
+    restore() {
+      this.resume();
+      window.requestAnimationFrame = realRequestAnimationFrame;
+      window.cancelAnimationFrame = realCancelAnimationFrame;
+    },
+  };
 }
 
 it("renders a panel subscriber only when that panel settles or stops being settled", async () => {
@@ -164,6 +211,8 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     );
   }
 
+  const rafGate = createAnimationFrameGate();
+
   try {
     await page.viewport(390, 800);
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
@@ -188,33 +237,39 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
     expect(sidebar).not.toBeNull();
 
-    // 1. Swipe sidebar in, then immediately swipe it back out without waiting for settle.
+    // 1. Swipe sidebar in and hold the slide animation mid-flight so the panel cannot settle.
     const opened = waitForPanelTarget("agent-list");
-    await swipeTouch(10, 220, 300);
+    await swipeTouch(10, 220, 300, { beforeEnd: () => rafGate.pause() });
     await opened;
+    expect(latestSettled.target).toBe("agent");
 
-    // Verify the overlay host is immediately pointer-interactive so touches reach closeGesture.
+    // Verify the overlay host is already pointer-interactive while still unsettled so closeGesture gets the touch.
     const hitDuringOpen = document.elementFromPoint(100, 300);
     expect(sidebar!.contains(hitDuringOpen) || hitDuringOpen === sidebar).toBe(true);
 
     const closed = waitForPanelTarget("agent");
     await swipeTouch(220, 20, 300);
     await closed;
+    expect(latestSettled.target).toBe("agent");
+    rafGate.resume();
     await expect.poll(() => latestSettled.target).toBe("agent");
 
-    // 2. Open sidebar and settle, then swipe out and immediately swipe back in without waiting for settle.
+    // 2. Open sidebar and settle, then swipe out and hold the close animation mid-flight before reversing.
     await act(async () => {
       usePanelStore.getState().snapMobileAgentList();
     });
     await expect.poll(() => latestSettled.target).toBe("agent-list");
 
     const closing = waitForPanelTarget("agent");
-    await swipeTouch(220, 20, 300);
+    await swipeTouch(220, 20, 300, { beforeEnd: () => rafGate.pause() });
     await closing;
+    expect(latestSettled.target).toBe("agent-list");
 
     const reopened = waitForPanelTarget("agent-list");
     await swipeTouch(10, 220, 300);
     await reopened;
+    expect(latestSettled.target).toBe("agent-list");
+    rafGate.resume();
     await expect.poll(() => latestSettled.target).toBe("agent-list");
 
     // 3. Adding a second finger mid-drag must not lock out subsequent swipes.
@@ -245,6 +300,7 @@ it("accepts an immediate second swipe in both directions before the first swipe 
     await closedAfterTwoFinger;
     await expect.poll(() => latestSettled.target).toBe("agent");
   } finally {
+    rafGate.restore();
     await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
     host.remove();
