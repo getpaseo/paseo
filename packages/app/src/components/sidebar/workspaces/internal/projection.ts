@@ -1,6 +1,8 @@
 import equal from "fast-deep-equal";
 import {
   createWorkspaceVisibilityPolicy,
+  partitionSidebarGroupRows,
+  resolveSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
@@ -418,87 +420,6 @@ export function resolveNoProjectCreateServerId(
   return target.fallbackServerId;
 }
 
-export interface ResolvedSectionRows {
-  leading: SidebarRowPlacement | null;
-  items: readonly SidebarRowPlacement[];
-  order: RowOrder | null;
-  listTestID: string | null;
-  leadingListTestID?: string;
-  more: { expanded: boolean; hiddenCount: number; testID: string } | null;
-}
-
-const EMPTY_RESOLVED_SECTION_ROWS: ResolvedSectionRows = {
-  leading: null,
-  items: EMPTY_ROWS,
-  order: null,
-  listTestID: null,
-  more: null,
-};
-
-/**
- * Pure one-way visibility resolver shared by `SidebarSectionView` and imperative Shift+click
- * `collectVisibleKeys`. Normal uncollapsed non-overflowing sections (`kind === "all"`) ignore
- * selection completely; only `collapsed` and `truncated` sections inspect `activeSelectionKey`.
- */
-export function resolveSectionVisibility(
-  rows: SectionRowVisibility | null,
-  activeSelectionKey: string | null,
-): ResolvedSectionRows {
-  if (rows === null) {
-    return EMPTY_RESOLVED_SECTION_ROWS;
-  }
-  switch (rows.kind) {
-    case "all":
-      return {
-        leading: null,
-        items: rows.items,
-        order: rows.order,
-        listTestID: rows.listTestID,
-        more: null,
-      };
-    case "collapsed": {
-      const leading =
-        activeSelectionKey !== null
-          ? (rows.hiddenItems.find((row) => row.key === activeSelectionKey) ?? null)
-          : null;
-      return {
-        leading,
-        items: EMPTY_ROWS,
-        order: null,
-        listTestID: null,
-        leadingListTestID: rows.leadingListTestID,
-        more: null,
-      };
-    }
-    case "truncated": {
-      const matchedOverflow =
-        activeSelectionKey !== null
-          ? (rows.overflowItems.find((row) => row.key === activeSelectionKey) ?? null)
-          : null;
-      const hiddenCount = rows.overflowItems.length - (matchedOverflow ? 1 : 0);
-      const canToggle = hiddenCount > 0;
-      if (rows.expanded || !canToggle) {
-        return {
-          leading: null,
-          items: rows.allItems,
-          order: rows.order,
-          listTestID: rows.listTestID,
-          more: canToggle
-            ? { expanded: rows.expanded, hiddenCount, testID: rows.moreTestID }
-            : null,
-        };
-      }
-      return {
-        leading: matchedOverflow,
-        items: rows.baselineItems,
-        order: rows.order,
-        listTestID: rows.listTestID,
-        more: { expanded: false, hiddenCount, testID: rows.moreTestID },
-      };
-    }
-  }
-}
-
 interface DynamicGroupingResult {
   statusGroups: StatusGroup[];
   ungroupedRows: SidebarWorkspaceEntry[];
@@ -644,7 +565,7 @@ export function collectVisibleKeys(
 ): string[] {
   const keys: string[] = [];
   const visit = (section: SidebarSection) => {
-    const resolved = resolveSectionVisibility(section.rows, activeSelectionKey);
+    const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
     if (resolved.leading) {
       keys.push(resolved.leading.key);
     }
@@ -663,82 +584,6 @@ export function collectVisibleKeys(
     visit(section);
   }
   return keys;
-}
-
-function buildRowVisibility<T>(args: {
-  items: readonly T[];
-  collapsed: boolean;
-  expanded: boolean;
-  policy: SidebarGroupVisibilityPolicy<T>;
-  toRow: (item: T) => SidebarRowPlacement | null;
-  order: RowOrder | null;
-  listTestID: string;
-  moreTestID: string;
-  leadingListTestID?: string;
-}): SectionRowVisibility {
-  const {
-    items,
-    collapsed,
-    expanded,
-    policy,
-    toRow,
-    order,
-    listTestID,
-    moreTestID,
-    leadingListTestID,
-  } = args;
-
-  if (collapsed) {
-    const hiddenItems: SidebarRowPlacement[] = [];
-    for (const item of items) {
-      const row = toRow(item);
-      if (row) hiddenItems.push(row);
-    }
-    return {
-      kind: "collapsed",
-      hiddenItems: hiddenItems.length > 0 ? hiddenItems : EMPTY_ROWS,
-      leadingListTestID,
-    };
-  }
-
-  const limit = policy.kind === "pinned" ? 20 : 7;
-  const allItems: SidebarRowPlacement[] = [];
-  const baselineItems: SidebarRowPlacement[] = [];
-  const overflowItems: SidebarRowPlacement[] = [];
-
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index]!;
-    const inBaseline =
-      index < limit || (policy.kind === "workspaces" && policy.getStatusBucket(item) !== "done");
-    const row = toRow(item);
-    if (!row) continue;
-    allItems.push(row);
-    if (inBaseline) {
-      baselineItems.push(row);
-    } else {
-      overflowItems.push(row);
-    }
-  }
-
-  if (overflowItems.length === 0) {
-    return {
-      kind: "all",
-      items: allItems.length > 0 ? allItems : EMPTY_ROWS,
-      order,
-      listTestID,
-    };
-  }
-
-  return {
-    kind: "truncated",
-    expanded,
-    allItems,
-    baselineItems,
-    overflowItems,
-    order,
-    listTestID,
-    moreTestID,
-  };
 }
 
 interface RowBuilders {
@@ -808,7 +653,7 @@ function buildPinnedSection(args: {
 
   const sectionKey = "section:pinned";
   const pinnedExpanded = input.expanded.has(PINNED_EXPAND_KEY);
-  const sectionRows = buildRowVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: pinnedItems,
     collapsed: input.pinnedCollapsed,
     expanded: pinnedExpanded,
@@ -1170,7 +1015,7 @@ function buildProjectModeBody(args: {
     const noProjectKey = `group:${NO_PROJECT_GROUP_KEY}`;
     const noProjectCollapsed = input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY);
     const noProjectExpanded = input.expanded.has(NO_PROJECT_GROUP_KEY);
-    const noProjectRows = buildRowVisibility({
+    const noProjectRows = partitionSidebarGroupRows({
       items: unpinnedUnownedWorkspaces,
       collapsed: noProjectCollapsed,
       expanded: noProjectExpanded,
@@ -1257,7 +1102,7 @@ function buildProjectModeBody(args: {
     let projectRows: SectionRowVisibility | null = null;
     let body: readonly Block[] = EMPTY_BLOCKS;
     if (collapsed) {
-      projectRows = buildRowVisibility({
+      projectRows = partitionSidebarGroupRows({
         items: project.workspaces,
         collapsed: true,
         expanded: false,
@@ -1269,7 +1114,7 @@ function buildProjectModeBody(args: {
         leadingListTestID: `sidebar-workspace-list-${project.viewKey}`,
       });
     } else if (project.workspaces.length > 0) {
-      projectRows = buildRowVisibility({
+      projectRows = partitionSidebarGroupRows({
         items: project.workspaces,
         collapsed: false,
         expanded: projectExpanded,
@@ -1341,7 +1186,7 @@ function buildStatusGroupSection(args: {
   const sectionKey = `status:${group.bucket}`;
   const collapsed = input.collapsedWorkspaceGroupKeys.has(group.bucket);
   const groupExpanded = input.expanded.has(group.bucket);
-  const sectionRows = buildRowVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: group.rows,
     collapsed,
     expanded: groupExpanded,
@@ -1386,7 +1231,7 @@ function buildFlatUngroupedSection(args: {
   const sectionKey = `flat:${UNGROUPED_GROUP_KEY}`;
   const groupExpanded = input.expanded.has(UNGROUPED_GROUP_KEY);
   // Headerless group ignores any stale fold entry for "all".
-  const sectionRows = buildRowVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: rows,
     collapsed: false,
     expanded: groupExpanded,

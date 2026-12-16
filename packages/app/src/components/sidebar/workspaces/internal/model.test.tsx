@@ -7,6 +7,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { memo, type ReactNode } from "react";
 import { useLocalSearchParams, usePathname } from "expo-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -25,7 +26,7 @@ import {
   useSidebarVisualSnapshot,
   useSidebarWorkspaceEntry,
 } from "./model-provider";
-import { collectVisibleKeys, resolveSectionVisibility } from "./projection";
+import { collectVisibleKeys } from "./projection";
 
 const SERVER_ID = "srv-model-test";
 const SERVER_ID_B = "srv-model-test-b";
@@ -344,7 +345,7 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
         kind: "icon",
         uri: "data:image/png;base64,AAAA",
       });
-      const resolvedRows = resolveSectionVisibility(prj1?.rows ?? null, null);
+      const resolvedRows = resolveSidebarGroupVisibility(prj1?.rows ?? null, null);
       expect(resolvedRows.items[0]?.hostBadge?.label).toBe("Host Alpha");
     }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import type { SidebarSort } from "@/components/sidebar/sidebar-sort";
 import type {
   SidebarProjectEntry,
@@ -18,7 +19,6 @@ import {
   PINNED_EXPAND_KEY,
   resolveEffectiveSidebarSelection,
   resolveNoProjectCreateServerId,
-  resolveSectionVisibility,
 } from "./projection";
 import type { ProjectionInput, SidebarRowPlacement, SidebarSection } from "./types";
 
@@ -176,7 +176,7 @@ function sectionRowIds(
   activeSelectionKey: string | null = null,
 ): string[] {
   if (!section) return [];
-  const resolved = resolveSectionVisibility(section.rows, activeSelectionKey);
+  const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
   const ids: string[] = [];
   if (resolved.leading) ids.push(workspaceIdFromKey(resolved.leading.key));
   for (const row of resolved.items) ids.push(workspaceIdFromKey(row.key));
@@ -189,7 +189,7 @@ function collectAllRows(
 ): SidebarRowPlacement[] {
   const rows: SidebarRowPlacement[] = [];
   const visit = (section: SidebarSection) => {
-    const resolved = resolveSectionVisibility(section.rows, activeSelectionKey);
+    const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
     if (resolved.leading) rows.push(resolved.leading);
     rows.push(...resolved.items);
     for (const block of section.body) {
@@ -352,12 +352,12 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       );
       const activeKey = "srv:unpinned";
       const pinned = findSection(projection.sections, "section:pinned")!;
-      const resolvedPinned = resolveSectionVisibility(pinned.rows, activeKey);
+      const resolvedPinned = resolveSidebarGroupVisibility(pinned.rows, activeKey);
       expect(resolvedPinned.leading).toBeNull();
       expect(resolvedPinned.items).toEqual([]);
 
       const workspaces = findSection(projection.sections, "section:workspaces")!;
-      const resolvedWorkspaces = resolveSectionVisibility(workspaces.rows, activeKey);
+      const resolvedWorkspaces = resolveSidebarGroupVisibility(workspaces.rows, activeKey);
       expect(resolvedWorkspaces.leading?.key).toBe("srv:unpinned");
       expect(resolvedWorkspaces.leading?.project?.name).toBe("Project");
       expect(resolvedWorkspaces.items).toEqual([]);
@@ -401,7 +401,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           }),
         );
         const section = findSection(projection.sections, "project:project")!;
-        const resolved = resolveSectionVisibility(section.rows, null);
+        const resolved = resolveSidebarGroupVisibility(section.rows, null);
         expect(sectionRowIds(section)).toHaveLength(expectedVisible);
         expect(resolved.more).toEqual(
           expectedMore ? { ...expectedMore, testID: "sidebar-project-show-more-project" } : null,
@@ -431,7 +431,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
           }),
         );
         const pinned = findSection(projection.sections, "section:pinned")!;
-        const resolvedPinned = resolveSectionVisibility(pinned.rows, null);
+        const resolvedPinned = resolveSidebarGroupVisibility(pinned.rows, null);
         expect(sectionRowIds(pinned)).toHaveLength(expectedVisible);
         expect(resolvedPinned.more).toEqual(
           expectedMore ? { ...expectedMore, testID: "sidebar-pinned-show-more" } : null,
@@ -449,7 +449,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         }),
       );
       const section = findSection(projection.sections, "project:project")!;
-      const resolved = resolveSectionVisibility(section.rows, "srv:w-8");
+      const resolved = resolveSidebarGroupVisibility(section.rows, "srv:w-8");
       expect(resolved.leading?.key).toBe("srv:w-8");
       expect(projection.shortcuts.shortcutIndexByWorkspaceKey.get("srv:w-8")).toBe(8);
       expect(rowWorkspaceIds(resolved.items)).toEqual([
@@ -490,7 +490,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         }),
       );
       const section = findSection(projection.sections, "project:project")!;
-      const resolved = resolveSectionVisibility(section.rows, "srv:w-8");
+      const resolved = resolveSidebarGroupVisibility(section.rows, "srv:w-8");
       expect(resolved.leading).toBeNull();
       expect(resolved.more).toBeNull();
       expect(sectionRowIds(section, "srv:w-8")).toEqual([
@@ -525,7 +525,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         "w-7",
         "w-9",
       ]);
-      expect(resolveSectionVisibility(section.rows, null).more?.hiddenCount).toBe(2);
+      expect(resolveSidebarGroupVisibility(section.rows, null).more?.hiddenCount).toBe(2);
 
       const expandedMore = buildSidebarProjection(
         baseInput({
@@ -537,7 +537,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       );
       const expandedSection = findSection(expandedMore.sections, "project:project")!;
       expect(sectionRowIds(expandedSection)).toHaveLength(10);
-      expect(resolveSectionVisibility(expandedSection.rows, null).more).toEqual({
+      expect(resolveSidebarGroupVisibility(expandedSection.rows, null).more).toEqual({
         expanded: true,
         hiddenCount: 2,
         testID: "sidebar-project-show-more-project",

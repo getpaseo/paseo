@@ -1,4 +1,8 @@
 import type { TFunction } from "i18next";
+import type {
+  ResolvedSidebarRowVisibility,
+  SidebarRowVisibility,
+} from "@/components/sidebar/sidebar-group-visibility";
 import type { SidebarItemKind } from "@/components/sidebar/sidebar-metrics";
 import type { SidebarSort } from "@/components/sidebar/sidebar-sort";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
@@ -78,32 +82,9 @@ export interface SidebarRowPlacement {
   canPin: boolean;
 }
 
-export type SectionRowVisibility =
-  | {
-      kind: "all";
-      items: readonly SidebarRowPlacement[];
-      order: RowOrder | null;
-      listTestID: string;
-    }
-  | {
-      kind: "collapsed";
-      /** Rows hidden under this collapsed header; if active, the matching row peeks as leading. */
-      hiddenItems: readonly SidebarRowPlacement[];
-      leadingListTestID?: string;
-    }
-  | {
-      kind: "truncated";
-      expanded: boolean;
-      /** Full ordered rows in this section (shown when expanded or sole overflow is active). */
-      allItems: readonly SidebarRowPlacement[];
-      /** Baseline rows always visible above "Show more". */
-      baselineItems: readonly SidebarRowPlacement[];
-      /** Overflow rows hidden behind "Show more" unless expanded or active. Non-empty. */
-      overflowItems: readonly SidebarRowPlacement[];
-      order: RowOrder | null;
-      listTestID: string;
-      moreTestID: string;
-    };
+export type SectionRowVisibility = SidebarRowVisibility<SidebarRowPlacement, RowOrder>;
+
+export type ResolvedSectionRows = ResolvedSidebarRowVisibility<SidebarRowPlacement, RowOrder>;
 
 export type Block =
   | {

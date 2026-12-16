@@ -12,6 +12,7 @@ import {
   SidebarProjectEmptyState,
 } from "@/components/sidebar/empty-states";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-group-visibility";
 import { sidebarGroupStyles } from "@/components/sidebar/sidebar-group-header";
 import { SidebarGroupLink, SidebarShowMoreLink } from "@/components/sidebar/sidebar-group-link";
 import { useSidebarGroupReveal } from "@/components/sidebar/sidebar-list-scroll";
@@ -20,7 +21,6 @@ import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pi
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { resolveProjectCreateHost } from "@/utils/sidebar-project-row-model";
 import { useSidebarModelStores } from "./model-provider";
-import { resolveSectionVisibility, type ResolvedSectionRows } from "./projection";
 import { SidebarDragSequence } from "./sidebar-drag-sequence";
 import { SidebarHeader } from "./sidebar-header";
 import { SidebarWorkspaceRow } from "./sidebar-workspace-row";
@@ -28,6 +28,7 @@ import type {
   Block,
   CreateTarget,
   Fold,
+  ResolvedSectionRows,
   RowOrder,
   SectionOrder,
   SectionRowVisibility,
@@ -69,7 +70,7 @@ function useResolvedSectionRows(rows: SectionRowVisibility | null): ResolvedSect
   }, [stores, watchedKeys]);
 
   const matchedKey = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  return useMemo(() => resolveSectionVisibility(rows, matchedKey), [matchedKey, rows]);
+  return useMemo(() => resolveSidebarGroupVisibility(rows, matchedKey), [matchedKey, rows]);
 }
 
 export interface SidebarSectionCallbacks {
