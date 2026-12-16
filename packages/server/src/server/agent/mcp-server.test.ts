@@ -2396,6 +2396,8 @@ describe("create_agent MCP tool", () => {
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
 
       const server = await createAgentMcpServer({
@@ -2409,7 +2411,7 @@ describe("create_agent MCP tool", () => {
         }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         logger,
       });
@@ -2604,6 +2606,8 @@ describe("create_agent MCP tool", () => {
         getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archiveWorkspaceRecord = vi.fn(async () => undefined);
       const emitWorkspaceUpdatesForWorkspaceIds = vi.fn(async () => undefined);
@@ -2618,7 +2622,7 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-tool-worktree"),
         listActiveWorkspaces,
@@ -2647,15 +2651,16 @@ describe("create_agent MCP tool", () => {
         listActiveWorkspaces.mockResolvedValueOnce([]);
       });
       workspaceGitService.getSnapshot.mockClear();
+      workspaceGitService.invalidateWorktrees.mockClear();
+      workspaceGitService.scheduleRefreshForCwd.mockClear();
 
       await archiveTool.handler({
         workspaceId: "ws-archive-tool-worktree",
       });
 
-      expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(repoDir, {
-        force: true,
-        reason: "archive-worktree",
-      });
+      expect(workspaceGitService.getSnapshot).not.toHaveBeenCalled();
+      expect(workspaceGitService.invalidateWorktrees).toHaveBeenCalledTimes(1);
+      expect(workspaceGitService.scheduleRefreshForCwd).toHaveBeenCalledWith(repoDir);
       expect(archiveWorkspaceRecord).toHaveBeenCalledWith(
         "ws-archive-tool-worktree",
         expect.any(String),
@@ -2713,9 +2718,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archivedWorkspaceIds: string[] = [];
       let activeWorkspaces: Array<{
@@ -2736,7 +2742,7 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-A"),
         listActiveWorkspaces,
@@ -2814,10 +2820,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
         invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const archivedWorkspaceIds: string[] = [];
       const activeWorkspaces: Array<{
@@ -2839,7 +2845,7 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-mcp-blocked"),
         listActiveWorkspaces,
@@ -2914,9 +2920,10 @@ describe("create_agent MCP tool", () => {
       execFileSync("git", ["branch", "-M", "main"], { cwd: repoDir, stdio: "pipe" });
 
       const workspaceGitService = {
-        getSnapshot: vi.fn(async () => null),
         listWorktrees: vi.fn(async () => []),
         resolveRepoRoot: vi.fn(async () => repoDir),
+        invalidateWorktrees: vi.fn(),
+        scheduleRefreshForCwd: vi.fn(),
       };
       const server = await createAgentMcpServer({
         agentManager,
@@ -2926,7 +2933,7 @@ describe("create_agent MCP tool", () => {
         createPaseoWorktree: createPaseoWorktreeForMcpTest({ paseoHome, broadcasts: [] }),
         workspaceGitService: workspaceGitService as unknown as Pick<
           WorkspaceGitService,
-          "getSnapshot" | "listWorktrees" | "resolveRepoRoot"
+          "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
         >,
         findWorkspaceIdForCwd: vi.fn(async () => "ws-archive-mcp"),
         listActiveWorkspaces: vi.fn(async () => []),

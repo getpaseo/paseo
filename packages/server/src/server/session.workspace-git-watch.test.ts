@@ -178,6 +178,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       };
     }),
 
+    getGitSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
     getSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
     refresh: vi.fn(async () => {}),
     requestWorkingTreeWatch: vi.fn(async (cwd: string) => ({
@@ -755,7 +756,7 @@ describe("workspace git watch targets", () => {
       requestId: "req-pr-status",
     });
 
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(REPO_CWD);
+    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(REPO_CWD, { includeForge: true });
     expect(
       emitted.find((message) => message.type === "checkout_pr_status_response")?.payload,
     ).toEqual({
@@ -795,7 +796,7 @@ describe("workspace git watch targets", () => {
     });
 
     expect(workspaceGitService.refresh).not.toHaveBeenCalled();
-    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(REPO_CWD);
+    expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(REPO_CWD, { includeForge: true });
     expect(emitted.find((message) => message.type === "checkout_pr_status_response")).toBeDefined();
   });
 });
