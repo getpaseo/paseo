@@ -9648,7 +9648,16 @@ export class AgentManager {
   ): Promise<void> {
     await this.syncNativeSessionArchiveState(record.provider, record.persistence, state);
     for (const previous of record.previousSessions ?? []) {
-      await this.syncNativeSessionArchiveState(previous.provider, previous, state);
+      // The current session decides whether the chat restores. An old session whose
+      // native files are gone must not keep the whole chat archived.
+      try {
+        await this.syncNativeSessionArchiveState(previous.provider, previous, state);
+      } catch (error) {
+        this.logger.warn(
+          { error, provider: previous.provider, sessionId: previous.sessionId },
+          `Failed to ${state} previous native session (best-effort)`,
+        );
+      }
     }
   }
 

@@ -199,6 +199,7 @@ class FakeClient implements AgentClient {
   echoBeforeStartResolves = false;
   readonly archivedHandles: AgentPersistenceHandle[] = [];
   readonly unarchivedHandles: AgentPersistenceHandle[] = [];
+  failUnarchiveSessionIds = new Set<string>();
   onStartTurn?: (
     session: FakeSession,
     prompt: AgentPromptInput,
@@ -240,6 +241,9 @@ class FakeClient implements AgentClient {
   }
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
+    if (this.failUnarchiveSessionIds.has(handle.sessionId)) {
+      throw new Error(`native session ${handle.sessionId} is gone`);
+    }
     this.unarchivedHandles.push(handle);
   }
 
@@ -428,6 +432,25 @@ describe("AgentManager provider switching", () => {
       "claude-sess-2",
     ]);
     expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+  });
+
+  it("restores the chat when a previous native session can no longer be restored", async () => {
+    const { cwd, manager, claude, codex } = createHarness();
+    const created = await manager.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+    await runAndWaitIdle(manager, created.id, "First", "msg-1");
+    const toCodex = await manager.switchAgentProvider(created.id, {
+      toProvider: "codex",
+      prompt: "Second",
+      messageId: "msg-2",
+    });
+    await runAndWaitIdle(manager, created.id, toCodex.handoffPrompt, "msg-2");
+    await manager.archiveAgent(created.id);
+    claude.failUnarchiveSessionIds.add("claude-sess-1");
+
+    await manager.unarchiveSnapshot(created.id);
+
+    expect(codex.unarchivedHandles.map((handle) => handle.sessionId)).toEqual(["codex-sess-1"]);
+    expect((await manager.getAgent(created.id))?.archivedAt ?? null).toBeNull();
   });
 
   it("keeps the original session live and leaves no switch marker when target creation fails", async () => {
