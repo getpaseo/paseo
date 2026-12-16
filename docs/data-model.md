@@ -236,8 +236,9 @@ unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''
 
 `agent_subscription_receipts` stores one durable dispatched-notice receipt per
 `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''), turn_id, reason)` with the
-delivered `message_id` and `delivered_at` time. Rows outlive later turns and subscription removal
-and are deleted after 30 days. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+delivered `message_id` and `delivered_at` time. Rows outlive later turns and subscription removal;
+writes prune rows older than 30 days and reads exclude them. See
+[agent-lifecycle.md](agent-lifecycle.md#relationships).
 
 ### MCP Server tokens
 

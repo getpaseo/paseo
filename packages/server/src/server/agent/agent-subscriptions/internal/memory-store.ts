@@ -147,11 +147,13 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
     },
 
     async listReceipts(filter: AgentSubscriptionReceiptFilter = {}) {
-      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 501);
+      const cutoff = Date.now() - RECEIPT_RETENTION_MS;
       return [...receiptsById.entries()]
         .map(([id, receipt], index) => ({ id, receipt, index }))
         .filter(
           ({ receipt }) =>
+            Date.parse(receipt.deliveredAt) >= cutoff &&
             (filter.subscriberAgentId === undefined ||
               receipt.subscriberAgentId === filter.subscriberAgentId) &&
             (filter.targetAgentId === undefined ||

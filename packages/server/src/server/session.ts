@@ -3745,30 +3745,47 @@ export class Session {
   ): Promise<void> {
     try {
       if (!this.agentSubscriptions) throw new Error("Agent subscriptions are not configured");
-      const receipts = await this.agentSubscriptions.listReceipts({
+      const limit = msg.limit ?? 100;
+      const rows = await this.agentSubscriptions.listReceipts({
         ...(msg.subscriberAgentId !== undefined
           ? { subscriberAgentId: msg.subscriberAgentId }
           : {}),
         ...(msg.targetAgentId !== undefined ? { targetAgentId: msg.targetAgentId } : {}),
         ...(msg.serverId !== undefined ? { targetServerId: msg.serverId } : {}),
         ...(msg.turnId !== undefined ? { turnId: msg.turnId } : {}),
+        limit: limit + 1,
       });
+      const internal = new Map<string, boolean>();
+      const isVisible = async (agentId: string): Promise<boolean> => {
+        const known = internal.get(agentId);
+        if (known !== undefined) return !known;
+        const live = this.agentManager.getAgent(agentId);
+        const stored = live ? null : await this.agentStorage.get(agentId);
+        const hidden = Boolean(live?.internal || stored?.internal);
+        internal.set(agentId, hidden);
+        return !hidden;
+      };
+      const visible: AgentSubscriptionReceiptPayload[] = [];
+      for (const receipt of rows) {
+        if (!(await isVisible(receipt.targetAgentId))) continue;
+        if (!(await isVisible(receipt.subscriberAgentId))) continue;
+        const delivered: AgentSubscriptionReceiptPayload = {
+          subscriberAgentId: receipt.subscriberAgentId,
+          targetAgentId: receipt.targetAgentId,
+          turnId: receipt.turnId,
+          reason: receipt.reason,
+          messageId: receipt.messageId,
+          deliveredAt: receipt.deliveredAt,
+        };
+        if (receipt.targetServerId !== null) delivered.serverId = receipt.targetServerId;
+        visible.push(delivered);
+      }
       this.emit({
         type: "agent.finish_receipts.list.response",
         payload: {
           requestId: msg.requestId,
-          receipts: receipts.map((receipt) => {
-            const delivered: AgentSubscriptionReceiptPayload = {
-              subscriberAgentId: receipt.subscriberAgentId,
-              targetAgentId: receipt.targetAgentId,
-              turnId: receipt.turnId,
-              reason: receipt.reason,
-              messageId: receipt.messageId,
-              deliveredAt: receipt.deliveredAt,
-            };
-            if (receipt.targetServerId !== null) delivered.serverId = receipt.targetServerId;
-            return delivered;
-          }),
+          receipts: visible.slice(0, limit),
+          hasMore: visible.length > limit,
           error: null,
         },
       });
@@ -3778,6 +3795,7 @@ export class Session {
         payload: {
           requestId: msg.requestId,
           receipts: [],
+          hasMore: false,
           error: error instanceof Error ? error.message : String(error),
         },
       });

@@ -1370,6 +1370,11 @@ export interface AgentFinishReceiptFilter {
   targetAgentId?: string;
   serverId?: string;
   turnId?: string;
+  limit?: number;
+}
+export interface AgentFinishReceiptsListResult {
+  receipts: AgentFinishReceipt[];
+  hasMore: boolean;
 }
 export type AgentQueueItem = QueuedAgentMessagePayload;
 export interface AgentQueueListResult {
@@ -4736,7 +4741,7 @@ export class DaemonClientCore {
   async listAgentFinishReceipts(
     filter: AgentFinishReceiptFilter = {},
     options: { requestId?: string; timeout?: number } = {},
-  ): Promise<AgentFinishReceipt[]> {
+  ): Promise<AgentFinishReceiptsListResult> {
     // COMPAT(agentFinishReceipts): added in v0.21.6, remove gate after 2027-06-16.
     if (this.lastServerInfoMessage?.features?.agentFinishReceipts !== true)
       throw new Error("Update the host to read agent finish receipts.");
@@ -4752,10 +4757,11 @@ export class DaemonClientCore {
           ...(filter.targetAgentId !== undefined ? { targetAgentId: filter.targetAgentId } : {}),
           ...(filter.serverId !== undefined ? { serverId: filter.serverId } : {}),
           ...(filter.turnId !== undefined ? { turnId: filter.turnId } : {}),
+          ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
         },
       });
     if (payload.error) throw new Error(payload.error);
-    return payload.receipts;
+    return { receipts: payload.receipts, hasMore: payload.hasMore };
   }
 
   async stopAgentBackgroundWork(

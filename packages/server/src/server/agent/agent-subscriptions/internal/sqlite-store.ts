@@ -329,8 +329,9 @@ export function createSqliteAgentSubscriptionStore(
     async listReceipts(
       filter: AgentSubscriptionReceiptFilter = {},
     ): Promise<AgentSubscriptionReceipt[]> {
-      const clauses: string[] = [];
-      const params: (string | number)[] = [];
+      const cutoff = new Date(Date.now() - RECEIPT_RETENTION_MS).toISOString();
+      const clauses: string[] = ["delivered_at >= ?"];
+      const params: (string | number)[] = [cutoff];
       if (filter.subscriberAgentId !== undefined) {
         clauses.push("subscriber_agent_id = ?");
         params.push(filter.subscriberAgentId);
@@ -347,7 +348,7 @@ export function createSqliteAgentSubscriptionStore(
         clauses.push("turn_id = ?");
         params.push(filter.turnId);
       }
-      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 500);
+      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 501);
       const where = clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "";
       return database.read((sql) =>
         sql

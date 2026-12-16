@@ -216,11 +216,13 @@ is migrated into SQLite and renamed to `.migrated`.
 Each settled-turn notice that is actually dispatched also writes a durable row to
 `agent_subscription_receipts`, keyed by subscriber, target, target server, turn token and reason. The
 receipt records the delivered message id and time, remains readable after later turns and
-subscription removal, and is pruned after 30 days. Daemon clients read receipts with
-`agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId? })`, which
-maps to the `agent.finish_receipts.list.request` WebSocket message. A client can therefore confirm
-whether a specific settled turn was delivered to a specific recipient instead of inferring it from
-an active subscription watch.
+subscription removal, and is pruned on write and excluded from reads after 30 days. Daemon clients
+read receipts with
+`agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId?, limit? })`,
+which maps to the `agent.finish_receipts.list.request` WebSocket message and returns
+`{ receipts, hasMore }`; internal agents are omitted. A client can therefore confirm whether a
+specific settled turn was delivered to a specific recipient instead of inferring it from an active
+subscription watch.
 
 Bootstrap restores subscriptions after repairing stale running records to `closed` and before opening
 ingress. Restart reconciliation checks `lastNotifiedTurnId` so an already-reported settled turn does

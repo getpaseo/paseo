@@ -2418,6 +2418,7 @@ export const AgentFinishReceiptsListRequestMessageSchema = z.object({
   targetAgentId: z.string().min(1).optional(),
   serverId: z.string().min(1).optional(),
   turnId: z.string().min(1).optional(),
+  limit: z.number().int().min(1).max(500).optional(),
 });
 
 export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
@@ -5976,6 +5977,7 @@ export const AgentFinishReceiptsListResponseMessageSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     receipts: z.array(AgentSubscriptionReceiptSchema),
+    hasMore: z.boolean(),
     error: z.string().nullable(),
   }),
 });
