@@ -408,6 +408,10 @@ export default function contribute(client: PluginClientContext) {
 
 同一个渲染器可以显示由 Provider、客户端时间线转换器或 daemon 时间线追加发出的条目。渲染器并不需要 Provider 实现。
 
+## 报告后台工作 {#report-background-work}
+
+当会话在活动回合之外运行工作（例如后台 Shell、监控器或定时唤醒）时，发布 `session.background_work`。每次事件都会替换该会话由 Provider 维护的清单；工作完成后发送空列表，或发送 `null` 清空。把 `session.background_work` 加入你支持的能力，并且只在协商成功时发布该事件。
+
 ## 报告指标 {#report-metrics}
 
 把 Provider 测量到的数据以 `label` 和 `value` 的形式报告。Paseo 会原样显示每个值，所以请把它格式化成便于阅读的形式：写 `12.4s`，不要写 `12431`。哪些指标适合你的 Agent，由你决定。
@@ -639,6 +643,8 @@ Paseo 根据每个调用的 ACP `kind` 生成标准工具卡片：`execute` 显�
 如果 Agent 在会话的流上发送不属于该会话自己的工具调用，例如为请求批准而转发的子 Agent 调用，请设置 `acpOptions.includeToolCall`。Paseo 对每个调用只询问一次这个判断函数，时机是它的第一次更新。被排除的调用仍会显示批准请求，并带有较早更新中的输入，但不会添加时间线行，不会拆分正在流式输出的回复，也不会让轮次保持打开。
 
 如果 Agent 只为当前选中的模型列出 `thought_level` 选项，请设置 `acpOptions.perModelThinkingOptions`。目录发现会依次选中每个模型，并为它记录 Agent 列出的思考选项。没有 `thought_level` 选项的模型不会显示思考选择器。
+
+如果 ACP v1 Agent 在两次提示词之间持续发送实时更新（例如定时任务在 `end_turn` 之后触发），请设置 `acpOptions.reportOutOfTurnActivity`。适配器会自动协商 `session.background_work` 和 `session.can_stop_runtime`，把回合外的实时活动报告为后台工作，在活动期间阻止空闲运行时清理，并在回复收到 `usage_update` 或静默超时后清除。使用 `countsAsActivity` 可以排除注册后持续保持运行状态的定时任务或守护进程工具。
 
 当 Agent 把失败写成普通回复文本、却仍返回成功的停止原因时，使用 `turnEnd`。它接收 ACP 的 `stopReason` 和 `lastAssistantMessage`，后者是结束这次回复的那条助手消息的文本。如果最后一条消息之后还有工具调用、工具调用更新、思考或计划，`lastAssistantMessage` 不存在。
 

@@ -275,6 +275,17 @@ export function createAntigravityProvider(): ProviderRegistration {
           return !recurringSchedule;
         },
       },
+      // COMPAT(antigravityAcpV1OutOfTurnActivity): added after v0.21.4, remove once Antigravity CLI supports ACP v2 state_update.
+      reportOutOfTurnActivity: {
+        description: "Antigravity",
+        countsAsActivity(toolCall) {
+          // Registering a schedule or starting a daemon leaves the tool open while idle.
+          if (toolCall.name === "schedule") return false;
+          const input = toolCall.input;
+          if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
+          return input.IsDaemon !== true;
+        },
+      },
       autoAcceptMode: {
         mode: fullAccessMode,
         nativeMode: "default",

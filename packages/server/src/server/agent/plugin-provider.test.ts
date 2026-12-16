@@ -4768,3 +4768,177 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("forwards provider-neutral session.background_work without polluting history and clears on runtime failure", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-background-work-"));
+  const logger = createTestLogger();
+  let emitEvent!: (event: ProviderEvent) => void;
+  let openedSessionId = "";
+
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.background_work"],
+    handleInput(input, emit) {
+      emitEvent = emit;
+      if (input.type === "session.open") {
+        openedSessionId = input.sessionId;
+      }
+      return false;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([harness.registration]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: harness.registration.id, cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const live = manager.getAgent(agent.id)!;
+    const sessionEvents: AgentStreamEvent[] = [];
+    const unsubscribe = live.session.subscribe((event) => sessionEvents.push(event));
+
+    try {
+      emitEvent({
+        type: "session.background_work",
+        sessionId: openedSessionId,
+        items: [{ id: "wakeup-1", kind: "other", description: "Scheduled run" }],
+      });
+
+      await expect
+        .poll(() => manager.listAgentBackgroundWork(agent.id))
+        .toEqual([
+          expect.objectContaining({
+            id: "wakeup-1",
+            kind: "other",
+            description: "Scheduled run",
+          }),
+        ]);
+      expect(manager.getAgentBackgroundWorkSummary(agent.id)).toEqual({ count: 1 });
+
+      // Background work is live state and must not accumulate in replay history.
+      const history: AgentStreamEvent[] = [];
+      for await (const event of live.session.streamHistory()) history.push(event);
+      expect(history.some((event) => event.type === "background_work")).toBe(false);
+
+      // Late subscribers receive the active snapshot immediately.
+      const lateEvents: AgentStreamEvent[] = [];
+      const unsubscribeLate = live.session.subscribe((event) => lateEvents.push(event));
+      unsubscribeLate();
+      expect(lateEvents).toEqual([
+        {
+          type: "background_work",
+          provider: harness.registration.id,
+          items: [{ id: "wakeup-1", kind: "other", description: "Scheduled run" }],
+        },
+      ]);
+
+      // Clearing to an empty list marks zero active items.
+      emitEvent({
+        type: "session.background_work",
+        sessionId: openedSessionId,
+        items: [],
+      });
+      await expect.poll(() => manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+      expect(manager.getAgentBackgroundWorkSummary(agent.id)).toEqual({ count: 0 });
+
+      // Re-activate and verify runtime failure clears the provider's inventory.
+      emitEvent({
+        type: "session.background_work",
+        sessionId: openedSessionId,
+        items: [{ id: "wakeup-2", kind: "other", description: "Second run" }],
+      });
+      await expect
+        .poll(() => manager.getAgentBackgroundWorkSummary(agent.id))
+        .toEqual({ count: 1 });
+
+      emitEvent({
+        type: "session.runtime_failed",
+        sessionId: openedSessionId,
+        error: { message: "Process exited" },
+      });
+      await expect.poll(() => manager.listAgentBackgroundWork(agent.id)).toEqual([]);
+      expect(manager.getAgentBackgroundWorkSummary(agent.id)).toBeUndefined();
+      expect(
+        sessionEvents
+          .slice(-2)
+          .map((event) =>
+            event.type === "background_work" ? `${event.type}:${String(event.items)}` : event.type,
+          ),
+      ).toEqual(["turn_failed", "background_work:null"]);
+    } finally {
+      unsubscribe();
+    }
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("delivers session.background_work reported before session.ready when a subscriber attaches", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-plugin-bg-before-ready-"));
+  const logger = createTestLogger();
+
+  const harness = createProviderHarness({
+    capabilities: [...CAPABILITIES, "session.background_work"],
+    handleInput(input, emit) {
+      if (input.type !== "session.open") return false;
+      emit({
+        type: "session.opened",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        capabilities: [...CAPABILITIES, "session.background_work"],
+        restoration: "core",
+        cwd: input.config.cwd,
+      });
+      emit({
+        type: "session.background_work",
+        sessionId: input.sessionId,
+        items: [{ id: "restored-1", kind: "other", description: "Restored activity" }],
+      });
+      emit({
+        type: "session.ready",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+      });
+      return true;
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([harness.registration]);
+  const manager = new AgentManager({
+    logger,
+    clients: plugins.clients(),
+    providerDefinitions: plugins.definitions(),
+  });
+
+  try {
+    const agent = await manager.createAgent(
+      { provider: harness.registration.id, cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await expect
+      .poll(() => manager.listAgentBackgroundWork(agent.id))
+      .toEqual([
+        expect.objectContaining({
+          id: "restored-1",
+          kind: "other",
+          description: "Restored activity",
+        }),
+      ]);
+    expect(manager.getAgentBackgroundWorkSummary(agent.id)).toEqual({ count: 1 });
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

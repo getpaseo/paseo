@@ -7,6 +7,7 @@ import {
   parseProviderEvent,
   parseProviderInput,
   requireProviderCapabilities,
+  type ProviderBackgroundWorkItem,
   type ProviderEvent,
   type ProviderInput,
   type ProviderMetric,
@@ -125,6 +126,66 @@ describe("Provider metrics", () => {
         type: "session.metrics",
         sessionId: "session-1",
         metrics: [{ label: "Cost", value: 1.23 }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("Provider background work", () => {
+  const items: ProviderBackgroundWorkItem[] = [
+    { id: "bg-1", kind: "shell", description: "Watch build", command: "npm run watch" },
+    { id: "bg-2", kind: "other", description: null },
+  ];
+
+  it("publishes replaceable background work snapshots, empty lists, and explicit clears", () => {
+    const active: ProviderEvent = {
+      type: "session.background_work",
+      sessionId: "session-1",
+      items,
+    };
+    const empty: ProviderEvent = {
+      type: "session.background_work",
+      sessionId: "session-1",
+      items: [],
+    };
+    const cleared: ProviderEvent = {
+      type: "session.background_work",
+      sessionId: "session-1",
+      items: null,
+    };
+    expect(ProviderEventSchema.parse(active)).toEqual(active);
+    expect(ProviderEventSchema.parse(empty)).toEqual(empty);
+    expect(ProviderEventSchema.parse(cleared)).toEqual(cleared);
+  });
+
+  it("tells a provider whether this Paseo accepts session.background_work", () => {
+    const supported = ["prompt.message", "session.background_work"] as const;
+    expect(
+      negotiateProviderCapabilities(["prompt.message", "session.background_work"], supported),
+    ).toContain("session.background_work");
+    // A Paseo from before session.background_work never offers it.
+    expect(negotiateProviderCapabilities(["prompt.message"], supported)).toEqual([
+      "prompt.message",
+    ]);
+  });
+
+  it("strips unknown keys on background work items and rejects malformed entries", () => {
+    expect(
+      parseProviderEvent({
+        type: "session.background_work",
+        sessionId: "session-1",
+        items: [{ id: "bg-1", kind: "other", description: "Activity", extraField: true }],
+      }),
+    ).toEqual({
+      type: "session.background_work",
+      sessionId: "session-1",
+      items: [{ id: "bg-1", kind: "other", description: "Activity" }],
+    });
+    expect(
+      ProviderEventSchema.safeParse({
+        type: "session.background_work",
+        sessionId: "session-1",
+        items: [{ id: "", kind: "other", description: null }],
       }).success,
     ).toBe(false);
   });

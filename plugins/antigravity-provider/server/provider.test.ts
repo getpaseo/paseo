@@ -934,6 +934,170 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
   }
 });
 
+it("reports recurring schedule wakeups as background work, blocks runtime cleanup while active, and settles after usage_update", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let wakeStage = null;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt": {
+          const args = { CronExpression: "*/15 * * * *", Prompt: "check status" };
+          update({
+            sessionUpdate: "tool_call", toolCallId: "cron-1", name: "schedule",
+            status: "in_progress", kind: "other", title: "Run schedule", rawInput: args,
+          });
+          update({ sessionUpdate: "usage_update", used: 1000, size: 1048576 });
+          send({ id, result: { stopReason: "end_turn" } });
+          // First emit an out-of-turn daemon registration (must NOT activate background work),
+          // then run a real scheduled wakeup after a short delay.
+          setTimeout(() => {
+            update({
+              sessionUpdate: "tool_call", toolCallId: "daemon-1", name: "run_command",
+              status: "in_progress", kind: "execute", title: "Dev server",
+              rawInput: { CommandLine: "npm run dev", IsDaemon: true },
+            });
+          }, 30);
+          setTimeout(() => {
+            update({
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "Checking scheduled status..." },
+            });
+            update({
+              sessionUpdate: "tool_call", toolCallId: "wake-cmd", name: "run_command",
+              status: "in_progress", kind: "execute", title: "Run git status",
+              rawInput: { CommandLine: "git status" },
+            });
+          }, 90);
+          setTimeout(() => {
+            update({
+              sessionUpdate: "tool_call_update", toolCallId: "wake-cmd",
+              status: "completed", rawOutput: { stdout: "clean" },
+            });
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Scheduled check passed." },
+            });
+            update({ sessionUpdate: "usage_update", used: 1500, size: 1048576 });
+          }, 260);
+          break;
+        }
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "session.background_work", "session.can_stop_runtime"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  const askCanStop = async (requestId: string): Promise<boolean> => {
+    await connection.send({ type: "session.can_stop_runtime", requestId, sessionId: "test" });
+    await expect
+      .poll(() =>
+        events.find(
+          (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+        ),
+      )
+      .toBeDefined();
+    const reply = events.find(
+      (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+    );
+    if (reply?.type !== "session.can_stop_runtime") throw new Error("Expected can_stop_runtime");
+    return reply.canStop;
+  };
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test",
+      prompt: {
+        clientMessageId: "schedule-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Schedule check" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.turn",
+        sessionId: "test",
+        turnId: "acp:schedule-turn",
+        state: "completed",
+      });
+    // Daemon registration alone must not activate background work or block runtime cleanup.
+    await expect
+      .poll(() =>
+        events.some(
+          (event) =>
+            event.type === "timeline.item" &&
+            event.item.type === "tool_call" &&
+            event.item.id === "daemon-1",
+        ),
+      )
+      .toBe(true);
+    expect(events.filter((event) => event.type === "session.background_work")).toEqual([]);
+    expect(await askCanStop("stop-idle")).toBe(true);
+
+    // Once the scheduled wakeup starts, background work becomes active and blocks cleanup.
+    await expect
+      .poll(() => events.filter((event) => event.type === "session.background_work"))
+      .toEqual([
+        {
+          type: "session.background_work",
+          sessionId: "test",
+          items: [{ id: "acp:out-of-turn", kind: "other", description: "Antigravity" }],
+        },
+      ]);
+    expect(await askCanStop("stop-active")).toBe(false);
+
+    // After the tool finishes, the reply streams, and usage_update arrives, it settles quickly.
+    await expect
+      .poll(() => events.filter((event) => event.type === "session.background_work"), {
+        timeout: 3_000,
+      })
+      .toEqual([
+        {
+          type: "session.background_work",
+          sessionId: "test",
+          items: [{ id: "acp:out-of-turn", kind: "other", description: "Antigravity" }],
+        },
+        {
+          type: "session.background_work",
+          sessionId: "test",
+          items: [],
+        },
+      ]);
+    expect(await askCanStop("stop-settled")).toBe(true);
+  } finally {
+    await connection.close();
+  }
+});
+
 it("keeps a turn open for backgrounded run_command calls but not IsDaemon commands", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");

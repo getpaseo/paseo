@@ -506,6 +506,24 @@ export default function contribute(client: PluginClientContext) {
 The same renderer can display items emitted by a provider, a client timeline transformer, or a
 daemon timeline append. A renderer does not require a provider implementation.
 
+## Report background work
+
+Publish `session.background_work` when a session runs work outside an active turn, such as a
+background shell, monitor, or scheduled wakeup. Each event replaces the provider's inventory for the
+session; send an empty list once the work finishes, or `null` to clear it. Add
+`session.background_work` to your supported capabilities and publish the event only when it was
+negotiated:
+
+```ts
+if (capabilities.includes("session.background_work")) {
+  emit({
+    type: "session.background_work",
+    sessionId,
+    items: [{ id: "wakeup-1", kind: "other", description: "Scheduled check" }],
+  });
+}
+```
+
 ## Report metrics
 
 Report what your provider measured as `label` and `value` pairs. Paseo shows each value as given,
@@ -835,6 +853,13 @@ and does not keep the turn open.
 Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level` choices only for
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
+
+Set `acpOptions.reportOutOfTurnActivity` for an ACP v1 agent that streams live updates between
+prompts, such as a recurring schedule firing after `end_turn`. The adapter negotiates
+`session.background_work` and `session.can_stop_runtime`, reports live out-of-turn activity as
+background work, blocks idle runtime cleanup while it runs, and clears it once a follow-up reply
+settles after `usage_update` or a quiet interval passes. Use `countsAsActivity` to exclude open
+registration tools such as recurring schedules or daemons.
 
 ## Test and publish
 

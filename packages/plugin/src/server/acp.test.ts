@@ -10268,3 +10268,372 @@ describe("runAcpProvider MCP tool identity", () => {
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
   });
 });
+
+describe("runAcpProvider reportOutOfTurnActivity", () => {
+  const sessionId = "connector-session";
+  const backgroundWorkEvents = (events: readonly ProviderEvent[]) =>
+    events.filter((event) => event.type === "session.background_work");
+
+  async function askCanStop(
+    connection: ProviderConnection,
+    events: ProviderEvent[],
+    requestId: string,
+  ): Promise<boolean> {
+    await connection.send({
+      type: "session.can_stop_runtime",
+      requestId,
+      sessionId: "session-1",
+    });
+    const reply = await waitForEvent(
+      events,
+      (event) => event.type === "session.can_stop_runtime" && event.requestId === requestId,
+    );
+    if (reply.type !== "session.can_stop_runtime") throw new Error("Expected can_stop_runtime");
+    return reply.canStop;
+  }
+
+  it("tracks out-of-turn thoughts, tools, and replies, blocks runtime cleanup, and settles after usage_update", async () => {
+    const harness = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "wake-acp",
+      label: "Wake ACP",
+      connector: harness.connector,
+      acpOptions: {
+        reportOutOfTurnActivity: {
+          description: "Wake ACP",
+          settleDelayMs: 40,
+          replyQuietMs: 500,
+          quietLimitMs: 500,
+          toolTimeoutMs: 500,
+          countsAsActivity: (tool) => tool.name !== "schedule",
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.background_work", "session.can_stop_runtime"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      expect(await askCanStop(connection, events, "stop-1")).toBe(true);
+
+      // Excluded tool and late completion of an untracked tool must not activate background work.
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "sched-1",
+          name: "schedule",
+          title: "Schedule",
+          status: "in_progress",
+        },
+      });
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "stale-fg-tool",
+          status: "completed",
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.id === "sched-1",
+      );
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([]);
+      expect(await askCanStop(connection, events, "stop-2")).toBe(true);
+
+      // Reasoning starts out-of-turn activity.
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Checking cron trigger..." },
+        },
+      });
+      await waitForEvent(events, (event) => event.type === "session.background_work");
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([
+        {
+          type: "session.background_work",
+          sessionId: "session-1",
+          items: [{ id: "acp:out-of-turn", kind: "other", description: "Wake ACP" }],
+        },
+      ]);
+      expect(await askCanStop(connection, events, "stop-3")).toBe(false);
+
+      // Tool starts and finishes, then assistant replies and emits usage_update.
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "cmd-1",
+          name: "run_command",
+          title: "Run check",
+          status: "in_progress",
+        },
+      });
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "cmd-1",
+          status: "completed",
+        },
+      });
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All green." },
+        },
+      });
+      agent.notify("session/update", {
+        sessionId,
+        update: { sessionUpdate: "usage_update", used: 500, size: 100_000 },
+      });
+
+      await expect
+        .poll(() => backgroundWorkEvents(events))
+        .toEqual([
+          {
+            type: "session.background_work",
+            sessionId: "session-1",
+            items: [{ id: "acp:out-of-turn", kind: "other", description: "Wake ACP" }],
+          },
+          {
+            type: "session.background_work",
+            sessionId: "session-1",
+            items: [],
+          },
+        ]);
+      expect(await askCanStop(connection, events, "stop-4")).toBe(true);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("ignores session/load replay, holds while permission is pending, and clears on foreground prompt", async () => {
+    const harness = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest(runtime, request) {
+        if (request.method !== "session/load") return false;
+        runtime.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Historical thought" },
+          },
+        });
+        runtime.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Historical reply" },
+          },
+        });
+        runtime.respond(request, { modes: null, configOptions: [] });
+        return true;
+      },
+    });
+    const connection = await runAcpProvider({
+      id: "wake-replay-acp",
+      label: "Wake Replay ACP",
+      connector: harness.connector,
+      acpOptions: {
+        loadReplayEndsAtResponse: () => true,
+        reportOutOfTurnActivity: {
+          settleDelayMs: 30,
+          replyQuietMs: 60,
+          quietLimitMs: 60,
+          toolTimeoutMs: 60,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: [
+        "prompt.message",
+        "permission",
+        "session.persistence",
+        "session.background_work",
+        "session.can_stop_runtime",
+      ],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        persistence: { version: 1, data: { sessionId } },
+        history: "replay",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([]);
+
+      const agent = harness.instances[1]!;
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "perm-tool",
+          name: "run_command",
+          title: "Needs approval",
+          status: "in_progress",
+        },
+      });
+      const permissionReply = agent.request("session/request_permission", {
+        sessionId,
+        toolCall: { toolCallId: "perm-tool", title: "Needs approval" },
+        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+      });
+      const permission = await waitForEvent(events, (event) => event.type === "session.permission");
+      if (permission.type !== "session.permission") throw new Error("Expected permission");
+
+      // Even past the quiet limit, a pending permission holds background work active.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(events.filter((event) => event.type === "session.background_work")).toHaveLength(1);
+      expect(await askCanStop(connection, events, "stop-perm")).toBe(false);
+
+      await connection.send({
+        type: "session.permission",
+        sessionId: "session-1",
+        permissionId: permission.request.id,
+        response: { behavior: "allow", selectedActionId: "allow" },
+      });
+      await permissionReply;
+
+      // Starting a foreground prompt hands off immediately and clears background work.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "fg-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Hello" }] },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.turn" && event.state === "completed",
+      );
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([
+        {
+          type: "session.background_work",
+          sessionId: "session-1",
+          items: [{ id: "acp:out-of-turn", kind: "other", description: "Wake Replay ACP" }],
+        },
+        {
+          type: "session.background_work",
+          sessionId: "session-1",
+          items: [],
+        },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("withholds session.background_work when unnegotiated while still blocking runtime cleanup", async () => {
+    const harness = connectorHarness();
+    const connection = await runAcpProvider({
+      id: "wake-compat-acp",
+      label: "Wake Compat ACP",
+      connector: harness.connector,
+      acpOptions: {
+        reportOutOfTurnActivity: {
+          quietLimitMs: 120,
+          replyQuietMs: 120,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.can_stop_runtime"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      expect(connection.capabilities).not.toContain("session.background_work");
+      expect(connection.capabilities).toContain("session.can_stop_runtime");
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Working..." },
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "timeline.item" && event.item.type === "reasoning",
+      );
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([]);
+      expect(await askCanStop(connection, events, "stop-busy")).toBe(false);
+
+      await expect
+        .poll(() => askCanStop(connection, events, `stop-after-${Date.now()}`), { timeout: 2_000 })
+        .toBe(true);
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports runtime failure and clears background work when transport drops mid-wakeup", async () => {
+    const harness = connectorHarness({ capabilities: { loadSession: true } });
+    const connection = await runAcpProvider({
+      id: "wake-crash-acp",
+      label: "Wake Crash ACP",
+      connector: harness.connector,
+      acpOptions: {
+        reportOutOfTurnActivity: {
+          quietLimitMs: 1_000,
+        },
+      },
+    }).connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.background_work"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+
+      agent.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_thought_chunk",
+          content: { type: "text", text: "Working when transport drops..." },
+        },
+      });
+      await waitForEvent(events, (event) => event.type === "session.background_work");
+
+      agent.closeFromAgent();
+      await waitForEvent(events, (event) => event.type === "session.runtime_failed");
+      expect(events.filter((event) => event.type === "session.background_work")).toEqual([
+        {
+          type: "session.background_work",
+          sessionId: "session-1",
+          items: [{ id: "acp:out-of-turn", kind: "other", description: "Wake Crash ACP" }],
+        },
+        {
+          type: "session.background_work",
+          sessionId: "session-1",
+          items: null,
+        },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+});
