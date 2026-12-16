@@ -182,7 +182,7 @@ const CodexToolDetailPass2Schema = z.union([
     toSearchToolDetail({ input, toolName: "search" }),
   ),
   toolDetailBranchByNameWithCwd("web_search", ToolSearchInputSchema, z.unknown(), (input, output) =>
-    toCodexWebSearchDetail(input, output),
+    toCodexWebSearchDetail({ input, output }),
   ),
   CodexSpeakToolDetailSchema,
 ]);
@@ -195,10 +195,11 @@ const CodexWebSearchHitSchema = z
 
 const CodexWebSearchResultsSchema = z.object({ results: z.array(z.unknown()) });
 
-function toCodexWebSearchDetail(
-  input: ParsedToolSearchInput | null,
-  output: unknown,
-): ToolCallDetail | undefined {
+function toCodexWebSearchDetail(params: {
+  input: ParsedToolSearchInput | null;
+  output: unknown;
+}): ToolCallDetail | undefined {
+  const { input, output } = params;
   const results = CodexWebSearchResultsSchema.safeParse(output);
   if (!results.success) {
     return toSearchToolDetail({ input, toolName: "web_search" });
