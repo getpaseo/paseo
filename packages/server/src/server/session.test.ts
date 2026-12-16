@@ -8341,8 +8341,8 @@ describe("session agent_update and agent_stream ordering", () => {
         requestId: "req-refresh",
       });
       await postReconcileGet;
-      // Resume past `await this.agentStorage.get(agentId)` so forwardStoredAgent queues before archiving.
-      await Promise.resolve();
+      // Drain microtask continuations past `await this.agentStorage.get(agentId)` so forwardStoredAgent queues before archiving.
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       // Intervening archive lands in storage before forwardStoredAgent executes in liveAgentUpdateTails.
       const archivedAt = "2026-12-01T10:08:00.000Z";
@@ -8503,8 +8503,8 @@ describe("session agent_update and agent_stream ordering", () => {
         reqBSettled = true;
       })();
       await reqBReachedFlush;
-      await Promise.resolve();
-      await Promise.resolve();
+      // Drain all runnable microtasks to prove reqB is waiting on the flush promise rather than merely mid-tick.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(reqBSettled).toBe(false);
 
       releasePlacement();

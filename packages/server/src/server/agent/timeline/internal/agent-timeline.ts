@@ -15,6 +15,7 @@ import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-pr
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   TimelineChild,
   TimelineEntry,
   TimelineHead,
@@ -310,10 +311,7 @@ export class AgentTimeline {
   /** Atomically updates matching non-retired children under `agentId` in a single commit. */
   updateChildren<T>(
     agentId: string,
-    update: (children: readonly TimelineChild[]) => {
-      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
-      result: T;
-    },
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
   ): Promise<T> {
     return this.run({ agentId }, () =>
       this.backendFor({ agentId }).updateChildren(agentId, update),

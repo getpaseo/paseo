@@ -9,6 +9,7 @@ import { TimelineProjection, type ProjectedTimelineRow } from "../../timeline-pr
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
   RetiredChildSelector,
@@ -124,16 +125,14 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
 
   updateChildren<T>(
     agentId: string,
-    update: (children: readonly TimelineChild[]) => {
-      updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
-      result: T;
-    },
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
   ): T {
-    const { updates, result } = update(this.children(agentId));
+    const { updates, result } = update(this.children(agentId).filter((child) => !child.retired));
     for (const entry of updates) {
       const scope: TimelineScope = { agentId, subagentId: entry.subagentId };
-      if (!this.states.has(scopeKey(scope))) this.create(scope, {});
-      this.requireState(scope).descriptor = { ...entry.descriptor };
+      const existing = this.states.get(scopeKey(scope));
+      if (!existing || existing.childRetired) continue;
+      existing.descriptor = { ...entry.descriptor };
     }
     return result;
   }
