@@ -1,10 +1,59 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { Dimensions, View } from "react-native";
+import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { expect, it } from "vitest";
+import { cdp, page } from "vitest/browser";
+import {
+  createNativePointerCapabilitiesSource,
+  PointerCapabilitiesProvider,
+} from "@/hooks/pointer-capabilities";
+import { ShellLayoutProvider } from "@/shell-layout/provider";
+import type { ShellIntent } from "@/shell-layout/types";
+import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { usePanelStore } from "@/stores/panel-store";
-import { MobilePanelsProvider, useIsMobilePanelActive } from "./provider";
+import { useCloseAgentListGesture, useOpenAgentListGesture } from "./gestures";
+import { MobilePanelOverlay } from "./presentation";
+import { MobilePanelsProvider, useIsMobilePanelActive, useSettledMobilePanel } from "./provider";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const FILL = { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } as const;
+const SIDEBAR_CONTENT_STYLE = { flex: 1, backgroundColor: "#222" } as const;
+const COMPACT_INTENT: ShellIntent = {
+  chromeEnabled: true,
+  focusMode: false,
+  leadingWantedDocked: false,
+  leadingPreferredWidth: 320,
+  trailingWantedOpen: false,
+  trailingPreferredWidth: 320,
+  trailingMinWidth: 240,
+  centerMinWidth: 0,
+  activeOverlay: "none",
+  floatingHeaderEligible: true,
+  hasTopLeftWindowControls: false,
+  leadingUsageItemShown: false,
+  consumesWideTopInset: true,
+};
+
+function toPage(x: number, y: number): { x: number; y: number } {
+  const frame = window.frameElement?.getBoundingClientRect();
+  const scale = frame ? frame.width / window.innerWidth : 1;
+  return { x: x * scale, y: y * scale };
+}
+
+async function swipeTouch(fromX: number, toX: number, y: number) {
+  const session = cdp();
+  const touch = (type: "touchStart" | "touchMove", x: number) =>
+    session.send("Input.dispatchTouchEvent", { type, touchPoints: [toPage(x, y)] });
+  await touch("touchStart", fromX);
+  const steps = 8;
+  for (let i = 1; i <= steps; i += 1) {
+    const x = fromX + ((toX - fromX) * i) / steps;
+    await touch("touchMove", x);
+  }
+  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+}
 
 it("renders a panel subscriber only when that panel settles or stops being settled", async () => {
   const initial = usePanelStore.getState();
@@ -58,6 +107,92 @@ it("renders a panel subscriber only when that panel settles or stops being settl
     });
     expect(host.textContent).toBe("Agent covered");
   } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    usePanelStore.setState(initial, true);
+  }
+});
+
+it("accepts an immediate second swipe in both directions before the first swipe settles", async () => {
+  const initial = usePanelStore.getState();
+  const host = document.createElement("div");
+  host.style.position = "fixed";
+  host.style.inset = "0";
+  host.style.width = "390px";
+  host.style.height = "800px";
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const touchCapabilities = createNativePointerCapabilitiesSource();
+  let latestSettled = usePanelStore.getState().mobilePanel;
+
+  function SidebarSurface() {
+    const openGesture = useOpenAgentListGesture(true);
+    const { gesture: closeGesture } = useCloseAgentListGesture(true);
+    latestSettled = useSettledMobilePanel();
+    return (
+      <GestureDetector gesture={openGesture} touchAction="pan-y">
+        <View collapsable={false} style={FILL} testID="swipe-shell">
+          <View style={FILL} testID="workspace-pane" />
+          <MobilePanelOverlay panel="agent-list" presentation="overlay" closeGesture={closeGesture}>
+            <View style={SIDEBAR_CONTENT_STYLE} testID="sidebar-pane" />
+          </MobilePanelOverlay>
+        </View>
+      </GestureDetector>
+    );
+  }
+
+  try {
+    await page.viewport(390, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+    usePanelStore.setState({ mobilePanel: { target: "agent", revision: 0 } });
+    await act(async () => {
+      root.render(
+        <GestureHandlerRootView style={FILL}>
+          <PointerCapabilitiesProvider value={touchCapabilities}>
+            <ViewportProvider>
+              <ShellLayoutProvider intent={COMPACT_INTENT} reconcileOverlayStore={false}>
+                <MobilePanelsProvider>
+                  <SidebarSurface />
+                </MobilePanelsProvider>
+              </ShellLayoutProvider>
+            </ViewportProvider>
+          </PointerCapabilitiesProvider>
+        </GestureHandlerRootView>,
+      );
+    });
+
+    const sidebar = host.querySelector('[data-testid="sidebar-pane"]');
+    expect(sidebar).not.toBeNull();
+
+    // 1. Swipe sidebar in, then immediately swipe it back out before settle.
+    await swipeTouch(10, 220, 300);
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+    expect(latestSettled.target).toBe("agent");
+
+    // Verify the overlay host is already pointer-interactive before settle so touch reaches closeGesture.
+    const hitDuringOpen = document.elementFromPoint(100, 300);
+    expect(sidebar!.contains(hitDuringOpen) || hitDuringOpen === sidebar).toBe(true);
+
+    await swipeTouch(220, 20, 300);
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+    await expect.poll(() => latestSettled.target).toBe("agent");
+
+    // 2. Open sidebar and settle, then swipe out and immediately swipe back in before settle.
+    await act(async () => {
+      usePanelStore.getState().snapMobileAgentList();
+    });
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+
+    await swipeTouch(220, 20, 300);
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent");
+    expect(latestSettled.target).toBe("agent-list");
+
+    await swipeTouch(10, 220, 300);
+    await expect.poll(() => usePanelStore.getState().mobilePanel.target).toBe("agent-list");
+    await expect.poll(() => latestSettled.target).toBe("agent-list");
+  } finally {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await act(async () => root.unmount());
     host.remove();
     usePanelStore.setState(initial, true);
