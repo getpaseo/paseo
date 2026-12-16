@@ -100,6 +100,24 @@ describe("getCheckoutIdentity", () => {
     expect(separateStatus).toMatchObject({ isGit: true, mainRepoRoot: null });
   });
 
+  it("does not treat a separate Git directory named .git as a linked worktree", async () => {
+    const codeDir = join(tempDir, "code", "project");
+    const metaGitDir = join(tempDir, "metadata", "project", ".git");
+    mkdirSync(join(tempDir, "code"), { recursive: true });
+    mkdirSync(join(tempDir, "metadata", "project"), { recursive: true });
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${metaGitDir}`, codeDir);
+    git(codeDir, "config", "user.email", "test@test.com");
+    git(codeDir, "config", "user.name", "Test");
+    writeFileSync(join(codeDir, "tracked.txt"), "tracked\n");
+    git(codeDir, "add", ".");
+    git(codeDir, "commit", "-m", "initial");
+
+    expect(await getCheckoutIdentity(codeDir, { paseoHome })).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+    });
+  });
+
   it("reads Git worktree registration once for all marked worktrees in a batch", async () => {
     const second = join(tempDir, "second");
     git(repoDir, "worktree", "add", "-b", "second", second);

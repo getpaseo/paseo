@@ -8,7 +8,7 @@ import {
   type CheckoutBaseBranch,
 } from "./worktree-base-ref.js";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
-import { resolve, dirname, basename, join } from "path";
+import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
   readFile,
@@ -76,6 +76,7 @@ import {
   readPaseoWorktreeMetadata,
   rebindPaseoWorktreeChangeRequestHint,
   setPaseoWorktreeBaseRef,
+  isMainCheckoutRoot,
 } from "./worktree-metadata.js";
 const READ_ONLY_GIT_ENV = {
   GIT_OPTIONAL_LOCKS: "0",
@@ -1151,28 +1152,46 @@ export async function getMainRepoRoot(cwd: string, context?: CheckoutContext): P
       envOverlay: READ_ONLY_GIT_ENV,
     },
   );
-  return getMainRepoRootFromCommonDir(cwd, resolveGitRevParsePath(cwd, commonDirOut), context);
+  const worktreeRoot = await getRunGitCommand(context)(["rev-parse", "--show-toplevel"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+  }).then(
+    ({ stdout }) => resolveGitRevParsePath(cwd, stdout),
+    () => null, // bare repository: no working tree
+  );
+  return getMainRepoRootFromCommonDir({
+    cwd,
+    commonDir: resolveGitRevParsePath(cwd, commonDirOut),
+    worktreeRoot,
+    context,
+  });
 }
 
-async function getMainRepoRootFromCommonDir(
-  cwd: string,
-  commonDir: string | null,
-  context?: CheckoutContext,
-  worktreeRoot?: string,
-): Promise<string> {
+async function getMainRepoRootFromCommonDir({
+  cwd,
+  commonDir,
+  worktreeRoot,
+  context,
+}: {
+  cwd: string;
+  commonDir: string | null;
+  worktreeRoot: string | null;
+  context?: CheckoutContext;
+}): Promise<string> {
   if (!commonDir) {
     throw new Error("Not in a git repository");
   }
   const normalized = await realpath(commonDir);
 
-  if (basename(normalized) === ".git") {
-    return dirname(normalized);
+  // Checked first: `git worktree list` names the Git directory, not the working tree, as the main
+  // worktree of a repository created with `--separate-git-dir`, even when that directory is
+  // itself named `.git`.
+  if (worktreeRoot && (await isMainCheckoutRoot(worktreeRoot))) {
+    return realpath(worktreeRoot);
   }
 
-  // `git worktree list` names the Git directory, not the working tree, as the main worktree of a
-  // repository created with `--separate-git-dir`.
-  if (worktreeRoot && (await isMainCheckoutWithSeparateGitDir(worktreeRoot, normalized))) {
-    return realpath(worktreeRoot);
+  if (basename(normalized) === ".git") {
+    return dirname(normalized);
   }
 
   const session = context?.readSession;
@@ -1199,26 +1218,6 @@ async function getMainRepoRootFromCommonDir(
     },
   );
   return selectMainCheckout(parseWorktreeList(worktreeOut), normalized, context);
-}
-
-/**
- * A main checkout whose Git directory lives elsewhere has a `.git` file pointing at the common
- * directory itself. A linked worktree's `.git` file points at `<common dir>/worktrees/<name>`.
- */
-async function isMainCheckoutWithSeparateGitDir(
-  worktreeRoot: string,
-  normalizedCommonDir: string,
-): Promise<boolean> {
-  try {
-    const pointer = (await readFile(join(worktreeRoot, ".git"), "utf8")).match(/^gitdir:\s*(.+)$/m);
-    if (!pointer) {
-      return false;
-    }
-    const gitDir = await realpath(resolve(worktreeRoot, pointer[1].trim()));
-    return areEquivalentPaths(gitDir, normalizedCommonDir);
-  } catch {
-    return false;
-  }
 }
 
 async function selectMainCheckout(
@@ -2396,12 +2395,12 @@ async function collectCheckoutSnapshotFacts(
     { storedBaseRef, currentBranch: inspected.currentBranch },
     getRunGitCommand(context),
   );
-  const mainRepoRoot = await getMainRepoRootFromCommonDir(
+  const mainRepoRoot = await getMainRepoRootFromCommonDir({
     cwd,
-    inspected.gitCommonDir,
+    commonDir: inspected.gitCommonDir,
+    worktreeRoot: inspected.worktreeRoot,
     context,
-    inspected.worktreeRoot,
-  ).catch(() => null);
+  }).catch(() => null);
   const comparisonBaseRef = resolvedBaseRef
     ? await resolveBestComparisonBaseRef(
         cwd,
@@ -2665,12 +2664,12 @@ export async function getCheckoutIdentity(
     return { isGit: false };
   }
   const { worktreeRoot, currentBranch, remoteUrl, paseoWorktree } = inspected;
-  const mainRepoRoot = await getMainRepoRootFromCommonDir(
+  const mainRepoRoot = await getMainRepoRootFromCommonDir({
     cwd,
-    inspected.gitCommonDir,
-    context,
+    commonDir: inspected.gitCommonDir,
     worktreeRoot,
-  ).catch(() => null);
+    context,
+  }).catch(() => null);
   // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
   const isPaseoOwnedWorktree =
     paseoWorktree.isPaseoOwnedWorktree &&
