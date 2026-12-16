@@ -2864,3 +2864,129 @@ it("keeps deterministic item.id for tool-result image assistant_messages across 
     "msg-after",
   ]);
 });
+
+it("live canonical user_message ack keeps prompt in place past late same-turn output but yields to an overtaking turn", () => {
+  const user1: StreamItem = {
+    kind: "user_message",
+    id: "u1",
+    text: "First prompt",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:00Z"),
+  };
+  const a1: StreamItem = {
+    kind: "assistant_message",
+    id: "a1",
+    messageId: "m1",
+    text: "Working...",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:01Z"),
+  };
+  const optimisticUser2: StreamItem = {
+    kind: "user_message",
+    id: "client-u2",
+    clientMessageId: "client-u2",
+    text: "Follow up",
+    timestamp: new Date("2025-01-01T15:00:02Z"),
+  };
+  const lateA1Chunk: StreamItem = {
+    kind: "assistant_message",
+    id: "a1-late",
+    messageId: "m1",
+    text: " still finishing",
+    turnId: "turn-1",
+    timestamp: new Date("2025-01-01T15:00:03Z"),
+  };
+
+  // Late same-turn chunk landed after optimistic User #2 before canonical ack: keep User #2 in place.
+  const keptInPlace = applyStreamEvent({
+    tail: [user1, a1, optimisticUser2],
+    head: [lateA1Chunk],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "user_message",
+        text: "Follow up",
+        clientMessageId: "client-u2",
+        messageId: "provider-u2",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:00:04Z"),
+    source: "live",
+  });
+  expect(keptInPlace.tail.map((item) => item.id)).toEqual(["u1", "a1", "client-u2", "a1-late"]);
+  expect(keptInPlace.tail[2]?.turnId).toBe("turn-1");
+
+  // Another client's turn overtook a held local submission from an empty chat: move local prompt to tail.
+  const localHeld: StreamItem = {
+    kind: "user_message",
+    id: "client-local",
+    clientMessageId: "client-local",
+    text: "Send this after the other client turn.",
+    timestamp: new Date("2025-01-01T15:01:00Z"),
+  };
+  const remoteUser: StreamItem = {
+    kind: "user_message",
+    id: "remote-u1",
+    text: "Commit this other client turn first.",
+    turnId: "turn-remote",
+    timestamp: new Date("2025-01-01T15:01:01Z"),
+  };
+  const remoteReply: StreamItem = {
+    kind: "assistant_message",
+    id: "remote-a1",
+    text: "Remote done",
+    turnId: "turn-remote",
+    timestamp: new Date("2025-01-01T15:01:02Z"),
+  };
+  const overtakenFromEmpty = applyStreamEvent({
+    tail: [localHeld, remoteUser, remoteReply],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-local",
+      item: {
+        type: "user_message",
+        text: "Send this after the other client turn.",
+        clientMessageId: "client-local",
+        messageId: "provider-local",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:01:03Z"),
+    source: "live",
+  });
+  expect(overtakenFromEmpty.tail.map((item) => item.id)).toEqual([
+    "remote-u1",
+    "remote-a1",
+    "client-local",
+  ]);
+  expect(overtakenFromEmpty.tail[2]?.turnId).toBe("turn-local");
+
+  // Another client's turn overtook a held local submission after an earlier turn: also move to tail.
+  const overtakenAfterTurn = applyStreamEvent({
+    tail: [user1, a1, localHeld, remoteUser, remoteReply],
+    head: [],
+    event: {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-local",
+      item: {
+        type: "user_message",
+        text: "Send this after the other client turn.",
+        clientMessageId: "client-local",
+        messageId: "provider-local",
+      },
+    },
+    timestamp: new Date("2025-01-01T15:01:04Z"),
+    source: "live",
+  });
+  expect(overtakenAfterTurn.tail.map((item) => item.id)).toEqual([
+    "u1",
+    "a1",
+    "remote-u1",
+    "remote-a1",
+    "client-local",
+  ]);
+});

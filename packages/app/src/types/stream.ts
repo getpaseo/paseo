@@ -476,6 +476,43 @@ export function upsertUserMessageAcrossStream(
   };
 }
 
+function isOvertakenByLaterCanonicalWork(items: readonly StreamItem[], index: number): boolean {
+  if (index >= items.length - 1) return false;
+  const previous = index > 0 ? items[index - 1] : undefined;
+  if (!previous) return true;
+  for (let i = index + 1; i < items.length; i += 1) {
+    const after = items[i];
+    if (after.kind === "user_message") return true;
+    if (previous.turnId && after.turnId && after.turnId !== previous.turnId) return true;
+  }
+  return false;
+}
+
+function reconcileLiveUserMessage(
+  tail: StreamItem[],
+  message: UserMessageItem,
+  insertWhenUnmatched: boolean,
+): Pick<UserMessageProductionResult, "items" | "message" | "matched"> {
+  const produced = produceUserMessage(
+    tail,
+    message,
+    insertWhenUnmatched ? tail.length : null,
+    "existing",
+  );
+  if (!produced.matched || !isOvertakenByLaterCanonicalWork(produced.items, produced.index)) {
+    return produced;
+  }
+  const preceding = [
+    ...produced.items.slice(0, produced.index),
+    ...produced.items.slice(produced.index + 1),
+  ];
+  return {
+    items: [...preceding, produced.message],
+    message: produced.message,
+    matched: true,
+  };
+}
+
 function placeCanonicalUserMessageAtTail(
   tail: StreamItem[],
   message: UserMessageItem,
@@ -2230,16 +2267,11 @@ function applyCanonicalUserMessageEvent(params: {
   const flushedTail = head.length > 0 ? flushHeadToTail(tail, head) : tail;
   const flushedHead = head.length > 0 ? [] : head;
   // Catch-up pages ("canonical") place the prompt at its authoritative sequence position;
-  // live acknowledgment updates a matched prompt in place so already-rendered rows never jump.
+  // live acknowledgment updates a matched prompt in place unless another turn overtook it.
   const reconciled =
     source === "canonical"
       ? placeCanonicalUserMessageAtTail(flushedTail, canonical, hasContent)
-      : produceUserMessage(
-          flushedTail,
-          canonical,
-          hasContent ? flushedTail.length : null,
-          "existing",
-        );
+      : reconcileLiveUserMessage(flushedTail, canonical, hasContent);
   const matchedClientMessageId = reconciled.matched
     ? reconciled.message.clientMessageId
     : undefined;
