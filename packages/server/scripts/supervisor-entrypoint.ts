@@ -13,6 +13,7 @@ import { daemonLogPath } from "../src/server/daemon-instance.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
 import { reapTerminalWorkers } from "../src/terminal/terminal-worker-reaper.js";
+import { sourceLoaderExecArgv } from "../src/server/source-loader.js";
 import { runSupervisor } from "./supervisor.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 
@@ -69,7 +70,7 @@ function resolveDevWorkerEntry(): string {
 }
 
 function resolveWorkerExecArgv(workerEntry: string, devMode: boolean): string[] {
-  const execArgv = workerEntry.endsWith(".ts") ? ["--import", "tsx"] : [];
+  const execArgv = sourceLoaderExecArgv(workerEntry);
   if (!devMode) {
     return execArgv;
   }

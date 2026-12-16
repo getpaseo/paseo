@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { sourceLoaderExecArgv } from "@getpaseo/server/source-loader";
 import { app } from "electron";
 import {
   createNodeEntrypointInvocation as createSharedNodeEntrypointInvocation,
@@ -66,14 +66,11 @@ export function resolveDaemonRunnerEntrypoint(): NodeEntrypointSpec {
     };
   }
 
-  return {
-    entryPath: assertPathExists({
-      label: "Daemon runner source",
-      filePath: path.join(serverPackage.root, "scripts", "supervisor-entrypoint.ts"),
-    }),
-    // The daemon starts in the Paseo home, where a bare `tsx` cannot be resolved.
-    execArgv: ["--import", pathToFileURL(esmRequire.resolve("tsx")).href],
-  };
+  const sourceRunner = assertPathExists({
+    label: "Daemon runner source",
+    filePath: path.join(serverPackage.root, "scripts", "supervisor-entrypoint.ts"),
+  });
+  return { entryPath: sourceRunner, execArgv: sourceLoaderExecArgv(sourceRunner) };
 }
 
 export function resolveNodeExecPath(): string {

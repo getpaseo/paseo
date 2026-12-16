@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { daemonRunnerArgs } from "./runner-args.js";
+import { sourceLoaderExecArgv } from "./source-loader.js";
 
 const dirs: string[] = [];
 const tempDir = () => {
@@ -16,12 +16,12 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe("daemonRunnerArgs", () => {
+describe("sourceLoaderExecArgv", () => {
   it("runs a TypeScript entry from a directory that has no node_modules", () => {
     const entry = path.join(tempDir(), "entry.ts");
     writeFileSync(entry, "const ok: string = 'started';\nconsole.log(ok);\n");
 
-    const result = spawnSync(process.execPath, daemonRunnerArgs(entry), {
+    const result = spawnSync(process.execPath, [...sourceLoaderExecArgv(entry), entry], {
       cwd: tempDir(),
       encoding: "utf8",
     });
@@ -31,8 +31,6 @@ describe("daemonRunnerArgs", () => {
   });
 
   it("passes a built entry through unchanged", () => {
-    expect(daemonRunnerArgs("/x/supervisor-entrypoint.js")).toEqual([
-      "/x/supervisor-entrypoint.js",
-    ]);
+    expect(sourceLoaderExecArgv("/x/supervisor-entrypoint.js")).toEqual([]);
   });
 });
