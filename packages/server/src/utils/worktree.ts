@@ -374,11 +374,15 @@ export function paseoConfigParseError(failure: { configPath: string; error: unkn
   });
 }
 
+interface WorktreeProjectConfigOptions {
+  repoRoot: string;
+  projectConfigStore: WorktreeProjectConfigReader;
+}
+
 async function readPaseoConfigOrThrow(
-  repoRoot: string,
-  projectConfigStore: WorktreeProjectConfigReader,
+  options: WorktreeProjectConfigOptions,
 ): Promise<PaseoConfig | null> {
-  const result = await projectConfigStore.read(repoRoot);
+  const result = await options.projectConfigStore.read(options.repoRoot);
   if (!result.ok) {
     throw paseoConfigParseError(result);
   }
@@ -386,35 +390,30 @@ async function readPaseoConfigOrThrow(
 }
 
 export async function getWorktreeSetupCommands(
-  repoRoot: string,
-  projectConfigStore: WorktreeProjectConfigReader,
+  options: WorktreeProjectConfigOptions,
 ): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.setup ?? [];
+  return (await readPaseoConfigOrThrow(options))?.worktree?.setup ?? [];
 }
 
 export async function getWorktreeTeardownCommands(
-  repoRoot: string,
-  projectConfigStore: WorktreeProjectConfigReader,
+  options: WorktreeProjectConfigOptions,
 ): Promise<string[]> {
-  return (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.teardown ?? [];
+  return (await readPaseoConfigOrThrow(options))?.worktree?.teardown ?? [];
 }
 
 export async function getWorktreeTeardownTimeoutMs(
-  repoRoot: string,
-  projectConfigStore: WorktreeProjectConfigReader,
+  options: WorktreeProjectConfigOptions,
 ): Promise<number> {
   return (
-    (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree?.teardownTimeoutMs ??
+    (await readPaseoConfigOrThrow(options))?.worktree?.teardownTimeoutMs ??
     DEFAULT_WORKTREE_TEARDOWN_TIMEOUT_MS
   );
 }
 
 export async function getWorktreeTerminalSpecs(
-  repoRoot: string,
-  projectConfigStore: WorktreeProjectConfigReader,
+  options: WorktreeProjectConfigOptions,
 ): Promise<WorktreeTerminalConfig[]> {
-  const terminals = (await readPaseoConfigOrThrow(repoRoot, projectConfigStore))?.worktree
-    ?.terminals;
+  const terminals = (await readPaseoConfigOrThrow(options))?.worktree?.terminals;
   if (!Array.isArray(terminals) || terminals.length === 0) {
     return [];
   }
@@ -752,10 +751,10 @@ export async function runWorktreeSetupCommands(options: {
   prepareCommand?: PrepareWorktreeLifecycleCommand;
 }): Promise<WorktreeSetupCommandResult[]> {
   // Read paseo.json from the worktree (it will have the same content as the source repo)
-  const setupCommands = await getWorktreeSetupCommands(
-    options.worktreePath,
-    options.projectConfigStore,
-  );
+  const setupCommands = await getWorktreeSetupCommands({
+    repoRoot: options.worktreePath,
+    projectConfigStore: options.projectConfigStore,
+  });
   if (setupCommands.length === 0) {
     return [];
   }
@@ -869,10 +868,10 @@ export async function runWorktreeTeardownCommands(options: {
   if ((await getOwnershipRelativePath(options.worktreePath, teardownCwd)) === null) {
     throw new Error(`Worktree teardown cwd is outside the worktree: ${teardownCwd}`);
   }
-  const teardownCommands = await getWorktreeTeardownCommands(
-    teardownCwd,
-    options.projectConfigStore,
-  );
+  const teardownCommands = await getWorktreeTeardownCommands({
+    repoRoot: teardownCwd,
+    projectConfigStore: options.projectConfigStore,
+  });
   if (teardownCommands.length === 0) {
     return [];
   }
@@ -896,7 +895,10 @@ export async function runWorktreeTeardownCommands(options: {
   };
 
   // One deadline covers every command. Reaching it counts as failure and keeps the worktree.
-  const timeoutMs = await getWorktreeTeardownTimeoutMs(teardownCwd, options.projectConfigStore);
+  const timeoutMs = await getWorktreeTeardownTimeoutMs({
+    repoRoot: teardownCwd,
+    projectConfigStore: options.projectConfigStore,
+  });
   const deadline = AbortSignal.timeout(timeoutMs);
   const results: WorktreeTeardownCommandResult[] = [];
   for (const [index, cmd] of teardownCommands.entries()) {

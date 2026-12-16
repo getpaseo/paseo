@@ -79,6 +79,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     const result = await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       firstAgentContext: { prompt: "Add a payments flow with Stripe checkout" },
       logger: createLogger(),
       deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
@@ -101,6 +102,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     const result = await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       firstAgentContext: { prompt: "Fix the login flow" },
       logger: createLogger(),
       deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
@@ -135,6 +137,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       firstAgentContext: { prompt: "/refactor-one-thing" },
       logger: createLogger(),
       deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
@@ -161,6 +164,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
       const result = await generateBranchNameFromFirstAgentContext({
         agentManager: {} as AgentManager,
         cwd: "/tmp/repo",
+        projectConfigStore: new ProjectConfigStore(),
         firstAgentContext: { prompt: " ", imageCount },
         logger: createLogger(),
         deps: { generateStructuredAgentResponseWithFallback: structured.generateStructured },
@@ -182,6 +186,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     const result = await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       firstAgentContext: {
         attachments: [
           {
@@ -214,6 +219,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     const result = await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       providerSnapshotManager: {
         listProviders: vi.fn(async () => [
           {
@@ -261,6 +267,7 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     const result = await generateBranchNameFromFirstAgentContext({
       agentManager: {} as AgentManager,
       cwd: "/tmp/repo",
+      projectConfigStore: new ProjectConfigStore(),
       providerSnapshotManager: {
         listProviders: vi.fn(async () => [
           {

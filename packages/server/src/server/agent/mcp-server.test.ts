@@ -914,7 +914,14 @@ function createPaseoWorktreeForMcpTest(options: {
 
 // Typed in-memory workspace port for catalogue tests without workspace setup.
 async function createAgentMcpServer(
-  options: Parameters<typeof createAgentMcpServerWithDependencies>[0],
+  options: Omit<
+    Parameters<typeof createAgentMcpServerWithDependencies>[0],
+    "projectConfigStore"
+  > & {
+    projectConfigStore?: Parameters<
+      typeof createAgentMcpServerWithDependencies
+    >[0]["projectConfigStore"];
+  },
   subscriptionStore?: AgentSubscriptionStore,
   schedule?: (delayMs: number, callback: () => void) => () => void,
   /** Another caller's server on the same daemon: shares its message delivery and subscriptions. */
@@ -962,6 +969,7 @@ async function createAgentMcpServer(
   const server = await createAgentMcpServerWithDependencies({
     agentMessages: () => messages,
     agentSubscriptions: () => subscriptions,
+    projectConfigStore: new ProjectConfigStore(),
     workspaceRegistry: {
       get: async () => null,
       listActive: async () => [],
@@ -9469,6 +9477,7 @@ describe("modern MCP protocol (2026-07-28)", () => {
       agentStorage: new BoundaryAgentStorageFake() as unknown as AgentStorage,
       providerSnapshotManager:
         new BoundaryProviderSnapshotManagerFake() as unknown as ProviderSnapshotManager,
+      projectConfigStore: new ProjectConfigStore(),
       logger: createTestLogger(),
     });
     const handler = createMcpHandler(() => server, { legacy: "stateless" });

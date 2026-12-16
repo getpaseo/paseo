@@ -24,6 +24,7 @@ import { createHostResolver } from "./host-operations/index.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
 import { createPaseoToolCatalog } from "./tools/paseo-tools.js";
+import { ProjectConfigStore } from "../../utils/paseo-config-file.js";
 import { PaseoToolInputError } from "./tools/types.js";
 
 const CAPS: AgentCapabilityFlags = {
@@ -308,6 +309,7 @@ async function createHarness(
       agentManager,
       agentStorage,
       providerSnapshotManager: providerStub.manager,
+      projectConfigStore: new ProjectConfigStore(),
       callerAgentId,
       serverId: extra?.serverId,
       scheduleService: extra?.scheduleService,

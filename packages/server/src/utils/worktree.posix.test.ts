@@ -64,15 +64,24 @@ async function loadConfigForTest(repoRoot: string): Promise<PaseoConfig | null> 
 }
 
 function getWorktreeSetupCommands(repoRoot: string) {
-  return getWorktreeSetupCommandsPrimitive(repoRoot, new ProjectConfigStore());
+  return getWorktreeSetupCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: new ProjectConfigStore(),
+  });
 }
 
 function getWorktreeTeardownCommands(repoRoot: string) {
-  return getWorktreeTeardownCommandsPrimitive(repoRoot, new ProjectConfigStore());
+  return getWorktreeTeardownCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: new ProjectConfigStore(),
+  });
 }
 
 function getWorktreeTerminalSpecs(repoRoot: string) {
-  return getWorktreeTerminalSpecsPrimitive(repoRoot, new ProjectConfigStore());
+  return getWorktreeTerminalSpecsPrimitive({
+    repoRoot,
+    projectConfigStore: new ProjectConfigStore(),
+  });
 }
 
 function runWorktreeSetupCommands(

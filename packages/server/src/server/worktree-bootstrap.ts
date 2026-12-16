@@ -325,26 +325,29 @@ export async function runWorktreeAutoTerminals(options: {
   if (!options.terminalManager) return;
   const terminalManager = options.terminalManager;
   await Promise.all(
-    (await getWorktreeTerminalSpecs(options.workspaceCwd, options.projectConfigStore)).map(
-      async (spec) => {
-        try {
-          const terminal = await terminalManager.createTerminal({
-            origin: { source: "worktree", input: spec.command },
-            cwd: options.workspaceCwd,
-            name: spec.name,
-            env: options.runtimeEnv,
-            workspaceId: options.workspaceId,
-          });
-          await waitForTerminalBootstrapReadiness(terminal);
-          terminal.send({ type: "input", data: `${spec.command}\r` });
-        } catch (error) {
-          options.logger?.warn(
-            { workspaceId: options.workspaceId, command: spec.command, err: error },
-            "Failed to bootstrap worktree terminal",
-          );
-        }
-      },
-    ),
+    (
+      await getWorktreeTerminalSpecs({
+        repoRoot: options.workspaceCwd,
+        projectConfigStore: options.projectConfigStore,
+      })
+    ).map(async (spec) => {
+      try {
+        const terminal = await terminalManager.createTerminal({
+          origin: { source: "worktree", input: spec.command },
+          cwd: options.workspaceCwd,
+          name: spec.name,
+          env: options.runtimeEnv,
+          workspaceId: options.workspaceId,
+        });
+        await waitForTerminalBootstrapReadiness(terminal);
+        terminal.send({ type: "input", data: `${spec.command}\r` });
+      } catch (error) {
+        options.logger?.warn(
+          { workspaceId: options.workspaceId, command: spec.command, err: error },
+          "Failed to bootstrap worktree terminal",
+        );
+      }
+    }),
   );
 }
 

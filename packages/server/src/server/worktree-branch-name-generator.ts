@@ -28,7 +28,7 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
   agentManager: AgentManager;
   cwd: string;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  projectConfigStore?: Pick<ProjectConfigStore, "read">;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   providerSnapshotManager?: Pick<ProviderSnapshotManager, "listProviders">;
   daemonConfig?: StructuredGenerationDaemonConfig | null;
   currentSelection?: {
@@ -53,7 +53,7 @@ async function buildPrompt(
   options: {
     cwd: string;
     workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-    projectConfigStore?: Pick<ProjectConfigStore, "read">;
+    projectConfigStore: Pick<ProjectConfigStore, "read">;
     hostInstructions?: string;
   },
 ): Promise<string> {

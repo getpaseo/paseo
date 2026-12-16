@@ -66,6 +66,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     agentMessages: () => agentMessages,
     scheduleService,
     providerSnapshotManager,
+    projectConfigStore: new ProjectConfigStore(),
     logger,
   });
   const bridge = new OpenCodeBridge({ paseoHome, logger });
