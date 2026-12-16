@@ -168,7 +168,7 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
   const openEdit = useCallback(
     (profileId: string) => {
       const profile = profiles?.find((entry) => entry.id === profileId);
-      if (!profile) {
+      if (!profile || profile.locked === true) {
         return;
       }
       setRequest({ mode: "edit", profile });
@@ -182,6 +182,12 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
     async (value: AgentProfileValue) => {
       const savedRequest = request;
       const editing = savedRequest?.mode === "edit" ? savedRequest.profile : undefined;
+      const stillLocked =
+        editing !== undefined &&
+        profiles?.find((entry) => entry.id === editing.id)?.locked === true;
+      if (editing?.locked === true || stillLocked) {
+        return;
+      }
       const written = await mutateProfiles((current) =>
         editing
           ? current.map((entry) => (entry.id === editing.id ? { id: entry.id, ...value } : entry))
@@ -192,13 +198,13 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
       }
       setRequest((current) => (current === savedRequest ? null : current));
     },
-    [mutateProfiles, request],
+    [mutateProfiles, profiles, request],
   );
 
   const handleRemove = useCallback(
     (profileId: string) => {
       const profile = profiles?.find((entry) => entry.id === profileId);
-      if (!profile) {
+      if (!profile || profile.locked === true) {
         return;
       }
       const confirmAndRemove = async () => {

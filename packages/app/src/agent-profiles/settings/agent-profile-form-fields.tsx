@@ -137,11 +137,13 @@ export interface AgentProfileFormFieldsProps {
 
 function ThinkingField({
   state,
+  isSubmittingLocked,
   controlSize,
   onSelectChange,
   onSegmentChange,
 }: {
   state: AgentProfileFormState;
+  isSubmittingLocked: boolean;
   controlSize: ControlSize;
   onSelectChange: (value: string, display: SelectFieldDisplay) => void;
   onSegmentChange: (value: string) => void;
@@ -156,10 +158,10 @@ function ThinkingField({
       state.thinkingOptions.map((option) => ({
         value: option.value,
         label: option.label,
-        disabled: state.isSubmitting,
+        disabled: isSubmittingLocked,
         testID: option.testID,
       })),
-    [state.isSubmitting, state.thinkingOptions],
+    [isSubmittingLocked, state.thinkingOptions],
   );
   if (!state.disclosure.showThinkingField) {
     return null;
@@ -270,6 +272,7 @@ function AgentProfileAdvancedFields({
   onThinkingSegmentChange: (value: string) => void;
 }): ReactElement {
   const { t } = useTranslation();
+  const isSubmittingLocked = state.isSubmitting || state.locked;
   const modeOptions = useMemo(() => toSelectOptions(state.modeOptions), [state.modeOptions]);
   const providerOptionsTitle = state.providerDisplay?.label
     ? t("settings.host.agentProfiles.providerOptionsLabel", {
@@ -290,7 +293,7 @@ function AgentProfileAdvancedFields({
         model={model}
         skill={skill}
         selected={state.skills.includes(skill)}
-        disabled={state.isSubmitting}
+        disabled={isSubmittingLocked}
       />
     );
   });
@@ -302,7 +305,7 @@ function AgentProfileAdvancedFields({
         model={model}
         group={group}
         selected={state.toolGroups.includes(group)}
-        disabled={state.isSubmitting}
+        disabled={isSubmittingLocked}
       />
     );
   });
@@ -318,7 +321,7 @@ function AgentProfileAdvancedFields({
           onChange={onModeChange}
           placeholder={t("settings.host.agentProfiles.modeLabel")}
           emptyText={t("settings.host.agentProfiles.noModes")}
-          disabled={state.isSubmitting}
+          disabled={isSubmittingLocked}
           searchable={modeOptions.length > 6}
           title={t("settings.host.agentProfiles.modeLabel")}
           size={controlSize}
@@ -329,6 +332,7 @@ function AgentProfileAdvancedFields({
 
       <ThinkingField
         state={state}
+        isSubmittingLocked={isSubmittingLocked}
         controlSize={controlSize}
         onSelectChange={onThinkingSelectChange}
         onSegmentChange={onThinkingSegmentChange}
@@ -355,7 +359,7 @@ function AgentProfileAdvancedFields({
             multiline
             numberOfLines={5}
             style={styles.multilineInput}
-            editable={!state.isSubmitting}
+            editable={!isSubmittingLocked}
             size={controlSize}
             accessibilityLabel={t("settings.host.agentProfiles.skillInstructionsLabel")}
             testID="agent-profile-skill-instructions-input"
@@ -380,7 +384,7 @@ function AgentProfileAdvancedFields({
           initialValue={state.placeholder}
           onChangeText={model.setPlaceholder}
           placeholder={t("settings.host.agentProfiles.placeholderPlaceholder")}
-          editable={!state.isSubmitting}
+          editable={!isSubmittingLocked}
           size={controlSize}
           accessibilityLabel={t("settings.host.agentProfiles.placeholderLabel")}
           testID="agent-profile-placeholder-input"
@@ -399,7 +403,7 @@ function AgentProfileAdvancedFields({
           multiline
           numberOfLines={3}
           style={styles.multilineInput}
-          editable={!state.isSubmitting}
+          editable={!isSubmittingLocked}
           size={controlSize}
           accessibilityLabel={t("settings.host.agentProfiles.systemPromptLabel")}
           testID="agent-profile-system-prompt-input"
@@ -418,7 +422,7 @@ function AgentProfileAdvancedFields({
           multiline
           numberOfLines={3}
           style={styles.multilineInput}
-          editable={!state.isSubmitting}
+          editable={!isSubmittingLocked}
           size={controlSize}
           accessibilityLabel={t("settings.host.agentProfiles.notesLabel")}
           testID="agent-profile-notes-input"
@@ -438,7 +442,7 @@ function AgentProfileAdvancedFields({
                   key={control.key}
                   control={control}
                   options={state.controlOptions}
-                  disabled={state.isSubmitting || state.controlsPending}
+                  disabled={isSubmittingLocked || state.controlsPending}
                   model={model}
                 />
               ))}
@@ -457,6 +461,7 @@ function AgentProfileAdvancedFields({
  * shared CombinedModelSelector), Name + icon second, Mode & Thinking, "When to use",
  * and provider options last so loading options never shift controls above them.
  */
+// oxlint-disable-next-line complexity
 export function AgentProfileFormFields({
   serverId,
   model,
@@ -467,6 +472,7 @@ export function AgentProfileFormFields({
 }: AgentProfileFormFieldsProps): ReactElement {
   const { t } = useTranslation();
   const nameInputRef = useRef<EditingTextInputHandle>(null);
+  const isSubmittingLocked = state.isSubmitting || state.locked;
   const { entries, isLoading, isFetching, isRefreshing, refresh } = useProvidersSnapshot(serverId, {
     cwd: null,
   });
@@ -510,7 +516,7 @@ export function AgentProfileFormFields({
           isPlaceholder={!state.provider}
           placeholder={t("settings.host.agentProfiles.chooseModelPlaceholder")}
           leading={modelTriggerLeading}
-          disabled={disabled}
+          disabled={disabled || isSubmittingLocked}
           active={hovered || pressed || isOpen}
           size={controlSize}
           testID="agent-profile-model-trigger"
@@ -518,6 +524,7 @@ export function AgentProfileFormFields({
       );
     },
     [
+      isSubmittingLocked,
       controlSize,
       modelTriggerLeading,
       state.modelDisplay?.label,
@@ -651,7 +658,7 @@ export function AgentProfileFormFields({
           renderTrigger={renderModelTrigger}
           triggerFill
           serverId={serverId}
-          disabled={state.isSubmitting}
+          disabled={isSubmittingLocked}
           onRetryProvider={handleRetryProvider}
           isRetryingProvider={isRefreshing}
         />
@@ -667,7 +674,7 @@ export function AgentProfileFormFields({
               provider={state.provider || undefined}
               serverId={serverId}
               onChange={handleAppearanceChange}
-              disabled={state.isSubmitting}
+              disabled={isSubmittingLocked}
               size={controlSize}
               triggerTestID="agent-profile-icon-trigger"
             />
@@ -680,7 +687,7 @@ export function AgentProfileFormFields({
               placeholder={t("settings.host.agentProfiles.namePlaceholder")}
               autoCapitalize="none"
               autoCorrect={false}
-              editable={!state.isSubmitting}
+              editable={!isSubmittingLocked}
               size={controlSize}
               accessibilityLabel={t("settings.host.agentProfiles.nameLabel")}
               testID="agent-profile-name-input"
