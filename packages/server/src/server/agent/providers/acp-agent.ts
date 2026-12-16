@@ -1,5 +1,6 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
+import { isWebUrl } from "./tool-call-detail-primitives.js";
 import {
   createBoundedNdJsonStream,
   type ProviderStreamLimitError,
@@ -4813,10 +4814,6 @@ function collectWebSearchResults(
     add(webAction?.url, undefined);
   }
   return results;
-}
-
-function isWebUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value);
 }
 
 function buildShellToolDetail(context: MapToolDetailContext): ToolCallDetail {
