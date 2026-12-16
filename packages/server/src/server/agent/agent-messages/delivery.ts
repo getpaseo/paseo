@@ -145,8 +145,6 @@ interface DirectPrompt {
   text?: string;
   /** Raw message attachments when the caller has them, used if queueing behind a boundary. */
   attachments?: readonly AgentAttachment[];
-  /** Lazy attachment persistence invoked only when a direct prompt is queued behind a boundary. */
-  resolveAttachments?: () => Promise<AgentAttachment[]>;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
   messageId?: string;
@@ -1197,19 +1195,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     };
   }
 
-  /** The store is called before this first yields (unless attachments are resolved lazily). */
-  async function save(
-    item: Admitted,
-    insertBeforeId?: string,
-    resolveAttachments?: () => Promise<AgentAttachment[]>,
-  ): Promise<void> {
+  /** The store is called before this first yields. */
+  async function save(item: Admitted, insertBeforeId?: string): Promise<void> {
     const { recipientId, id } = item;
     try {
-      if (resolveAttachments) {
-        item.attachments = [...(await resolveAttachments())];
-        // A Stop, withdrawal, or archive during lazy attachment saving may have mutated or removed item.
-        if (isWithdrawn(item) || item.state === "rejected") return;
-      }
       if (!item.text.trim() && !item.attachments.length) {
         throw new Error("Agent message is empty");
       }
@@ -1390,14 +1379,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     message: Message,
     options: {
       insertBeforeId?: string;
-      resolveAttachments?: () => Promise<AgentAttachment[]>;
     } = {},
   ): Promise<AgentMessageReceipt> {
     if (closed) throw new Error("Agent message delivery is closed");
     const { recipientId, fingerprint } = message;
-    const { insertBeforeId, resolveAttachments } = options;
+    const { insertBeforeId } = options;
     const attachments = [...(message.attachments ?? [])];
-    if (!message.text.trim() && !attachments.length && !resolveAttachments) {
+    if (!message.text.trim() && !attachments.length) {
       throw new Error("Agent message is empty");
     }
     const id = message.messageId ?? randomUUID();
@@ -1432,9 +1420,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     );
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
-    // Admit into memory first so a lazy attachment resolver still preserves exact queue order.
     if (item.state === "queued") admit(item, insertBeforeId);
-    item.saved = save(item, insertBeforeId, resolveAttachments);
+    item.saved = save(item, insertBeforeId);
     item.saved.catch(() => undefined);
     await item.saved;
     announceEnqueued(recipientId, id, source);
@@ -1462,7 +1449,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         fingerprint: direct.fingerprint,
         onDispatch: direct.onDispatch,
       },
-      { insertBeforeId, resolveAttachments: direct.resolveAttachments },
+      { insertBeforeId },
     );
   }
 

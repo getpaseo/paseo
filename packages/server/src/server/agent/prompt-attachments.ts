@@ -16,6 +16,8 @@ const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 export interface ResolvedAgentPrompt {
   prompt: AgentPromptInput;
   uploadedImages: UploadedImage[];
+  /** The uploaded images the client sent, without the files just saved from inline images. */
+  clientUploadedImages: UploadedImage[];
   /** What a queued message saves: inline images as uploaded files, then the sent attachments. */
   attachments: AgentAttachment[];
 }
@@ -130,9 +132,11 @@ export async function resolveAgentPrompt(input: {
       ? ((await preprocessImages({ images: uploadedPayloads, logger: input.logger })) ?? [])
       : [];
 
+  const savedInlineImageIds = new Set(savedInlineImages.map((image) => image.id));
   return {
     prompt: buildAgentPrompt(input.text, processedImages, remainingAttachments),
     uploadedImages,
+    clientUploadedImages: uploadedImages.filter((image) => !savedInlineImageIds.has(image.id)),
     attachments,
   };
 }
